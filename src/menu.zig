@@ -1,7 +1,10 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const map_names = @import("map_names.zig");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
+const hud_controls = @import("hud_controls.zig");
+const hud_dial = @import("hud_dial.zig");
 const controls = @import("controls.zig");
 const calc = @import("calc.zig");
 const MenuInput = controls.MenuInput;
@@ -359,7 +362,7 @@ pub const State = struct {
             return false;
         }
         if (s.screen == .controls) {
-            if (input.backRequested() or input.help or input.clicked(mouse, hud.backButton(view.w, view.h))) s.screen = s.return_to;
+            if (input.backRequested() or input.help or input.clicked(mouse, hud_controls.backButton(view.w, view.h))) s.screen = s.return_to;
             return false;
         }
         if (input.help) {
@@ -521,8 +524,8 @@ pub const State = struct {
             s.filter_row = calc.wrapStep(s.filter_row, filter_rows, vertical > 0);
             s.resetDial();
         }
-        const press = controls.axisStep(input.right, input.left);
-        const held = controls.axisStep(input.right_held, input.left_held);
+        const press = (controls.Axis{ .minus = input.left, .plus = input.right }).step();
+        const held = (controls.Axis{ .minus = input.left_held, .plus = input.right_held }).step();
         const entry = FilterPanel.entry(s.filter_row);
         if (entry == .effect) {
             const e = entry.effect;
@@ -559,7 +562,7 @@ pub const State = struct {
         const view = hud.View.begin();
         defer rl.endMode2D();
         if (s.screen == .controls) {
-            hud.controlsPanel(font, view.w, view.h, pad, phase);
+            hud_controls.controlsPanel(font, view.w, view.h, pad, phase);
             return;
         }
         if (s.screen == .filters) {
@@ -585,10 +588,10 @@ pub const State = struct {
                     .warp => warp_title,
                     .back => bindings.back.name,
                 }, std.meta.eql(s.debug_row, r));
-                var buf: [8]u8 = undefined;
+                var buf: hud_dial.ClockText.Buffer = undefined;
                 const value: ?[:0]const u8 = switch (r) {
                     .toggle => |option| if (s.debug_options.contains(option)) "On" else "Off",
-                    .clock => hud.clockText(&buf, phase),
+                    .clock => hud_dial.clockText(&buf, phase),
                     .filter, .warp, .back => null,
                 };
                 if (value) |status| hud.right(font, status, bounds.x + bounds.width - debug_value_inset, bounds.y + 8, 23, 0, hud.gild);
@@ -618,9 +621,10 @@ pub const State = struct {
 
     fn drawSlots(s: *const State, font: rl.Font, view: hud.View, pad: bool) void {
         const box = s.slotLayout(view);
-        var heading: [32]u8 = undefined;
+        const replace_text = text_format.Format("Replace slot {d}?", .{usize});
+        var heading: replace_text.Buffer = undefined;
         const title: [:0]const u8 = if (s.replace_slot) |slot|
-            std.fmt.bufPrintZ(&heading, "Replace slot {d}?", .{slot.number()}) catch unreachable
+            replace_text.print(&heading, .{slot.number()})
         else
             rowName(if (s.slot_mode == .new_game) .start else .continue_game, true);
         box.drawHeading(font, title);
@@ -632,9 +636,10 @@ pub const State = struct {
         } else {
             for (s.slots, 0..) |status, i| {
                 const slot: saves.Slot = @enumFromInt(i);
-                var label: [12]u8 = undefined;
+                const slot_text = text_format.Format("Slot {d}", .{usize});
+                var label: slot_text.Buffer = undefined;
                 const row = box.rowAt(i);
-                Layout.drawRow(row, font, std.fmt.bufPrintZ(&label, "Slot {d}", .{slot.number()}) catch unreachable, s.slot_row == i);
+                Layout.drawRow(row, font, slot_text.print(&label, .{slot.number()}), s.slot_row == i);
                 var right = row.x + row.width - 16;
                 const middle = row.y + @floor(row.height / 2);
                 switch (status) {
@@ -682,6 +687,7 @@ pub const State = struct {
         hud.center(font, filters_title, p.x + width / 2, p.y + 12, 32, 0.7, hud.ivory);
         const rule_inset = FilterPanel.rule_inset;
         hud.rule(p.x + rule_inset, p.y + 50, p.x + width - rule_inset, hud.bronze);
+        const effect_max = comptime text_format.longest(retro.Effect, retro.Effect.displayName);
         for (0..filter_rows) |i| {
             const b = p.row(i);
             const selected = i == s.filter_row;
@@ -690,7 +696,10 @@ pub const State = struct {
                 hud.rule(b.x, b.y, b.x + b.width, hud.bronze);
                 hud.rule(b.x, b.y + b.height - 1, b.x + b.width, hud.bronze);
             }
-            var buf: [60]u8 = undefined;
+            const off_text = text_format.Format("{s}   Off", .{effect_max});
+            const strength_text = text_format.Format("{s}   {d:.1}%", .{ effect_max, f32 });
+            const preset_text = text_format.Format("Preset   {s}", .{text_format.longest(retro.Filter, retro.Filter.displayName)});
+            var buf: text_format.Shared(.{ off_text, strength_text, preset_text }) = undefined;
             const name: [:0]const u8 = switch (FilterPanel.entry(i)) {
                 .effect => |e| blk: {
                     const strength = s.filter.value(e);
@@ -703,9 +712,9 @@ pub const State = struct {
                         hud.label(font, "<", track.x - 18, y - 7, track_arrow_size, 0, hud.gild);
                         hud.label(font, ">", track.x + track.width + 6, y - 7, track_arrow_size, 0, hud.gild);
                     }
-                    break :blk if (strength == 0) std.fmt.bufPrintZ(&buf, "{s}   Off", .{e.displayName()}) catch unreachable else std.fmt.bufPrintZ(&buf, "{s}   {d:.1}%", .{ e.displayName(), strength * 100 }) catch unreachable;
+                    break :blk if (strength == 0) off_text.print(&buf, .{e.displayName()}) else strength_text.print(&buf, .{ e.displayName(), strength * 100 });
                 },
-                .preset => |preset| std.fmt.bufPrintZ(&buf, "Preset   {s}", .{preset.displayName()}) catch unreachable,
+                .preset => |preset| preset_text.print(&buf, .{preset.displayName()}),
                 .reset => "Reset to Default",
                 .off => "All Off",
                 .close => "Close",

@@ -1,6 +1,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 const lighting = @import("lighting.zig");
+const lighting_model = @import("lighting_model.zig");
 const lighting_lights = @import("lighting_lights.zig");
 const lighting_map = @import("lighting_map.zig");
 const weather = @import("weather.zig");
@@ -29,13 +30,14 @@ const atlas_columns = lighting.atlas_columns;
 const bin_tiles = lighting_map.bin_tiles;
 const fire_range = lighting_map.fire_range;
 const hexRgb = lighting_lights.hexRgb;
-const lamp_far = lighting.lamp_far;
-const lamp_near = lighting.lamp_near;
+const lamp_far = lighting_model.lamp_far;
+const lamp_near = lighting_model.lamp_near;
 const max_layers = foe_layers.max_layers;
 const mirror_warp_pixels = lighting.mirror_warp_pixels;
-const sun_extent = lighting.sun_extent;
-const sun_far = lighting.sun_far;
-const sun_near = lighting.sun_near;
+const sun_extent = lighting_model.sun_extent;
+const sun_far = lighting_model.sun_far;
+const sun_near = lighting_model.sun_near;
+const portrait_margin: f32 = 0.12;
 const terrain = arena.terrain;
 const Jet = @import("fire_imp.zig").Jet;
 pub const material_glsl = wardrobe.material_glsl ++
@@ -136,6 +138,7 @@ pub const surface_fragment = blk: {
         \\const vec3 itemColor = {s};
         \\const float crystalReach = {d}, crystalIdle = {d}, crystalPower = {d};
         \\const vec3 crystalColor = {s};
+        \\const vec2 crystalBlocker = {s};
         \\const float fireflyReach = {d}, fireflyPower = {d};
         \\const vec3 fireflyColor = {s};
         \\const int wakeStride = {d};
@@ -146,13 +149,13 @@ pub const surface_fragment = blk: {
         \\const vec2 lanternClip = {s};
         \\
     , .{
-        @intFromEnum(MapRow.pickup_light),                    @intFromEnum(MapRow.crystal_light),                        @intFromEnum(MapRow.firefly_light),                                       @intFromEnum(MapRow.glow_light),                                        @intFromEnum(MapRow.wake),
-        @intFromEnum(MapRow.location_light),                  lighting_lights.LocationLights.stride,                     lighting_lights.texelOf(lighting_lights.LocationLights.Header, "bounds"), lighting_lights.texelOf(lighting_lights.LocationLights.Header, "tint"), lighting_lights.texelOf(lighting_lights.LocationLights.Header, "shape"),
-        lighting_lights.pickup_light_reach,                   render_target.glslVec(lighting_lights.pickup_light_color), crystal_model.light_reach,                                                crystal_model.idle_light,                                               crystal_model.light_power,
-        render_target.glslVec(crystal_model.light_color),     firefly.light_radius,                                      firefly.light_power,                                                      render_target.glslVec(firefly.light_color),                             lighting_lights.WakeRing.stride,
-        lighting_lights.GlowLight.stride,                     lighting_lights.texelOf(lighting_lights.GlowLight, "at"),  lighting_lights.texelOf(lighting_lights.GlowLight, "tint"),               lighting_lights.wake_sheet,                                             lighting_lights.ripple_ring,
-        render_target.glslVec(fx.Ripple.lobes),               sun_far - sun_near,                                        sun_extent,                                                               fire_range,                                                             vision.span,
-        render_target.glslVec([_]f32{ lamp_near, lamp_far }),
+        @intFromEnum(MapRow.pickup_light),                @intFromEnum(MapRow.crystal_light),                                                                                    @intFromEnum(MapRow.firefly_light),                                       @intFromEnum(MapRow.glow_light),                                        @intFromEnum(MapRow.wake),
+        @intFromEnum(MapRow.location_light),              lighting_lights.LocationLights.stride,                                                                                 lighting_lights.texelOf(lighting_lights.LocationLights.Header, "bounds"), lighting_lights.texelOf(lighting_lights.LocationLights.Header, "tint"), lighting_lights.texelOf(lighting_lights.LocationLights.Header, "shape"),
+        lighting_lights.pickup_light_reach,               render_target.glslVec(lighting_lights.pickup_light_color),                                                             crystal_model.light_reach,                                                crystal_model.idle_light,                                               crystal_model.light_power,
+        render_target.glslVec(crystal_model.light_color), render_target.glslVec([_]f32{ crystal_model.cluster_half + portrait_margin, crystal_model.height + portrait_margin }), firefly.light_radius,                                                     firefly.light_power,                                                    render_target.glslVec(firefly.light_color),
+        lighting_lights.WakeRing.stride,                  lighting_lights.GlowLight.stride,                                                                                      lighting_lights.texelOf(lighting_lights.GlowLight, "at"),                 lighting_lights.texelOf(lighting_lights.GlowLight, "tint"),             lighting_lights.wake_sheet,
+        lighting_lights.ripple_ring,                      render_target.glslVec(fx.Ripple.lobes),                                                                                sun_far - sun_near,                                                       sun_extent,                                                             fire_range,
+        vision.span,                                      render_target.glslVec([_]f32{ lamp_near, lamp_far }),
     }) ++ render_target.glslChannels(lighting_lights.WakeRing, "wake");
     const ground_glsl = std.fmt.comptimePrint(
         \\uniform sampler2D groundData;

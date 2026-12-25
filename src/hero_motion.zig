@@ -212,20 +212,20 @@ pub const Motion = struct {
         return m.moving * (@abs(m.forward) * std.math.lerp(walk, bounce, run_mix) - 0.108 * run_mix + side * @abs(m.lateral)) - 0.04 * m.guard;
     }
 
-    pub fn step(m: *Motion, delta: V, face: V, old_face: V, walk: bool, guarding: bool, tumble: f32, clock: f32, dt: f32) void {
+    pub fn step(m: *Motion, delta: V, face: V, old_face: V, stance: struct { walking: bool = false, guarding: bool = false }, tumble: f32, clock: f32, dt: f32) void {
         if (m.reaction != .none) {
             m.reaction_age += dt;
             if (m.reaction_age >= reaction_time) m.reaction = .none;
         }
         m.breath = @sin(clock * 2.35);
-        m.guard = std.math.lerp(m.guard, @as(f32, @floatFromInt(@intFromBool(guarding))), @min(1, dt * 21));
+        m.guard = std.math.lerp(m.guard, @as(f32, @floatFromInt(@intFromBool(stance.guarding))), @min(1, dt * 21));
         const dx = calc.dotXZ(delta, calc.leftXZ(face));
         const dz = calc.dotXZ(delta, face);
         const distance = calc.lengthXZ(delta);
         const vx = std.math.clamp(dx / dt, -10, 10);
         const vz = std.math.clamp(dz / dt, -10, 10);
         const turn = std.math.clamp(calc.angleXZ(old_face, face) / dt, -16, 16);
-        const stepping = walk and distance > dt * 0.05;
+        const stepping = stance.walking and distance > dt * 0.05;
         const speed = if (stepping) distance / dt else 0;
         if (stepping and m.moving == 0 and @abs(dx) > @abs(dz)) {
             m.gait = 0;
@@ -295,7 +295,7 @@ test "at a steady sprint the cape billows across the hem and settles after stopp
     var clock: f32 = 0;
     for (0..240) |frame| {
         clock += dt;
-        motion.step(stride_step, face, face, true, false, 0, clock, dt);
+        motion.step(stride_step, face, face, .{ .walking = true }, 0, clock, dt);
         if (frame < 60) continue;
         const folds = motion.folds();
         low = @min(low, folds[hem][1].y);
@@ -309,7 +309,7 @@ test "at a steady sprint the cape billows across the hem and settles after stopp
 
     for (0..120) |_| {
         clock += dt;
-        motion.step(zero, face, face, false, false, 0, clock, dt);
+        motion.step(zero, face, face, .{}, 0, clock, dt);
     }
     for (motion.folds()[hem]) |edge| try std.testing.expect(edge.y < 0.02);
 }

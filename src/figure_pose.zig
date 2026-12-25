@@ -14,6 +14,8 @@ const pib = @import("pib.zig");
 const slime = @import("slime.zig");
 const golem = @import("golem.zig");
 const corruptor = @import("corruptor.zig");
+const fungal = @import("fungal_warden.zig");
+const brawler = @import("fungal_brawler.zig");
 const spitter = @import("spine_spitter.zig");
 const centipede = @import("twinned_centipede.zig");
 const mother_lantern = @import("mother_lantern.zig");
@@ -22,10 +24,13 @@ const toad = @import("great_twinned_toad.zig");
 const melee = @import("melee.zig");
 const stone_art = @import("stone_art.zig");
 const canvas = @import("canvas.zig");
+const foe_model = @import("foe.zig");
+const foe_kind = @import("foe_kind.zig");
+const sim_time = @import("sim_time.zig");
 
 const Stroke = melee.Stroke;
-const V = game.V;
-const v = game.v;
+const V = rl.Vector3;
+const v = V.init;
 const height = canvas.height;
 
 const Body = struct {
@@ -61,6 +66,8 @@ pub fn heroBody(g: *const game.Game, t: f32, stroke: Stroke) Body {
     } else if (g.current.action == .idle) {
         b.tilt = g.motion.runLean() + 0.10 * g.motion.guard - 0.19 * g.startled;
         b.bob = g.motion.bob() - 0.055 * g.startled;
+    } else if (g.current.action == .drink) {
+        b.bob = hero_model.Draught.at(t).bob();
     } else if (g.current.action.shot() == null) {
         b.tilt = stroke.tilt;
         b.bob = -stroke.dip;
@@ -151,7 +158,7 @@ pub fn heroStroke(g: *const game.Game, t: f32) Stroke {
     return posed;
 }
 
-pub fn slimePose(foe: game.Foe, time: f32) slime.Pose {
+pub fn slimePose(foe: foe_model.Foe, time: f32) slime.Pose {
     var pose = slime.Pose{
         .pos = foe.pos,
         .face = foe.face,
@@ -226,7 +233,7 @@ pub fn slimePose(foe: game.Foe, time: f32) slime.Pose {
 }
 
 test "a slain slime shudders before it sinks during the fade" {
-    var foe = game.Foe.spawn(.slime, v(0, 0, 0));
+    var foe = foe_model.Foe.spawn(.slime, v(0, 0, 0));
     foe.hp = 0;
     foe.slain = slime.shudder_time * 0.5;
     const active = slimePose(foe, 0);
@@ -246,7 +253,7 @@ test "a slain slime shudders before it sinks during the fade" {
 }
 
 test "a regal slime scrunches through its cast and springs back after the pulse" {
-    var foe = game.Foe.spawn(.regal_slime, v(0, 0, 0));
+    var foe = foe_model.Foe.spawn(.regal_slime, v(0, 0, 0));
     const rest = slimePose(foe, 0);
     foe.heal_glow = 0.5;
     const charge = slimePose(foe, 0);
@@ -261,8 +268,8 @@ test "a regal slime scrunches through its cast and springs back after the pulse"
 }
 
 test "both slime families flatten at every size and the regal crystal glows through the idle ripple" {
-    for ([_]game.FoeKind{ .slime, .slime_half, .slime_quarter, .regal_slime }) |kind| {
-        var foe = game.Foe.spawn(kind, v(0, 0, 0));
+    for ([_]foe_kind.Kind{ .slime, .slime_half, .slime_quarter, .regal_slime }) |kind| {
+        var foe = foe_model.Foe.spawn(kind, v(0, 0, 0));
         const settled = slimePose(foe, 0.4);
         const ripple = slimePose(foe, 3.6);
         foe.state = .chase;
@@ -293,7 +300,7 @@ fn pibShiver(pose: *pib.Pose, timer: f32, weight: f32) void {
     pose.tilt += weight * pib_shiver_pitch * @cos(timer * pib_shiver_rate * 1.3);
 }
 
-pub fn pibPose(foe: game.Foe, time: f32, area: *arena.Arena) pib.Pose {
+pub fn pibPose(foe: foe_model.Foe, time: f32, area: *arena.Arena) pib.Pose {
     var pose = pib.Pose{ .pos = foe.pos, .face = foe.face, .stride = foe.stride, .climb = arena.Climb.pose(foe.climb, area), .fitting = foe.fitting };
     const t = foe.attackProgress();
     switch (foe.state) {
@@ -366,14 +373,14 @@ pub fn pibPose(foe: game.Foe, time: f32, area: *arena.Arena) pib.Pose {
 test "a pib eases out of a finished lunge from the pose it landed in" {
     const area = try arena.testArena();
     defer area.destroy();
-    var foe = game.Foe.spawn(.pib, v(0, 0, 0));
+    var foe = foe_model.Foe.spawn(.pib, v(0, 0, 0));
     for ([_]f32{ foe.tune().dash.?.skid_time, foe.attack().recover }) |length| {
         foe.state = .dash;
         var previous = pibPose(foe, 0, area);
         foe.state = .recover;
         foe.dash_recovery = true;
         foe.timer = length;
-        while (foe.timer > 0) : (foe.timer -= game.tick) {
+        while (foe.timer > 0) : (foe.timer -= sim_time.tick) {
             const pose = pibPose(foe, 0, area);
             try std.testing.expectEqual(@as(f32, 0), pose.chop);
             try std.testing.expect(pose.lunge <= previous.lunge and previous.lunge - pose.lunge < 0.1);
@@ -387,12 +394,12 @@ test "a pib eases out of a finished lunge from the pose it landed in" {
 test "a tripped pib has lowered its knife by the time it stands" {
     const area = try arena.testArena();
     defer area.destroy();
-    var foe = game.Foe.spawn(.pib, v(0, 0, 0));
+    var foe = foe_model.Foe.spawn(.pib, v(0, 0, 0));
     foe.state = .fallen;
     foe.timer = foe.tune().dash.?.finish.charge.fallen_time;
     var previous = pibPose(foe, 0, area);
     try std.testing.expectEqual(pib_lunge.lunge, previous.lunge);
-    while (foe.timer > 0) : (foe.timer -= game.tick) {
+    while (foe.timer > 0) : (foe.timer -= sim_time.tick) {
         const pose = pibPose(foe, 0, area);
         try std.testing.expect(pose.lunge <= previous.lunge and previous.lunge - pose.lunge < 0.1);
         previous = pose;
@@ -404,7 +411,7 @@ test "a tripped pib has lowered its knife by the time it stands" {
 test "a sleeping pib lowers its knife, breathes and stays grounded" {
     const area = try arena.testArena();
     defer area.destroy();
-    var foe = game.Foe.spawn(.pib, v(0, 0, 0));
+    var foe = foe_model.Foe.spawn(.pib, v(0, 0, 0));
     const awake = pibPose(foe, 0, area);
     var mesh = paper.Mesh{};
     defer mesh.deinit();
@@ -413,7 +420,7 @@ test "a sleeping pib lowers its knife, breathes and stays grounded" {
         const pose = pibPose(foe, @as(f32, @floatFromInt(i)) / 4, area);
         try std.testing.expect(pose.knife_check == 0 and pose.head_turn == 0);
         try std.testing.expect(pose.bladePoints(.{ 0, 1 })[1].y < awake.bladePoints(.{ 0, 1 })[1].y - 0.25);
-        pib.dress(pose, false, false, &mesh);
+        pib.dress(pose, .{}, &mesh);
         var lowest = std.math.inf(f32);
         var highest: f32 = 0;
         for (mesh.vertices.items) |vertex| {
@@ -429,12 +436,12 @@ test "a sleeping pib lowers its knife, breathes and stays grounded" {
 test "a pib shivers through its lunge and keeps its feet planted while handling the knife" {
     const area = try arena.testArena();
     defer area.destroy();
-    var foe = game.Foe.spawn(.pib, v(0, 0, 0));
+    var foe = foe_model.Foe.spawn(.pib, v(0, 0, 0));
     foe.state = .dash;
     var low: f32 = 0;
     var high: f32 = 0;
     for (0..40) |i| {
-        foe.timer = @as(f32, @floatFromInt(i)) * game.tick;
+        foe.timer = @as(f32, @floatFromInt(i)) * sim_time.tick;
         const pose = pibPose(foe, 0, area);
         low = @min(low, pose.shiver);
         high = @max(high, pose.shiver);
@@ -453,7 +460,7 @@ test "a pib shivers through its lunge and keeps its feet planted while handling 
     try std.testing.expect(check.bladePoints(.{ 0, 1 })[1].y > rest.bladePoints(.{ 0, 1 })[1].y + 0.2);
 }
 
-pub fn bloatPose(foe: game.Foe, time: f32) bloat.Pose {
+pub fn bloatPose(foe: foe_model.Foe, time: f32) bloat.Pose {
     const idle = foe.idleBlend();
     const clock = foe.idleClock(time);
     const sway = idle * @sin(clock * 0.82);
@@ -468,9 +475,7 @@ pub fn bloatPose(foe: game.Foe, time: f32) bloat.Pose {
     };
 }
 
-pub const FoeLook = struct { flash: bool = false, tell: bool = false };
-
-pub const FoePose = union(game.FoeFamily) {
+pub const FoePose = union(foe_kind.Family) {
     pib: pib.Pose,
     slime: slime.Pose,
     bloat: bloat.Pose,
@@ -485,6 +490,8 @@ pub const FoePose = union(game.FoeFamily) {
     fire_imp: imp.Pose,
     mimic: mimic.Pose,
     corruptor: corruptor.Pose,
+    fungal_warden: fungal.Pose,
+    fungal_brawler: brawler.Pose,
 
     pub fn bounds(p: FoePose) paper.Bounds {
         return switch (p) {
@@ -492,32 +499,34 @@ pub const FoePose = union(game.FoeFamily) {
         };
     }
 
-    pub fn meshLook(p: FoePose, look: FoeLook) FoeLook {
+    pub fn meshLook(p: FoePose, look: paper.FoeLook) paper.FoeLook {
         return switch (p) {
             .bloat => .{},
-            .fire_imp, .skeleton_warrior, .sporeling, .mimic, .corruptor, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
+            .fire_imp, .skeleton_warrior, .sporeling, .mimic, .corruptor, .fungal_warden, .fungal_brawler, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
             .pib, .golem, .slime, .twinned_centipede => look,
         };
     }
 
     // Touches only the two meshes, so separate slots can be dressed on separate threads.
-    pub fn dress(p: FoePose, flash: bool, tell: bool, body: *paper.Mesh, membrane: *paper.Mesh) void {
+    pub fn dress(p: FoePose, look: paper.FoeLook, body: *paper.Mesh, membrane: *paper.Mesh) void {
         _ = membrane.start();
         switch (p) {
             .bloat => |pose| bloat.dress(pose, body, membrane),
-            .sporeling => |pose| sporeling.dress(pose, flash, body),
-            .corruptor => |pose| corruptor.dress(pose, flash, body),
-            .mimic => |pose| mimic.dress(pose, flash, body),
-            .fire_imp => |pose| imp.dress(pose, flash, body),
-            .skeleton_warrior => |pose| warrior.dress(pose, flash, body),
-            .pib => |pose| pib.dress(pose, flash, tell, body),
-            .golem => |pose| golem.dress(pose, flash, tell, body),
-            .spine_spitter => |pose| spitter.dress(pose, flash, body),
-            .twinned_centipede => |pose| centipede.dress(pose, flash, tell, body),
-            .mother_lantern => |pose| mother_lantern.dress(pose, flash, body),
-            .larva => |pose| larva.dress(pose, flash, body),
-            .great_twinned_toad => |pose| toad.dress(pose, flash, body),
-            .slime => |pose| slime.dress(pose, flash, tell, body, membrane),
+            .sporeling => |pose| sporeling.dress(pose, look.flash, body),
+            .corruptor => |pose| corruptor.dress(pose, look.flash, body),
+            .fungal_warden => |pose| fungal.dress(pose, look.flash, body),
+            .fungal_brawler => |pose| brawler.dress(pose, look.flash, body),
+            .mimic => |pose| mimic.dress(pose, look.flash, body),
+            .fire_imp => |pose| imp.dress(pose, look.flash, body),
+            .skeleton_warrior => |pose| warrior.dress(pose, look.flash, body),
+            .pib => |pose| pib.dress(pose, look, body),
+            .golem => |pose| golem.dress(pose, look, body),
+            .spine_spitter => |pose| spitter.dress(pose, look.flash, body),
+            .twinned_centipede => |pose| centipede.dress(pose, look, body),
+            .mother_lantern => |pose| mother_lantern.dress(pose, look.flash, body),
+            .larva => |pose| larva.dress(pose, look.flash, body),
+            .great_twinned_toad => |pose| toad.dress(pose, look.flash, body),
+            .slime => |pose| slime.dress(pose, look, body, membrane),
         }
     }
 
@@ -526,8 +535,8 @@ pub const FoePose = union(game.FoeFamily) {
         try membrane.upload();
     }
 
-    pub fn build(p: FoePose, flash: bool, tell: bool, body: *paper.Mesh, membrane: *paper.Mesh) !void {
-        p.dress(flash, tell, body, membrane);
+    pub fn build(p: FoePose, look: paper.FoeLook, body: *paper.Mesh, membrane: *paper.Mesh) !void {
+        p.dress(look, body, membrane);
         try upload(body, membrane);
     }
 };
@@ -538,11 +547,11 @@ test "a solid foe clears the membrane from a previous occupant of its mesh slot"
     var membrane = paper.Mesh{};
     defer membrane.deinit();
     const from = FoePose{ .slime = .{ .pos = v(0, 0, 0), .face = v(0, 0, 1) } };
-    from.dress(false, false, &body, &membrane);
+    from.dress(.{}, &body, &membrane);
     try std.testing.expect(membrane.vertices.items.len > 0);
     membrane.uploaded = membrane.vertices.items.len;
     const replacement = FoePose{ .pib = .{ .pos = v(0, 0, 0), .face = v(0, 0, 1) } };
-    replacement.dress(false, false, &body, &membrane);
+    replacement.dress(.{}, &body, &membrane);
     try std.testing.expectEqual(@as(usize, 0), membrane.vertices.items.len);
     try membrane.upload();
     try std.testing.expectEqual(@as(usize, 0), membrane.uploaded);

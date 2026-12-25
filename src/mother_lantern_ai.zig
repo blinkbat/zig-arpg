@@ -18,7 +18,7 @@ const Prey = foe_ai.Prey;
 const tick = time.tick;
 const countDown = time.countDown;
 const distXZ = calc.distXZ;
-const zero = v(0, 0, 0);
+const zero = calc.zero;
 
 pub const wake_range: f32 = 11;
 pub const first_flash: f32 = 6.5;
@@ -38,7 +38,6 @@ const fury_pause: f32 = 0.7;
 const jab_chance: f32 = 0.4;
 const close_delay: f32 = 2;
 const quick_chance: f32 = 0.75;
-pub const interrupted_wait: f32 = 0.5;
 const lit_coverage: f32 = 0.5;
 
 pub const Outcome = struct {
@@ -59,7 +58,6 @@ fn inView(f: *const Foe, at: V, area: *arena.Arena) bool {
     return area.sight().sightCoverage(f.pos, at) >= lit_coverage;
 }
 
-// Her light reaches a rock when nothing else stands before its near side.
 pub fn lights(f: *const Foe, rock: arena.Block, area: *arena.Arena) bool {
     const at = v(rock.x, 0, rock.z);
     const near = distXZ(f.pos, at) - @max(rock.w, rock.d) * std.math.sqrt2 - 0.15;
@@ -67,15 +65,19 @@ pub fn lights(f: *const Foe, rock: arena.Block, area: *arena.Arena) bool {
     return near <= 0 or inView(f, calc.offsetXZ(f.pos, calc.dirXZ(f.pos, at), near), area);
 }
 
-pub fn attends(mother: *const Foe, other: *const Foe) bool {
-    return distXZ(mother.pos, if (other.brood) other.home else other.pos) <= foe_ai.leash_radius;
+fn attends(mother: *const Foe, other: *const Foe) bool {
+    return distXZ(mother.pos, if (other.summoner != null) other.home else other.pos) <= foe_ai.leash_radius;
+}
+
+pub fn tends(mother: *const Foe, other: *const Foe) bool {
+    return other.kind == .larva and other.hp != 0 and attends(mother, other);
 }
 
 fn broodRoom(mother: *const Foe, peers: []const Foe, limit: u8) u8 {
     var room = limit;
     for (peers) |*other| {
         if (room == 0) break;
-        if (other.kind == .larva and other.hp != 0 and attends(mother, other)) room -= 1;
+        if (tends(mother, other)) room -= 1;
     }
     return room;
 }
@@ -85,8 +87,7 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
     var out = Outcome{};
     if (m.interrupted(f)) |move| {
         if (move == .flash) m.can_chain_flash = false;
-        const wait = f.wait(Move, move);
-        wait.* = @max(wait.*, interrupted_wait * m.blow(move).cooldown);
+        f.cutShort(foes.blowIndex(Move, move), m.blow(move).cooldown);
     }
     if (m.roused) {
         m.roused = false;

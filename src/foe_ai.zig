@@ -5,6 +5,8 @@ const combat = @import("combat.zig");
 const fx = @import("fx.zig");
 const foes = @import("foe.zig");
 const imp = @import("fire_imp.zig");
+const fungal = @import("fungal_warden.zig");
+const fungal_ai = @import("fungal_warden_ai.zig");
 const warrior = @import("skeleton_warrior.zig");
 const golem_model = @import("golem.zig");
 const slime_model = @import("slime.zig");
@@ -95,8 +97,8 @@ pub const Wander = struct {
     }
 };
 
-pub fn displace(p: V, dir: V, amount: f32, flying: bool, area: *arena.Arena) V {
-    if (!flying) return area.moveAlong(p, dir, amount);
+pub fn displace(p: V, dir: V, amount: f32, gait: foes.Gait, area: *arena.Arena) V {
+    if (gait != .float) return area.moveAlong(p, dir, amount);
     return glide(p, dir, amount, p.y, area);
 }
 
@@ -106,11 +108,16 @@ fn glide(p: V, dir: V, amount: f32, altitude: f32, area: *arena.Arena) V {
 }
 
 pub fn updateSleep(f: *Foe, night: bool) bool {
-    if (f.kind != .pib and f.kind != .spine_spitter) return false;
+    if (!f.tune().sleeps) return false;
     const asleep = night and f.state == .idle and f.climb == null and f.fall == 0;
     if (asleep) f.wander.goal = null;
     f.sleep_weight = calc.approach(f.sleep_weight, if (asleep) 1 else 0, 5 * tick, 1.5 * tick);
     return asleep;
+}
+
+// Whether a wandering foe may stand there.
+fn onPatch(f: *const Foe, at: V, area: *arena.Arena) bool {
+    return distXZ(at, f.home) <= Wander.radius and @abs(area.walkingHeight(at) - f.home.y) <= arena.touch_eps;
 }
 
 pub fn wanderStep(f: *Foe, area: *arena.Arena) ?V {
@@ -135,9 +142,7 @@ pub fn wanderStep(f: *Foe, area: *arena.Arena) ?V {
         glide(f.pos, dir, step, @max(f.pos.y, area.groundMap().top(f.pos.x, f.pos.z)), area)
     else
         area.moveAlong(f.pos, dir, step);
-    if (distXZ(next, goal) > left - step * 0.5 or distXZ(next, f.home) > Wander.radius or
-        @abs(area.walkingHeight(next) - f.home.y) > arena.touch_eps)
-    {
+    if (distXZ(next, goal) > left - step * 0.5 or !onPatch(f, next, area)) {
         w.goal = null;
         return null;
     }
@@ -148,7 +153,7 @@ pub fn tickCooldowns(f: *Foe) void {
     countDown(&f.dash_cooldown);
     for (&f.recharge) |*wait| countDown(wait);
     f.settleStun();
-    if (f.kind == .regal_slime) countDown(&f.heal_wait);
+    countDown(&f.heal_wait);
 }
 
 // Whether the hero has stayed beyond the leash past its grace.
@@ -161,10 +166,7 @@ pub fn trackLeash(f: *Foe, hero: V) bool {
     const outside = distXZ(hero, f.home) > leash_radius;
     const settled = f.state == .idle or f.state == .returning;
     const past_grace = if (outside and settled) f.outside_time >= leash_grace else tallyOutside(f, outside);
-    if (f.state == .chase and f.return_left == 0 and past_grace) {
-        f.headHome();
-        f.return_left = return_timeout;
-    }
+    if (f.state == .chase and f.return_left == 0 and past_grace) f.headHome();
     return outside;
 }
 
@@ -177,13 +179,16 @@ pub fn climb(f: *Foe, area: *arena.Arena) bool {
     return false;
 }
 
-pub fn acquireTarget(f: *Foe, hero: V, distance: f32, outside: bool, asleep: bool, area: *arena.Arena) bool {
-    if (f.ai == .idle_neutral) return false;
-    if ((f.state == .idle and !outside) or
+pub fn acquireTarget(f: *Foe, hero: V, distance: f32, senses: struct { outside: bool = false, asleep: bool = false }, area: *arena.Arena) bool {
+    if (f.ai == .idle_neutral) {
+        if (f.state == .chase and f.return_left > 0) f.headHome();
+        return false;
+    }
+    if ((f.state == .idle and !senses.outside) or
         (f.return_left > 0 and (f.state == .returning or f.state == .chase)))
     {
         const range = f.tune().aggro;
-        const spotted = distance < if (asleep) range * asleep_range_scale else range;
+        const spotted = distance < if (senses.asleep) range * asleep_range_scale else range;
         const sees_hero = spotted and
             (if (f.tune().gait == .float) clearTorso(f.pos, hero, area) else area.sight().sightCoverage(f.pos, hero) > 0);
         if (sees_hero and f.state != .chase) {
@@ -241,7 +246,7 @@ pub const Hop = struct {
         f.hop_height = @max(0, h.apex * calc.arch(t));
         if (t > before) {
             const next = area.moveAlong(f.pos, f.face, f.leap_distance * (t - before));
-            if (f.state != .idle or (@abs(area.walkingHeight(next) - f.home.y) <= arena.touch_eps and distXZ(next, f.home) <= Wander.radius)) f.pos = next;
+            if (f.state != .idle or onPatch(f, next, area)) f.pos = next;
         }
         if (f.stride >= h.duration) {
             f.stride = 0;
@@ -328,6 +333,7 @@ pub fn advanceDash(f: *Foe, dash: foes.Dash, hero: V, vulnerable: bool, area: *a
 fn endDash(f: *Foe, state: foes.FoeState, timer: f32) void {
     f.state = state;
     f.dash_recovery = state == .recover;
+    f.recover_rate = 1;
     f.timer = timer;
 }
 
@@ -357,35 +363,49 @@ fn aimSpine(f: *Foe, hero: V, clock: f32) void {
 }
 
 fn blowAvailable(f: *const Foe, index: u8, distance: f32, area: *arena.Arena) bool {
-    return switch (f.family()) {
+    return switch (f.behavior()) {
         .skeleton_warrior => warrior.available(f, foes.blowOf(warrior.Move, index), distance),
+        .fungal_warden => fungal_ai.offered(f, foes.blowOf(fungal.Move, index)),
         .fire_imp => imp.available(f, foes.blowOf(imp.Move, index), distance, area),
-        else => true,
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .mimic, .corruptor, .fungal_brawler => true,
     };
 }
 
-pub fn chooseBlow(f: *const Foe, hero: V, distance: f32, area: *arena.Arena, random: std.Random) ?u8 {
+pub const Ready = std.BoundedArray(u8, max_blows);
+
+pub fn readyBlows(f: *const Foe, hero: V, distance: f32, area: *arena.Arena) Ready {
     const t = f.tune();
     const follow_up: ?usize = if (t.dash) |dash| switch (dash.finish) {
         .charge => null,
         .follow_up => |i| i,
     } else null;
-    var ready: [max_blows]u8 = undefined;
-    var count: usize = 0;
+    var ready = Ready{};
     for (t.blows, f.recharge[0..t.blows.len], 0..) |b, wait, i| {
         if (i == follow_up or distance > b.trigger or distance < b.near or wait > 0) continue;
         if (!blowAvailable(f, @intCast(i), distance, area)) continue;
-        ready[count] = @intCast(i);
-        count += 1;
+        ready.appendAssumeCapacity(@intCast(i));
     }
-    if (count == 0 or !clearTorso(f.pos, hero, area)) return null;
-    return if (count == 1) ready[0] else ready[random.uintLessThan(usize, count)];
+    if (ready.len != 0 and !clearTorso(f.pos, hero, area)) return .{};
+    return ready;
+}
+
+pub fn chooseBlow(f: *const Foe, hero: V, distance: f32, area: *arena.Arena, random: std.Random) ?u8 {
+    const ready = readyBlows(f, hero, distance, area);
+    return switch (ready.len) {
+        0 => null,
+        1 => ready.get(0),
+        else => ready.get(random.uintLessThan(usize, ready.len)),
+    };
 }
 
 pub const foe_spacing: f32 = 0.82;
 
 pub fn foeSpacing(girth: f32, other_girth: f32) f32 {
     return foe_spacing + girth + other_girth - 2 * arena.actor_radius;
+}
+
+pub fn spacingBetween(a: *const Foe, b: *const Foe) f32 {
+    return foeSpacing(a.girth(), b.girth()) + @max(a.tune().berth, b.tune().berth);
 }
 
 pub fn bodiesOverlap(a: V, b: V) bool {
@@ -415,10 +435,9 @@ pub const Peers = struct {
     }
 
     pub fn wanderClear(p: *Peers, f: *Foe, next: V) bool {
-        const girth = f.girth();
         for (p.occupied()) |*other| {
             if (other.hp == 0 or other == f or !bodiesOverlap(next, other.pos)) continue;
-            const gap = foeSpacing(girth, other.girth());
+            const gap = spacingBetween(f, other);
             if (calc.distSquaredXZ(next, other.pos) >= gap * gap or skipsSpacing(other)) continue;
             f.wander.goal = null;
             return false;

@@ -1,16 +1,20 @@
 const prompts = @import("prompt_text.zig");
+const rules = @import("progression.zig");
+const sim_time = @import("sim_time.zig");
 const unreachable_node = "Requires a connected node";
 const hero_action = @import("hero_action.zig");
 const Icon = prompts.Icon;
 const std = @import("std");
 const rl = @import("raylib");
 const game = @import("game.zig");
-const rules = game.progression;
 const calc = @import("calc.zig");
+const text_format = @import("text_format.zig");
 const controls = @import("controls.zig");
 const board_art = @import("passive_board.zig");
 const retro = @import("retro.zig");
 const hud = @import("hud.zig");
+const hud_loot = @import("hud_loot.zig");
+const hud_play = @import("hud_play.zig");
 const faded = @import("hud_art.zig").faded;
 const Viewport = board_art.Viewport;
 const V = rl.Vector2;
@@ -264,11 +268,14 @@ const Purchase = struct {
         hud.rect(p.x, p.y, p.w, p.h, rl.Color.black.fade(0.55 * shown));
         const b = frame(p);
         hud.borderedPanel(b, faded(hud.ink, shown));
-        var buf: [72]u8 = undefined;
-        const title = std.fmt.bufPrintZ(&buf, "Allocate {s}?", .{rules.nodes.get(buying.id).label}) catch unreachable;
+        const title_text = text_format.Format("Allocate {s}?", .{rules.node_label_max});
+        const cost_text = text_format.Format("{d} of {d} Fragments", .{ u16, u16 });
+        var title_buf: title_text.Buffer = undefined;
+        var cost_buf: cost_text.Buffer = undefined;
+        const title = title_text.print(&title_buf, .{rules.nodes.get(buying.id).label});
         hud.center(font, title, b.x + b.width / 2, b.y + 26, 28, 0, faded(hud.ivory, shown));
         const cost = if (buying.cost) |cost|
-            std.fmt.bufPrintZ(&buf, "{d} of {d} Fragments", .{ cost.price, cost.fragments }) catch unreachable
+            cost_text.print(&cost_buf, .{ cost.price, cost.fragments })
         else
             "Uses an unspent point";
         hud.center(font, cost, b.x + b.width / 2, b.y + 72, 22, 0, faded(hud.gild, shown));
@@ -395,6 +402,7 @@ pub const State = struct {
         var panel = Panel.init(view, s.shownPage());
         const fade_step = dt / hud.ui_fade;
         if (s.purchase) |*buying| {
+            s.advancePage(fade_step);
             if (buying.step(g, input, mouse, panel, fade_step)) s.message = "Node allocated";
             if (buying.closing and buying.opacity == 0) s.purchase = null;
             return false;
@@ -413,6 +421,7 @@ pub const State = struct {
         }
         s.closing = s.closing or back;
         if (s.closing and !s.page.isTome()) {
+            s.advancePage(fade_step);
             g.leaveCrystal();
             return !g.crystalCloseUp();
         }
@@ -477,7 +486,7 @@ pub const State = struct {
             .flasks => {
                 const inc = input.right or input.clicked(mouse, panel.flaskArrow(true));
                 const dec = input.left or input.clicked(mouse, panel.flaskArrow(false));
-                const delta = controls.axisStep(inc, dec);
+                const delta = (controls.Axis{ .minus = dec, .plus = inc }).step();
                 const life = std.math.clamp(@as(i8, @intCast(s.draft_life)) + delta, 0, @as(i8, rules.flask_pool));
                 s.draft_life = @intCast(life);
                 if ((input.confirm or input.clicked(mouse, panel.applyFlasks())) and g.allotFlasks(s.draft_life)) s.selectPage(.crystal);
@@ -572,7 +581,7 @@ pub const State = struct {
         }
         _ = view.enter();
         defer rl.endMode2D();
-        defer if (!shown.isTome()) hud.drawRestCurtain(g, view);
+        defer if (!shown.isTome()) hud_play.drawRestCurtain(g, view);
         if (shown.isTome()) hud.rect(0, 0, view.w, view.h, rl.Color.black.fade(0.72 * alpha)) else {
             const haze = crystal_haze.fade(crystal_haze_depth * alpha);
             rl.drawRectangleGradientEx(.init(0, 0, crystal_haze_reach * view.w, view.h), haze, haze, crystal_haze.fade(0), crystal_haze.fade(0));
@@ -660,10 +669,12 @@ pub const State = struct {
                 }
             },
             .flasks => {
-                var life_text: [36]u8 = undefined;
-                var mana_text: [36]u8 = undefined;
-                const life = std.fmt.bufPrintZ(&life_text, "Life flask  {d}", .{s.draft_life}) catch unreachable;
-                const mana = std.fmt.bufPrintZ(&mana_text, "Mana flask  {d}", .{rules.flask_pool - s.draft_life}) catch unreachable;
+                const life_text = text_format.Format("Life flask  {d}", .{u8});
+                const mana_text = text_format.Format("Mana flask  {d}", .{u8});
+                var life_buf: life_text.Buffer = undefined;
+                var mana_buf: mana_text.Buffer = undefined;
+                const life = life_text.print(&life_buf, .{s.draft_life});
+                const mana = mana_text.print(&mana_buf, .{rules.flask_pool - s.draft_life});
                 button(font, p.row(0), life, true, alpha);
                 button(font, p.row(1), mana, false, alpha);
                 button(font, p.flaskArrow(false), "<", s.draft_life > 0, alpha);
@@ -679,25 +690,28 @@ pub const State = struct {
             const t = branch_titles.get(branch) orelse continue;
             hud.center(font, t.attribute.name(), bounds.x + t.x, bounds.y + bounds.height + 2, 17, 0, faded(@import("wardrobe.zig").hexColor(t.ink, 255), alpha));
         }
-        var summary: [64]u8 = undefined;
-        const text = std.fmt.bufPrintZ(&summary, "Level {d}   /   {d} {s}", .{ g.traveler.passives.level(), g.traveler.fragments, hud.fragmentLabel(g.traveler.fragments) }) catch unreachable;
+        const summary_text = text_format.Format("Level {d}   /   {d} {s}", .{ usize, u16, hud_loot.fragment_label_max });
+        var summary: summary_text.Buffer = undefined;
+        const text = summary_text.print(&summary, .{ g.traveler.passives.level(), g.traveler.fragments, hud_loot.fragmentLabel(g.traveler.fragments) });
         hud.label(font, text, p.right(), p.y + 120, 24, 0, faded(hud.gild, alpha));
         if (g.traveler.passives.unspent > 0) {
-            var points: [36]u8 = undefined;
-            const unspent = std.fmt.bufPrintZ(&points, "{d} unspent", .{g.traveler.passives.unspent}) catch unreachable;
+            const unspent_text = text_format.Format("{d} unspent", .{u8});
+            var points: unspent_text.Buffer = undefined;
+            const unspent = unspent_text.print(&points, .{g.traveler.passives.unspent});
             hud.label(font, unspent, p.right(), p.y + 150, 20, 0, faded(hud.dim, alpha));
         }
         const node = rules.nodes.get(s.focus);
         hud.label(font, node.label, p.right(), p.y + 185, 31, 0, faded(hud.ivory, alpha));
-        var bonus: [64]u8 = undefined;
+        const bonus_text = text_format.Format("{s}{d}{s} {s}", .{ 1, u8, 1, rules.bonus_label_max });
+        var bonus: bonus_text.Buffer = undefined;
         if (node.bonus) |b| {
             const detail = switch (b.effect) {
-                .attribute => |attr| std.fmt.bufPrintZ(&bonus, "+{d} {s}", .{ b.gain, attr.name() }),
-                .modifier => |effect| std.fmt.bufPrintZ(&bonus, "{s}{d}{s} {s}", .{
+                .attribute => |attr| bonus_text.print(&bonus, .{ "+", b.gain, "", attr.name() }),
+                .modifier => |effect| bonus_text.print(&bonus, .{
                     if (effect.reduces()) "-" else "+", b.gain, if (effect == .life_regen) "" else "%", effect.label(),
                 }),
-                .planned => |effect| std.fmt.bufPrintZ(&bonus, "+{d}{s} {s}", .{ b.gain, if (effect.flat()) "" else "%", effect.label() }),
-            } catch unreachable;
+                .planned => |effect| bonus_text.print(&bonus, .{ "+", b.gain, if (effect.flat()) "" else "%", effect.label() }),
+            };
             hud.label(font, detail, p.right(), p.y + 232, 21, 0, faded(hud.ivory, alpha));
         } else if (s.focus == .root) {
             hud.label(font, "Starting point", p.right(), p.y + 232, 21, 0, faded(hud.ivory, alpha));
@@ -715,8 +729,9 @@ pub const State = struct {
         const at_crystal = g.atCrystal();
         if (node_action) |choice| {
             const active = choice.blocked == null;
-            var cost: [36]u8 = undefined;
-            const action = if (owned) "Refund point" else if (g.traveler.passives.unspent > 0) "Allocate point" else std.fmt.bufPrintZ(&cost, "Spend {d} Fragments", .{g.traveler.passives.price()}) catch unreachable;
+            const cost_text = text_format.Format("Spend {d} Fragments", .{u16});
+            var cost: cost_text.Buffer = undefined;
+            const action = if (owned) "Refund point" else if (g.traveler.passives.unspent > 0) "Allocate point" else cost_text.print(&cost, .{g.traveler.passives.price()});
             button(font, p.nodeAction(), action, active, alpha);
         }
         if (s.message) |msg| {
@@ -743,8 +758,9 @@ fn drawStats(font: rl.Font, g: *const game.Game, p: Panel, alpha: f32) void {
 }
 
 fn statLine(font: rl.Font, x: f32, right: f32, y: f32, label: [:0]const u8, comptime format: []const u8, args: anytype, alpha: f32) void {
-    var buf: [32]u8 = undefined;
-    const value = std.fmt.bufPrintZ(&buf, format, args) catch unreachable;
+    const value_text = text_format.Format(format, text_format.numberTypes(@TypeOf(args)));
+    var buf: value_text.Buffer = undefined;
+    const value = value_text.print(&buf, args);
     hud.label(font, label, x, y + 9, 24, 0, faded(hud.dim, alpha));
     hud.right(font, value, right, y + 9, 24, 0, faded(hud.ivory, alpha));
     hud.rule(x, y + 47, right, faded(hud.bronze, 0.55 * alpha));
@@ -979,7 +995,7 @@ test "an equipment edit keeps a drawn bow equipped through release" {
     _ = state.update(&g, .{ .menu = .{ .confirm = true } }, hud.View.reference, &.{}, hud.ui_fade);
     const next = calc.cycle(rules.Item, .bow, true);
     try std.testing.expectEqual(next, g.character().loadout.item(.right, 1));
-    for (0..@as(usize, @intFromFloat(1 / game.tick))) |_| {
+    for (0..@as(usize, @intFromFloat(1 / sim_time.tick))) |_| {
         if (g.current.action == .idle) break;
         try std.testing.expectEqual(rules.Item.bow, g.weapon());
         try std.testing.expectEqual(@as(f32, 1), g.heldForHand(.right).?.opacity);
@@ -1044,6 +1060,32 @@ test "inspecting a gem is free and confirming spends fragments only at a crystal
     try std.testing.expectEqual(price, g.traveler.fragments);
 }
 
+test "the passive page finishes fading in behind a purchase opened during the fade" {
+    const size = hud.View.reference;
+    var g = game.Game{ .traveler = .{ .fragments = (rules.Tree{}).price() } };
+    @import("game_fixture.zig").seatedAtCrystal(&g);
+    var s = State{ .page = .passives, .focus = .strength, .page_opacity = 0 };
+    _ = s.update(&g, .{ .menu = .{ .confirm = true } }, size, &.{}, hud.ui_fade / 4);
+    try std.testing.expect(s.purchase != null and s.page_opacity < 0.5);
+    _ = s.update(&g, .{}, size, &.{}, hud.ui_fade / 4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), s.page_opacity, 0.001);
+    _ = s.update(&g, .{}, size, &.{}, hud.ui_fade);
+    try std.testing.expect(s.purchase != null and s.page_opacity == 1);
+}
+
+test "leaving the crystal finishes the fade out of the submenu behind it" {
+    const size = hud.View.reference;
+    var g = game.Game{};
+    @import("game_fixture.zig").seatedAtCrystal(&g);
+    var s = State{ .page = .flasks };
+    const back = controls.Frame{ .menu = .{ .back = true } };
+    _ = s.update(&g, back, size, &.{}, hud.ui_fade / 4);
+    _ = s.update(&g, back, size, &.{}, hud.ui_fade / 4);
+    try std.testing.expect(s.closing and s.shownPage() == .flasks);
+    for (0..8) |_| _ = s.update(&g, .{}, size, &.{}, hud.ui_fade / 4);
+    try std.testing.expect(s.shownPage() == .crystal and s.page_opacity == 1);
+}
+
 test "crystal submenus stage flasks and confirm spell memory" {
     const size = hud.View.reference;
     const confirm: controls.Frame = .{ .menu = .{ .confirm = true } };
@@ -1103,8 +1145,8 @@ test "leaving follows flask allotment on the crystal menu for navigation and cli
             _ = menu.update(&g, .{ .menu = .{ .confirm = true } }, size, &.{}, hud.ui_fade);
         }
         try std.testing.expect(menu.closing and crystal_rows[menu.crystal_row] == .leave);
-        for (0..game.ticksOf(2)) |_| {
-            if (menu.update(&g, .{}, size, &.{}, game.tick)) break;
+        for (0..sim_time.ticksOf(2)) |_| {
+            if (menu.update(&g, .{}, size, &.{}, sim_time.tick)) break;
             g.update(.{}, area);
         } else return error.CrystalDidNotClose;
         try std.testing.expect(g.resting.?.rising != null and g.restCurtain() > 0.99);

@@ -16,6 +16,12 @@ const play_camera = @import("play_camera.zig");
 const sim = @import("game.zig");
 const vision = @import("vision.zig");
 const world = @import("world.zig");
+const sim_time = @import("sim_time.zig");
+const foe_model = @import("foe.zig");
+const brawler = @import("fungal_brawler.zig");
+
+const V = rl.Vector3;
+const v = V.init;
 
 const Looks = wardrobe.Looks;
 const cameraFor = play_view.cameraFor;
@@ -35,9 +41,9 @@ pub fn captureFireImp(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.v(1.8, 0, 0.48);
+    g.pos = v(1.8, 0, 0.48);
     const f = &g.foes[0];
-    f.* = .spawn(.fire_imp, sim.v(-1.8, 0, -0.48));
+    f.* = .spawn(.fire_imp, v(-1.8, 0, -0.48));
     f.face = calc.dirXZ(f.pos, g.pos);
     g.face = f.face.negate();
     f.windUpMove(imp.Move, .breath);
@@ -56,18 +62,18 @@ pub fn captureCorruptor(renderer: *lighting.Renderer, looks: Looks, area: *arena
     defer reloadFixture(renderer, area);
     g.placeFoes(area.spawns(), area);
     const foe = &g.foes[0];
-    const focus = sim.v(0, 1.54, 0);
-    const close = lookFrom(focus.add(sim.v(-1.1, 2.4, 7.8)), focus, 4.65);
-    g.pos = sim.v(1.4, 0, 2.92);
+    const focus = v(0, 1.54, 0);
+    const close = lookFrom(focus.add(v(-1.1, 2.4, 7.8)), focus, 4.65);
+    g.pos = v(1.4, 0, 2.92);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "corruptor-play.png");
     try saveScene(renderer, &g, close, looks, area, "corruptor-close.png");
-    for (0..sim.ticksOf(@import("corruptor.zig").pulse.tell)) |_| g.update(.{}, area);
+    for (0..sim_time.ticksOf(@import("corruptor.zig").pulse.tell)) |_| g.update(.{}, area);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "corruptor-pulse.png");
     try shot_scene.saveSceneAt(renderer, &g, cameraFor(&g), vision.midnight, 0, looks, area, "corruptor-night.png");
-    for (0..sim.ticksOf(0.54)) |_| g.update(.{}, area);
+    for (0..sim_time.ticksOf(0.54)) |_| g.update(.{}, area);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "corruptor-ring.png");
     g.landWeaponHit(0, hero_action.light_strike.hit, @floatFromInt(foe.hp), foe.ownBody(), g.face, .hit, area);
-    for (0..sim.ticksOf(1.2)) |_| g.update(.{}, area);
+    for (0..sim_time.ticksOf(1.2)) |_| g.update(.{}, area);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "corruptor-spent.png");
 }
 
@@ -77,22 +83,22 @@ pub fn captureSporelings(renderer: *lighting.Renderer, font: rl.Font, looks: Loo
     defer g.deinit();
     defer reloadFixture(renderer, area);
     g.time = 0.83;
-    g.pos = sim.v(0, 0, 2.7);
-    g.foes[0] = .spawn(.pib, sim.v(-1.5, 0, -0.5));
-    g.foes[1] = .spawn(.sporeling, sim.v(0, 0, -0.5));
-    g.foes[2] = .spawn(.sporeling, sim.v(1.6, 0, -0.5));
+    g.pos = v(0, 0, 2.7);
+    g.foes[0] = .spawn(.pib, v(-1.5, 0, -0.5));
+    g.foes[1] = .spawn(.sporeling, v(0, 0, -0.5));
+    g.foes[2] = .spawn(.sporeling, v(1.6, 0, -0.5));
     g.foes[2].stride = sporeling.coil + sporeling.hop_flight / 2;
     g.foes[2].hop_height = sporeling.hop_apex;
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "sporeling-play.png");
-    g.pos = sim.v(0, 0, 9);
-    const target = sim.v(0, 0.66, -0.5);
-    try saveScene(renderer, &g, lookFrom(target.add(sim.v(0, 2, 6)), target, 3.3), looks, area, "sporeling-close.png");
-    g.pos = sim.v(0, 0, 1);
+    g.pos = v(0, 0, 9);
+    const target = v(0, 0.66, -0.5);
+    try saveScene(renderer, &g, lookFrom(target.add(v(0, 2, 6)), target, 3.3), looks, area, "sporeling-close.png");
+    g.pos = v(0, 0, 1);
     g.foes[0].pos.z = -2;
-    g.foes[1].pos = sim.v(1.5, 0, -2);
-    const elapsed: u16 = comptime sim.ticksOf(1.5);
-    g.gas[0] = .{ .pos = sim.v(-4.6, 0, 1.4), .remaining = ailments.GasCloud.Kind.poison.duration() - elapsed };
-    g.gas[1] = .{ .pos = sim.v(3.6, 0, 1.4), .kind = .spores, .remaining = ailments.GasCloud.Kind.spores.duration() - elapsed };
+    g.foes[1].pos = v(1.5, 0, -2);
+    const elapsed: u16 = comptime sim_time.ticksOf(1.5);
+    g.gas[0] = .{ .pos = v(-4.6, 0, 1.4), .remaining = ailments.GasCloud.Kind.poison.duration() - elapsed };
+    g.gas[1] = .{ .pos = v(3.6, 0, 1.4), .kind = .spores, .remaining = ailments.GasCloud.Kind.spores.duration() - elapsed };
     g.foes[2].pos = g.gas[1].pos;
     g.foes[2].state = .recover;
     g.foes[2].timer = sporeling.recovery - 0.17;
@@ -101,28 +107,28 @@ pub fn captureSporelings(renderer: *lighting.Renderer, font: rl.Font, looks: Loo
     try capture(renderer, font, &g, vision.noon, playing(looks), "sporeling-clouds.png", area);
     g.gas = @splat(.{});
     g.traveler.ailments = .{};
-    g.pos = sim.v(0, 0, 1.5);
+    g.pos = v(0, 0, 1.5);
     afflict(&g.traveler.ailments.poison, ailments.environmental_poison, 2.0 / 3.0);
     const kinds = std.enums.values(ailments.Indicators.Kind);
     for (kinds, 0..) |kind, i| {
         const x = (@as(f32, @floatFromInt(i)) - @as(f32, @floatFromInt(kinds.len - 1)) / 2) * 2.2;
         const foe = &g.foes[i];
-        foe.* = .spawn(if (i % 2 == 0) .pib else .sporeling, sim.v(x, 0, -1.4));
+        foe.* = .spawn(if (i % 2 == 0) .pib else .sporeling, v(x, 0, -1.4));
         foe.indicators.show(kind, 2);
-        for (0..sim.ticksOf(0.3)) |_| foe.indicators.advance();
+        for (0..sim_time.ticksOf(0.3)) |_| foe.indicators.advance();
     }
     try capture(renderer, font, &g, vision.noon, playing(looks), "sporeling-status.png", area);
     g.time += 0.32;
     g.traveler.ailments = .{};
-    afflict(&g.traveler.ailments.bleed, sim.Centipede.blows.get(.bite).bleed.?, 0.8);
+    afflict(&g.traveler.ailments.bleed, foe_model.Centipede.blows.get(.bite).bleed.?, 0.8);
     try capture(renderer, font, &g, vision.noon, playing(looks), "sporeling-bleed.png", area);
     g.traveler.ailments = .{};
     afflict(&g.traveler.ailments.blinded, ailments.blindness, 0.42);
     try capture(renderer, font, &g, vision.noon, playing(looks), "sporeling-blind.png", area);
     g.traveler.ailments = .{};
     g.clearFoes();
-    g.pos = sim.v(4, 0, 0);
-    const stages = [_]struct { state: sim.FoeState, left: f32 }{
+    g.pos = v(4, 0, 0);
+    const stages = [_]struct { state: foe_model.FoeState, left: f32 }{
         .{ .state = .idle, .left = 0 },
         .{ .state = .windup, .left = sporeling.flight },
         .{ .state = .windup, .left = sporeling.flight / 2 },
@@ -131,16 +137,16 @@ pub fn captureSporelings(renderer: *lighting.Renderer, font: rl.Font, looks: Loo
     };
     var beats = capture_image.Sheet.init(2 * stages.len, stages.len, 320, 320);
     defer beats.deinit();
-    for ([_]sim.V{ sim.v(0, 0, 1), sim.v(1, 0, 0) }, 0..) |direction, row| {
+    for ([_]V{ v(0, 0, 1), v(1, 0, 0) }, 0..) |direction, row| {
         for (stages, 0..) |stage, i| {
             const foe = &g.foes[0];
-            foe.* = .spawn(.sporeling, sim.zero);
+            foe.* = .spawn(.sporeling, calc.zero);
             foe.face = direction;
             foe.state = stage.state;
             foe.timer = stage.left;
             if (stage.state == .windup) foe.hop_height = sporeling.leapHeight(stage.left);
-            const focus = sim.v(0, 0.55 + foe.hop_height, 0);
-            const cam = if (row == 0) play_camera.at(focus, 2.25) else lookFrom(focus.add(sim.v(0, 1.6, 6)), focus, 2.25);
+            const focus = v(0, 0.55 + foe.hop_height, 0);
+            const cam = if (row == 0) play_camera.at(focus, 2.25) else lookFrom(focus.add(v(0, 1.6, 6)), focus, 2.25);
             try sceneTile(&beats, row * stages.len + i, renderer, &g, cam, vision.noon, g.time, looks, area);
         }
     }
@@ -156,24 +162,58 @@ pub fn captureSleepingFoes(renderer: *lighting.Renderer, font: rl.Font, looks: L
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.v(0, 0, 2.4);
-    g.foes[0] = .spawn(.pib, sim.v(-1, 0, 0));
-    g.foes[1] = .spawn(.spine_spitter, sim.v(1, 0, 0));
-    g.foes[1].face = sim.v(-0.8, 0, 0.6);
+    g.pos = v(0, 0, 2.4);
+    g.foes[0] = .spawn(.pib, v(-1, 0, 0));
+    g.foes[1] = .spawn(.spine_spitter, v(1, 0, 0));
+    g.foes[1].face = v(-0.8, 0, 0.6);
     driver.prime(&g, vision.midnight, area);
-    for (0..sim.ticksOf(1)) |_| g.update(.{}, area);
+    for (0..sim_time.ticksOf(1)) |_| g.update(.{}, area);
     try capture(renderer, font, &g, vision.midnight, playing(looks), "sleeping-foes.png", area);
-    g.pos = sim.v(8, 0, 8);
-    const target = sim.v(0, 0.6, 0);
-    const camera = lookFrom(target.add(sim.v(0, 2.3, 5.4)), target, 2.5);
+    g.pos = v(8, 0, 8);
+    const target = v(0, 0.6, 0);
+    const camera = lookFrom(target.add(v(0, 2.3, 5.4)), target, 2.5);
     try saveScene(renderer, &g, camera, looks, area, "sleeping-foes-close.png");
+}
+
+pub fn captureWarriorWalk(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var g = try sceneOn(renderer, &.{}, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    const frames = 8;
+    const eyes = [_]V{ v(5.6, 0.6, 0.4), v(1.6, 1.4, 5.4) };
+    var sheet = capture_image.Sheet.init(2 * eyes.len * frames, frames, 270, 270);
+    defer sheet.deinit();
+    g.pos = v(8, 0, 8);
+    const target = v(0, 1.15, 0);
+    for ([_]@import("foe.zig").FoeState{ .idle, .chase }, 0..) |state, pace| {
+        for (eyes, 0..) |eye, view| for (0..frames) |i| {
+            g.foes[0] = .spawn(.skeleton_warrior, calc.zero);
+            const foe = &g.foes[0];
+            foe.state = state;
+            foe.idle_weight = 0;
+            foe.pace = 1;
+            foe.stride = std.math.tau * @as(f32, @floatFromInt(i)) / frames;
+            try sceneTile(&sheet, (2 * pace + view) * frames + i, renderer, &g, lookFrom(target.add(eye), target, 2.9), vision.noon, 0, looks, area);
+        };
+    }
+    try sheet.save("warrior-walk.png");
+    g.pos = v(0, 0, 2.7);
+    for (0..4) |i| {
+        g.foes[i] = .spawn(.skeleton_warrior, v(1.6 * @as(f32, @floatFromInt(i)) - 2.4, 0, -0.8));
+        const foe = &g.foes[i];
+        foe.state = .chase;
+        foe.idle_weight = 0;
+        foe.pace = 1;
+        foe.stride = std.math.tau * @as(f32, @floatFromInt(i)) / 4;
+    }
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "warrior-walk-play.png");
 }
 
 pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    const distant = sim.v(8, 0, 8);
+    const distant = v(8, 0, 8);
     const frames = 4;
     const kinds = @import("foe_kind.zig").placeable;
     var sheet = capture_image.Sheet.init(kinds.len * frames, frames, 270, 270);
@@ -187,6 +227,8 @@ pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.
             .sporeling => .{ 0.54, 2.1 },
             .mimic => .{ 0.75, 3.1 },
             .corruptor => .{ 1.65, 4.8 },
+            .fungal_warden => .{ 5.1, 12.2 },
+            .fungal_brawler => .{ 1.35 * brawler.scale, 4 * brawler.scale },
             .fire_imp => .{ 0.9, 3.3 },
             .skeleton_warrior => .{ 1.05, 3.4 },
             .golem => .{ 1.30, 4.2 },
@@ -198,11 +240,11 @@ pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.
             .slime_half, .slime_quarter => unreachable,
         };
         g.pos = distant;
-        g.foes[0] = .spawn(kind, sim.zero);
+        g.foes[0] = .spawn(kind, calc.zero);
         const foe = &g.foes[0];
         foe.initMotion(area);
-        const target = sim.v(0, camera_height, 0);
-        const camera = lookFrom(target.add(sim.v(2.4, 1.65, 5.4).scale(@max(1, field / 5.4))), target, field);
+        const target = v(0, camera_height, 0);
+        const camera = lookFrom(target.add(v(2.4, 1.65, 5.4).scale(@max(1, field / 5.4))), target, field);
         const times: [frames]f32 = if (kind == .golem) .{ 0.55, 1.8, 4.26, 5.4 } else .{ 0.55, 1.6, 3.60, 6.25 };
         for (times, 0..) |time, column| {
             g.time = time;
@@ -212,11 +254,11 @@ pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.
                     2 => 0.42,
                     else => 0.45,
                 };
-                g.pos = sim.v(0, 0, 2.9);
-                for (0..sim.ticksOf(duration)) |_| g.update(.{}, area);
+                g.pos = v(0, 0, 2.9);
+                for (0..sim_time.ticksOf(duration)) |_| g.update(.{}, area);
                 g.pos = distant;
             } else if (kind == .corruptor) {
-                for (0..sim.ticksOf(if (column == 0) 0.1 else 0.56)) |_| g.update(.{}, area);
+                for (0..sim_time.ticksOf(if (column == 0) 0.1 else 0.56)) |_| g.update(.{}, area);
             } else if (kind == .mimic and column > 0) {
                 foe.windUpMove(@import("mimic.zig").Move, .reveal);
                 foe.setWindupProgress(if (column == 1) 0.5 else 1);
@@ -235,33 +277,33 @@ pub fn captureMimics(renderer: *lighting.Renderer, looks: Looks, area: *arena.Ar
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.v(0, 0, 2.6);
-    g.face = sim.v(0, 0, -1);
+    g.pos = v(0, 0, 2.6);
+    g.face = v(0, 0, -1);
     for ([_]?mimic.Move{ null, .reveal, .lash, .bite }, 0..) |move, i| {
         const foe = &g.foes[i];
-        foe.* = .spawn(.mimic, sim.v(2.5 * @as(f32, @floatFromInt(i)) - 3.75, 0, -0.6));
+        foe.* = .spawn(.mimic, v(2.5 * @as(f32, @floatFromInt(i)) - 3.75, 0, -0.6));
         foe.mimic_seed = i;
-        foe.face = sim.facingOf(15);
+        foe.face = arena.facingOf(15);
         if (move) |attack| {
             foe.windUpMove(mimic.Move, attack);
             foe.setWindupProgress(if (attack == .bite) mimic.commit else 1);
         }
     }
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "mimic-play.png");
-    const target = g.foes[1].pos.add(sim.v(0, 0.75, 0.3));
-    try saveScene(renderer, &g, lookFrom(target.add(sim.v(0.5, 1.6, 6)), target, 2.35), looks, area, "mimic-close.png");
+    const target = g.foes[1].pos.add(v(0, 0.75, 0.3));
+    try saveScene(renderer, &g, lookFrom(target.add(v(0.5, 1.6, 6)), target, 2.35), looks, area, "mimic-close.png");
 }
 
 pub fn captureGolem(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.v(-4, 0, 3);
+    g.pos = v(-4, 0, 3);
     const foe = &g.foes[0];
-    foe.* = .spawn(.golem, sim.zero);
-    foe.face = sim.v(0, 0, 1);
-    foe.blow = sim.GolemBlow.slam.index();
-    const camera = lookFrom(sim.v(7, 5.1, 12), sim.v(0, 2.55, 1.4), 8.3);
+    foe.* = .spawn(.golem, calc.zero);
+    foe.face = v(0, 0, 1);
+    foe.blow = foe_model.GolemBlow.slam.index();
+    const camera = lookFrom(v(7, 5.1, 12), v(0, 2.55, 1.4), 8.3);
     const progress = [_]f32{ 0, 0.81, 0.953, 1, 0 };
     var strip = capture_image.Sheet.init(progress.len, progress.len, 450, 450);
     defer strip.deinit();
@@ -274,7 +316,7 @@ pub fn captureGolem(renderer: *lighting.Renderer, looks: Looks, area: *arena.Are
             foe.state = .recover;
             foe.timer = foe.attack().recover;
             _ = @import("golem.zig").slamImpact(foe.*, g.time, &g.fx, area);
-            for (0..8) |_| g.fx.update(sim.tick, area);
+            for (0..8) |_| g.fx.update(sim_time.tick, area);
         }
         if (night) g.fx = .{};
         try sceneTile(&strip, i, renderer, &g, camera, if (night) vision.midnight else vision.noon, 0, looks, area);
@@ -283,7 +325,7 @@ pub fn captureGolem(renderer: *lighting.Renderer, looks: Looks, area: *arena.Are
 }
 
 pub fn advanceTo(g: *sim.Game, elapsed: *usize, seconds: f32, area: *arena.Arena) void {
-    const at = sim.ticksOf(seconds);
+    const at = sim_time.ticksOf(seconds);
     for (elapsed.*..at) |_| g.update(.{}, area);
     elapsed.* = at;
 }
@@ -293,16 +335,16 @@ pub fn captureGolemDash(renderer: *lighting.Renderer, looks: Looks, area: *arena
     defer g.deinit();
     defer reloadFixture(renderer, area);
     const distance = 3.8;
-    g.pos = sim.zero;
-    g.foes[0] = .spawn(.golem, sim.v(0, 0, -distance));
+    g.pos = calc.zero;
+    g.foes[0] = .spawn(.golem, v(0, 0, -distance));
     g.foes[0].state = .chase;
-    const dash = sim.tuning(.golem).dash.?;
-    const punch = sim.golem_blows.get(.punch);
+    const dash = foe_model.tuning(.golem).dash.?;
+    const punch = foe_model.golem_blows.get(.punch);
     const closes = dash.tell + (distance - punch.trigger) / dash.speed;
     const times = [_]f32{ dash.tell * 0.8, dash.tell + 0.14, closes + punch.tell * 0.75, closes + punch.tell + 0.05 };
     var strip = capture_image.Sheet.init(times.len, times.len, 400, 400);
     defer strip.deinit();
-    const camera = lookFrom(sim.v(7, 4, 4), sim.v(0, 1.58, -1.65), 5.7);
+    const camera = lookFrom(v(7, 4, 4), v(0, 1.58, -1.65), 5.7);
     var elapsed: usize = 0;
     for (times, 0..) |time, i| {
         advanceTo(&g, &elapsed, time, area);
@@ -352,21 +394,21 @@ pub fn captureCentipede(renderer: *lighting.Renderer, looks: Looks, area: *arena
             .hero => g.pos,
             .split => body[0].lerp(body[body.len - 1], 0.5),
         };
-        const target = watched.add(sim.v(0, 0.18, 0));
-        const camera = lookFrom(target.add(sim.v(4.8, 7.4, 3.1)), target, 6.2);
+        const target = watched.add(v(0, 0.18, 0));
+        const camera = lookFrom(target.add(v(4.8, 7.4, 3.1)), target, 6.2);
         try sceneTile(&sheet, i, renderer, &g, camera, vision.noon, g.time, looks, area);
         switch (frame.after) {
             .none => {},
             .move => {
-                g.pos = area.grounded(sim.v(4.2, 0, 5.7));
-                g.velocity = sim.zero;
+                g.pos = area.grounded(v(4.2, 0, 5.7));
+                g.velocity = calc.zero;
             },
             .wound => {
                 foe.hp = 1;
                 foe.centipede_motion.?.burrow_wait = 0;
             },
             .bleed => {
-                g.traveler.ailments.bleed.start(sim.Centipede.blows.get(.bite).bleed.?);
+                g.traveler.ailments.bleed.start(foe_model.Centipede.blows.get(.bite).bleed.?);
             },
             .kill => {
                 foe.hp = 0;
@@ -381,21 +423,21 @@ pub fn captureCentipede(renderer: *lighting.Renderer, looks: Looks, area: *arena
 
 pub fn captureCentipedeAttacks(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     const attacks = [_]struct { blow: u8, frames: [6]f32 }{
-        .{ .blow = sim.Centipede.index(.bite), .frames = .{ 0, 0.36, 0.70, 0.92, 0.99, 1.23 } },
-        .{ .blow = sim.Centipede.index(.lunge), .frames = .{ 0, 0.38, 0.55, 0.70, 0.86, 1.12 } },
+        .{ .blow = foe_model.Centipede.index(.bite), .frames = .{ 0, 0.36, 0.70, 0.92, 0.99, 1.23 } },
+        .{ .blow = foe_model.Centipede.index(.lunge), .frames = .{ 0, 0.38, 0.55, 0.70, 0.86, 1.12 } },
     };
     const columns = attacks[0].frames.len;
     var sheet = capture_image.Sheet.init(attacks.len * columns, columns, 460, 460);
     defer sheet.deinit();
     var detail = capture_image.Sheet.init(attacks.len * columns, columns, 460, 460);
     defer detail.deinit();
-    const target = sim.v(0, 0.40, 1.4);
-    const close = lookFrom(target.add(sim.v(4.4, 4.6, 4.7)), target, 6.8);
+    const target = v(0, 0.40, 1.4);
+    const close = lookFrom(target.add(v(4.4, 4.6, 4.7)), target, 6.8);
     for (attacks, 0..) |attack, row| {
         var g = sim.Game.fresh(area);
         defer g.deinit();
         const foe = try shot_scene.prepareCentipede(&g, area);
-        g.pos = area.grounded(sim.v(1.45, 0, 2.2));
+        g.pos = area.grounded(v(1.45, 0, 2.2));
         const camera = cameraFor(&g);
         foe.centipede_motion.?.enter(.surface);
         foe.windUp(attack.blow);
@@ -412,7 +454,7 @@ pub fn captureCentipedeAttacks(renderer: *lighting.Renderer, looks: Looks, area:
     try detail.save("twinned-centipede-attacks-detail.png");
 }
 
-pub fn healed(foes: [2]*const sim.Foe, _: *const sim.Game) bool {
+pub fn healed(foes: [2]*const foe_model.Foe, _: *const sim.Game) bool {
     for (foes) |f| if (f.hp != f.max_hp) return false;
     return true;
 }
@@ -429,12 +471,12 @@ pub fn captureSpitter(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.v(0, 0, 8);
+    g.pos = v(0, 0, 8);
     const foe = &g.foes[0];
-    foe.* = .spawn(.spine_spitter, sim.zero);
+    foe.* = .spawn(.spine_spitter, calc.zero);
     foe.state = .chase;
-    const camera = lookFrom(sim.v(7.1, 4.8, 6.6), sim.v(0, 0.63, 1.6), 4.5);
-    const impact_camera = lookFrom(sim.v(5.7, 4.8, 8.7), sim.v(0, 0.85, 4.85), 4.8);
+    const camera = lookFrom(v(7.1, 4.8, 6.6), v(0, 0.63, 1.6), 4.5);
+    const impact_camera = lookFrom(v(5.7, 4.8, 8.7), v(0, 0.85, 4.85), 4.8);
     const Frame = enum { distant, approaching, close, windup, launch, flight, impact, recover, fallen, crumbling, scattered, fading };
     const frames = std.enums.values(Frame);
     var sheet = capture_image.Sheet.init(frames.len, 4, 420, 420);
@@ -473,9 +515,9 @@ pub fn captureSpitter(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     try sheet.save("spine-spitter.png");
     g.clearFoes();
     g.fx = .{};
-    g.foes[0] = .spawn(.spine_spitter, sim.v(-0.95, 0, 0));
-    g.foes[1] = .spawn(.slime, sim.v(0.9, 0, 0));
-    const comparison = lookFrom(sim.v(3.6, 3.3, 6), sim.v(0, 0.59, 0), 3.3);
+    g.foes[0] = .spawn(.spine_spitter, v(-0.95, 0, 0));
+    g.foes[1] = .spawn(.slime, v(0.9, 0, 0));
+    const comparison = lookFrom(v(3.6, 3.3, 6), v(0, 0.59, 0), 3.3);
     try saveScene(renderer, &g, comparison, looks, area, "spine-spitter-slime.png");
 }
 
@@ -483,16 +525,16 @@ pub fn captureRegalSlime(renderer: *lighting.Renderer, looks: Looks, area: *aren
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.v(0, 0, 5.2);
+    g.pos = v(0, 0, 5.2);
     const regal = &g.foes[0];
-    regal.* = .spawn(.regal_slime, sim.v(-0.8, 0, 0));
+    regal.* = .spawn(.regal_slime, v(-0.8, 0, 0));
     regal.hp -= 20;
     const ally = &g.foes[1];
-    ally.* = .spawn(.slime, sim.v(0.85, 0, 0.2));
+    ally.* = .spawn(.slime, v(0.85, 0, 0.2));
     ally.hp -= 20;
-    const camera = lookFrom(sim.v(2.7, 2.7, 5.4), sim.v(0, 0.69, 0), 3.3);
+    const camera = lookFrom(v(2.7, 2.7, 5.4), v(0, 0.69, 0), 3.3);
     try saveScene(renderer, &g, camera, looks, area, "regal-slime.png");
-    try shot_scene.waitForTicks(&g, area, 120, [_]*const sim.Foe{ regal, ally }, healed, error.MissingRegalSlimeHeal);
+    try shot_scene.waitForTicks(&g, area, 120, [_]*const foe_model.Foe{ regal, ally }, healed, error.MissingRegalSlimeHeal);
     for (0..14) |_| g.update(.{}, area);
     try saveScene(renderer, &g, camera, looks, area, "regal-slime-healing.png");
 }
@@ -501,16 +543,16 @@ pub fn captureDeaths(renderer: *lighting.Renderer, looks: Looks, area: *arena.Ar
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.v(-4, 0, 4);
-    g.foes[0] = .spawn(.pib, sim.v(-1.6, 0, 0));
-    g.foes[1] = .spawn(.golem, sim.v(1.8, 0, -0.5));
+    g.pos = v(-4, 0, 4);
+    g.foes[0] = .spawn(.pib, v(-1.6, 0, 0));
+    g.foes[1] = .spawn(.golem, v(1.8, 0, -0.5));
     for (g.foes[0..2]) |*foe| {
-        foe.face = sim.v(0, 0, 1);
+        foe.face = v(0, 0, 1);
         foe.state = .windup;
         foe.setWindupProgress(0.5);
         foe.hp = 0;
     }
-    const camera = lookFrom(sim.v(5, 5.5, 9), sim.v(0, 1, 0), 8);
+    const camera = lookFrom(v(5, 5.5, 9), v(0, 1, 0), 8);
     const ages = [_]f32{ 0, 0.15, 0.3, 0.5, 0.8, 1.5 };
     var strip = capture_image.Sheet.init(ages.len, 3, 450, 450);
     defer strip.deinit();
@@ -547,11 +589,11 @@ pub fn captureBloat(renderer: *lighting.Renderer, font: rl.Font, play: menu.Stat
     var scene = sim.Game.fresh(area);
     defer scene.deinit();
     scene.clearFoes();
-    scene.foes[0] = .spawn(.bloat, sim.v(scene.pos.x, 0, scene.pos.z - 1.15));
-    scene.foes[1] = .spawn(.bloat, sim.v(scene.pos.x + 3.25, 0, scene.pos.z - 1));
+    scene.foes[0] = .spawn(.bloat, v(scene.pos.x, 0, scene.pos.z - 1.15));
+    scene.foes[1] = .spawn(.bloat, v(scene.pos.x + 3.25, 0, scene.pos.z - 1));
     try capture(renderer, font, &scene, vision.morning, play, "caustic-bloat.png", area);
     scene.foes[0].pos.y = scene.pos.y;
-    scene.update(.{ .attack = true, .aim = sim.v(0, 0, -1) }, area);
+    scene.update(.{ .attack = true, .aim = v(0, 0, -1) }, area);
     for (0..60) |_| {
         if (scene.gas[0].remaining > 0) break;
         scene.update(.{}, area);
@@ -563,22 +605,22 @@ pub fn captureBloat(renderer: *lighting.Renderer, font: rl.Font, play: menu.Stat
     try capture(renderer, font, &scene, vision.morning, play, "caustic-gas.png", area);
     restage(&scene, sim.Game.fresh(area));
     scene.clearFoes();
-    scene.foes[0] = .spawn(.bloat, sim.v(-1.8, 0, scene.pos.z - 0.6));
-    scene.foes[1] = .spawn(.bloat, sim.v(1.8, 0, scene.pos.z - 4.55));
+    scene.foes[0] = .spawn(.bloat, v(-1.8, 0, scene.pos.z - 0.6));
+    scene.foes[1] = .spawn(.bloat, v(1.8, 0, scene.pos.z - 4.55));
     try capture(renderer, font, &scene, vision.midnight, play, "caustic-bloat-night.png", area);
 }
 
 pub fn captureHighBloat(renderer: *lighting.Renderer, font: rl.Font, play: menu.State, area: *arena.Arena) !void {
-    var scene = sim.Game.with(.{ .pos = try fixtureSpot(sim.zero, area) }, area);
+    var scene = sim.Game.with(.{ .pos = try fixtureSpot(calc.zero, area) }, area);
     defer scene.deinit();
     scene.clearFoes();
-    scene.foes[0] = .spawn(.bloat, scene.pos.add(sim.v(2.1, 2.8, -0.55)));
+    scene.foes[0] = .spawn(.bloat, scene.pos.add(v(2.1, 2.8, -0.55)));
     scene.update(.{ .toggle_lock = true }, area);
     for (0..20) |_| scene.update(.{}, area);
     if (scene.target != 0 or scene.motion.look_up <= 0) return error.HighBloatLockMissing;
     try capture(renderer, font, &scene, vision.noon, play, "lock-on-high-bloat.png", area);
-    const target = scene.pos.add(sim.v(0.9, 2.55, -0.3));
-    const detail = lookFrom(target.add(sim.v(3, 3.1, 6)), target, 5.9);
+    const target = scene.pos.add(v(0.9, 2.55, -0.3));
+    const detail = lookFrom(target.add(v(3, 3.1, 6)), target, 5.9);
     driver.prime(&scene, vision.noon, area);
     try saveScene(renderer, &scene, detail, play.looks, area, "high-bloat-facing.png");
 }

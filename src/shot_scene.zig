@@ -12,21 +12,27 @@ const arena = @import("arena.zig");
 const wardrobe = @import("wardrobe.zig");
 const driver = @import("driver.zig");
 const play_view = @import("play_view.zig");
+const sim_time = @import("sim_time.zig");
+const fish = @import("fish.zig");
+const foe_model = @import("foe.zig");
+
+const V = rl.Vector3;
+const v = V.init;
 
 const Looks = wardrobe.Looks;
 const draw = play_view.draw;
 
-pub const grove_spot = sim.v(-11, 0, 9);
-pub const crowd_spot = sim.v(9, 0, -7.5);
-pub const terrain_spot = sim.v(-4, 0, 1);
-pub const grove_view = sim.v(grove_spot.x, 0, grove_spot.z + 0.4);
+pub const grove_spot = v(-11, 0, 9);
+pub const crowd_spot = v(9, 0, -7.5);
+pub const terrain_spot = v(-4, 0, 1);
+pub const grove_view = v(grove_spot.x, 0, grove_spot.z + 0.4);
 pub const weather_seed: u32 = 97;
 pub const storm: @import("weather.zig").Weather = .{ .phase = .storm, .age = 30, .duration = 60, .seed = weather_seed };
 
-pub fn rainCloseUp(target: sim.V) rl.Camera3D {
-    return lookFrom(target.add(sim.v(2.8, 3.2, 4.8)), target, 4.5);
+pub fn rainCloseUp(target: V) rl.Camera3D {
+    return lookFrom(target.add(v(2.8, 3.2, 4.8)), target, 4.5);
 }
-pub const harness_ticks = sim.ticksOf(5);
+pub const harness_ticks = sim_time.ticksOf(5);
 
 pub fn waitFor(g: *sim.Game, area: *arena.Arena, context: anytype, comptime done: anytype, comptime timeout: anytype) @TypeOf(timeout)!void {
     return waitForTicks(g, area, harness_ticks, context, done, timeout);
@@ -62,7 +68,7 @@ test "capture wait accepts the final tick but never advances beyond the deadline
     try std.testing.expectError(error.Timeout, waitFor(&g, area, &late, Deadline.reached, error.Timeout));
 }
 
-pub fn fixtureSpot(at: sim.V, area: *arena.Arena) !sim.V {
+pub fn fixtureSpot(at: V, area: *arena.Arena) !V {
     const open = area.playtestStart(at) orelse return error.FixtureSpotBlocked;
     if (!std.meta.eql(open, at)) return error.FixtureSpotBlocked;
     return at;
@@ -89,7 +95,7 @@ pub noinline fn captureDevice(renderer: *lighting.Renderer, font: rl.Font, g: *c
     defer sample.deinit();
     area.applyTrunks(ui.looks.generators);
     driver.prime(&sample, phase, area);
-    @import("hud.zig").resetTransitions();
+    @import("hud_play.zig").resetTransitions();
     _ = try draw(renderer, font, &sample, phase, pad, &ui, g.time, .live, area);
     try capture_image.saveScreen(name);
 }
@@ -117,7 +123,7 @@ pub fn stockPond(g: *sim.Game, area: *arena.Arena) !void {
             if (@abs(s.home[0] - x) + @abs(s.home[1] - z) < 2) break false;
         } else true;
         if (!apart or g.schools.len == 3) continue;
-        const school = sim.School.spawn(.{ .kind = .fish, .x = x, .z = z, .seed = g.schools.len * 31 + 5 }, ground) orelse continue;
+        const school = fish.School.spawn(.{ .kind = .fish, .x = x, .z = z, .seed = g.schools.len * 31 + 5 }, ground) orelse continue;
         try g.schools.append(school);
     };
     if (g.schools.len == 0) return error.FixtureMissingPond;
@@ -146,7 +152,7 @@ pub fn fixtureSpawn(kind: arena.FoeKind, area: *arena.Arena) !usize {
     return area.firstSpawn(kind) orelse error.FixtureMissingFoe;
 }
 
-pub fn prepareCentipede(g: *sim.Game, area: *arena.Arena) !*sim.Foe {
+pub fn prepareCentipede(g: *sim.Game, area: *arena.Arena) !*foe_model.Foe {
     const foe = &g.foes[try fixtureSpawn(.twinned_centipede, area)];
     if (foe.centipede_motion == null) return error.FixtureMissingCentipedeMotion;
     g.traveler.tips.skipPausing();
@@ -161,7 +167,7 @@ pub fn firstBrazier(area: *const arena.Arena) !arena.Brazier {
 }
 
 pub fn firstTree(snag: bool, area: *arena.Arena) !arena.Tree {
-    for (area.trees()) |t| if (t.snag == snag) return t;
+    for (area.trees()) |t| if (t.snag == snag and !t.fungal) return t;
     return error.FixtureMissingTree;
 }
 
@@ -170,8 +176,8 @@ pub fn firstRuin(kind: @import("masonry.zig").Kind, broken: bool, area: *arena.A
     return error.FixtureMissingRuin;
 }
 
-pub fn infront(x: f32, z: f32) sim.V {
-    return sim.v(x, 0, z + 2);
+pub fn infront(x: f32, z: f32) V {
+    return v(x, 0, z + 2);
 }
 
 // A foe-free game on a throwaway map; the caller reloads the fixture when done.
@@ -184,7 +190,7 @@ pub fn sceneOn(renderer: *lighting.Renderer, map: *const world.World, area: *are
     return g;
 }
 
-pub fn lookFrom(eye: sim.V, target: sim.V, fovy: f32) rl.Camera3D {
+pub fn lookFrom(eye: V, target: V, fovy: f32) rl.Camera3D {
     var camera = play_camera.at(target, fovy);
     camera.position = eye;
     return camera;
@@ -235,7 +241,7 @@ pub fn saveSceneAt(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.
     try capture_image.saveImage(frame, name);
 }
 
-pub fn capturePoint(pos: sim.V, camera: rl.Camera3D) rl.Vector2 {
+pub fn capturePoint(pos: V, camera: rl.Camera3D) rl.Vector2 {
     return rl.getWorldToScreenEx(pos, camera, rl.getRenderWidth(), rl.getRenderHeight());
 }
 

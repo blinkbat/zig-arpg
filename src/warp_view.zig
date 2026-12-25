@@ -1,4 +1,5 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const map_names = @import("map_names.zig");
 const terrain_grid = @import("terrain_grid.zig");
 const world_store = @import("world_store.zig");
@@ -39,6 +40,7 @@ fn cellColor(level: i8, water: ?terrain.WaterKind) rl.Color {
         .clear => rl.Color.init(52, 98, 124, 255),
         .lava => rl.Color.init(160, 69, 40, 255),
         .murkwater => rl.Color.init(84, 96, 50, 255),
+        .fungal_soup => rl.Color.init(214, 172, 116, 255),
     };
     const light = std.math.clamp(1 + 0.16 * @as(f32, @floatFromInt(level)), 0.4, 1.8);
     return paper.tint(rl.Color.init(84, 98, 68, 255), light);
@@ -276,9 +278,10 @@ pub const Warp = struct {
         hud.rect(0, 0, view.w, view.h, backdrop);
         const l = w.lens(view);
         const m = w.map();
-        var buffer: [map_names.name_capacity + 16]u8 = undefined;
+        const heading_text = text_format.Format("{s}   {d}/{d}", .{ map_names.name_capacity, usize, usize });
+        var buffer: heading_text.Buffer = undefined;
         const heading = if (w.maps.items.len > 1)
-            std.fmt.bufPrintZ(&buffer, "{s}   {d}/{d}", .{ m.label.constSlice(), w.shown + 1, w.maps.items.len }) catch unreachable
+            heading_text.print(&buffer, .{ m.label.constSlice(), w.shown + 1, w.maps.items.len })
         else
             hud.copyText(&buffer, m.label.constSlice());
         hud.label(font, @import("menu.zig").warp_title, side, 18, 36, 0, hud.ivory);

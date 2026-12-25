@@ -186,13 +186,17 @@ vec3 partMaterial(vec3 base, int material, int part, vec4 patternUV, vec3 positi
 
 const vec3 steelFireGlint = vec3(1.0, 0.55, 0.20);
 
+float mirroredSky(vec3 reflection, vec2 local) {
+    float sky = smoothstep(-0.35, 0.48, reflection.y);
+    float horizon = exp(-9.0 * abs(reflection.y + 0.08));
+    float sweep = reflection.x * 0.65 + reflection.y * 0.3 + local.y + local.x * 0.7;
+    float stripe = 1.0 - smoothstep(0.025, 0.115, abs(fract(sweep + 0.5) - 0.5));
+    return 0.95 * sky + 0.7 * horizon + 1.75 * stripe;
+}
+
 vec3 polishedSteel(vec3 tint, vec2 uv, vec3 n, vec3 viewDir, vec3 lightDir,
                    vec3 keyColor, vec3 skyColor, vec3 toLamp, bool lanternEnabled) {
     vec3 reflection = reflect(-viewDir, n);
-    float sky = smoothstep(-0.35, 0.48, reflection.y);
-    float horizon = exp(-9.0 * abs(reflection.y + 0.08));
-    float sweep = reflection.x * 0.65 + reflection.y * 0.3 + uv.y + bandLocal(uv, steelBand).x * 0.7;
-    float stripe = 1.0 - smoothstep(0.025, 0.115, abs(fract(sweep + 0.5) - 0.5));
     float spec = pow(max(dot(reflection, lightDir), 0.0), 32.0);
     float distanceSquared = dot(toLamp, toLamp);
     float fire = lanternEnabled
@@ -200,7 +204,7 @@ vec3 polishedSteel(vec3 tint, vec2 uv, vec3 n, vec3 viewDir, vec3 lightDir,
         : 0.0;
     float polish = float(patchHash(ivec2(floor(bandLocal(uv, steelBand) * 3.0))) & 255u) / 255.0;
     vec3 steelGlow = (0.98 + 0.04 * polish) * tint * vec3(0.38, 0.42, 0.46);
-    return steelGlow + tint * skyColor * (0.40 + 0.95 * sky + 0.7 * horizon + 1.75 * stripe)
+    return steelGlow + tint * skyColor * (0.40 + mirroredSky(reflection, bandLocal(uv, steelBand)))
          + keyColor * spec * 2.5 + steelFireGlint * fire;
 }
 
@@ -302,5 +306,7 @@ vec3 litMaterial(vec3 lit, vec3 base, int part, int band, vec3 tint, vec2 uv, ve
         return lit + reflectionColor * sheen * (authored + 0.44 * metal);
     }
     float focus = mix(7.0, 76.0, shine * shine);
+    float mirror = shine * smoothstep(0.5, 0.8, metal);
+    if (mirror > 0.0) lit += mirror * clamp(base, 0.0, 1.0) * light.sky * mirroredSky(reflect(-light.view, n), bandLocal(uv, band));
     return lit + reflectionColor * gloss(n, light, 0.82 * shine + 0.64 * metal, focus);
 }

@@ -36,7 +36,7 @@ Drawing a heavy bow shot or charging a spell slows movement to guarding speed. S
 
 With a left-hand wand, tap the left-hand action to cast your memorized spell or hold to charge it. A charged Firebolt costs the same mana and deals the same damage as a quick one.
 
-[Charged Arc](../src/arc.zig) can spread around corners through connected clear water and murkwater. Dry ground, lava, waterfalls, closed fog doors and the spell’s range limit the spread. Hitting a raised limb above the pool does not electrify the water.
+[Charged Arc](../src/arc.zig) can spread around corners through connected clear water, murkwater and fungal soup. Dry ground, lava, waterfalls, closed fog doors and the spell’s range limit the spread. Hitting a raised limb above the pool does not electrify the water.
 
 Running, attacking, dodging and blocking spend stamina. Recovery pauses after exertion and slows during guard. It starts immediately after an unaffordable action, an exhausted sprint attempt or a block that drains stamina. Parries restore stamina. Finish drinking to restore life or mana. Stagger or another affordable action interrupts the drink without spending a charge. Arrows survive rest and death.
 
@@ -78,7 +78,7 @@ Crowns mark capstones. Owned nodes and links glow under a light that stays fixed
 
 | Capstone | Effect |
 | --- | --- |
-| Evergreen | Regain part of the life lost to hits over time. Damage over time does not feed this recovery. |
+| Evergreen | Regain part of the life lost to hits over time. Poison, bleeding, burning and lava do not feed this recovery. Gas pulses and acid pools count as hits. |
 | Earthshaker | Foes you stun stay open longer. |
 | Bastion | Recover stamina at the normal rate while holding guard. |
 | Last stand | Survive lethal damage at one life and briefly become immune to damage. Your action stops and you keep your target. Rest at a crystal to restore the charge. |
@@ -99,7 +99,7 @@ On death, a Crystalline Bud holds your carried Fragments where you fell or on ne
 
 You return to your last crystal, even across maps, or to the map start before your first rest. **Interact** near the bud to recover your Fragments. Dying again destroys the previous bud and its contents. Dying empty-handed leaves no new bud. Opened chests, collected items and explored terrain persist in the run.
 
-**Checkpoint writes.** Resting and seated changes to gear, passives, spells or flasks save to the active slot in Wanderer app data. An unnamed current or required return map leaves the previous checkpoint intact. Editor playtests use a separate character and skip checkpoint writes.
+**Checkpoint writes.** Resting and seated changes to passives, spells or flasks save to the active slot in Wanderer app data. An unnamed current or required return map leaves the previous checkpoint intact. Editor playtests use a separate character and skip checkpoint writes.
 
 **Continue** restores the traveler, clock, any outstanding bud on a named map and the chain of return doors. The checkpoint records progress on the map where you rested, including chests, placed pickups, vines, gates, bridges, dropped ladders, cave-ins, dialogue and triggers. Pending crossings resume their wait if the trigger still matches and you remain on the destination side. Explored terrain and progress on other maps last only for the current session.
 
@@ -123,8 +123,8 @@ Ground foes use [waypoint routes](../src/arena_navigation.zig) with straight hop
 
 Ground foes detour around a bridge trunk until it lands. They can pursue along a plank bridge between banks at different heights. Rails and low decks block pursuit, while a high deck leaves the path beneath it open. When a Caustic Bloat bursts over a fallen bridge or within one step below the deck, its gas settles on the deck. Farther below, the gas settles on the ground or water underneath.
 
-Foes award Fragments immediately. Each half of a split Mold Slime carries half its parent’s reward. Summoned larvae pay less than roaming larvae. Larvae that die when Mother Lantern dies or gives up pay nothing. Luck affects a separate roll for ground drops. Neither boss drops items. [Fragment rewards](../src/foe.zig) · [Drops](../src/loot.zig) · [Combat](../src/game_foes.zig) · [Foe development](FOES.md)
+Foes award Fragments immediately. Each half of a split Mold Slime carries half its parent’s reward. Summoned larvae pay less than roaming larvae. Larvae that die when Mother Lantern dies or gives up pay nothing. Luck affects a separate roll for ground drops. No boss drops items. [Fragment rewards](../src/foe.zig) · [Drops](../src/loot.zig) · [Combat](../src/game_foes.zig) · [Foe development](FOES.md)
 
-The first pickup of each item shows a centered popup. **Enter** or **A** dismisses the oldest popup. Later pickups stack above the Fragment counter and fade on their own. Collecting the same item again updates its count and extends the timer. Checkpoints remember which items you have collected. [Loot notifications](../src/hud.zig)
+The first pickup of each item shows a centered popup. **Enter** or **A** dismisses the oldest popup. Later pickups stack above the Fragment counter and fade on their own. Collecting the same item again updates its count and extends the timer. Checkpoints remember which items you have collected. [Loot notifications](../src/hud_loot.zig)
 
 Menus fade in and out, including when you pause, resume or open a submenu. Area titles fade during pause. The saving crystal and its label fade together. Pickup and save notices can expire while a menu is open. [Notice timing](../src/main.zig)

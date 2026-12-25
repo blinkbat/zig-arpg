@@ -317,10 +317,6 @@ pub const Rig = struct {
         };
     }
 
-    pub fn eye(r: Rig, side: f32) V {
-        return r.headFrame().point(eyeCenter(side));
-    }
-
     fn lid(r: Rig, side: f32) f32 {
         return std.math.clamp(r.lids - side * r.lid_bias, 0, 1);
     }
@@ -561,8 +557,8 @@ fn swelling(cue: Cue, t: f32) Rig {
     r.head = r.head.add(shiver);
     for (&r.claws) |*at| at.* = at.add(shiver);
     r.tail = .{
-        v(0.5 * cue.tail, 4.2, -2.9),
-        v(0.25 * cue.tail, 7.4, -2.3),
+        v(0, 4.2, -2.9),
+        v(0, 7.4, -2.3),
         v(tremble * @sin(cue.clock * 47), 5.7 + tremble * @sin(cue.clock * 39), -0.95),
     };
     r.aim = v(0, -0.22, 1);
@@ -1024,10 +1020,11 @@ pub const Pose = struct {
             .halo = r.bulbRadius(i) * 2.6,
             .casts = true,
         };
+        const face = r.headFrame();
+        const head = fittedHead(r, p.look);
         for (eye_sides, 0..) |side, i| {
-            const face = r.headFrame();
             out[bulbs.len + i] = .{
-                .at = p.world(along(r.eye(side), face.z.add(face.x.scale(0.5 * side)), 0.45)),
+                .at = p.world(along(head.point(eyeCenter(side)), face.z.add(face.x.scale(0.5 * side)), 0.45)),
                 .color = p.look.eyes,
                 .power = 1.5 * r.eyes * (1 - 0.85 * r.lid(side)),
                 .reach = 3,
@@ -1874,7 +1871,7 @@ test "dying Mother Lantern folds her claws, pulses slower and shelters a single 
         const nudge = pose.orphan(still).?;
         pose.slain = glow_out + 1.83;
         const pause = pose.orphan(still).?;
-        const cheek = pose.world(still.eye(-side));
+        const cheek = pose.world(fittedHead(still, pose.look).point(eyeCenter(-side)));
         try expect(nudge.mouth().distance(cheek) < pause.mouth().distance(cheek));
         pose.slain = settle_time;
         var looks = wardrobe.Looks{};
@@ -1906,6 +1903,19 @@ test "Mother Lantern's drooped antennae stay above the ground with every head" {
         for (eye_sides) |side| {
             const antenna = Antenna.of(side, still, look, 1.7);
             for (antenna.stalk()) |at| try std.testing.expect(frame.point(antenna.point(at)).y >= 0.09 - 1e-4);
+        }
+    }
+}
+
+test "Mother Lantern's eye glows keep their distance from the eyes with every head" {
+    var pose = testPose(.rest);
+    var gaps: [eye_sides.len]?V = @splat(null);
+    for (std.enums.values(@FieldType(gen.MotherLantern, "head"))) |head| {
+        pose.look.recipe.head = head;
+        const frame = fittedHead(pose.rigged(), pose.look);
+        for (eye_sides, pose.glows()[bulbs.len..][0..eye_sides.len], &gaps) |side, glow, *gap| {
+            const now = glow.at.subtract(pose.world(frame.point(eyeCenter(side))));
+            if (gap.*) |first| try std.testing.expect(now.distance(first) < 1e-4) else gap.* = now;
         }
     }
 }

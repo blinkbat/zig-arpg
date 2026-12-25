@@ -19,19 +19,19 @@ Keep the crystal menu fade dark gray. Balance the saving crystal over the visibl
 | Controls | `Switch right-hand weapon` and `Switch left-hand weapon` |
 | Quantities | Count arrows and flask charges on icons. Pair a pickup name with one detail, such as `+… Fragments`. |
 
-[Equipment](../src/equipment_view.zig) · [HUD](../src/hud.zig)
+[Equipment](../src/equipment_view.zig) · [HUD](../src/hud_play.zig)
 
 ## Actions and controls
 
 Only the layer accepting input shows a bottom [command row](../src/command_row.zig). A picker or confirmation replaces its parent’s row. Prioritize navigation, confirmation and cancellation. Keep glyph and verb together, optionally in a clickable frame. Omit bindings from headings, descriptions and choices. [Review cases](UI_REVIEW.md)
 
-Lead with a verb (`Rest`, `Open gate`). Show only available actions for the active device. In **Controls**, list one action per row. Use `/` for alternatives, `+` for chords and `Hold`, `Flick` or `then` for gestures and order. [HUD](../src/hud.zig) · [Editor prompts](../src/editor_prompt.zig)
+Lead with a verb (`Rest`, `Open gate`). Show only available actions for the active device. In **Controls**, list one action per row. Use `/` for alternatives, `+` for chords and `Hold`, `Flick` or `then` for gestures and order. [HUD](../src/hud_play.zig) · [Editor prompts](../src/editor_prompt.zig)
 
 Take gameplay hints from `controls.bindings` and editor shortcuts from `editor_input.Key.hint()`. Use `prompt_text.zig` and `prompt_icon.zig` for glyphs. Match the current state, such as the bindings for the hand holding the sword. [Gameplay bindings](../src/controls.zig) · [Editor bindings](../src/editor_input.zig)
 
 ### Editor prompts
 
-Describe the next input. Use the active tool for click actions and the fields under the pointer for wheel options. Selection and placement preview can coexist. Drop lower-priority pairs whole when space runs short. Hide map shortcuts during dialogs and Script.
+Describe the next input. Use the active tool for click actions and the fields under the pointer for wheel options. Selection and placement preview can coexist. Drop lower-priority pairs whole when space runs short. Hide map shortcuts during dialogs, Script and Portraits.
 
 Use the inspector for information the gesture cannot convey. For example, the Water sliders affect every map. In a nested picker, distinguish **Choose** from **Apply**. Name the affected item in a removal prompt and say what survives. [Editor behavior](MAP_EDITOR.md#editor-interaction) · [UI checks](VERIFY.md#editor-ui)
 
@@ -41,7 +41,7 @@ Keep labels visible after entry. Use the shared pencil for editable text and the
 
 Name the result (`Point refunded`) or next step (`Rest at a crystal to refund`). In confirmations, name the change and label the choices, as in `Replace slot 1?` with `Start New Game` and `Cancel`. [Progression](../src/character_view.zig) · [Save slots](../src/menu.zig)
 
-In first-time tips, put body-sized glyphs inline with each step in order. Keep only Dismiss in the footer. For loot, put Dismiss below centered banners. Right-hand toasts fade without prompts. [Gameplay HUD](../src/hud.zig)
+In first-time tips, put body-sized glyphs inline with each step in order. Keep only Dismiss in the footer. For loot, put Dismiss below centered banners. Right-hand toasts fade without prompts. [Tips](../src/hud_tips.zig) · [Loot notices](../src/hud_loot.zig)
 
 Leave room to experiment with a control. State the consequence in warnings. Name controls and screens as they appear. Keep dialogue and thoughts in the speaker’s voice. [World dialogue](../src/script.zig)
 

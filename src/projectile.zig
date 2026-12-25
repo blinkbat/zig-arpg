@@ -23,7 +23,7 @@ pub const Flight = struct {
     const Step = struct { to: V, distance: f32, reach: f32 };
 
     pub fn headingXZ(f: Flight) V {
-        return calc.dirXZ(V.init(0, 0, 0), f.dir);
+        return calc.dirXZ(calc.zero, f.dir);
     }
 
     pub fn step(f: Flight, stride: f32, reach: f32) Step {
@@ -210,7 +210,7 @@ pub fn foeContact(tip: V, next: V, foe: *const Foe, area: *arena.Arena) ?FoeCont
         slime_model.shellRadius(foe.tune().size) / @sqrt(foe.slimeStretch())
     else
         null;
-    const single = foe.centipede_motion == null and foe.lantern_motion == null;
+    const single = foe.single();
     if (single) {
         const radius = shell orelse foe.girth();
         if (!arena.segmentNear(tip, next, foe.pos.x, foe.pos.z, radius, radius)) return null;

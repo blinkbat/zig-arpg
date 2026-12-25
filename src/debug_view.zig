@@ -1,4 +1,5 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const map_names = @import("map_names.zig");
 const placement = @import("placement.zig");
 const rl = @import("raylib");
@@ -12,8 +13,12 @@ const Settings = retro.Settings;
 
 pub const Mode = enum { play, playtest, editor };
 
-fn coords(buf: []u8, label: []const u8, p: rl.Vector3) [:0]const u8 {
-    return std.fmt.bufPrintZ(buf, "{s}   X {d:.2}   Y {d:.2}   Z {d:.2}", .{ label, p.x, p.y, p.z }) catch unreachable;
+const PointLabel = enum { Ground, Focus, Hero };
+const point_text = text_format.Format("{s}   X {d:.2}   Y {d:.2}   Z {d:.2}", .{ text_format.longestTag(PointLabel), f32, f32, f32 });
+const kind_max = text_format.longestTag(placement.Kind);
+
+fn coords(buf: *point_text.Buffer, label: PointLabel, p: rl.Vector3) [:0]const u8 {
+    return point_text.print(buf, .{ @tagName(label), p.x, p.y, p.z });
 }
 
 const pick = @import("pick.zig");
@@ -104,8 +109,9 @@ const Scene = struct {
             while (z <= s.zmax) : (z += spacing) {
                 const at = s.point(x, z);
                 if (!rl.checkCollisionPointRec(at, s.viewport)) continue;
-                var buf: [48]u8 = undefined;
-                const label = std.fmt.bufPrintZ(&buf, "X{d:.0} Z{d:.0}", .{ x, z }) catch unreachable;
+                const line_text = text_format.Format("X{d:.0} Z{d:.0}", .{ f32, f32 });
+                var buf: line_text.Buffer = undefined;
+                const label = line_text.print(&buf, .{ x, z });
                 hud.label(font, label, at.x + 3, at.y + 1, 14, 0, hud.dim.fade(alpha));
             }
         }
@@ -113,7 +119,7 @@ const Scene = struct {
 
     fn labelable(s: Scene, p: placement.Placement) bool {
         const landmark = p.kind.ruin() or switch (p.kind) {
-            .tree, .snag, .gate, .iron_gate, .fog_door, .boulder => true,
+            .tree, .snag, .fungal_snag, .gate, .iron_gate, .fog_door, .boulder => true,
             else => false,
         };
         return landmark and p.x >= s.xmin - 4 and p.x <= s.xmax + 4 and p.z >= s.zmin - 4 and p.z <= s.zmax + 4;
@@ -129,8 +135,9 @@ const Scene = struct {
         if (!s.labelable(p)) return;
         const at = s.project(s.geometry.bound(p).center);
         if (!rl.checkCollisionPointRec(at, s.viewport)) return;
-        var buf: [96]u8 = undefined;
-        const text = std.fmt.bufPrintZ(&buf, "{s} #{d}", .{ @tagName(p.kind), i + 1 }) catch unreachable;
+        const tag_text = text_format.Format("{s} #{d}", .{ kind_max, usize });
+        var buf: tag_text.Buffer = undefined;
+        const text = tag_text.print(&buf, .{ @tagName(p.kind), i + 1 });
         const size = 16;
         const pad = 5;
         const width = hud.width(font, text, size, 0) + 2 * pad;
@@ -164,9 +171,9 @@ fn drawCoordinates(font: rl.Font, mode: Mode, map: []const u8, placements: []con
     const in_view = rl.checkCollisionPointRec(pointer, rl.Rectangle.init(0, 0, size.x, size.y)) and
         (mode != .editor or editor_ui.inViewport(editor_view, editor_view.toView(pointer)));
     const ray = if (in_view) settings.rayAt(camera, pointer, size) else null;
-    var target_buf: [160]u8 = undefined;
+    var target_buf: point_text.Buffer = undefined;
     const target: [:0]const u8 = if (ray) |r|
-        if (pick.mapGroundHit(r, geometry.ground)) |p| coords(&target_buf, "Ground", p) else "Pointer   Outside map"
+        if (pick.mapGroundHit(r, geometry.ground)) |p| coords(&target_buf, .Ground, p) else "Pointer   Outside map"
     else
         "Pointer   Outside view";
     const view = hud.View.begin();
@@ -181,18 +188,21 @@ fn drawCoordinates(font: rl.Font, mode: Mode, map: []const u8, placements: []con
         for (placements, 0..) |p, i| if (selected != i) scene.tag(font, p, i, false, &occupied, alpha);
         if (selected) |i| scene.tag(font, placements[i], i, true, &occupied, alpha);
     }
-    var header_buf: [160]u8 = undefined;
+    const header_text = text_format.Format("{s}  /  {s}", .{ text_format.longestTag(Mode), map_names.name_capacity });
+    var header_buf: header_text.Buffer = undefined;
     const name = map_names.boundedName(map);
-    const header = std.fmt.bufPrintZ(&header_buf, "{s}  /  {s}", .{ @tagName(mode), if (name.len == 0) "Untitled" else name.constSlice() }) catch unreachable;
-    var anchor_buf: [160]u8 = undefined;
-    const location = coords(&anchor_buf, if (mode == .editor) "Focus" else "Hero", anchor);
-    var obj_buf: [180]u8 = undefined;
-    var seed_buf: [48]u8 = undefined;
+    const header = header_text.print(&header_buf, .{ @tagName(mode), if (name.len == 0) "Untitled" else name.constSlice() });
+    var anchor_buf: point_text.Buffer = undefined;
+    const location = coords(&anchor_buf, if (mode == .editor) .Focus else .Hero, anchor);
+    const object_text = text_format.Format("{s} #{d}   X {d:.3}   Z {d:.3}", .{ kind_max, usize, f32, f32 });
+    const seed_text = text_format.Format("Seed {d}", .{u64});
+    var obj_buf: object_text.Buffer = undefined;
+    var seed_buf: seed_text.Buffer = undefined;
     const obj: [:0]const u8 = if (selected) |i| line: {
         const p = placements[i];
-        break :line std.fmt.bufPrintZ(&obj_buf, "{s} #{d}   X {d:.3}   Z {d:.3}", .{ @tagName(p.kind), i + 1, p.x, p.z }) catch unreachable;
+        break :line object_text.print(&obj_buf, .{ @tagName(p.kind), i + 1, p.x, p.z });
     } else "";
-    const seed: [:0]const u8 = if (selected) |i| std.fmt.bufPrintZ(&seed_buf, "Seed {d}", .{placements[i].seed}) catch unreachable else "";
+    const seed: [:0]const u8 = if (selected) |i| seed_text.print(&seed_buf, .{placements[i].seed}) else "";
     const Line = struct { text: [:0]const u8, ink: rl.Color };
     const all = [_]Line{ .{ .text = header, .ink = hud.gild }, .{ .text = location, .ink = hud.ivory }, .{ .text = target, .ink = hud.ivory }, .{ .text = obj, .ink = hud.gild }, .{ .text = seed, .ink = hud.ivory } };
     const lines = all[0..if (selected != null) all.len else all.len - 2];

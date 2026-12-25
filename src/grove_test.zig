@@ -300,10 +300,11 @@ test "boughs and snag prongs meet the posed trunk even at maximum lean" {
     const recipes = gen.Recipes{
         .tree = .{ .branching = .whorled, .trunk = .windswept, .leaf_shape = .oval, .bough_height = .high },
         .snag = .{ .trunk = .leaning, .crown = .splintered },
+        .fungal_snag = .{ .trunk = .leaning, .crown = .splintered },
     };
     var b = Builder{ .recipes = recipes };
     defer b.list.deinit(gpa);
-    for ([_]placement.Kind{ .tree, .bush, .snag }) |kind| for ([_]f32{ placement.min_scale, 1, placement.max_scale }) |scale| {
+    for ([_]placement.Kind{ .tree, .bush, .snag, .fungal_snag }) |kind| for ([_]f32{ placement.min_scale, 1, placement.max_scale }) |scale| {
         const t = arena.treeOf(.{ .kind = kind, .x = 7, .z = -4, .seed = 51, .scale = scale, .yaw = 35, .lean = placement.max_lean, .lean_dir = 135, .lift = -0.3 });
         const trunk = trunk_mesh.grow(t, recipes).trunk;
         b.list.clearRetainingCapacity();
@@ -338,7 +339,7 @@ test "every tree and snag has geometry around its trunk and every tuft stands wh
         .{ .kind = .grass, .x = -4, .z = 6, .yaw = 200, .scale = 1.2, .seed = 99 },
     };
     for (tufts) |p| _ = try w.add(p);
-    var specimen = specimenTree(false);
+    var specimen = specimenTree(.tree);
     specimen.x = 7;
     specimen.z = -3;
     _ = try w.add(.{ .kind = .tree, .x = 7, .z = -3, .scale = specimen.scale, .seed = specimen.seed });
@@ -376,8 +377,8 @@ test "every tree and snag has geometry around its trunk and every tuft stands wh
 }
 
 test "a styled tree grows, bakes and stands exactly as the shared recipe with its rows would grow it" {
-    const shared = gen.Recipes{ .tree = .{ .leaf_shape = .oval, .seed_variation = 3 }, .snag = .{ .roots = .shallow } };
-    inline for (.{ placement.Kind.tree, placement.Kind.snag }) |kind| {
+    const shared = gen.Recipes{ .tree = .{ .leaf_shape = .oval, .seed_variation = 3 }, .snag = .{ .roots = .shallow }, .fungal_snag = .{ .caps = .bare } };
+    inline for (.{ placement.Kind.tree, placement.Kind.snag, placement.Kind.fungal_snag }) |kind| {
         var own: @FieldType(gen.Style, @tagName(kind)) = .{};
         inline for (std.meta.fields(@TypeOf(own))) |f| {
             const options = std.enums.values(@typeInfo(f.type).optional.child);
@@ -646,7 +647,10 @@ test "specimens tag whole triangles and include every editable part" {
                 }
             } else return error.UnexpectedSpecimenMaterial;
         }
-        try std.testing.expectEqual(model.parts().len, found.count());
+        for (model.parts()) |p| if (!found.contains(p)) {
+            std.debug.print("{s} never shows {s}\n", .{ @tagName(model), @tagName(p) });
+            return error.MissingPart;
+        };
     }
 }
 
@@ -671,7 +675,7 @@ test "an independently seeded tuft matches the preview stream at the same state"
 fn sideLimbVertices(recipes: gen.Recipes) usize {
     var b = Builder{ .recipes = recipes };
     defer b.list.deinit(gpa);
-    const parts = b.treeParts(specimenTree(true));
+    const parts = b.treeParts(specimenTree(.snag));
     var tip: usize = 0;
     var top: u8 = 0;
     for (parts.constSlice(), 0..) |part, i| switch (part.joint) {
@@ -715,4 +719,19 @@ test "generator rules change model geometry reproducibly" {
             try std.testing.expectEqualSlices(Vertex, edited.vertices, repeat.vertices);
         }
     }
+}
+
+test "previewing Luido's stool draws it outside his coat" {
+    var reach: [2]f32 = undefined;
+    for ([_]bool{ false, true }, &reach) |out, *widest| {
+        const subject = try Specimen.initShowing(.luido, .{}, out);
+        defer subject.deinit();
+        widest.* = 0;
+        for (subject.vertices) |vertex| {
+            const part = wardrobe.partAt(vertex.uv.x) orelse continue;
+            if (part.stool()) widest.* = @max(widest.*, @abs(vertex.p.x));
+        }
+    }
+    try std.testing.expect(reach[0] < 0.3);
+    try std.testing.expect(reach[1] > 0.5);
 }

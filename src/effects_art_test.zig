@@ -20,12 +20,15 @@ const warrior = @import("skeleton_warrior.zig");
 const fx = @import("fx.zig");
 const vision = @import("vision.zig");
 const toad = @import("great_twinned_toad.zig");
-const f = @import("masonry.zig").number;
+const f = calc.number;
 const Region = @import("grove.zig").View;
 const effects_art = @import("effects_art.zig");
+const foe_model = @import("foe.zig");
+const foe_kind = @import("foe_kind.zig");
+const sim_time = @import("sim_time.zig");
 
-const V = game.V;
-const v = game.v;
+const V = rl.Vector3;
+const v = V.init;
 const TerrainFade = vision.TerrainFade;
 const particleColor = fx.particleColor;
 const rgb = canvas.rgb;
@@ -109,30 +112,30 @@ test "a foe's fast blow leaves the hero's swipe trail behind its striking edge, 
     const area = try arena.testArena();
     defer area.destroy();
     const pos = v(2, 0, 3);
-    var pib = game.Foe.spawn(.pib, pos);
+    var pib = foe_model.Foe.spawn(.pib, pos);
     pib.windUp(0);
     try expectSwipeTrail(area, pib, figure_pose.pib_slam_start);
-    var hatchling = game.Foe.spawn(.larva, pos);
+    var hatchling = foe_model.Foe.spawn(.larva, pos);
     hatchling.windUp(0);
     try expectSwipeTrail(area, hatchling, larva.snap_start);
-    var frog = game.Foe.spawn(.great_twinned_toad, pos);
+    var frog = foe_model.Foe.spawn(.great_twinned_toad, pos);
     frog.windUp(@import("foe.zig").toadIndex(.slaps));
     try expectSwipeTrail(area, frog, toad.Slap.beats[2].start());
-    for (std.enums.values(game.GolemBlow)) |blow| {
-        var foe = game.Foe.spawn(.golem, pos);
+    for (std.enums.values(foe_model.GolemBlow)) |blow| {
+        var foe = foe_model.Foe.spawn(.golem, pos);
         foe.windUp(blow.index());
-        try expectSwipeTrail(area, foe, game.golemCommit(blow));
+        try expectSwipeTrail(area, foe, foe_model.golemCommit(blow));
     }
     for (std.enums.values(mother_lantern.Move)) |move| {
         if (!move.armed()) continue;
-        var foe = game.Foe.spawn(.mother_lantern, pos);
+        var foe = foe_model.Foe.spawn(.mother_lantern, pos);
         foe.initMotion(area);
         foe.windUpMove(mother_lantern.Move, move);
         try expectSwipeTrail(area, foe, mother_lantern.fastFrom(move));
     }
 }
 
-fn expectSwipeTrail(area: *arena.Arena, attacker: game.Foe, fast_from: f32) !void {
+fn expectSwipeTrail(area: *arena.Arena, attacker: foe_model.Foe, fast_from: f32) !void {
     var foe = attacker;
     var g = game.Game{};
     const camera = play_camera.at(g.pos, 10);
@@ -165,7 +168,7 @@ fn expectSwipeTrail(area: *arena.Arena, attacker: game.Foe, fast_from: f32) !voi
 test "mimic trails its bite and both lashing arms but leaves the reveal clear" {
     const area = try arena.testArena();
     defer area.destroy();
-    var foe = game.Foe.spawn(.mimic, v(2, 0, 3));
+    var foe = foe_model.Foe.spawn(.mimic, v(2, 0, 3));
     foe.windUpMove(mimic.Move, .reveal);
     try std.testing.expect(foe.swipe() == null);
     foe.windUpMove(mimic.Move, .grab);
@@ -182,7 +185,7 @@ test "skeleton warrior trails the blade on all three axe swings and keeps the sh
     const area = try arena.testArena();
     defer area.destroy();
     for (std.enums.values(warrior.Move)) |move| {
-        var foe = game.Foe.spawn(.skeleton_warrior, v(2, 0, 3));
+        var foe = foe_model.Foe.spawn(.skeleton_warrior, v(2, 0, 3));
         if (move == .smash) foe.shield_hp = 0;
         foe.windUpMove(warrior.Move, move);
         if (move == .push) {
@@ -194,7 +197,7 @@ test "skeleton warrior trails the blade on all three axe swings and keeps the sh
 test "fire imp has a separate trail along the free claw for each cut" {
     const area = try arena.testArena();
     defer area.destroy();
-    var foe = game.Foe.spawn(.fire_imp, v(2, 0, 3));
+    var foe = foe_model.Foe.spawn(.fire_imp, v(2, 0, 3));
     foe.windUpMove(imp.Move, .claw);
     for (imp.strikes) |beat| {
         foe.timer = imp.combo - beat + 0.09;
@@ -214,7 +217,7 @@ test "fire imp has a separate trail along the free claw for each cut" {
 }
 
 test "a recovering pib charge does not leave a chop trail" {
-    var foe = game.Foe.spawn(.pib, v(2, 0, 3));
+    var foe = foe_model.Foe.spawn(.pib, v(2, 0, 3));
     foe.state = .recover;
     foe.timer = foe.attack().recover;
     try std.testing.expect(foeSwing(&foe) != null);
@@ -229,11 +232,11 @@ test "foe effects retain partially visible slots in draw order and clear them ne
     defer area.destroy();
     const camera = play_camera.at(g.pos, 10);
     var effects: EffectLayers = undefined;
-    var visibility: [game.foe_slots]f32 = @splat(0);
-    visibility[game.foe_slots - 1] = 0.3;
+    var visibility: [foe_kind.slots]f32 = @splat(0);
+    visibility[foe_kind.slots - 1] = 0.3;
     visibility[2] = 1;
     effects.prepare(&g, camera, &.{}, &visibility, area, null, null, .{});
-    try std.testing.expectEqualSlices(usize, &.{ 2, game.foe_slots - 1 }, effects.visible_foes.constSlice());
+    try std.testing.expectEqualSlices(usize, &.{ 2, foe_kind.slots - 1 }, effects.visible_foes.constSlice());
     effects.prepare(&g, camera, &.{}, &@splat(0), area, null, null, .{});
     try std.testing.expectEqual(0, effects.visible_foes.len);
 }
@@ -392,7 +395,7 @@ test "a droplet is a round, lumpy bead inside its reach, unlike its neighbors an
 
 test "the last drops rise from the dying Lantern's mouth and fade on the way down" {
     const face = v(0, 0, 1);
-    var pose = mother_lantern.Pose{ .pos = game.zero, .face = face };
+    var pose = mother_lantern.Pose{ .pos = calc.zero, .face = face };
     const held = pose.rigged();
     pose.rig = mother_lantern.posed(.{ .beat = .{ .slain = mother_lantern.last_spit_time } }, held);
     const origin = pose.lastSpitOrigin(held, 1);
@@ -455,12 +458,18 @@ test "Toad flies fade out when a stun cuts the stream" {
     foe.* = .fromSpawn(area.spawns()[0]);
     foe.windUpMove(toad.Move, .flies);
     foe.setWindupProgress(0.5);
+    foe.staggerFromHit(foe.max_hp);
+    try std.testing.expect(foe.state == .stagger);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), foe.swarm_cut.?.t, 0.001);
+    foe.* = .fromSpawn(area.spawns()[0]);
+    foe.windUpMove(toad.Move, .flies);
+    foe.setWindupProgress(0.5);
     foe.daze(std.math.inf(f32));
     try std.testing.expect(foe.state == .stunned);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), foe.swarm_cut.?.t, 0.001);
     for ([_]f32{ 0, 0.5 * swarm_death_fade, swarm_death_fade }) |age| {
         foe.swarm_cut = .{ .t = 0.5 };
-        foe.ageSwarmCut(age);
+        foe.ageCuts(age);
         const actors = Actors.init(&g, area);
         var effects: EffectLayers = undefined;
         effects.prepare(&g, play_camera.at(g.pos, 13), &.{}, &actors.visibility, area, null, null, .{});
@@ -477,7 +486,7 @@ test "Toad flies fade out when a stun cuts the stream" {
 }
 
 test "Toad idle flies drift slowly relative to the body and follow its movement" {
-    const pose = toad.Pose{ .pos = game.zero, .face = v(0, 0, 1), .action = .{} };
+    const pose = toad.Pose{ .pos = calc.zero, .face = v(0, 0, 1), .action = .{} };
     var moved = pose;
     moved.pos = v(5, 1, -2);
     for (0..Fly.hovering) |i| {
@@ -543,8 +552,8 @@ test "only visible swelling water bubbles submit a translucent dome" {
     g.vision.setPhase(vision.midnight, null);
     g.vision.reveal(g.pos, area);
     const near = g.pos.add(v(g.vision.reach * 0.8, 0, 0));
-    g.fx.belch(near);
-    g.fx.belch(g.pos.add(v(g.vision.reach + 1, 0, 0)));
+    g.fx.belch(near, .murkwater);
+    g.fx.belch(g.pos.add(v(g.vision.reach + 1, 0, 0)), .murkwater);
     const camera = play_camera.at(g.pos, play_camera.height);
     var effects: EffectLayers = undefined;
     effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{});
@@ -554,7 +563,7 @@ test "only visible swelling water bubbles submit a translucent dome" {
     effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{});
     const layers = effects.buffer[0..effects.count];
     try std.testing.expectEqual(@as(usize, 1), layers.len);
-    try std.testing.expectEqual(near, layers[0].shape.bubble.center);
+    try std.testing.expectEqual(near, layers[0].shape.bubble.dome.center);
     try std.testing.expect(layers[0].color.a > 0 and layers[0].color.a < 255);
 }
 
@@ -571,7 +580,7 @@ test "combat particles fade at their own position and disappear beyond sight" {
     g.fx.particles[0] = .{ .kind = .blood, .pos = near, .life = 0.5, .size = 0.1 };
     g.fx.particles[1] = .{ .kind = .spark, .pos = far, .life = 0.5 };
     var effects: EffectLayers = undefined;
-    effects.prepare(&g, play_camera.at(g.pos, 13), &.{}, &@as([game.foe_slots]f32, @splat(0)), area, null, null, .{});
+    effects.prepare(&g, play_camera.at(g.pos, 13), &.{}, &@as([foe_kind.slots]f32, @splat(0)), area, null, null, .{});
     const visible = effects.particles.constSlice();
     try std.testing.expectEqual(@as(usize, 1), visible.len);
     try std.testing.expectEqual(@as(usize, 0), visible[0].index);
@@ -598,7 +607,7 @@ test "the swing trail follows actual travel including a lunge stopped by the rim
         }
         if (blocked) try std.testing.expectApproxEqAbs(edge, g.pos.x, 1e-4);
         const t = g.actionProgress() - game.trail_fraction;
-        const tick_sample = @as(f32, @floatFromInt(i)) - game.trail_fraction * g.current.duration / game.tick;
+        const tick_sample = @as(f32, @floatFromInt(i)) - game.trail_fraction * g.current.duration / sim_time.tick;
         const index: usize = @intFromFloat(tick_sample);
         const expected = rl.math.vector3Lerp(samples[index], samples[index + 1], tick_sample - @floor(tick_sample));
         try std.testing.expect(calc.distXZ(g.pos, expected) > 0.10);

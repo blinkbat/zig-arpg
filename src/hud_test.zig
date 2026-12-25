@@ -10,6 +10,18 @@ const loot_model = @import("loot.zig");
 const controls = @import("controls.zig");
 const art = @import("hud_art.zig");
 const hud = @import("hud.zig");
+const hud_dial = @import("hud_dial.zig");
+const hud_equipment = @import("hud_equipment.zig");
+const hud_loot = @import("hud_loot.zig");
+const hud_meters = @import("hud_meters.zig");
+const hud_play = @import("hud_play.zig");
+const hud_status = @import("hud_status.zig");
+const hud_tips = @import("hud_tips.zig");
+const hud_title = @import("hud_title.zig");
+const save_notice = @import("save_notice.zig");
+const sim_time = @import("sim_time.zig");
+const foe_model = @import("foe.zig");
+const calc = @import("calc.zig");
 
 const bindings = controls.bindings;
 const v2 = rl.Vector2.init;
@@ -26,61 +38,61 @@ const tip_body_size = 32;
 const tip_inset = 32;
 const hud_margin = hud.hud_margin;
 const View = hud.View;
-const SaveNotice = hud.SaveNotice;
+const SaveNotice = save_notice.SaveNotice;
 const outset = hud.outset;
-const statusMote = hud.statusMote;
-const moteCount = hud.moteCount;
-const Chip = hud.Chip;
-const DialSky = hud.DialSky;
-const dialProgress = hud.dialProgress;
-const EquipmentSlot = hud.EquipmentSlot;
-const itemGain = hud.itemGain;
-const ruleReveal = hud.ruleReveal;
-const lootHintOpacity = hud.lootHintOpacity;
-const tipButton = hud.tipButton;
-const tipPanel = hud.tipPanel;
-const status_looks = hud.status_looks;
-const CombatLabel = hud.CombatLabel;
-const StatusSign = hud.StatusSign;
-const HeroSigns = hud.HeroSigns;
-const BossMeter = hud.BossMeter;
-const FoeMeter = hud.FoeMeter;
-const resetTransitions = hud.resetTransitions;
-const Reveal = hud.Reveal;
-const DeathReveal = hud.DeathReveal;
-const Prompt = hud.Prompt;
-const dial_radius = hud.dial_radius;
-const purseRect = hud.purseRect;
+const statusMote = hud_status.statusMote;
+const moteCount = hud_status.moteCount;
+const Chip = hud_meters.Chip;
+const DialSky = hud_dial.DialSky;
+const dialProgress = hud_dial.dialProgress;
+const EquipmentSlot = hud_equipment.EquipmentSlot;
+const itemGain = hud_loot.itemGain;
+const ruleReveal = hud_title.ruleReveal;
+const lootHintOpacity = hud_loot.lootHintOpacity;
+const tipButton = hud_tips.tipButton;
+const tipPanel = hud_tips.tipPanel;
+const status_looks = hud_status.status_looks;
+const CombatLabel = hud_status.CombatLabel;
+const StatusSign = hud_status.StatusSign;
+const HeroSigns = hud_status.HeroSigns;
+const BossMeter = hud_meters.BossMeter;
+const FoeMeter = hud_meters.FoeMeter;
+const resetTransitions = hud_play.resetTransitions;
+const Reveal = hud_meters.Reveal;
+const DeathReveal = hud_play.DeathReveal;
+const Prompt = hud_play.Prompt;
+const dial_radius = hud_dial.dial_radius;
+const purseRect = hud_loot.purseRect;
 const ui_fade = hud.ui_fade;
-const stamina_bar = hud.stamina_bar;
-const moteAt = hud.moteAt;
-const moteFade = hud.moteFade;
-const chip_hold = hud.chip_hold;
-const dialPoint = hud.dialPoint;
-const equipmentSlot = hud.equipmentSlot;
-const tipHeight = hud.tipHeight;
-const pickupSteps = hud.pickupSteps;
-const Status = hud.Status;
-const dizzy = hud.dizzy;
-const lootLayout = hud.lootLayout;
-const mana_bar = hud.mana_bar;
-const chip_drain = hud.chip_drain;
-const dialTrack = hud.dialTrack;
-const equipmentArea = hud.equipmentArea;
-const statusBounds = hud.statusBounds;
-const stepSwordTip = hud.stepSwordTip;
+const stamina_bar = hud_meters.stamina_bar;
+const moteAt = hud_status.moteAt;
+const moteFade = hud_status.moteFade;
+const chip_hold = hud_meters.chip_hold;
+const dialPoint = hud_dial.dialPoint;
+const equipmentSlot = hud_equipment.equipmentSlot;
+const tipHeight = hud_tips.tipHeight;
+const pickupSteps = hud_tips.pickupSteps;
+const Status = hud_status.Status;
+const dizzy = hud_status.dizzy;
+const lootLayout = hud_loot.lootLayout;
+const mana_bar = hud_meters.mana_bar;
+const chip_drain = hud_meters.chip_drain;
+const dialTrack = hud_dial.dialTrack;
+const equipmentArea = hud_equipment.equipmentArea;
+const statusBounds = hud_status.statusBounds;
+const stepSwordTip = hud_tips.stepSwordTip;
 const width = hud.width;
 const withAlpha = hud.withAlpha;
-const dial_center = hud.dial_center;
-const boss_name_rise = hud.boss_name_rise;
-const dial_major = hud.dial_major;
-const commandBounds = hud.commandBounds;
-const dial_marker_reach = hud.dial_marker_reach;
-const loot_hint_rise = hud.loot_hint_rise;
-const dial_arc = hud.dial_arc;
-const lootStackExtent = hud.lootStackExtent;
-const dial_edge_outer = hud.dial_edge_outer;
-const dial_edge_inner = hud.dial_edge_inner;
+const dial_center = hud_dial.dial_center;
+const boss_name_rise = hud_meters.boss_name_rise;
+const dial_major = hud_dial.dial_major;
+const commandBounds = hud_play.commandBounds;
+const dial_marker_reach = hud_dial.dial_marker_reach;
+const loot_hint_rise = hud_loot.loot_hint_rise;
+const dial_arc = hud_dial.dial_arc;
+const lootStackExtent = hud_loot.lootStackExtent;
+const dial_edge_outer = hud_dial.dial_edge_outer;
+const dial_edge_inner = hud_dial.dial_edge_inner;
 
 test "saving centers on the lettering and clears the panel, counters and pickups" {
     const Character = @import("character_view.zig").State;
@@ -197,12 +209,12 @@ test "spent stamina leaves a shadow that regeneration fills into" {
     var game = sim.Game{ .time = 1 };
     var chip = Chip{ .regenerates = true };
     _ = chip.update(&game, 1, 125);
-    game.time += sim.tick;
+    game.time += sim_time.tick;
     try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.6, 125));
-    game.time += sim.tick;
+    game.time += sim_time.tick;
     try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.62, 125));
     game.time += chip_hold + 0.2;
-    try std.testing.expectApproxEqAbs(1 - chip_drain * (0.2 + sim.tick), chip.update(&game, 0.7, 125), 0.0001);
+    try std.testing.expectApproxEqAbs(1 - chip_drain * (0.2 + sim_time.tick), chip.update(&game, 0.7, 125), 0.0001);
     game.time += 1;
     try std.testing.expectEqual(@as(f32, 0.8), chip.update(&game, 0.8, 125));
 }
@@ -265,7 +277,7 @@ test "the equipment cross staggers four frames that never overlap" {
 }
 
 test "loot shows the actual Fragment credit even with one space left" {
-    var buf: [32]u8 = undefined;
+    var buf: hud_loot.ItemGain = undefined;
     var entry = loot_model.LootNotices.Entry.init(.cracked_fragment, 0);
     entry.fragments = 1;
     try std.testing.expectEqualStrings("+1 Fragment", itemGain(entry, &buf));
@@ -433,9 +445,9 @@ test "overhead combat labels distinguish parries, guard breaks and each status t
 }
 
 test "STAGGERED! fades out before stars appear at the same height on a full stun" {
-    var f = sim.Foe.spawn(.pib, sim.zero);
+    var f = foe_model.Foe.spawn(.pib, calc.zero);
     f.staggerFromHit(5);
-    try std.testing.expectEqual(sim.FoeState.stagger, f.state);
+    try std.testing.expectEqual(foe_model.FoeState.stagger, f.state);
     try std.testing.expectEqual(StatusSign{}, StatusSign.stun(&f));
     f.daze(0.5 * f.stunThreshold());
     try std.testing.expectEqual(StatusSign{}, StatusSign.stun(&f));
@@ -521,8 +533,8 @@ test "Toad meter fades with pursuit and distance without moving the lock" {
 
 test "an earlier idle or slain boss does not hide the engaged boss meter" {
     var g = sim.Game{ .state = .playing };
-    g.foes[0] = .spawn(.mother_lantern, sim.zero);
-    g.foes[1] = .spawn(.mother_lantern, sim.zero);
+    g.foes[0] = .spawn(.mother_lantern, calc.zero);
+    g.foes[1] = .spawn(.mother_lantern, calc.zero);
     g.foes[1].state = .chase;
     g.foes[1].hp -= 1;
     var boss = BossMeter{};
@@ -541,7 +553,7 @@ test "an earlier idle or slain boss does not hide the engaged boss meter" {
     try std.testing.expectEqual(@as(f32, 1), boss.chip.update(&g, boss.health, boss.full));
     g.foes[0].hp = 0;
     g.foes[0].slain = 0;
-    g.foes[1] = .spawn(.mother_lantern, sim.zero);
+    g.foes[1] = .spawn(.mother_lantern, calc.zero);
     g.foes[1].state = .chase;
     g.foes[1].hp /= 2;
     g.time += ui_fade;
@@ -555,7 +567,7 @@ test "a foe meter fades with the corpse and resets before its slot is reused" {
     var foe_meter = FoeMeter{};
     const f = &g.foes[0];
     try std.testing.expect(!foe_meter.occupied(f, .{}));
-    f.* = sim.Foe.spawn(.pib, sim.zero);
+    f.* = foe_model.Foe.spawn(.pib, calc.zero);
     try std.testing.expect(foe_meter.occupied(f, .{}));
     _ = foe_meter.chip.update(&g, 1, @floatFromInt(f.max_hp));
     _ = foe_meter.bar.update(&g, true);
@@ -570,7 +582,7 @@ test "a foe meter fades with the corpse and resets before its slot is reused" {
     f.slain = null;
     try std.testing.expect(!foe_meter.occupied(f, previous));
     try std.testing.expectEqual(FoeMeter{}, foe_meter);
-    f.* = sim.Foe.spawn(.golem, sim.zero);
+    f.* = foe_model.Foe.spawn(.golem, calc.zero);
     g.time += ui_fade / 2;
     for ([_]*FoeMeter{ &foe_meter, &recycled }) |m| {
         try std.testing.expect(m.occupied(f, previous));
@@ -582,10 +594,10 @@ test "independent captures at the same time start with the selected flask visibl
     defer resetTransitions();
     var g = sim.Game{};
     resetTransitions();
-    try std.testing.expectEqual(@as(f32, 0), hud.transitions.mana_selection_reveal.update(&g, g.traveler.selected_flask == .mana));
+    try std.testing.expectEqual(@as(f32, 0), hud_play.transitions.mana_selection_reveal.update(&g, g.traveler.selected_flask == .mana));
     g.traveler.selected_flask = .mana;
     resetTransitions();
-    try std.testing.expectEqual(@as(f32, 1), hud.transitions.mana_selection_reveal.update(&g, g.traveler.selected_flask == .mana));
+    try std.testing.expectEqual(@as(f32, 1), hud_play.transitions.mana_selection_reveal.update(&g, g.traveler.selected_flask == .mana));
 }
 
 test "a revealed element eases in and out over the fade and starts settled in a new game" {

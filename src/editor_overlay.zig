@@ -7,6 +7,9 @@ const rl = @import("raylib");
 const arena = @import("arena.zig");
 const editor = @import("editor.zig");
 const editor_tool = @import("editor_tool.zig");
+const editor_border_tool = @import("editor_border_tool.zig");
+const editor_grip = @import("editor_grip.zig");
+const editor_location_tool = @import("editor_location_tool.zig");
 const ui = @import("editor_ui.zig");
 const jitter = @import("jitter.zig");
 const editor_view = @import("editor_view.zig");
@@ -278,32 +281,32 @@ const DraftOutline = struct {
     pub fn track(draft: *DraftOutline, e: *const editor.Editor, tool: *const editor_tool.Tool) !void {
         if (e.armed != .area_border) return;
         const point: ?[2]f32 = if (tool.cursor) |cursor| .{ cursor.x, cursor.z } else null;
-        const side = if (tool.border == .choose and point != null) tool.border.choose.split.side(point.?) else null;
+        const side = if (tool.border.draft == .choose and point != null) tool.border.draft.choose.split.side(point.?) else null;
         const next = DraftKey{
             .ground = e.sceneRevision().geometry.ground,
             .stale = e.ground_stale,
             .areas_revision = e.history.map_revision,
-            .draft = tool.border_revision,
+            .draft = tool.border.revision,
             .side = side,
         };
         const line = GroundLine(Listed){ .e = e, .out = .{ .segments = &draft.segments, .color = ui.chosen } };
-        const points = tool.border.points();
+        const points = tool.border.draft.points();
         if (!std.meta.eql(draft.key, @as(?DraftKey, next))) {
             draft.key = null;
             draft.cursor = null;
             draft.snap = null;
             draft.segments.clearRetainingCapacity();
             if (side) |active| {
-                const split = &tool.border.choose.split;
+                const split = &tool.border.draft.choose.split;
                 const face = if (active == .first) &split.first else &split.second;
                 try eachSide(face.points(), Unplaced{}, line);
             } else try line.path(points, false);
-            if (tool.border == .shape) try eachBorder(tool.shownAreas(e), e.map.floor(), line);
+            if (tool.border.draft == .shape) try eachBorder(tool.border.shownAreas(e), e.map.floor(), line);
             draft.fixed_end = draft.segments.items.len;
             draft.key = next;
         }
 
-        const cursor: ?Cursor = if (tool.border != .choose and tool.border != .shape and point != null) .{ .point = point.?, .distance = e.orbit.dist } else null;
+        const cursor: ?Cursor = if (tool.border.draft != .choose and tool.border.draft != .shape and point != null) .{ .point = point.?, .distance = e.orbit.dist } else null;
         if (std.meta.eql(cursor, draft.cursor)) return;
         draft.cursor = null;
         draft.snap = null;
@@ -313,22 +316,22 @@ const DraftOutline = struct {
             draft.snap = null;
         }
         if (cursor) |active| {
-            if (tool.border != .triangle) draft.snap = editor_tool.Tool.borderSnap(e, active.point);
+            if (tool.border.draft != .triangle) draft.snap = editor_border_tool.borderSnap(e, active.point);
             if (points.len != 0) try line.side(points[points.len - 1], draft.snap orelse active.point);
-            if (tool.border == .triangle and points.len == 2) try line.side(active.point, points[0]);
+            if (tool.border.draft == .triangle and points.len == 2) try line.side(active.point, points[0]);
         }
         draft.cursor = cursor;
     }
 
     fn draw(draft: *const DraftOutline, e: *const editor.Editor, tool: *const editor_tool.Tool) void {
         Outlines.draw(draft.segments.items);
-        const radius = editor_tool.Tool.zoomedReach(e, handle_reach);
-        try eachBorder(tool.shownAreas(e), e.map.floor(), Handles{ .e = e, .half = radius * point_half, .color = ui.water_blue });
-        for (tool.border.points()) |at| drawHandle(e, at, radius * point_half, ui.chosen);
-        if (tool.border == .shape) {
-            const shape = &tool.border.shape;
+        const radius = editor_grip.zoomedReach(e, handle_reach);
+        try eachBorder(tool.border.shownAreas(e), e.map.floor(), Handles{ .e = e, .half = radius * point_half, .color = ui.water_blue });
+        for (tool.border.draft.points()) |at| drawHandle(e, at, radius * point_half, ui.chosen);
+        if (tool.border.draft == .shape) {
+            const shape = &tool.border.draft.shape;
             drawHandle(e, shape.at(e.map.floor()), radius * grip_half, if (shape.blocked) ui.refused else ui.chosen);
-        } else if (tool.border_grip) |grip| {
+        } else if (tool.border.grip) |grip| {
             drawHandle(e, grip.at, radius * grip_half, ui.chosen);
         } else if (draft.snap) |at| {
             const marker = Flat{ .center = e.overlayPoint(at[0], at[1]), .radius = radius };
@@ -337,9 +340,9 @@ const DraftOutline = struct {
     }
 
     fn drawLocation(e: *const editor.Editor, tool: *const editor_tool.Tool) void {
-        const radius = editor_tool.Tool.zoomedReach(e, handle_reach);
+        const radius = editor_grip.zoomedReach(e, handle_reach);
         const handles = Handles{ .e = e, .half = radius * point_half, .color = ui.chosen };
-        const points = tool.location_path.constSlice();
+        const points = tool.location.path.constSlice();
         if (points.len != 0) {
             const line = GroundLine(Drawn){ .e = e, .out = .{ .color = ui.chosen } };
             try line.path(points, false);
@@ -347,15 +350,15 @@ const DraftOutline = struct {
             if (tool.cursor) |cursor| {
                 var at = area_map.Point{ cursor.x, cursor.z };
                 e.map.floor().clamp(&at[0], &at[1]);
-                if (tool.closesLocation(e, at)) at = points[0];
+                if (tool.location.closes(e, at)) at = points[0];
                 try line.side(points[points.len - 1], at);
                 drawHandle(e, at, radius * grip_half, ui.chosen);
             }
-        } else if (editor_tool.Tool.editableLocation(e)) |outline| {
+        } else if (editor_location_tool.editableLocation(e)) |outline| {
             try handles.path(outline.points(), true);
-            if (tool.location_drag) |d| {
+            if (tool.location.held) |d| {
                 drawHandle(e, outline.points()[d.grip.index], radius * grip_half, if (d.blocked) ui.refused else ui.chosen);
-            } else if (tool.location_grip) |grip| drawHandle(e, grip.at, radius * grip_half, ui.chosen);
+            } else if (tool.location.grip) |grip| drawHandle(e, grip.at, radius * grip_half, ui.chosen);
         }
     }
 
@@ -386,7 +389,7 @@ test "a triangle shows all three sides while aiming and after naming" {
     e.arm(.area_border);
     _ = e.groundNow();
     const path = try area_map.Path.fromSlice(&.{ .{ -3, -2 }, .{ 3, -2 }, .{ 0, 4 } });
-    var tool = editor_tool.Tool{ .cursor = v(0, 0, 4), .border = .{ .triangle = try area_map.Path.fromSlice(path.constSlice()[0..2]) } };
+    var tool = editor_tool.Tool{ .cursor = v(0, 0, 4), .border = .{ .draft = .{ .triangle = try area_map.Path.fromSlice(path.constSlice()[0..2]) } } };
     defer tool.deinit();
     var o = Outlines{};
     defer o.deinit();
@@ -442,11 +445,11 @@ pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const edi
     Outlines.draw(segments[outlines.ghost_from..]);
     const rim = view.rim.constSlice();
     if (rim.len > 1) for (rim[0 .. rim.len - 1], rim[1..]) |a, b| rl.drawLine3D(a, b, ui.floor_edge);
-    if (e.armed == .area_border or tool.location_path.len != 0 or (e.armed == .none and e.leadKind() == .location)) {
+    if (e.armed == .area_border or tool.location.path.len != 0 or (e.armed == .none and e.leadKind() == .location)) {
         rl.gl.rlDrawRenderBatchActive();
         rl.gl.rlDisableDepthTest();
         if (e.armed == .area_border) {
-            if (tool.border != .shape) Outlines.draw(segments[outlines.area_from..outlines.selection_end]);
+            if (tool.border.draft != .shape) Outlines.draw(segments[outlines.area_from..outlines.selection_end]);
             outlines.draft.draw(e, tool);
         } else DraftOutline.drawLocation(e, tool);
         rl.gl.rlDrawRenderBatchActive();

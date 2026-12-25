@@ -10,7 +10,7 @@ Follow [Feeling and discovery](DISCOVERY.md) when reviewing the fight.
 
 ## HUD checks
 
-- Check the [equipment cross](../src/hud.zig) at lower left. Spell above hands, flask below, meters clear of flask. Empty frames stay visible without button labels. Move the bow between hands and check its count follows.
+- Check the [equipment cross](../src/hud_equipment.zig) at lower left. Spell above hands, flask below, meters clear of flask. Empty frames stay visible without button labels. Move the bow between hands and check its count follows.
 - Compare the world just before the flash, at full blindness and halfway through recovery. The scene should lose much of its color and recover with sight. Check the dial’s muted colors at different times of day.
 
 ## Verification

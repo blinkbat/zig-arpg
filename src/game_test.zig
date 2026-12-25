@@ -70,7 +70,7 @@ const Feedback = combat.Feedback;
 const Item = map_items.Item;
 const Reach = interaction.Reach;
 const terrain = arena.terrain;
-const zero = game.zero;
+const zero = calc.zero;
 const stamina_flash_time = game.stamina_flash_time;
 const item_capacity = game.item_capacity;
 const Game = game.Game;
@@ -630,6 +630,7 @@ test "twinned centipede splashes in clear and murky shallows while tunneling and
             .clear => .splash,
             .murkwater => .murk_splash,
             .lava => .lava_splash,
+            .fungal_soup => .soup_splash,
         };
         c.dive(false);
         c.resting_dive = true;
@@ -920,7 +921,12 @@ test "a turned mimic stays disguised until opened, then fights and pays normal r
     f.state = .chase;
     f.outside_time = foe_ai.leash_grace;
     g.pos = v(foe_ai.leash_radius + 3, 0, 0);
-    for (0..ticksOf(1)) |_| g.advanceFoe(f, area);
+    f.face = arena.facingOf(-90);
+    for (0..ticksOf(1)) |_| {
+        const before = f.face;
+        g.advanceFoe(f, area);
+        try std.testing.expect(@abs(calc.angleXZ(before, f.face)) < 0.06);
+    }
     try std.testing.expect(f.disguised());
     try std.testing.expectEqual(arena.facingOf(90), f.face);
     try std.testing.expectEqual(v(1.1, 0, 0), f.pos);
@@ -1176,15 +1182,16 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
     try std.testing.expectEqual(Item.sword, g.traveler.loot_notices.popups.constSlice()[0].item);
 
     const hud = @import("hud.zig");
+    const hud_tips = @import("hud_tips.zig");
     const size = hud.View.reference;
     const pointer = rl.Vector2.init(0, 0);
-    try std.testing.expect(hud.stepSwordTip(&g, .{}, pointer, size, 0.075));
+    try std.testing.expect(hud_tips.stepSwordTip(&g, .{}, pointer, size, 0.075));
     try std.testing.expect(g.traveler.tips.sword.opacity > 0 and g.traveler.tips.sword.opacity < 1);
-    _ = hud.stepSwordTip(&g, .{}, pointer, size, LootNotices.duration + 1);
+    _ = hud_tips.stepSwordTip(&g, .{}, pointer, size, LootNotices.duration + 1);
     try std.testing.expect(g.traveler.tips.sword.active and g.traveler.tips.sword.opacity == 1);
-    try std.testing.expect(hud.stepSwordTip(&g, .{ .confirm = true }, pointer, size, 0.075));
+    try std.testing.expect(hud_tips.stepSwordTip(&g, .{ .confirm = true }, pointer, size, 0.075));
     try std.testing.expect(!g.traveler.tips.sword.active and g.traveler.tips.sword.opacity > 0 and g.traveler.tips.sword.opacity < 1);
-    try std.testing.expect(!hud.stepSwordTip(&g, .{}, pointer, size, 0.2));
+    try std.testing.expect(!hud_tips.stepSwordTip(&g, .{}, pointer, size, 0.2));
     try std.testing.expectEqual(@as(f32, 0), g.traveler.tips.sword.opacity);
 
     const cave_index = for (g.caves.constSlice(), 0..) |c, i| {
@@ -1216,7 +1223,7 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
     try std.testing.expectEqual(.playing, menu.screen);
     try std.testing.expect(g.traveler.tips.sword.active and !g.traveler.tips.sword.waiting_for_equip);
     try std.testing.expectEqual(progression.Hand.right, g.traveler.tips.sword.hand.?);
-    try std.testing.expect(hud.stepSwordTip(&g, .{ .back = true }, pointer, size, 0.2));
+    try std.testing.expect(hud_tips.stepSwordTip(&g, .{ .back = true }, pointer, size, 0.2));
 
     g.update(.{ .attack = true, .aim = door.into }, area);
     advance(&g, ticksOf(hero_action.attack_time) + 1, .{}, area);

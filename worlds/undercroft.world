@@ -135,7 +135,7 @@ at: standing_torch 1.4050233 -4.426239 8 1 seed=219
 at: rock -3.3480794 1.8801537 47 1.3 seed=8294
 at: boulder -4.621196 3.9351068 38 1.35 seed=6754 rock.brightness=137
 at: small_rocks 2.1449034 -4.3788953 76 1.2 seed=5359
-at: small_rocks -2.8699408 3.009137 231 0.85 seed=7865
+at: small_rocks -2.9735327 3.8454502 231 0.85 seed=7865
 at: crystal 5.768908 -5.4510684 22 seed=85058
 at: small_rocks -4.928782 -3.8501415 245 0.9322558 lean=5.2726445 leanDir=44 seed=2769662706
 at: small_rocks -4.3493986 -3.879013 154 0.75973225 lean=2.2723312 leanDir=256 seed=850691524
@@ -166,3 +166,17 @@ at: bush -0.90865874 4.3189774 323 1.09 lean=2.917681 leanDir=138 seed=670500645
 at: bush 0.07237815 -0.5007143 135.5 0.90999997 lean=2.917681 leanDir=138 seed=670500645 branching=opposite_pairs crown=weeping leafShape=lance leafSize=small trunkHeight=medium leaves.hue=246 leaves.saturation=48
 at: bush 8.399781 0.9114456 135.5 0.90999997 lean=2.917681 leanDir=138 seed=670500645 branching=opposite_pairs crown=weeping leafShape=lance leafSize=small trunkHeight=medium leaves.hue=246 leaves.saturation=48
 at: bush 9.107043 1.6942806 90.5 1.3399999 lean=2.917681 leanDir=138 seed=670500645 branching=opposite_pairs crown=weeping leafShape=lance leafSize=small trunkHeight=medium leaves.hue=246 leaves.saturation=48
+at: bedroll 3.371845 -5.218031 34 1 lean=0.83316237 leanDir=33 seed=939625647
+at: sack 4.1348805 -5.580307 249 0.85617733 lean=1.4307101 leanDir=347 seed=2104818074
+at: sack 4.4724283 -6.034504 282 1.145324 lean=1.4352938 leanDir=159 seed=3013067696
+at: location 5.683295 -4.5216117 0 w=7.940423 d=7.615241 locationName=bedroll path=-0.81376505,-1:1,-0.6648593:0.894737,1:-1,1
+at: stalagmite -3.3204687 -3.7265396 238 1.1290035 lean=0.8702583 leanDir=269 seed=3497254779 calcite.saturation=116 calcite.contrast=121 calcite.brightness=102
+at: stalagmite -7.425374 -2.384882 341 1.0026331 lean=0.9929147 leanDir=74 seed=1859949523
+at: stalagmite -5.2887897 -7.2286816 113 0.66999996 lean=0.9848865 leanDir=82 seed=2443994578 calcite.brightness=97
+at: stalagmite -9.095794 -5.5560036 31 1.0711876 lean=0.6120914 leanDir=204 seed=1423130939 calcite.brightness=100
+at: stalagmite 9.463697 -3.2386742 327 1.1149242 lean=1.0598263 leanDir=40 seed=3667448941
+at: stalagmite 7.802295 -4.8939114 113 0.66999996 lean=0.9848865 leanDir=82 seed=2443994578 calcite.brightness=97
+at: stalagmite -2.8808877 3.1151733 113 0.66999996 lean=0.9848865 leanDir=82 seed=2443994578 calcite.brightness=97
+dialog_line: {"id":2,"dialog":0,"name":"sees bedroll","speaker":"Wanderer","portrait":"hero","portrait_version":null,"saved_speaker":{"id":1,"portrait":"speaker"},"text":"Looks like someone left in a hurry...","next":0,"choices":[]}
+trigger: {"id":1,"name":"New conversation","event":"interact","location":"bedroll","enabled":true,"repeat":false,"priority":0,"hold_for_boulders":false,"conditions":[],"actions":[{"kind":"open_dialog","target":0,"seconds":1,"text":"","location":""}]}
+trigger: {"id":2,"name":"sees bedroll","event":"enter_location","location":"bedroll","enabled":true,"repeat":false,"priority":0,"hold_for_boulders":false,"conditions":[],"actions":[{"kind":"open_dialog","target":2,"seconds":1,"text":"","location":""}]}

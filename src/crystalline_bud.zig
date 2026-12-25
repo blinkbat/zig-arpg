@@ -22,7 +22,7 @@ const mature_scale = 0.72;
 const clearance: f32 = 0.78 * mature_scale;
 const calyx = v(0.04, 1.06, -0.03);
 const tip = v(0.18, 1.92, -0.09);
-const zero = v(0, 0, 0);
+const zero = calc.zero;
 
 pub const Look = struct {
     crystal: wardrobe.ColorLook,

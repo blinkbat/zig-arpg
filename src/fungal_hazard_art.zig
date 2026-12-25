@@ -1,0 +1,333 @@
+const std = @import("std");
+const rl = @import("raylib");
+const arena = @import("arena.zig");
+const calc = @import("calc.zig");
+const canvas = @import("canvas.zig");
+const effects_art = @import("effects_art.zig");
+const game = @import("game.zig");
+const hazards = @import("fungal_hazards.zig");
+const model = @import("creature_figure.zig");
+const paper = @import("paper.zig");
+const vision = @import("vision.zig");
+const wardrobe = @import("wardrobe.zig");
+const Glow = @import("mother_lantern.zig").Glow;
+
+const V = rl.Vector3;
+const v = V.init;
+const Fungi = hazards.Fungi;
+const Shroom = hazards.Shroom;
+const lerp = std.math.lerp;
+const tau = std.math.tau;
+const tone = paper.tintHex;
+const Region = effects_art.Region;
+
+const frost: u24 = 0xdcf6ff;
+const abyss: u24 = 0x1c3f7a;
+
+const number = calc.number;
+
+pub const ShroomPose = struct {
+    pos: V,
+    seed: f32,
+    grown: f32,
+    heat: f32,
+    throb: f32,
+    left: f32,
+    shadow_opacity: f32,
+    glow: u24,
+    fitting: wardrobe.Fitting,
+
+    pub fn of(s: Shroom, glow: u24, opacity: f32) ShroomPose {
+        const heat = s.heat();
+        return .{
+            .pos = s.pos,
+            .seed = s.seed,
+            .grown = s.grown(),
+            .heat = heat,
+            .throb = @sin(s.age * lerp(3, 26, heat) + s.seed) * lerp(0.02, 0.07, heat),
+            .left = if (s.ends == .burst and s.ended != null) 0 else s.shown(),
+            .shadow_opacity = opacity,
+            .glow = glow,
+            .fitting = s.source.fitting,
+        };
+    }
+
+    const sides = 20;
+    const lobes = 5;
+    const Row = struct { y: f32, r: f32, lobe: f32, shade: f32 };
+    const cap = [_]Row{
+        .{ .y = 0.34, .r = 0.24, .lobe = 0.02, .shade = 0.50 },
+        .{ .y = 0.27, .r = 0.46, .lobe = 0.06, .shade = 0.66 },
+        .{ .y = 0.42, .r = 0.61, .lobe = 0.08, .shade = 0.88 },
+        .{ .y = 0.66, .r = 0.64, .lobe = 0.08, .shade = 1.00 },
+        .{ .y = 0.88, .r = 0.54, .lobe = 0.06, .shade = 1.08 },
+        .{ .y = 1.03, .r = 0.32, .lobe = 0.03, .shade = 1.14 },
+    };
+
+    fn lobed(a: f32) f32 {
+        return @abs(@cos(0.5 * lobes * a)) - 0.6;
+    }
+
+    pub fn append(s: ShroomPose, mesh: *paper.Mesh) void {
+        const size = s.grown * s.left;
+        if (size < 0.02) return;
+        const wide = size * (1 + 0.30 * s.heat + s.throb);
+        const tall = size * (1 + 0.26 * s.heat - 0.7 * s.throb);
+        const seed: usize = @intFromFloat(100 * s.seed);
+        const face = calc.heading(s.seed, 0);
+        const fig = model.Figure{ .mesh = mesh, .map = .{ .frame = model.frameOf(s.pos, face), .seed = seed, .facet_contrast = 0.7 }, .fitting = s.fitting, .shadow_opacity = s.shadow_opacity };
+        const flesh = wardrobe.Part.neruj_flesh.pigment();
+        model.loft(fig.painted(.neruj_flesh), &.{
+            .{ .at = v(0, 0, 0), .w = 0.30 * wide, .h = 0.30 * wide, .shade = 0.72 },
+            .{ .at = v(0, 0.16 * tall, 0), .w = 0.36 * wide, .h = 0.36 * wide, .shade = 0.95 },
+            .{ .at = v(0, 0.37 * tall, 0), .w = 0.27 * wide, .h = 0.27 * wide, .shade = 0.80 },
+        }, v(0, 0, 1), 9, wardrobe.blendHex(flesh, s.glow, 0.35 * s.heat), 40, 0.1);
+        const skin = wardrobe.blendHex(wardrobe.blendHex(abyss, s.glow, lerp(0.38, 0.66, s.heat)), frost, 0.06 * s.heat);
+        const deep = wardrobe.blendHex(abyss, s.glow, 0.2 + 0.32 * s.heat);
+        const lit = fig.banded(wardrobe.eye_glow_band);
+        var below: [sides]V = undefined;
+        for (cap, 0..) |row, j| {
+            var ring: [sides]V = undefined;
+            for (&ring, 0..) |*at, i| {
+                const a = number(i) * tau / sides;
+                const r = wide * (row.r + row.lobe * lobed(a) + 0.03 * (calc.scatter(seed + i + 19 * j) - 0.5));
+                at.* = v(@sin(a) * r, tall * (row.y + 0.10 * row.lobe * @cos(2 * a)), @cos(a) * r);
+            }
+            if (j > 0) for (0..sides) |i| {
+                const k = (i + 1) % sides;
+                const crease = lerp(0.88, 1.06, calc.ramp(lobed((number(i) + 0.5) * tau / sides), -0.6, 0.4));
+                const pigment = if (j == 1) deep else skin;
+                lit.quad(below[i], below[k], ring[k], ring[i], tone(pigment, row.shade * crease * fig.map.worn(200 + 31 * j + i, 0.16)));
+            };
+            below = ring;
+        }
+        for (0..sides) |i| lit.tri(below[i], below[(i + 1) % sides], v(0, 1.08 * tall, 0), tone(skin, 1.2 * fig.map.worn(700 + i, 0.14)));
+        s.spots(fig, wide, tall, seed);
+    }
+
+    fn spots(s: ShroomPose, fig: model.Figure, wide: f32, tall: f32, seed: usize) void {
+        const lit = fig.banded(wardrobe.eye_glow_band);
+        const pigment = wardrobe.blendHex(s.glow, frost, lerp(0.3, 0.55, s.heat));
+        for (0..9) |i| {
+            const a = calc.goldenTurn(s.seed, i);
+            const j: usize = if (i % 3 == 0) 4 else 3;
+            const lower = cap[j - 1];
+            const upper = cap[j];
+            const t = calc.scatter(seed + 7 * i);
+            const y = lerp(lower.y, upper.y, t);
+            const r = lerp(lower.r, upper.r, t) + lerp(lower.lobe, upper.lobe, t) * lobed(a);
+            const at = v(@sin(a) * r * wide, y * tall, @cos(a) * r * wide);
+            const out = v(@sin(a), if (j == 4) 0.85 else 0.35, @cos(a)).normalize();
+            const axes = paper.basis(out, v(0, 1, 0), 0.95);
+            const size = wide * lerp(0.055, 0.105, calc.scatter(seed + 3 * i + 1)) * (1 + 0.4 * s.heat);
+            const base = paper.section(6, at.subtract(out.scale(0.02)), axes.x, axes.y, size, size);
+            lit.fan(at.add(out.scale(0.55 * size)), &base, pigment);
+        }
+    }
+};
+
+pub const ShroomPoses = [Fungi.shroom_capacity]?ShroomPose;
+
+pub fn shroomPoses(g: *const game.Game, fade: ?*const vision.TerrainFade, area: *arena.Arena) ShroomPoses {
+    var out: ShroomPoses = @splat(null);
+    for (g.fungi.shrooms.constSlice(), out[0..g.fungi.shrooms.len]) |shroom, *pose| {
+        const opacity = g.vision.renderOpacity(g.pos, shroom.pos, fade, area);
+        if (opacity > 0) pose.* = .of(shroom, wardrobe.Part.neruj_crystal.pigment(), opacity);
+    }
+    return out;
+}
+
+pub const max_glows = Fungi.shroom_capacity + Fungi.ball_capacity + Fungi.flare_capacity;
+pub const Glows = std.BoundedArray(Glow, max_glows);
+
+pub const Visibility = struct {
+    const Lit = struct { shown: f32 = 0, color: u24 = 0 };
+    shrooms: [Fungi.shroom_capacity]Lit = undefined,
+    balls: [Fungi.ball_capacity]Lit = undefined,
+    flares: [Fungi.flare_capacity]Lit = undefined,
+
+    pub fn prepare(g: *const game.Game, fade: ?*const vision.TerrainFade, area: *arena.Arena, looks: *const wardrobe.Looks) Visibility {
+        const cuts = area.cuts();
+        var out = Visibility{};
+        const h = &g.fungi;
+        for (h.shrooms.constSlice(), 0..) |s, i| out.shrooms[i] = .{ .shown = effects_art.visibleOpacity(g, s.pos, s.shown(), fade, area), .color = cuts.dyed(s.source.fitting, .neruj_crystal, looks) };
+        for (h.balls.constSlice(), 0..) |b, i| out.balls[i] = .{ .shown = effects_art.selfLitOpacity(g, b.pos(), b.shown(), fade, area), .color = cuts.dyed(b.source.fitting, .neruj_spores, looks) };
+        for (h.flares.constSlice(), 0..) |f, i| out.flares[i] = .{ .shown = effects_art.selfLitOpacity(g, f.pos, 1, fade, area), .color = cuts.dyed(f.source.fitting, .neruj_crystal, looks) };
+        return out;
+    }
+};
+
+// Pigments wash out as light, so what they shine is purer than what they show.
+pub fn cast(color: u24, purity: f32) u24 {
+    var c = wardrobe.hexColor(color, 255);
+    const most = calc.fromByte(@max(1, c.r, c.g, c.b));
+    inline for (.{ "r", "g", "b" }) |field| @field(c, field) = calc.toByte(most * std.math.pow(f32, calc.fromByte(@field(c, field)) / most, purity));
+    return wardrobe.hexOf(c);
+}
+
+const crystal_purity: f32 = 2;
+
+pub fn glows(g: *const game.Game, visibility: *const Visibility) Glows {
+    var out = Glows{};
+    for (g.fungi.shrooms.constSlice(), 0..) |s, i| {
+        const lit = visibility.shrooms[i];
+        const power = (6 * s.grown() + 8 * s.size * s.heat()) * lit.shown;
+        if (power > 0) out.appendAssumeCapacity(.{ .at = s.pos.add(v(0, 1.3 * s.size, 0)), .color = cast(lit.color, crystal_purity), .power = power, .reach = s.size * (4.6 + 1.6 * s.heat()), .halo = 0 });
+    }
+    for (g.fungi.balls.constSlice(), 0..) |b, i| {
+        const lit = visibility.balls[i];
+        if (lit.shown > 0) out.appendAssumeCapacity(.{ .at = b.pos(), .color = lit.color, .power = 5 * lit.shown, .reach = 4.2, .halo = 0 });
+    }
+    for (g.fungi.flares.constSlice(), 0..) |f, i| {
+        const lit = visibility.flares[i];
+        const left = 1 - f.spent();
+        const power = lit.shown * 46 * f.size * left * left;
+        if (power > 0) out.appendAssumeCapacity(.{ .at = f.pos.add(v(0, 0.25, 0)), .color = cast(lit.color, crystal_purity), .power = power, .reach = 8.5 * f.size, .halo = 0, .casts = true });
+    }
+    return out;
+}
+
+pub fn ink(color: u24, alpha: f32) rl.Color {
+    return wardrobe.hexColor(color, calc.toByte(alpha));
+}
+
+pub fn draw(g: *const game.Game, visibility: *const Visibility, forward: V, region: ?*const Region) void {
+    const h = &g.fungi;
+    if (h.shrooms.len + h.balls.len + h.flares.len == 0) return;
+    canvas.texCoord(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow);
+    defer canvas.texCoord(0, 0);
+    const plane = effects_art.facing(forward);
+    for (h.shrooms.constSlice(), 0..) |s, i| {
+        const lit = visibility.shrooms[i];
+        if (lit.shown == 0) continue;
+        if (s.ended == null or s.ends != .burst) {
+            const aura = ShroomPose.of(s, lit.color, lit.shown);
+            const middle = s.pos.add(v(0, 0.62 * aura.grown, 0));
+            const spread = aura.grown * aura.left * (1.35 + 0.45 * aura.heat + 3 * aura.throb);
+            if (spread > 0 and effects_art.reachesRegion(region, .{ .center = middle, .radius = spread }))
+                groundHalo(middle, s.pos.y, spread, ink(lit.color, lerp(0.18, 0.32, aura.heat) * lit.shown), plane, forward);
+            continue;
+        }
+        const t = calc.ramp(s.ended.?, 0, Shroom.flash);
+        const at = s.pos.add(v(0, 0.6 * s.size, 0));
+        const size = s.size * Shroom.reach * lerp(0.6, 1.25, calc.ease(t, 0, 1));
+        if (!effects_art.reachesRegion(region, .{ .center = at, .radius = size })) continue;
+        groundHalo(at, s.pos.y, size, ink(wardrobe.blendHex(lit.color, frost, 1 - t), 0.85 * lit.shown), plane, forward);
+    }
+    for (h.balls.constSlice(), 0..) |b, i| {
+        const lit = visibility.balls[i];
+        const at = b.pos();
+        if (lit.shown == 0 or !effects_art.reachesRegion(region, .{ .center = at, .radius = 1.6 })) continue;
+        drawBall(b, lit.shown, lit.color, plane, forward);
+    }
+    for (h.flares.constSlice(), 0..) |f, i| {
+        const lit = visibility.flares[i];
+        const flash = burst.scaled(f.size);
+        if (lit.shown == 0 or !effects_art.reachesRegion(region, .{ .center = f.pos, .radius = flash.span() })) continue;
+        drawFlash(flash, f.pos, f.floor, f.spent(), lit.shown, lit.color, plane, forward);
+    }
+}
+
+// Slides a halo toward the camera until the ground no longer cuts its lower edge.
+fn groundHalo(at: V, ground: f32, size: f32, color: rl.Color, plane: paper.Basis, forward: V) void {
+    const sunk = @max(0, ground + size * plane.y.y - at.y);
+    const near = at.subtract(forward.scale(sunk / @max(0.2, -forward.y)));
+    effects_art.paintHalo(near, plane.x.scale(size), plane.y.scale(size), color, forward, null);
+}
+
+pub fn softRibbon(points: []const V, sides: []const V, width: f32, core: rl.Color, heads: []const f32) void {
+    const gl = rl.gl;
+    gl.rlBegin(gl.rl_triangles);
+    defer gl.rlEnd();
+    for (1..points.len) |i| for ([_]f32{ -1, 1 }) |side| {
+        const a = points[i - 1];
+        const b = points[i];
+        const c = b.add(sides[i].scale(side * width));
+        const d = a.add(sides[i - 1].scale(side * width));
+        var near = core;
+        near.a = calc.toByte(calc.fromByte(core.a) * heads[i - 1]);
+        var far = core;
+        far.a = calc.toByte(calc.fromByte(core.a) * heads[i]);
+        var clear = core;
+        clear.a = 0;
+        const corners = [_]struct { V, rl.Color }{ .{ a, near }, .{ b, far }, .{ c, clear }, .{ a, near }, .{ c, clear }, .{ d, clear } };
+        for (0..corners.len) |k| {
+            const at = corners[if (side < 0) corners.len - 1 - k else k];
+            paper.colorVertex(at[0], at[1]);
+        }
+    };
+}
+
+// Impacts higher than this leave no ring on the ground.
+const ring_lift: f32 = 0.9;
+
+pub const Flash = struct {
+    size: f32,
+    rays: usize,
+    pale: u24,
+    ring: f32,
+    ring_width: f32,
+
+    pub fn scaled(q: Flash, size: f32) Flash {
+        var out = q;
+        inline for (.{ "size", "ring", "ring_width" }) |field| @field(out, field) *= size;
+        return out;
+    }
+
+    pub fn span(q: Flash) f32 {
+        return @max(1.9 * q.size, q.ring + q.ring_width);
+    }
+};
+const burst = Flash{ .size = 1.5, .rays = 9, .pale = frost, .ring = Shroom.reach, .ring_width = 0.34 };
+
+pub fn drawFlash(q: Flash, pos: V, floor: f32, t: f32, shown: f32, color: u24, plane: paper.Basis, forward: V) void {
+    const left = 1 - t;
+    const bloom = q.size * lerp(0.7, 1.3, calc.ease(t, 0, 0.4));
+    groundHalo(pos, floor, bloom, ink(wardrobe.blendHex(color, q.pale, left), 0.75 * left * left * shown), plane, forward);
+    const seed: usize = @intFromFloat(@abs(31 * pos.x + 57 * pos.z));
+    for (0..q.rays) |i| {
+        const a = calc.goldenTurn(pos.x + pos.z, i);
+        const out = plane.x.scale(@cos(a)).add(plane.y.scale(@sin(a)));
+        const reach = q.size * lerp(0.8, 1.9, calc.scatter(seed + i)) * calc.ease(t, 0, 0.35);
+        const points = [_]V{ pos.add(out.scale(0.35 * reach)), pos.add(out.scale(0.7 * reach)), pos.add(out.scale(reach)) };
+        const side = out.crossProduct(forward).normalize();
+        softRibbon(&points, &.{ side, side.scale(0.6), side.scale(0.1) }, 0.10 * q.size, ink(q.pale, 0.9 * left * shown), &.{ 1, 0.8, 0 });
+    }
+    if (pos.y - floor > ring_lift) return;
+    const spread = q.ring * calc.ease(t, 0, 0.6);
+    const count = 24;
+    var rim: [count + 1]V = undefined;
+    var sides: [count + 1]V = undefined;
+    for (&rim, &sides, 0..) |*at, *side, i| {
+        const a = tau * number(i) / count;
+        side.* = v(@cos(a), 0, @sin(a));
+        at.* = v(pos.x, floor + 0.06, pos.z).add(side.scale(spread));
+    }
+    softRibbon(&rim, &sides, q.ring_width, ink(color, 0.65 * left * shown), &(@as([count + 1]f32, @splat(1))));
+}
+
+fn drawBall(b: hazards.Ball, shown: f32, color: u24, plane: paper.Basis, forward: V) void {
+    const deep = tone(color, 0.62);
+    const pale = wardrobe.blendHex(color, 0xdfe9ff, 0.55);
+    const puffs = 7;
+    for (0..puffs) |k| {
+        var past = b;
+        past.age -= 0.035 * number(puffs - k);
+        if (past.age <= 0) continue;
+        const t = 1 - number(k) / puffs;
+        const drift = v(0.10 * @sin(b.seed + 2.3 * number(k)), 0.10 * t, 0.10 * @cos(b.seed + 1.7 * number(k)));
+        const size = lerp(0.34, 0.20, t);
+        effects_art.paintHalo(past.pos().add(drift), plane.x.scale(size), plane.y.scale(size), ink(wardrobe.blendHex(color, pale, t), 0.5 * (1 - t) * shown), forward, null);
+    }
+    const at = b.pos();
+    const velocity = b.velocity().scale(0.25);
+    effects_art.paintHalo(at, plane.x.scale(0.62), plane.y.scale(0.62), ink(color, 0.42 * shown), forward, null);
+    for (0..9) |k| {
+        const a = calc.goldenTurn(b.seed + 5 * b.age, k);
+        const lift = 1 - 2 * (number(k) + 0.5) / 9;
+        const rim = @sqrt(1 - lift * lift);
+        const out = v(rim * @sin(a), lift, rim * @cos(a));
+        effects_art.paintDroplet(at.add(out.scale(0.24)), 0.085, calc.zero, b.seed + number(k), ink(if (k % 2 == 0) pale else deep, shown), forward);
+    }
+    effects_art.paintDroplet(at, 0.26, velocity, b.seed, ink(color, shown), forward);
+}

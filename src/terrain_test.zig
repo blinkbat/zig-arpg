@@ -91,7 +91,7 @@ test "cliff placement before a terrain rebuild accounts for the shallow bed" {
 const test_radius = actor_radius;
 
 fn testGround(w: *const world.World) *Ground {
-    const g = std.testing.allocator.create(Ground) catch unreachable;
+    const g = std.testing.allocator.create(Ground) catch @panic("OOM");
     g.build(w);
     return g;
 }

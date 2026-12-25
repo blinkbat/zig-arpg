@@ -5,6 +5,8 @@ const retro = @import("retro.zig");
 
 pub const typingKey = controls.pressedOrRepeat;
 
+pub const Modifiers = struct { ctrl: bool = false, shift: bool = false, alt: bool = false };
+
 pub const Input = struct {
     camera: rl.Camera3D,
     filter: retro.Settings = .{},
@@ -33,6 +35,7 @@ pub const Input = struct {
     home: bool = false,
     end: bool = false,
     typed: std.BoundedArray(u8, typed_capacity) = .{},
+    text: TextKeys = .{},
     dt: f32 = 0,
 
     const typed_capacity = 16 * 4;
@@ -41,12 +44,19 @@ pub const Input = struct {
         return in.keys.contains(k);
     }
 
-    pub fn sampleKeys(ctrl: bool, shift: bool) std.EnumSet(Key) {
+    pub fn textKeys(in: *const Input) TextKeys {
+        var held = in.text;
+        held.typed = in.typed.constSlice();
+        held.backspace = in.backspace;
+        return held;
+    }
+
+    pub fn sampleKeys(held: Modifiers) std.EnumSet(Key) {
         var pressed = std.EnumSet(Key){};
-        for (std.enums.values(Key)) |k| pressed.setPresent(k, keys.get(k).pressed(ctrl));
+        for (std.enums.values(Key)) |k| pressed.setPresent(k, keys.get(k).pressed(held.ctrl));
         const undo = pressed.contains(.undo);
-        pressed.setPresent(.undo, undo and !shift);
-        pressed.setPresent(.redo, pressed.contains(.redo) or (shift and undo));
+        pressed.setPresent(.undo, undo and !held.shift);
+        pressed.setPresent(.redo, pressed.contains(.redo) or (held.shift and undo));
         return pressed;
     }
 
@@ -88,7 +98,7 @@ pub const Input = struct {
                 .x = controls.keyAxis(dirs.right, dirs.left),
                 .y = controls.keyAxis(dirs.up, dirs.down),
             },
-            .keys = sampleKeys(ctrl, shift),
+            .keys = sampleKeys(.{ .ctrl = ctrl, .shift = shift }),
             .escape = rl.isKeyPressed(controls.bindings.pause.key),
             .enter = rl.isKeyPressed(controls.bindings.confirm.key),
             .backspace = typingKey(.backspace),
@@ -97,7 +107,55 @@ pub const Input = struct {
             .home = rl.isKeyPressed(.home),
             .end = rl.isKeyPressed(.end),
             .typed = sampleTyped(),
+            .text = TextKeys.sample(""),
             .dt = dt,
+        };
+    }
+};
+
+pub const TextKeys = struct {
+    left: bool = false,
+    right: bool = false,
+    up: bool = false,
+    down: bool = false,
+    home: bool = false,
+    end: bool = false,
+    backspace: bool = false,
+    delete: bool = false,
+    ctrl: bool = false,
+    shift: bool = false,
+    all: bool = false,
+    copy: bool = false,
+    cut: bool = false,
+    undo: bool = false,
+    redo: bool = false,
+    paste: ?[]const u8 = null,
+    typed: []const u8 = "",
+
+    pub fn sample(typed: []const u8) TextKeys {
+        // AltGr reports as Ctrl+Alt while it types a character.
+        const ctrl = controls.ctrlDown() and !controls.altDown();
+        const shift = controls.shiftDown();
+        const undo = ctrl and typingKey(.z);
+        const clipboard = if (ctrl and typingKey(.v)) rl.cdef.GetClipboardText() else null;
+        return .{
+            .left = typingKey(.left),
+            .right = typingKey(.right),
+            .up = typingKey(.up),
+            .down = typingKey(.down),
+            .home = typingKey(.home),
+            .end = typingKey(.end),
+            .backspace = typingKey(.backspace),
+            .delete = typingKey(.delete),
+            .ctrl = ctrl,
+            .shift = shift,
+            .all = ctrl and rl.isKeyPressed(.a),
+            .copy = ctrl and rl.isKeyPressed(.c),
+            .cut = ctrl and rl.isKeyPressed(.x),
+            .undo = undo and !shift,
+            .redo = (undo and shift) or (ctrl and typingKey(.y)),
+            .paste = if (clipboard) |text| std.mem.span(text) else null,
+            .typed = typed,
         };
     }
 };

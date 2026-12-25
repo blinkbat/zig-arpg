@@ -17,6 +17,7 @@ const progression = @import("progression.zig");
 const time = @import("sim_time.zig");
 const vision = @import("vision.zig");
 const world = @import("world.zig");
+const hazard_model = @import("lantern_hazards.zig");
 
 const V = rl.Vector3;
 const v = V.init;
@@ -609,10 +610,10 @@ test "Blinded cuts sight to arm's length even beside a fire, then lifts" {
     const area = try fixture.loadedArena(&map);
     defer area.destroy();
     sight.setPhase(vision.midnight, null);
-    try std.testing.expect(sight.visibility(game.zero, v(5, 0, -0.5), area) > 0);
+    try std.testing.expect(sight.visibility(calc.zero, v(5, 0, -0.5), area) > 0);
     sight.blindness = 1;
     sight.setPhase(vision.midnight, null);
-    try std.testing.expectEqual(@as(f32, 0), sight.visibility(game.zero, v(5, 0, -0.5), area));
+    try std.testing.expectEqual(@as(f32, 0), sight.visibility(calc.zero, v(5, 0, -0.5), area));
 }
 
 test "the soft lantern avoids arena rocks and the hero" {
@@ -717,7 +718,7 @@ test "a wound from beyond her leash wakes her and lasts until the grace runs out
 }
 
 test "Mother Lantern takes eight heavy blows to stun and one more after each recovery" {
-    var boss = Foe.spawn(.mother_lantern, game.zero);
+    var boss = Foe.spawn(.mother_lantern, calc.zero);
     const heavy = hero_action.heavy_strike;
     for (8..11) |hits| {
         for (0..hits) |i| {
@@ -731,7 +732,7 @@ test "Mother Lantern takes eight heavy blows to stun and one more after each rec
 }
 
 test "Mother Lantern keeps most of a half-filled stun bar through a short retreat" {
-    var boss = Foe.spawn(.mother_lantern, game.zero);
+    var boss = Foe.spawn(.mother_lantern, calc.zero);
     boss.daze(boss.stunThreshold() / 2);
     for (0..ticksOf(foe_model.pressure_time) - 1) |_| boss.settleStun();
     try std.testing.expectEqual(0.5, boss.stunLevel());
@@ -751,7 +752,7 @@ test "a stun that stops the flash makes her wait before charging it again" {
     f.state = .stunned;
     f.stun = f.stunThreshold();
     p.g.advanceFoe(f, p.area);
-    try std.testing.expect(f.wait(Move, .flash).* >= lantern_ai.interrupted_wait * f.lantern_motion.?.blow(.flash).cooldown - tick);
+    try std.testing.expect(f.wait(Move, .flash).* >= foe_model.interrupted_wait * f.lantern_motion.?.blow(.flash).cooldown - tick);
 }
 
 test "her pose stays continuous and inside projectile bounds through every move" {
@@ -762,7 +763,8 @@ test "her pose stays continuous and inside projectile bounds through every move"
     const m = &f.lantern_motion.?;
     const swing = (1 - lantern.sweep_start) * Lantern.blows.get(.sweep).tell;
     const fastest = 1.5 * 2 * lantern.sweep_arc * lantern.sweep_reach * tick / swing;
-    for (std.enums.values(Move)) |move| {
+    for ([_]bool{ false, true }) |fury| for (std.enums.values(Move)) |move| {
+        m.fury = fury;
         p.face(p.at(0.3, 3));
         for (0..ticksOf(0.5)) |_| m.follow(f);
         p.begin(move);
@@ -778,7 +780,7 @@ test "her pose stays continuous and inside projectile bounds through every move"
             }
             const distant = f.pos.add(v(30, 0, 30));
             try std.testing.expect(!f.contactsNear(distant, distant, 4));
-            for (before.claws ++ [_]V{ before.head, before.thorax, before.tail[2] }, m.rig.claws ++ [_]V{ m.rig.head, m.rig.thorax, m.rig.tail[2] }) |a, b| {
+            for (before.claws ++ before.tail ++ [_]V{ before.head, before.thorax }, m.rig.claws ++ m.rig.tail ++ [_]V{ m.rig.head, m.rig.thorax }) |a, b| {
                 const step = rl.math.vector3Distance(a, b);
                 if (step > fastest) {
                     std.debug.print("{s} jumped {d:.2} in {s}\n", .{ @tagName(move), step, @tagName(f.state) });
@@ -787,7 +789,7 @@ test "her pose stays continuous and inside projectile bounds through every move"
             }
             before = m.rig;
         }
-    }
+    };
 }
 
 fn brood(g: *const Game) usize {
@@ -952,7 +954,7 @@ test "a wave climbs out harmless, never passes its cap, and grows once she is fu
         m.fury = fury;
         const wave = m.wave();
         for (&p.g.foes) |*other| if (other.kind == .larva) {
-            other.* = .spawn(.larva, game.zero);
+            other.* = .spawn(.larva, calc.zero);
             other.hp = 0;
         };
         p.face(p.at(0, 6));
@@ -1028,7 +1030,7 @@ test "a rooted hero cannot move or act, each press shortens the root, and it end
     defer p.close();
     p.boss().state = .stagger;
     p.boss().timer = 100;
-    const hazards = game.hazard_model;
+    const hazards = hazard_model;
     const move = v(1, 0, 0);
     const snare = struct {
         fn at(g: *Game, area: *arena.Arena) void {
@@ -1142,7 +1144,7 @@ test "a larva killed on its way out of the hole stops climbing, and one still be
     p.g.landWeaponHit(0, hero_action.light_strike.hit, 200, p.boss().ownBody(), v(0, 0, 1), .hit, p.area);
     for (0..ticksOf(2)) |_| {
         p.g.update(.{}, p.area);
-        for (&p.g.foes) |*f| if (f.brood and f.slain != null) try std.testing.expect(f.hatch > 0 and f.bodyShown() == 0 and f.marksShown() == 0);
+        for (&p.g.foes) |*f| if (f.summoner != null and f.slain != null) try std.testing.expect(f.hatch > 0 and f.bodyShown() == 0 and f.marksShown() == 0);
     }
 }
 
@@ -1187,10 +1189,10 @@ test "when she gives up only her brood dies, and when she dies every larva does"
         p.attack(.brood);
         const before = brood(&p.g);
         const stray = for (&p.g.foes) |*other| {
-            if (other.brood and other.hp != 0) break other;
+            if (other.summoner != null and other.hp != 0) break other;
         } else unreachable;
         stray.pos = p.at(0, foe_ai.leash_radius + 1);
-        p.g.hazards.pool(game.zero, 1, .{});
+        p.g.hazards.pool(calc.zero, 1, .{});
         const fragments = p.g.traveler.fragments;
         if (killed) {
             f.hp = 1;

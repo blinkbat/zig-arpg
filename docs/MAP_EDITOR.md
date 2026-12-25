@@ -16,6 +16,10 @@ Use the wheel over a long list or drag its scrollbar. The palette and Favorites 
 
 In **Script**, the list and details scroll separately. Adding a response, condition or action brings its fields into view. Scroll inside a long dialogue draft to read other lines without moving the caret. Typing brings the caret back into view.
 
+Script text edits in place, and a new line, response, trigger or flag starts with its text ready to type. Clicking elsewhere, Tab, Ctrl+S and F5 keep what you typed. Esc drops it. Lists open beside the field that asked. In a flag list, type a new name and press Enter to create the flag and link it.
+
+Every text field shares [text_edit.zig](../src/text_edit.zig). Undo inside a field covers the typing. After the text is stored, undo covers the whole change.
+
 The palette shows the next placement. **Object** shows the selection, which can coexist with a placement tool. Brushes, water, area borders and floor dimensions clear the selection and open **Object**. The command row prioritizes the current gesture and cancellation, then wheel adjustments and shortcuts. Hover over a selection for wheel transforms. An open list takes over the row.
 
 Drag **Ground → Eraser** to restore base texture and inherited borders, erase shallows and clear plants, ordinary rocks, cave formations, loose debris and standalone cliff vines by placement point. Heights, deep water, structures, wildlife, foes, items and interactables survive, including linked and breakable boulders. Undo restores the whole stroke.
@@ -26,7 +30,7 @@ Box selection includes outlined terrain cells, even without objects. Copy and pa
 | --- | --- |
 | Pencil / chevron / paired arrows | Edit text / choose from a list / step through options. A thick border and caret mark typing focus. |
 | **Open map** | Choose a map or open `test/` to browse test maps. Choose **Back to maps**, press Esc or use the controller back action to return. |
-| **Set destination**, **Drop on location**, **Script** | Lists start at the current value. Green follows focus. A side mark identifies the stored choice. Cancel preserves it. Destination and location drafts need **Apply**. Script choices and switches apply immediately and support undo. |
+| **Set destination**, **Drop on location**, **Script** | Lists start at the current value. Green follows focus. A side mark identifies the stored choice. Cancel preserves it. Destination and location drafts need **Apply**. Script choices, switches and typed text apply immediately and support undo. |
 | Script **Filter** | Type a partial name. Home and End move the caret, or jump to the first and last rows when empty. |
 
 An asterisk beside **Map Script** marks unsaved changes. The footer reports save results. [UI review checklist](VERIFY.md#editor-ui)
@@ -60,7 +64,7 @@ area_border: {"title":"Grove","path":[[-4,4],[4,4],[0,10]],"side":"inside"}
 
 Pickups and chests default to one Cracked Fragment. Use `item=sword` or `item=bow,arrows*12` for custom loot. Ground loot uses `cracked_fragment`. Maps and Favorites accept `cracked_soul` for placements and items and update it on save.
 
-`ground:`, `water:`, `cover:` and `border:` rows start with a zero-based index and fill the entire grid width, even on a small floor. Use 512 cells per row from version 4 onward and 128 in older files. Use `value*count` for runs and `_` for dry water cells. Clear water uses a plain level, `murk/-1` is murkwater at level −1, and `lava/-1` is lava at the same level. Use `shallow`, `murk-shallow` or `lava-shallow` for a permanent fill at the local ground level. Omitted rows default to level, dry moss. Unspecified borders inherit nearby styles and fall back to soft. [Parser](../src/map_format.zig) · [Placement fields](../src/placement.zig) · [Terrain rules](../src/terrain.zig) · [Pond containment](WATER.md)
+`ground:`, `water:`, `cover:` and `border:` rows start with a zero-based index and fill the entire grid width, even on a small floor. Use 512 cells per row from version 4 onward and 128 in older files. Use `value*count` for runs and `_` for dry water cells. Clear water uses a plain level, `murk/-1` is murkwater at level −1, `lava/-1` is lava and `soup/-1` is fungal soup at the same level. Use `shallow`, `murk-shallow`, `lava-shallow` or `soup-shallow` for a permanent fill at the local ground level. Omitted rows default to level, dry moss. Unspecified borders inherit nearby styles and fall back to soft. [Parser](../src/map_format.zig) · [Placement fields](../src/placement.zig) · [Terrain rules](../src/terrain.zig) · [Pond containment](WATER.md)
 
 Versions 2 to 8 added, in order, height and water, cover, the wider centered grid, border styles, murkwater, shallows and area borders. Version 9 adds [location outlines and local weather](#locations-and-weather) and [location lighting](#location-lighting). Older rows keep their world coordinates. The parser accepts legacy trunk-bridge leaf overrides and pre-v4 pier and wall `missing` keys. The writer drops them.
 
@@ -87,11 +91,13 @@ The editor prepares the new map, incoming links and affected saves before replac
 
 Shared Look settings save to `src/assets/looks.json` in a checkout or `looks.json` in app data. Checkout discovery searches upwards from the working directory, then the executable directory, for `build.zig.zon` and `src/wardrobe.zig`. `applySavedFields` fills missing fields from embedded checkout defaults. A legacy `hero.json` can supply the outfit. An unreadable `looks.json` uses bundled defaults and blocks saving over the file. [Look store](../src/looks_store.zig)
 
+Saved portraits and speakers go to `portraits.json` in the same two places. If the file is unreadable, the editor starts from the bundled portraits and won’t save over it. [Portrait library](../src/portraits.zig)
+
 ## Placement
 
 Placement rerolls the ghost via `jitter.bounds`. A refused click keeps it. A refused drag restores selection. An existing footprint covering most of a candidate blocks placement. Shrinking must leave every placement origin, the hero start and area borders inside. Loader and editor share limits for fixtures and split descendants. [Placement checks](../src/jitter.zig) · [Arena capacities](../src/arena.zig)
 
-`Ground.seat` includes draft for floating props. Fish and floating debris require clear water or murkwater at the cursor, including on flooded ramps. Draining a pond or converting it to [lava](WATER.md#lava) keeps the placements. Fish lose their swimming area and floating debris rests on the bed. The cover brush paints the bed. Grounded crates and barrels block movement. Low planks and floating debris allow passage. Ruin movement and sight use posed height sections, while strikes test posed stones. Tilt updates solid collision bounds, and sight samples boulders at eye height.
+`Ground.seat` includes draft for floating props. Fish and floating debris require a liquid other than lava at the cursor, including on flooded ramps. Draining a pond or converting it to [lava](WATER.md#lava) keeps the placements. Fish lose their swimming area and floating debris rests on the bed. The cover brush paints the bed. Grounded crates and barrels block movement. Low planks and floating debris allow passage. Ruin movement and sight use posed height sections, while strikes test posed stones. Tilt updates solid collision bounds, and sight samples boulders at eye height.
 
 ### Mushrooms
 
@@ -101,6 +107,14 @@ Under **Props → Mushrooms**, broadcaps, bellcaps and tablecaps block movement 
 - **Look** edits cap, gill and stem surfaces, or the single puffball surface. Mixed selections affect only the lead type.
 - Model defaults isolate one type and add seed variation. Shared settings save in `looks.json`, placement overrides in the map.
 - Older maps keep their `fungusCap`, `fungusGills` and `fungusStalk` overrides. Older shared materials carry over to each type until it has its own saved settings.
+
+### Fungal snags
+
+**Props → Fungal snag** is a dead trunk that fungus is taking over. It blocks movement and sight like a snag.
+
+- **Generator** shares the trunk, limb, crown and root choices with the snag. **Spread** sets how far mold and shelves have climbed. **Shelves** sizes the brackets, and **Caps** changes the number of mushrooms at the foot, on the bark and at the break.
+- **Look** edits the wood, mold, shelves, caps, gills and stems separately from snags and mushrooms.
+- Mold, shelves and bark mushrooms follow each posed trunk segment, so they stay attached when the snag leans. [Growth](../src/fungal_snag.zig)
 
 ### Plank bridges
 
@@ -124,13 +138,21 @@ Other editor arrows show trunk fall direction, boulder destinations and the hero
 
 Hover over a placed pickup or chest to see each item and its quantity. Right-click a pickup for **Set items** or a chest for **Set contents**, or use the **Object** panel. One prop can mix Cracked Fragments, equipment and Arrows.
 
+### Travelers and camp
+
+Luido, Wunda and the wolf are under **Units → Travelers**. The wagon, tent, campfire, lantern post, log seat, sack, weapon rack and goods table are under **Props → Camp**, and the bedroll is under **Decor → Camp**. They are scenery with no AI. To give one something to say, place a named location around them and bind a conversation to it under [Dialogue and triggers](#dialogue-and-triggers). Move that location with them. Luido, Wunda and the wolf idle in play. By day the wolf stands and sits down now and then, and at night it mostly lies down. At night Luido pulls a stump from his coat and sits until morning. His **Stance** can keep him seated all day. Place the wolf between the wagon's shafts at the same yaw to hitch it.
+
+**Look** edits the material of each part and **Generator** changes its build. Set a different build, dyes or **Seed** for one placement in **Object**. The rack and table can hold different goods and less stock. [Goods](../src/goods.zig) · [Recipes](../src/generation.zig) · [Camp models](../src/camp.zig)
+
+The campfire, lantern post, wagon lamp and Wunda's staff use the game's shared flame and real lights. They cast shadows, stop at walls and count toward the fires a map can hold. Tents and wagons block sight. Open [Luido's camp](../worlds/test/test_camp.world) to see them together.
+
 ### Fog doors
 
-Place **Interactables → Fog door** on level ground with clearance on both sides. Set **Yaw**, **Half width** (`w`) and **Height** (`top`). Right-click **Set boss**, choose a Mother Lantern by its hover number and position or select **None**, then **Apply**. Deleting a boss clears links. Copying the door with its boss links the copies.
+Place **Interactables → Fog door** on level ground with clearance on both sides. Set **Yaw**, **Half width** (`w`) and **Height** (`top`). Right-click **Set boss**, choose a Mother Lantern or Fungal Warden by its hover number and position or select **None**, then **Apply**. Deleting a boss clears links. Copying the door with its boss links the copies.
 
 **Look → Unsealed** and **Sealed** preview independent mist colors and textures without changing gameplay or links. Isolation edits shared defaults.
 
-Mist blocks movement, sight and attacks both ways. **Interact** protects the hero from damage, including burns, through the crossing and briefly afterward. Timed bosses must spawn first. Crossing seals all doors linked to that boss until she dies. Mist fades on death and returns with foes after rest or rising. Unlinked doors never seal. Crystal close-ups hide doors and linked bosses.
+Mist blocks movement, sight and attacks both ways. **Interact** protects the hero from damage, including burns, through the crossing and briefly afterward. Timed bosses must spawn first. Crossing seals all doors linked to that boss until it dies. Mist fades on death and returns with foes after rest or rising. Unlinked doors never seal. Crystal close-ups hide doors and linked bosses.
 
 Each map-local `boss` number links one boss to any number of doors.
 
@@ -153,11 +175,13 @@ Boulders, rocks and small rocks come in two shapes. The default is angular, broa
 
 ### Cave formations
 
-Open [Cinder Hollow](../worlds/test/test_lava_cave.world) to see all six [formations](../src/formations.zig) beside lava pools and shallows.
+Open [Basalt and crystals](../worlds/test/test_formations.world) to see the solid pieces together, or [Cinder Hollow](../worlds/test/test_lava_cave.world) for [formations](../src/formations.zig) beside lava pools and shallows.
 
-- **Props** includes **Stalagmite**, **Rock shelf** and **Basalt columns**. They block movement. Use **New seed** to change their shape.
+- **Props** includes **Stalagmite** and **Rock shelf**. They block movement. Use **New seed** to change their shape.
+- **Props → Basalt columns** holds columns, a single column, a row, a trio and low stubs. All five are cut from one hexagonal grid. They place upright at the same turn and size, so pieces lock together. Turn them in steps of 60° and keep their scales equal to stay on the grid. The seed varies only the heights and shading. **Re-roll** and **Duplicate** keep their turn, lean and size.
+- **Props → Crystals** holds a spire, a crown, a cluster and a ridge. They block movement, and the spire and crown also block sight. The seed varies the number of crystals, their layout and their color. Set the range of colors under **Variation** in their shared **Look**.
 - **Decor** includes **Crystal growth**, **Floor crystals** and **Wall crystals**. These allow passage and have no rest action. Aim at the foot of a cliff or near a wall or pier to snap wall crystals to the face. Adjust **Lift** to set their height.
-- Each type has its own **Look** and isolated preview. Change the color of a single growth or edit the shared defaults.
+- Basalt pieces share one **Look**, as do the solid crystals. Every other type has its own **Look** and isolated preview. Change the color of a single growth or edit the shared defaults.
 
 ### Foe AI
 
@@ -171,7 +195,7 @@ Hover over a placed foe to see its name, health, AI and spawn time. For foes wit
 | Idle | Stays where placed until it spots the hero. Use this for an ambush behind cover. | `ai=idle` |
 | Idle neutral | Holds its ground and lets the hero pass until struck. | `ai=idle_neutral` |
 
-The Twinned Centipede and Mother Lantern have fixed **Idle** behavior. The editor shows the centipede above ground so you can see both heads while placing it. It starts underground in play. The Great Twinned Toad always uses **Idle neutral**.
+The Twinned Centipede, Mother Lantern and Fungal Warden have fixed **Idle** behavior. The editor shows the centipede above ground so you can see both heads while placing it. It starts underground in play. The Great Twinned Toad always uses **Idle neutral**.
 
 [**Units → Murkwater Corruptor**](FOES.md#murkwater-corruptor) also has a fixed AI. It pulses in place even on dry ground. For splashes around the roots, place it in **Murkwater shallows**.
 
@@ -193,9 +217,9 @@ Boughs and snag prongs start with a closed ring centered on the posed trunk. Eac
 
 Footsteps fold ground plants around their roots. Each point can travel only a fixed distance under pressure, so tall stems bend through a smaller angle than short blades. Wind still moves them independently. [Foliage motion](../src/foliage.zig)
 
-Transform-only edits refresh collision and sight on built ground before the mesh bake. Geometry edits reuse the material cuts while the loaded arena and the map's material overrides match. Editor bakes skip pursuit routing. Terrain caches use the ground build serial. `Arena.sightRevision` tracks ground serial, layout generation and trunk recipes. Ground cover IDs map to `wardrobe.Part` names in the ground texture. [Arena loads and sight](../src/arena.zig) · [Lighting](../src/lighting.zig)
+Transform-only edits refresh collision and sight on built ground before the mesh bake. Geometry edits reuse the material cuts while the loaded arena and the map's material overrides match. Editor bakes skip pursuit routing. Terrain caches use the ground build serial. `Arena.sightRevision` tracks ground serial, layout generation and trunk recipes. Ground cover IDs map to `wardrobe.Part` names in the ground texture. [Arena loads and sight](../src/arena.zig) · [Map texture](../src/lighting_upload.zig)
 
-Reuse the map texture while ordered opaque blocks, landed boulders and gate lintels match. The [renderer](../src/lighting.zig) repacks if light rows exceed its width or fires change bins. Within a bin, update only the brazier row. Ground textures and visible location lights update independently. Include every trunk and blocker crossing eye height above the base floor regardless of root elevation. [Layout refresh](../src/editor_view.zig) · [Shader packing](../src/lighting_map.zig)
+Reuse the map texture while ordered opaque blocks, landed boulders and gate lintels match. The [map texture](../src/lighting_upload.zig) repacks if light rows exceed its width or fires change bins. Within a bin, update only the brazier row. Ground textures and visible location lights update independently. Include every trunk and blocker crossing eye height above the base floor regardless of root elevation. [Layout refresh](../src/editor_view.zig) · [Shader packing](../src/lighting_map.zig)
 
 F5 and both **Play from here** actions flush edits, check the start against active trunk recipes and prepare routing. Maps with foes build waypoints on entry, others on first detour. Playtests use a separate character and draft map. Esc restores selection, camera and undo. An invalid start keeps the editor open. **New Game** checks the saved adventure start. Blocked starts at launch open the editor for repair. [Editor session](../src/editor_session.zig) · [Startup](../src/main.zig)
 
@@ -209,7 +233,7 @@ Under **Ground → Paint terrain**, choose **Fungal dirt** (`fungal_dirt`) or **
 
 In isolation, use M or RT for the next model, Tab or RB for the next part or Generator, and C or right stick click to switch panels. Drag the model or use WASD or the arrows to orbit. On a controller, press LB to switch the left stick from orbiting to adjusting values. Move up or down to select a row and left or right to change it. Press LB again to resume orbiting. [Recipes](../src/generation.zig) · [Look panel](../src/editor_look.zig)
 
-For the [Great Twinned Toad](GREAT_TWINNED_TOAD.md#static-model-in-the-editor), choose **Object → Generator → Lash** to expose both tongues.
+For the [Great Twinned Toad](GREAT_TWINNED_TOAD.md#static-model-in-the-editor), choose **Object → Generator → Lash** to expose both tongues. The [Fungal Warden](FUNGAL_WARDEN.md#editing-him) can hold a pose from each of his attacks.
 
 Select a chest, pickup, crystal, iron gate, cave door, ladder or bridge to edit its Look. Under **Interactables**, **Crystalline Bud** opens shared defaults for buds that grow on death. Adjust the crystal, stalk and petals, or motes in the preview.
 
@@ -235,7 +259,7 @@ An arrival door without a destination returns to the source entrance. Unlinked, 
 
 ## Locations and weather
 
-With **Ground → Location**, drag a rectangle or click at least three corners and click the first point to close. Right-click to undo a point while drawing. Esc cancels. Select an outline to drag a corner, click an edge to insert a point or right-click a corner to remove it. Keep the edges from crossing. Locations have no collision.
+With **Ground → Location**, drag a rectangle or click at least three corners and click the first point to close. Right-click to undo a point while drawing. Esc or undo discards the drawing. Select an outline to drag a corner, click an edge to insert a point or right-click a corner to remove it. Keep the edges from crossing. Locations have no collision.
 
 The [example map](#map-format) cuts one corner out of an eight-metre square. `path` lists up to 32 local X,Z pairs separated by colons. Each axis runs from −1 to 1 about the placement center, scaled by half the width or depth. Omit `path` for a rectangle. Name the location with `locationName` to reference it in a script or link a boulder.
 
@@ -273,7 +297,11 @@ Area titles follow the hero's grounded position. A new game shows the starting a
 
 ## Dialogue and triggers
 
-Use **Script → Dialogue** for lines, speakers, portraits and response links. Responses can set flags or end dialogue. **Preview** starts at the selected line. **Add trigger** can bind a conversation to interaction at a named location. Events also include map load, location entry, chest opening and conditions becoming true. Conditions can check flags and completed conversations. Actions run in order. On simultaneous events, higher-priority rules start first. Repeating entry rules rearm on exit.
+Use **Script → Dialogue** for lines, [speakers and portraits](#speakers-and-portraits) and response links. The selected conversation lists its lines beneath it. A line without a name shows its first words, and an unnamed trigger shows its event. Responses can set flags or end dialogue. Add conditions to a response to show it only when they hold. If a line has responses but none can show, it follows **Continue to**. **Preview** starts at the selected line with every flag clear. **Add trigger** can bind a conversation to interaction at a named location. Events also include map load, location entry, chest opening, a dialogue line appearing and conditions becoming true. Conditions can check flags and completed conversations. Actions run in order. **Open dialogue** can start at any line, and later actions wait for the dialogue to close. On simultaneous events, higher-priority rules start first. Repeating entry rules rearm on exit.
+
+**Dialogue line appears** starts its actions while the dialogue is open. Flags and waits run at once. Anything else waits until the dialogue closes. **Open shop** opens a shop, which has no stock yet. [Shop](../src/shop_view.zig)
+
+To open a shop from a response, have the response set a flag. Add a repeating **Conditions become true** trigger for that flag that clears it and opens the shop.
 
 **Enter a location** and **Exit a location** accept named areas and locations. Filter by crossing edge or require **Settle time** on the new side. Crossing back cancels the wait.
 
@@ -287,3 +315,13 @@ Use **Script → Dialogue** for lines, speakers, portraits and response links. R
 The coast intro uses **New game starts** with **Wake hero**. **Clear equipment** removes the loadout, arrows and memorized spell and locks Tome equipment changes. Collecting equipment unlocks that item in the Tome. **Open a chest at a location** matches the chest position, and **Collect chest contents** grants the loot from the triggering chest.
 
 Scripts are stored as `dialog_line:`, `trigger:` and `script_flag:` records. `script_ids:` preserves allocation history so checkpoints cannot transfer deleted records' progress to replacements. F5 runs the draft script in a playtest. [Script records](../src/map_script.zig) · [Script runtime](../src/script.zig) · [Dialogue fixture](../worlds/test/test_dialogue.world) · [Coast example](../worlds/start.world)
+
+## Speakers and portraits
+
+The **Portraits** tab opens a workspace for every dialogue portrait. Choose a figure or one of its saved versions, then set the camera angle, lighting, background, filter and expression. Figures without a face have no **Expression** controls. In the preview, left-drag turns the figure, right-drag moves it and the wheel zooms.
+
+**Save** changes the portrait on every line and speaker that uses it. **Save as new** adds a named version, such as `Pib (mad)`, and leaves the original alone. Give each line its own version to change a character’s expression during a conversation.
+
+**Script → Speakers** pairs a name with a portrait. Any line on any map can use the speaker, and changing the speaker updates them all. To vary one line, choose another **Portrait** there. **Save speaker** on a line turns its current name and portrait into a reusable speaker. Thoughts written in code use the Wanderer’s speaker.
+
+Portraits and speakers are shared between maps and take their colors from the figure’s Look. A line stores the saved record’s ID along with its own name and figure. If the version or speaker is deleted, the line falls back to those. [Portraits workspace](../src/editor_portraits.zig) · [Portrait rendering](../src/hero_view.zig) · [Expressions](../src/expression.zig)

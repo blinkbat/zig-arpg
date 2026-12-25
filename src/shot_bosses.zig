@@ -20,6 +20,12 @@ const sim = @import("game.zig");
 const vision = @import("vision.zig");
 const world = @import("world.zig");
 const shot_bosses = @import("shot_bosses.zig");
+const foe_model = @import("foe.zig");
+const sim_time = @import("sim_time.zig");
+const hazard_model = @import("lantern_hazards.zig");
+
+const V = rl.Vector3;
+const v = V.init;
 
 const Contact = @import("foe.zig").Contact;
 
@@ -27,13 +33,13 @@ const Looks = wardrobe.Looks;
 const boss_half_faded = @import("foe.zig").boss_hold + 0.5 * @import("foe.zig").boss_fade;
 const cameraFor = play_view.cameraFor;
 const capture = shot_scene.capture;
-const lantern_near = sim.v(0.4, 0, 2.6);
-const lantern_shots = [_]struct { beat: shot_bosses.LanternBeat, at: sim.V, name: []const u8 }{
-    .{ .beat = .{ .move = .flash, .at = 0.9 }, .at = sim.v(5.6, 0, 6.4), .name = "mother-lantern-swell.png" },
-    .{ .beat = .{ .move = .flash, .at = 0.9 }, .at = sim.v(8.1, 0, 5.88), .name = "mother-lantern-cover.png" },
-    .{ .beat = .{ .move = .flash, .at = 0.01, .after = true }, .at = sim.v(2, 0, 4.5), .name = "mother-lantern-burst.png" },
-    .{ .beat = .{ .move = .flash, .at = 0.35, .after = true }, .at = sim.v(2, 0, 4.5), .name = "mother-lantern-blinded.png" },
-    .{ .beat = .{ .move = .stab, .at = 0.3, .after = true }, .at = sim.v(1, 0, 3.4), .name = "mother-lantern-hud.png" },
+const lantern_near = rl.Vector3.init(0.4, 0, 2.6);
+const lantern_shots = [_]struct { beat: shot_bosses.LanternBeat, at: V, name: []const u8 }{
+    .{ .beat = .{ .move = .flash, .at = 0.9 }, .at = v(5.6, 0, 6.4), .name = "mother-lantern-swell.png" },
+    .{ .beat = .{ .move = .flash, .at = 0.9 }, .at = v(8.1, 0, 5.88), .name = "mother-lantern-cover.png" },
+    .{ .beat = .{ .move = .flash, .at = 0.01, .after = true }, .at = v(2, 0, 4.5), .name = "mother-lantern-burst.png" },
+    .{ .beat = .{ .move = .flash, .at = 0.35, .after = true }, .at = v(2, 0, 4.5), .name = "mother-lantern-blinded.png" },
+    .{ .beat = .{ .move = .stab, .at = 0.3, .after = true }, .at = v(1, 0, 3.4), .name = "mother-lantern-hud.png" },
 };
 const lookFrom = shot_scene.lookFrom;
 const playing = play_view.playing;
@@ -43,9 +49,8 @@ const sceneOn = shot_scene.sceneOn;
 const sceneTile = shot_scene.sceneTile;
 
 pub fn captureTwinnedToad(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
-    const v = sim.v;
     const Pose = @FieldType(generation.GreatTwinnedToad, "pose");
-    const Shot = struct { pose: Pose, hero: sim.V, target: sim.V, view: sim.V, height: f32, phase: f32 };
+    const Shot = struct { pose: Pose, hero: V, target: V, view: V, height: f32, phase: f32 };
     const shots = [_]Shot{
         .{ .pose = .rest, .hero = v(-4.7, 0, 3.35), .target = v(-1.02, 1.05, 0.64), .view = v(1, 7, 15), .height = 5.2, .phase = vision.noon },
         .{ .pose = .lash, .hero = v(-0.1, 0, 4.87), .target = v(0, 1.16, 1.62), .view = v(7, 7.2, 14), .height = 5.4, .phase = vision.morning },
@@ -91,7 +96,7 @@ pub fn captureTwinnedToad(renderer: *lighting.Renderer, looks: Looks, area: *are
             if (shot.pose == .jump) toad.pos.y += great_twinned_toad.leapHeight(toad.attackProgress());
             if (shot.pose == .land) toad.finishWindup();
         }
-        g.face = calc.dirXZ(g.pos, sim.zero);
+        g.face = calc.dirXZ(g.pos, calc.zero);
         switch (shot.pose) {
             .rest => {},
             .lash, .jump => g.motion.guard = 1,
@@ -172,7 +177,7 @@ pub fn captureTwinnedToad(renderer: *lighting.Renderer, looks: Looks, area: *are
     try captureToadAttacks(renderer, looks, area, prefix);
 }
 
-pub fn holdBeat(foe: *sim.Foe, beat: f32) void {
+pub fn holdBeat(foe: *foe_model.Foe, beat: f32) void {
     foe.setWindupProgress(@min(1, beat));
     if (beat <= 1) return;
     foe.finishWindup();
@@ -188,21 +193,21 @@ pub fn captureToadAttacks(renderer: *lighting.Renderer, looks: Looks, area: *are
     const slot = try shot_scene.fixtureSpawn(.great_twinned_toad, area);
     const toad = &g.foes[slot];
     toad.hp = toad.max_hp / 2;
-    const Study = struct { move: great_twinned_toad.Move, name: []const u8, frames: []const f32, hero: sim.V };
+    const Study = struct { move: great_twinned_toad.Move, name: []const u8, frames: []const f32, hero: V };
     for ([_]Study{
-        .{ .move = .slaps, .name = "slaps", .frames = &.{ 0.29, 0.37, 0.41, 0.46, 0.58, 0.68, 0.86, 0.98 }, .hero = sim.v(1.18, 0, 2) },
-        .{ .move = .lash, .name = "lash-tell", .frames = &.{ 0.095, 0.19, 0.285, 0.43, 0.54, 0.69, 0.78, 0.94 }, .hero = sim.v(1.25, 0, 4) },
-        .{ .move = .topple, .name = "topple", .frames = &.{ 0.7, 0.86, 1, 1.18, 1.24, 1.345, 1.405, 1.51, 1.57, 1.7, 1.88, 2 }, .hero = sim.v(1.75, 0, -2.25) },
-        .{ .move = .flies, .name = "flies", .frames = &.{ 0.14, 0.24, 0.54, 0.78, 0.84, 0.92, 1.08, 1.65 }, .hero = sim.v(-2, 0, 5.65) },
+        .{ .move = .slaps, .name = "slaps", .frames = &.{ 0.29, 0.37, 0.41, 0.46, 0.58, 0.68, 0.86, 0.98 }, .hero = v(1.18, 0, 2) },
+        .{ .move = .lash, .name = "lash-tell", .frames = &.{ 0.095, 0.19, 0.285, 0.43, 0.54, 0.69, 0.78, 0.94 }, .hero = v(1.25, 0, 4) },
+        .{ .move = .topple, .name = "topple", .frames = &.{ 0.7, 0.86, 1, 1.18, 1.24, 1.345, 1.405, 1.51, 1.57, 1.7, 1.88, 2 }, .hero = v(1.75, 0, -2.25) },
+        .{ .move = .flies, .name = "flies", .frames = &.{ 0.14, 0.24, 0.54, 0.78, 0.84, 0.92, 1.08, 1.65 }, .hero = v(-2, 0, 5.65) },
     }) |study| {
         var sheet = capture_image.Sheet.init(study.frames.len, study.frames.len / 2, 440, 440);
         defer sheet.deinit();
         const backward = study.move == .topple;
         const play_frame: usize = if (backward) 4 else 2;
-        const target = sim.v(0, 1.3, if (study.move == .flies) 4.4 else if (study.move == .lash) 1.8 else if (backward) -1 else 0);
-        const camera = lookFrom(target.add(sim.v(6, 9, 14)), target, if (study.move == .flies) 11.7 else if (study.move == .lash) 9 else if (backward) 8 else 7);
+        const target = v(0, 1.3, if (study.move == .flies) 4.4 else if (study.move == .lash) 1.8 else if (backward) -1 else 0);
+        const camera = lookFrom(target.add(v(6, 9, 14)), target, if (study.move == .flies) 11.7 else if (study.move == .lash) 9 else if (backward) 8 else 7);
         g.pos = study.hero;
-        g.face = calc.dirXZ(g.pos, sim.zero);
+        g.face = calc.dirXZ(g.pos, calc.zero);
         for (study.frames, 0..) |beat, i| {
             toad.windUp(@import("foe.zig").toadIndex(study.move));
             toad.pos = toad.home;
@@ -225,7 +230,7 @@ pub fn captureToadAttacks(renderer: *lighting.Renderer, looks: Looks, area: *are
                 holdBeat(toad, beat);
                 g.time = beat * toad.attack().tell;
                 toad.daze(std.math.inf(f32));
-                toad.ageSwarmCut(share * great_twinned_toad.Swarm.vanish);
+                toad.ageCuts(share * great_twinned_toad.Swarm.vanish);
                 try sceneTile(&cut, i, renderer, &g, camera, vision.noon, g.time, looks, area);
             }
             toad.stun = 0;
@@ -234,20 +239,20 @@ pub fn captureToadAttacks(renderer: *lighting.Renderer, looks: Looks, area: *are
         }
     }
     toad.state = .chase;
-    g.pos = sim.v(1.6, 0, 0.88);
+    g.pos = v(1.6, 0, 0.88);
     g.face = calc.dirXZ(g.pos, toad.pos);
     const heavy = hero_action.heavy_strike;
     g.current = .{ .action = .heavy, .duration = heavy.time, .timer = heavy.time * (1 - heavy.contact) };
     g.landWeaponHit(slot, heavy.hit, @floatFromInt(heavy.damage), toad.ownBody(), g.face, .heavy_hit, area);
     var impact = capture_image.Sheet.init(4, 2, 440, 440);
     defer impact.deinit();
-    const close = lookFrom(sim.v(3, 8, 13), sim.v(0.85, 1.2, 0), 7);
+    const close = lookFrom(v(3, 8, 13), v(0.85, 1.2, 0), 7);
     for ([_]usize{ 3, 6, 14, 51 }, 0..) |ticks, i| {
         for (0..ticks) |_| {
-            g.fx.update(sim.tick, area);
-            g.time += sim.tick;
-            toad.flash = @max(0, toad.flash - sim.tick);
-            g.current.timer = @max(0, g.current.timer - sim.tick);
+            g.fx.update(sim_time.tick, area);
+            g.time += sim_time.tick;
+            toad.flash = @max(0, toad.flash - sim_time.tick);
+            g.current.timer = @max(0, g.current.timer - sim_time.tick);
         }
         if (i == 2) try saveScene(renderer, &g, cameraFor(&g), looks, area, prefix ++ "impact-play.png");
         try sceneTile(&impact, i, renderer, &g, close, vision.noon, g.time, looks, area);
@@ -263,11 +268,11 @@ pub fn captureBosses(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
         var g = try sceneOn(renderer, &map, area, true);
         defer g.deinit();
         const boss = &g.foes[0];
-        boss.* = .spawn(if (mother) .mother_lantern else .great_twinned_toad, sim.zero);
-        boss.face = sim.v(0, 0, 1);
+        boss.* = .spawn(if (mother) .mother_lantern else .great_twinned_toad, calc.zero);
+        boss.face = v(0, 0, 1);
         if (mother) boss.lantern_motion = .init(boss);
-        g.pos = if (mother) sim.v(1.9, 0, 3.4) else sim.v(-2.65, 0, 1.15);
-        g.face = calc.dirXZ(g.pos, sim.zero);
+        g.pos = if (mother) v(1.9, 0, 3.4) else v(-2.65, 0, 1.15);
+        g.face = calc.dirXZ(g.pos, calc.zero);
         boss.state = .chase;
         const play = playing(looks);
         if (mother) {
@@ -281,15 +286,15 @@ pub fn captureBosses(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
             try capture(renderer, font, &g, vision.noon, play, "amphis-hud.png", area);
             const heavy = hero_action.heavy_strike;
             g.landWeaponHit(0, heavy.hit, @floatFromInt(heavy.damage), boss.ownBody(), g.face, .heavy_hit, area);
-            for (0..sim.ticksOf(0.19)) |_| g.fx.update(sim.tick, area);
+            for (0..sim_time.ticksOf(0.19)) |_| g.fx.update(sim_time.tick, area);
             boss.flash = 0;
             try capture(renderer, font, &g, vision.noon, play, "amphis-impact.png", area);
             g.fx = .{};
             g.feel = .{};
         }
         if (!sheets) continue;
-        g.pos = if (mother) sim.v(0.85, 0, 5.25) else sim.v(-2.8, 0, 3.3);
-        g.face = calc.dirXZ(g.pos, sim.zero);
+        g.pos = if (mother) v(0.85, 0, 5.25) else v(-2.8, 0, 3.3);
+        g.face = calc.dirXZ(g.pos, calc.zero);
         boss.state = .idle;
         boss.hp = 0;
         boss.slain = 0;
@@ -297,8 +302,8 @@ pub fn captureBosses(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
         for ([_]bool{ false, true }) |close| {
             var sheet = capture_image.Sheet.init(frames.len, 4, 520, 520);
             defer sheet.deinit();
-            const target = sim.v(0, 1, if (mother) 1.32 else 0);
-            const camera = if (close) lookFrom(target.add(sim.v(2, 9, 12)), target, if (mother) 8.7 else 7) else cameraFor(&g);
+            const target = v(0, 1, if (mother) 1.32 else 0);
+            const camera = if (close) lookFrom(target.add(v(2, 9, 12)), target, if (mother) 8.7 else 7) else cameraFor(&g);
             for (frames, 0..) |age, i| {
                 boss.slain = age;
                 if (boss.lantern_motion) |*m| m.follow(boss);
@@ -316,10 +321,10 @@ pub fn captureLarvae(renderer: *lighting.Renderer, looks: Looks, area: *arena.Ar
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.v(0, 0, 7);
-    g.face = sim.v(0, 0, -1);
+    g.pos = v(0, 0, 7);
+    g.face = v(0, 0, -1);
     g.time = 0.6;
-    const ring = [_]sim.V{ sim.v(0, 0, -1.6), sim.v(1.9, 0, -0.6), sim.v(1.7, 0, 1.3), sim.v(0, 0, 1.9), sim.v(-1.8, 0, 1.2), sim.v(-2, 0, -0.7) };
+    const ring = [_]V{ v(0, 0, -1.6), v(1.9, 0, -0.6), v(1.7, 0, 1.3), v(0, 0, 1.9), v(-1.8, 0, 1.2), v(-2, 0, -0.7) };
     for (ring, g.foes[0..ring.len], 0..) |offset, *foe, i| {
         foe.* = .spawn(.larva, g.pos.add(offset));
         foe.face = calc.dirXZ(foe.pos, g.pos);
@@ -329,7 +334,7 @@ pub fn captureLarvae(renderer: *lighting.Renderer, looks: Looks, area: *arena.Ar
         foe.stride = @as(f32, @floatFromInt(i)) * 1.3;
     }
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "larva-play.png");
-    const stages = [_]struct { state: @FieldType(sim.Foe, "state"), at: f32, slain: ?f32 = null }{
+    const stages = [_]struct { state: @FieldType(foe_model.Foe, "state"), at: f32, slain: ?f32 = null }{
         .{ .state = .idle, .at = 0 },    .{ .state = .windup, .at = 0.35 }, .{ .state = .windup, .at = 0.75 },           .{ .state = .windup, .at = 0.92 },
         .{ .state = .recover, .at = 0 }, .{ .state = .stunned, .at = 0 },   .{ .state = .chase, .at = 0, .slain = 0.2 }, .{ .state = .chase, .at = 0, .slain = 1.2 },
     };
@@ -337,7 +342,7 @@ pub fn captureLarvae(renderer: *lighting.Renderer, looks: Looks, area: *arena.Ar
     var beats = capture_image.Sheet.init(stages.len * views.len, stages.len, 360, 360);
     defer beats.deinit();
     g.clearFoes();
-    const at = g.pos.add(sim.v(0, 0, -2.4));
+    const at = g.pos.add(v(0, 0, -2.4));
     for (views, 0..) |yaw, row| for (stages, 0..) |stage, column| {
         g.foes[0] = .spawn(.larva, at);
         const foe = &g.foes[0];
@@ -348,7 +353,7 @@ pub fn captureLarvae(renderer: *lighting.Renderer, looks: Looks, area: *arena.Ar
         if (stage.state == .windup) foe.setWindupProgress(stage.at);
         if (stage.state == .recover) foe.setRecoverProgress(stage.at);
         if (stage.state == .stunned) foe.stun = 0.5 * foe.stunThreshold();
-        const target = at.add(sim.v(0, 0.35, 0));
+        const target = at.add(v(0, 0.35, 0));
         try sceneTile(&beats, row * stages.len + column, renderer, &g, play_camera.at(target, 2.3), vision.noon, g.time, looks, area);
     };
     try beats.save("larva-beats.png");
@@ -360,21 +365,21 @@ pub fn captureMotherLantern(renderer: *lighting.Renderer, looks: Looks, area: *a
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    const at = sim.zero;
+    const at = calc.zero;
     g.foes[0] = .spawn(.mother_lantern, at);
-    g.pos = sim.v(-1.1, 0, 3.4);
+    g.pos = v(-1.1, 0, 3.4);
     g.face = calc.dirXZ(g.pos, at);
     g.time = 0.6;
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "mother-lantern-play.png");
-    const stands = [_]sim.V{ sim.v(0.6, 0, 5.4), sim.v(5.4, 0, 1.2), sim.v(-0.6, 0, -5.4), sim.v(-5.4, 0, 1.2) };
+    const stands = [_]V{ v(0.6, 0, 5.4), v(5.4, 0, 1.2), v(-0.6, 0, -5.4), v(-5.4, 0, 1.2) };
     var around = capture_image.Sheet.init(stands.len, 2, 800, 800);
     defer around.deinit();
-    g.foes[0].face = sim.v(0, 0, 1);
+    g.foes[0].face = v(0, 0, 1);
     g.foes[0].lantern_motion = .init(&g.foes[0]);
     for (stands, 0..) |stand, i| {
         g.pos = stand;
         g.face = calc.dirXZ(stand, at);
-        for (0..sim.ticksOf(2)) |_| g.advanceFoe(&g.foes[0], area);
+        for (0..sim_time.ticksOf(2)) |_| g.advanceFoe(&g.foes[0], area);
         try sceneTile(&around, i, renderer, &g, cameraFor(&g), vision.noon, g.time, looks, area);
     }
     try around.save("mother-lantern-play-around.png");
@@ -388,22 +393,22 @@ pub fn captureMotherLantern(renderer: *lighting.Renderer, looks: Looks, area: *a
     const turn_frames = 8;
     var turning = capture_image.Sheet.init(turn_frames, 4, 640, 640);
     defer turning.deinit();
-    const legs_view = lookFrom(at.add(sim.v(3, 9, 7)), at.add(sim.v(0, 0.6, 0)), 7);
+    const legs_view = lookFrom(at.add(v(3, 9, 7)), at.add(v(0, 0.6, 0)), 7);
     for (0..turn_frames) |i| {
-        const ticks = if (i == 0) sim.ticksOf(0.5) else 4;
+        const ticks = if (i == 0) sim_time.ticksOf(0.5) else 4;
         for (0..ticks) |_| {
             spun += 1;
-            turner.face = calc.heading(start + @import("mother_lantern_ai.zig").turn_rate * sim.tick * @as(f32, @floatFromInt(spun)), 0);
+            turner.face = calc.heading(start + @import("mother_lantern_ai.zig").turn_rate * sim_time.tick * @as(f32, @floatFromInt(spun)), 0);
             turner.lantern_motion.?.follow(turner);
         }
         try sceneTile(&turning, i, renderer, &g, legs_view, vision.noon, g.time, looks, area);
     }
     try turning.save("mother-lantern-turn.png");
-    g.pos = sim.v(-1.1, 0, 3.4);
+    g.pos = v(-1.1, 0, 3.4);
     g.face = calc.dirXZ(g.pos, at);
     g.foes[0] = .spawn(.mother_lantern, at);
-    const target = at.add(sim.v(0, 3.1, 0));
-    const views = [_]sim.V{ sim.v(4.5, 5, 14), sim.v(0, 2.5, 15), sim.v(15, 3.5, 1.5), sim.v(-7, 6, -13) };
+    const target = at.add(v(0, 3.1, 0));
+    const views = [_]V{ v(4.5, 5, 14), v(0, 2.5, 15), v(15, 3.5, 1.5), v(-7, 6, -13) };
     var sheet = capture_image.Sheet.init(views.len, 2, 800, 800);
     defer sheet.deinit();
     for (views, 0..) |view, i| {
@@ -419,25 +424,25 @@ pub const LanternBeat = struct {
 
     fn reached(beat: LanternBeat, g: *const sim.Game) bool {
         const foe = &g.foes[0];
-        const wanted: sim.FoeState = if (beat.after) .recover else .windup;
+        const wanted: foe_model.FoeState = if (beat.after) .recover else .windup;
         return foe.state == wanted and foe.lanternMove() == beat.move and
             (if (beat.after) foe.recoverProgress() else foe.attackProgress()) >= beat.at;
     }
 };
 
-pub fn playLantern(g: *sim.Game, beat: LanternBeat, hero: sim.V, area: *arena.Arena) !void {
+pub fn playLantern(g: *sim.Game, beat: LanternBeat, hero: V, area: *arena.Arena) !void {
     g.clearFoes();
-    g.foes[0] = .spawn(.mother_lantern, sim.zero);
+    g.foes[0] = .spawn(.mother_lantern, calc.zero);
     const foe = &g.foes[0];
     g.pos = hero;
     g.face = calc.dirXZ(hero, foe.pos);
     g.current = .{};
-    g.velocity = sim.zero;
+    g.velocity = calc.zero;
     g.feel = .{};
     g.fx = .{};
     g.traveler.ailments = .{};
     g.traveler.hp = g.traveler.stats.maxHp();
-    foe.face = sim.v(0, 0, 1);
+    foe.face = v(0, 0, 1);
     foe.lantern_motion = .init(foe);
     foe.face = calc.dirXZ(foe.pos, hero);
     foe.state = .chase;
@@ -452,7 +457,7 @@ pub fn playLantern(g: *sim.Game, beat: LanternBeat, hero: sim.V, area: *arena.Ar
     try shot_scene.waitForTicks(g, area, 2000, beat, LanternBeat.reached, error.MissingLanternBeat);
 }
 
-pub const LanternScene = struct { move: ?mother_lantern.Move = null, at: f32 = 0, after: bool = false, hero: sim.V, wait: f32 = 0, stage: enum { none, spat, pooled, glinting, falling, hanging, catching, rooted, releasing, fading } = .none };
+pub const LanternScene = struct { move: ?mother_lantern.Move = null, at: f32 = 0, after: bool = false, hero: V, wait: f32 = 0, stage: enum { none, spat, pooled, glinting, falling, hanging, catching, rooted, releasing, fading } = .none };
 
 pub fn stageLantern(g: *sim.Game, scene: LanternScene, area: *arena.Arena) !void {
     g.hazards = .{};
@@ -460,16 +465,16 @@ pub fn stageLantern(g: *sim.Game, scene: LanternScene, area: *arena.Arena) !void
     try playLantern(g, .{ .move = move, .at = scene.at, .after = scene.after }, scene.hero, area);
     const foe = &g.foes[0];
     const h = &g.hazards;
-    const hazards = sim.hazard_model;
+    const hazards = hazard_model;
     switch (scene.stage) {
         .none => {},
         .spat => {
-            for (0..sim.ticksOf(scene.wait)) |_| g.update(.{}, area);
+            for (0..sim_time.ticksOf(scene.wait)) |_| g.update(.{}, area);
         },
         .pooled, .fading => {
-            const source = g.lanternSource(foe);
-            h.pool(g.pos.add(sim.v(1.5, 0, 0.6)), 1.3, source);
-            h.pool(g.pos.add(sim.v(-0.4, 0, 0.1)), 4.1, source);
+            const source = @import("game_foes.zig").hazardSource(&g.foes, foe);
+            h.pool(g.pos.add(v(1.5, 0, 0.6)), 1.3, source);
+            h.pool(g.pos.add(v(-0.4, 0, 0.1)), 4.1, source);
             for (h.puddles.slice()) |*puddle| puddle.age = if (scene.stage == .fading) hazards.Puddle.life - 0.45 * hazards.Puddle.fade else 1;
         },
         .glinting, .falling, .hanging => {
@@ -483,11 +488,11 @@ pub fn stageLantern(g: *sim.Game, scene: LanternScene, area: *arena.Arena) !void
         .catching, .rooted, .releasing => {
             g.hangThreads(foe, area);
             for (h.threads.slice()) |*thread| thread.age = 3;
-            const frames = if (scene.stage == .catching) sim.ticksOf(0.06) else 30;
+            const frames = if (scene.stage == .catching) sim_time.ticksOf(0.06) else 30;
             for (0..frames) |i| g.update(.{ .attack = i == 26 }, area);
             if (scene.stage == .releasing) {
                 h.tear();
-                for (0..sim.ticksOf(0.14)) |_| g.update(.{}, area);
+                for (0..sim_time.ticksOf(0.14)) |_| g.update(.{}, area);
             }
         },
     }
@@ -541,7 +546,7 @@ test "Lantern sheet keeps blindness at night and reveals the noon study" {
 }
 
 pub fn captureLanternHazards(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena) !void {
-    const far = sim.v(0.8, 0, 6.2);
+    const far = v(0.8, 0, 6.2);
     const scenes = [_]LanternScene{
         .{ .move = .spit, .at = 0.35, .hero = far },                                              .{ .move = .spit, .at = 0.82, .hero = far },                 .{ .move = .spit, .at = 0.0, .after = true, .hero = far, .stage = .spat, .wait = 0.2 }, .{ .move = .spit, .at = 0.0, .after = true, .hero = far, .stage = .spat, .wait = 0.8 },
         .{ .hero = far, .stage = .pooled },                                                       .{ .hero = far, .stage = .fading },                          .{ .move = .brood, .at = 0.5, .hero = far },                                            .{ .move = .brood, .at = 0.0, .after = true, .hero = far, .stage = .spat, .wait = 0.5 },
@@ -567,7 +572,7 @@ pub fn captureLanternHazards(renderer: *lighting.Renderer, g: *sim.Game, looks: 
     for (close, 0..) |scene, i| {
         try stageLantern(g, scene, area);
         g.vision.revealAll();
-        const target = if (g.hazards.gobs.len != 0) g.hazards.gobs.get(0).pos() else g.pos.add(sim.v(0.3, 0.9, 0));
+        const target = if (g.hazards.gobs.len != 0) g.hazards.gobs.get(0).pos() else g.pos.add(v(0.3, 0.9, 0));
         try sceneTile(&sheet, i, renderer, g, play_camera.at(target, 3), vision.noon, g.time, looks, area);
     }
     try sheet.save("mother-lantern-goo.png");
@@ -580,20 +585,20 @@ pub fn captureHatching(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks,
     var sheet = LanternSheet.init(2 * shares.len);
     defer sheet.deinit();
     for ([_]bool{ true, false }, 0..) |close, half| {
-        try stageLantern(g, .{ .move = .brood, .at = 0, .after = true, .hero = sim.v(0.4, 0, 6.2) }, area);
+        try stageLantern(g, .{ .move = .brood, .at = 0, .after = true, .hero = v(0.4, 0, 6.2) }, area);
         g.vision.revealAll();
         const first = for (&g.foes) |*foe| {
             if (foe.kind == .larva and foe.hp != 0) break foe;
         } else return error.MissingLarva;
         for (shares, 0..) |share, i| {
-            for (0..sim.ticksOf(larva.hatch_time) + 1) |_| {
+            for (0..sim_time.ticksOf(larva.hatch_time) + 1) |_| {
                 if (first.hatch <= (1 - share) * larva.hatch_time) break;
-                g.pos = sim.v(0.4, 0, 6.2);
+                g.pos = v(0.4, 0, 6.2);
                 g.update(.{}, area);
             } else return error.MissingHatchBeat;
             g.vision.revealAll();
-            const target = sim.v(first.pos.x, 0.4, first.pos.z - 0.2);
-            try sceneTile(&sheet, half * shares.len + i, renderer, g, if (close) play_camera.at(target, 4) else play_camera.at(sim.v(0, 0.5, 2.6), 9), vision.noon, g.time, looks, area);
+            const target = v(first.pos.x, 0.4, first.pos.z - 0.2);
+            try sceneTile(&sheet, half * shares.len + i, renderer, g, if (close) play_camera.at(target, 4) else play_camera.at(v(0, 0.5, 2.6), 9), vision.noon, g.time, looks, area);
         }
     }
     try sheet.save("mother-lantern-hatching.png");
@@ -601,9 +606,9 @@ pub fn captureHatching(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks,
 }
 
 pub fn captureLanternRocks(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena) !void {
-    const tough = sim.v(-5.2, 0, 5.2);
-    const weak = sim.v(5.0, 0, 5.9);
-    const scenes = [_]struct { hero: sim.V, flashes: u8 = 0, wait: f32 = 0 }{
+    const tough = v(-5.2, 0, 5.2);
+    const weak = v(5.0, 0, 5.9);
+    const scenes = [_]struct { hero: V, flashes: u8 = 0, wait: f32 = 0 }{
         .{ .hero = tough }, .{ .hero = tough, .flashes = 1, .wait = 0.1 }, .{ .hero = tough, .flashes = 1, .wait = 0.7 }, .{ .hero = tough, .flashes = 1, .wait = 3 },
         .{ .hero = weak },  .{ .hero = weak, .flashes = 1, .wait = 0.08 }, .{ .hero = weak, .flashes = 1, .wait = 0.35 }, .{ .hero = weak, .flashes = 1, .wait = 1.2 },
     };
@@ -616,9 +621,9 @@ pub fn captureLanternRocks(renderer: *lighting.Renderer, g: *sim.Game, looks: Lo
             try playLantern(g, .{ .move = .flash, .at = 0.5, .after = true }, scene.hero, area);
             g.traveler.ailments.blinded = .{};
             for (0..scene.flashes) |_| g.crackRocks(&g.foes[0], area);
-            for (0..sim.ticksOf(scene.wait)) |_| {
-                _ = area.advanceBoulders(null, sim.tick);
-                g.fx.update(sim.tick, area);
+            for (0..sim_time.ticksOf(scene.wait)) |_| {
+                _ = area.advanceBoulders(null, sim_time.tick);
+                g.fx.update(sim_time.tick, area);
             }
             try look.capture(&sheet, i, renderer, g, looks, area);
         }
@@ -629,7 +634,7 @@ pub fn captureLanternRocks(renderer: *lighting.Renderer, g: *sim.Game, looks: Lo
 }
 
 pub fn captureLanternRest(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena) !void {
-    const hero = sim.v(0.6, 0, 4.6);
+    const hero = v(0.6, 0, 4.6);
     const scenes = [_]struct { age: f32, slain: bool = false }{
         .{ .age = 0 },                  .{ .age = mother_lantern.toil_peak }, .{ .age = 3.6 },                .{ .age = 8 },
         .{ .age = 0.3, .slain = true }, .{ .age = 1.2, .slain = true },       .{ .age = 2.6, .slain = true }, .{ .age = boss_half_faded, .slain = true },
@@ -640,7 +645,7 @@ pub fn captureLanternRest(renderer: *lighting.Renderer, g: *sim.Game, looks: Loo
         for (scenes, 0..) |scene, i| {
             try playLantern(g, .{ .move = .snap, .at = 0 }, hero, area);
             const foe = &g.foes[0];
-            for ([_]sim.V{ sim.v(2.6, 0, 1.6), sim.v(-2.7, 0, 1.3), sim.v(-1.6, 0, 2.9) }, 1..) |at, slot| {
+            for ([_]V{ v(2.6, 0, 1.6), v(-2.7, 0, 1.3), v(-1.6, 0, 2.9) }, 1..) |at, slot| {
                 g.foes[slot] = .spawn(.larva, at);
                 g.foes[slot].face = calc.dirXZ(at, hero);
             }
@@ -650,14 +655,14 @@ pub fn captureLanternRest(renderer: *lighting.Renderer, g: *sim.Game, looks: Loo
             const m = &foe.lantern_motion.?;
             if (scene.slain) {
                 foe.hp = 1;
-                g.landWeaponHit(0, hero_action.light_strike.hit, 200, foe.ownBody(), sim.v(0, 0, 1), .hit, area);
-                for (0..sim.ticksOf(scene.age)) |_| g.update(.{}, area);
+                g.landWeaponHit(0, hero_action.light_strike.hit, 200, foe.ownBody(), v(0, 0, 1), .hit, area);
+                for (0..sim_time.ticksOf(scene.age)) |_| g.update(.{}, area);
             } else {
                 m.clock = mother_lantern.toil_period * @ceil(m.clock / mother_lantern.toil_period);
                 m.toil = 1;
-                for (0..sim.ticksOf(scene.age) + 1) |_| {
+                for (0..sim_time.ticksOf(scene.age) + 1) |_| {
                     m.follow(foe);
-                    g.time += sim.tick;
+                    g.time += sim_time.tick;
                 }
             }
             try look.capture(&sheet, i, renderer, g, looks, area);
@@ -687,7 +692,7 @@ pub fn captureLanternFight(renderer: *lighting.Renderer, font: rl.Font, looks: L
         var sheet = LanternSheet.init(beats.len);
         defer sheet.deinit();
         for (beats, 0..) |beat, i| {
-            try playLantern(&g, beat, if (beat.move == .stab) sim.v(0.4, 0, 3.4) else near, area);
+            try playLantern(&g, beat, if (beat.move == .stab) v(0.4, 0, 3.4) else near, area);
             try look.capture(&sheet, i, renderer, &g, looks, area);
         }
         try sheet.save(look.name);
@@ -730,9 +735,9 @@ pub fn captureLanternBlood(renderer: *lighting.Renderer, font: rl.Font, g: *sim.
     };
     for (wounds.constSlice()) |wound| g.landWeaponHit(0, hero_action.light_strike.hit, 4, wound, calc.dirXZ(hero, f.pos), .hit, area);
     const play = playing(looks);
-    const close = lookFrom(f.pos.add(sim.v(2.2, 3.2, 6.2)), f.pos.add(sim.v(0, 0.6, 1.8)), 4.2);
+    const close = lookFrom(f.pos.add(v(2.2, 3.2, 6.2)), f.pos.add(v(0, 0.6, 1.8)), 4.2);
     inline for (.{ 0.12, 1.4 }, .{ "mother-lantern-blood.png", "mother-lantern-blood-pooled.png" }, .{ "mother-lantern-blood-close.png", "mother-lantern-blood-pooled-close.png" }) |wait, name, near| {
-        for (0..sim.ticksOf(wait)) |_| g.update(.{}, area);
+        for (0..sim_time.ticksOf(wait)) |_| g.update(.{}, area);
         try capture(renderer, font, g, vision.noon, play, name, area);
         try saveScene(renderer, g, close, looks, area, near);
     }
@@ -746,8 +751,8 @@ pub fn captureToadWeather(renderer: *lighting.Renderer, font: rl.Font, looks: Lo
     defer reloadFixture(renderer, area);
     var g = sim.Game.fresh(area);
     defer g.deinit();
-    g.pos = area.grounded(sim.v(toad.x - 1.7, 0, toad.z + 2.6));
-    g.face = calc.dirXZ(g.pos, sim.v(toad.x, 0, toad.z));
+    g.pos = area.grounded(v(toad.x - 1.7, 0, toad.z + 2.6));
+    g.face = calc.dirXZ(g.pos, v(toad.x, 0, toad.z));
     g.weather = .forArea(area, shot_scene.weather_seed);
     inline for (.{ vision.noon, vision.midnight }, .{ "toad-rain.png", "toad-moonbeams.png" }) |phase, name| {
         driver.prime(&g, phase, area);

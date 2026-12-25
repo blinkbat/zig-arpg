@@ -655,3 +655,22 @@ test "tests refuse to write a shipping map" {
     var back = try readFile(tmp.dir, empty);
     back.deinit();
 }
+
+test "every liquid keeps its kind, level and shallows through a save" {
+    var w = World{};
+    defer w.deinit();
+    var slot: usize = 0;
+    for (std.enums.values(terrain.WaterKind)) |kind| {
+        w.terrain.water[terrain.index(slot, 3)] = kind.storeShallow();
+        slot += 1;
+        for (0..terrain.level_count) |i| {
+            w.terrain.water[terrain.index(slot, 3)] = kind.store(terrain.levelOfIndex(i));
+            slot += 1;
+        }
+    }
+    const written = try map_format.encode(&w);
+    defer gpa.free(written);
+    var back = try parse(written);
+    defer back.deinit();
+    try std.testing.expectEqualSlices(i8, &w.terrain.water, &back.terrain.water);
+}

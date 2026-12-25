@@ -19,7 +19,7 @@ const Game = game.Game;
 const Foe = foe_model.Foe;
 const GasCloud = ailment_model.GasCloud;
 const V = rl.Vector3;
-// Large bubbles per square metre of murkwater per second.
+// Large bubbles per square metre of bubbling liquid per second.
 const belch_rate: f32 = 1.0 / 400.0;
 const belch_reach: f32 = 9;
 const distXZ = calc.distXZ;
@@ -29,7 +29,7 @@ const splash_spacing: f32 = 0.4;
 const terrain = arena.terrain;
 const tick = sim_time.tick;
 const v = V.init;
-const zero = game.zero;
+const zero = calc.zero;
 
 pub const Landings = struct {
     bridges: std.StaticBitSet(arena.max_bridges),
@@ -72,8 +72,9 @@ pub fn advanceSurroundings(g: *Game, area: *arena.Arena) Landings {
     g.local_weather.advance(tick, g.pos, g.weather, area.weatherAt(g.pos, g.local_weather.night));
     for (g.birds.slice()) |*bird| bird.update(g.pos, tick, area);
     for (g.rats.slice()) |*rat| rat.update(g.pos, tick, area);
+    for (g.campers.slice()) |*camper| camper.update(g.vision.night_weight > 0, tick);
     for (g.schools.slice()) |*school| school.update(area.groundMap());
-    stirMurk(g, area);
+    stirBubbles(&g.fx, g.bubble_stir.random(), g.pos, area);
     g.fx.update(tick, area);
     return .{ .bridges = bridge_landings, .boulders = boulder_landings };
 }
@@ -119,17 +120,17 @@ pub fn heroWade(g: *Game, before: V, gait_before: f32, area: *const arena.Arena)
     const side: f32 = planted orelse if (g.motion.gait < 0.5) 1 else -1;
     const foot = g.pos.add(calc.leftXZ(g.face).scale(side * 0.17)).add(direction.scale(0.18));
     if (area.wadingAt(foot)) |underfoot| {
-        wadeAt(g, foot, underfoot);
+        wadeAt(&g.fx, foot, underfoot);
     } else if (entered) {
-        wadeAt(g, g.pos, water);
+        wadeAt(&g.fx, g.pos, water);
     }
 }
 
-pub fn wadeAt(g: *Game, at: V, water: arena.terrain.Ground.Shallows) void {
-    g.fx.wade(v(at.x, arena.floor_y + water.surface, at.z), water.kind);
+pub fn wadeAt(effects: *fx.Effects, at: V, water: arena.terrain.Ground.Shallows) void {
+    effects.wade(v(at.x, arena.floor_y + water.surface, at.z), water.kind);
 }
 
-pub fn wadeSplash(g: *Game, next_step: *f32, before: V, pos: V, area: *const arena.Arena) void {
+pub fn wadeSplash(effects: *fx.Effects, next_step: *f32, before: V, pos: V, area: *const arena.Arena) void {
     if (before.x == pos.x and before.y == pos.y and before.z == pos.z) return;
     const water = area.wadingAt(pos) orelse {
         next_step.* = 0;
@@ -141,46 +142,51 @@ pub fn wadeSplash(g: *Game, next_step: *f32, before: V, pos: V, area: *const are
     next_step.* -= distance;
     if (next_step.* > 0) return;
     next_step.* = splash_spacing;
-    wadeAt(g, pos, water);
+    wadeAt(effects, pos, water);
 }
 
-pub fn murkSurface(ground: *const arena.terrain.Ground, x: f32, z: f32) ?f32 {
-    return if (ground.waterKindAt(x, z) == .murkwater) ground.top(x, z) else null;
-}
+pub const Bubbling = struct {
+    liquid: fx.Belch.Liquid,
+    height: f32,
 
-pub fn stirMurk(g: *Game, area: *const arena.Arena) void {
-    const rng = g.murk_stir.random();
+    pub fn at(ground: *const arena.terrain.Ground, x: f32, z: f32) ?Bubbling {
+        const liquid = fx.Belch.Liquid.of(ground.waterKindAt(x, z) orelse return null) orelse return null;
+        return .{ .liquid = liquid, .height = ground.top(x, z) };
+    }
+};
+
+fn stirBubbles(effects: *fx.Effects, rng: std.Random, hero: V, area: *const arena.Arena) void {
     if (rng.float(f32) >= belch_rate * std.math.pi * belch_reach * belch_reach * tick) return;
     const dir = calc.randomHeading(rng);
     const r = belch_reach * @sqrt(rng.float(f32));
-    const x = g.pos.x + r * dir.x;
-    const z = g.pos.z + r * dir.z;
+    const x = hero.x + r * dir.x;
+    const z = hero.z + r * dir.z;
     const ground = area.groundMap();
-    const surface = murkSurface(ground, x, z) orelse return;
+    const surface = Bubbling.at(ground, x, z) orelse return;
     const clear = fx.Belch.sizes[1] * 1.3;
     for ([_][2]f32{ .{ clear, 0 }, .{ -clear, 0 }, .{ 0, clear }, .{ 0, -clear } }) |o| {
-        const edge = murkSurface(ground, x + o[0], z + o[1]) orelse return;
-        if (edge != surface) return;
+        const edge = Bubbling.at(ground, x + o[0], z + o[1]) orelse return;
+        if (!std.meta.eql(edge, surface)) return;
     }
-    g.fx.belch(v(x, arena.floor_y + surface, z));
+    effects.belch(v(x, arena.floor_y + surface.height, z), surface.liquid);
 }
 
-pub fn releaseGas(g: *Game, kind: GasCloud.Kind, at: V, area: *arena.Arena) void {
-    for (&g.gas) |*cloud| {
-        if (cloud.remaining != 0) continue;
-        cloud.* = .{
-            .kind = kind,
-            .pos = v(at.x, @max(area.walkingHeight(at), area.groundMap().top(at.x, at.z)), at.z),
-            .remaining = kind.duration(),
-            .seed = g.fx.random().int(u32),
-        };
-        return;
+pub fn releaseGas(gas: *[game.gas_slots]GasCloud, random: std.Random, kind: GasCloud.Kind, at: V, area: *arena.Arena) void {
+    var spent = &gas[0];
+    for (gas) |*cloud| {
+        if (cloud.remaining < spent.remaining) spent = cloud;
+        if (spent.remaining == 0) break;
     }
-    unreachable;
+    spent.* = .{
+        .kind = kind,
+        .pos = v(at.x, @max(area.walkingHeight(at), area.groundMap().top(at.x, at.z)), at.z),
+        .remaining = kind.duration(),
+        .seed = random.int(u32),
+    };
 }
 
-pub fn advanceGas(g: *Game, area: *arena.Arena) void {
-    const can_confuse = !g.traveler.ailments.confused.active() and !game_harm.protected(g);
+pub fn advanceGas(g: *Game, area: *arena.Arena, can_hit: bool) void {
+    const can_confuse = can_hit and !g.traveler.ailments.confused.active() and !game_harm.protected(g);
     var in_spores = false;
     for (&g.gas) |*cloud| {
         if (cloud.remaining == 0) continue;
@@ -189,10 +195,10 @@ pub fn advanceGas(g: *Game, area: *arena.Arena) void {
             if (can_confuse and !in_spores) in_spores = cloud.covers(g.pos, area);
             continue;
         }
-        if (cloud.remaining == 0 or cloud.remaining % GasCloud.interval != 0) continue;
+        if (!can_hit or cloud.remaining == 0 or cloud.remaining % GasCloud.interval != 0) continue;
         if (g.traveler.hp != 0 and !game_harm.protected(g) and cloud.covers(g.pos, area)) {
             game_harm.hurt(g, GasCloud.damage, area);
-            game_harm.addPoison(g, environmental_poison, GasCloud.poison_dose);
+            game_harm.addPoison(&g.traveler, environmental_poison, GasCloud.poison_dose);
         }
         hurtFoesIn(g, .{ .gas = cloud }, GasCloud.foe_damage, area);
     }

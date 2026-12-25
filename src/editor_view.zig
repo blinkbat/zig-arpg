@@ -19,6 +19,9 @@ const scenery = @import("scenery.zig");
 const vision = @import("vision.zig");
 const editor_overlay = @import("editor_overlay.zig");
 const editor_history = @import("editor_history.zig");
+const bird_model = @import("bird.zig");
+const rat_model = @import("rat.zig");
+const fish = @import("fish.zig");
 
 const Placement = map_placement.Placement;
 const V = rl.Vector3;
@@ -427,7 +430,7 @@ pub const View = struct {
         const copy_surface = !view.matchesLayoutGround(ground, area);
         if (copy_surface or layout_changed) {
             const before = area.sightRevision();
-            if (try view.stageLayout(e, ground, area, copy_surface)) renderer.keepMapUpload(before, area.sightRevision());
+            if (try view.stageLayout(e, ground, area, copy_surface)) renderer.map_texture.keep(before, area.sightRevision());
         }
         e.changes.clearRetainingCapacity();
         if (e.floor_changed) {
@@ -697,6 +700,7 @@ pub const View = struct {
             if (!collect_actors) return;
             const cap = arena.PlacementCap.of(p.kind) orelse return;
             if (actorOwner(cap) == null) return;
+            if (cap != .braziers and arena.litKind(p.kind)) view.collectActor(.braziers, ground.seat(p), area.cuts().fitting(p), ground);
             switch (cap) {
                 .bridges => actorList(view, .bridges).append(arena.bridge.Span.of(p, ground, area.cuts().fitting(p))) catch {},
                 .caves => if (@import("cave.zig").site(p, ground)) |at| view.collectCave(at, p, area),
@@ -704,6 +708,7 @@ pub const View = struct {
             }
             return;
         }
+        if (collect_actors and arena.litKind(p.kind)) view.collectActor(.braziers, ground.seat(p), area.cuts().fitting(p), ground);
         if (p.id != map_placement.unplaced_id and !view.live.contains(p.id)) return;
         const batch = try view.specimen(p, c, area);
         var posed = p;
@@ -727,9 +732,10 @@ pub const View = struct {
             .items => actorList(view, .items).append(.fromPlacement(arena.fitted(arena.Pickup.of(seated), fitting), null)) catch {},
             .chests => actorList(view, .chests).append(.{ .at = arena.fitted(arena.chestOf(seated), fitting) }) catch {},
             .crystals => actorList(view, .crystals).append(.{ .at = arena.fitted(arena.crystalOf(seated), fitting) }) catch {},
-            .birds => actorList(view, .birds).append(sim.Bird.spawn(seated, fitting)) catch {},
-            .rats => actorList(view, .rats).append(sim.Rat.spawn(seated, fitting)) catch {},
-            .schools => if (sim.School.spawn(seated, ground)) |s| actorList(view, .schools).append(s) catch {},
+            .birds => actorList(view, .birds).append(bird_model.Bird.spawn(seated, fitting)) catch {},
+            .rats => actorList(view, .rats).append(rat_model.Rat.spawn(seated, fitting)) catch {},
+            .campers => actorList(view, .campers).append(.spawn(seated, fitting)) catch {},
+            .schools => if (fish.School.spawn(seated, ground)) |s| actorList(view, .schools).append(s) catch {},
             .fireflies => actorList(view, .fireflies).append(.of(seated)) catch {},
             .gates => actorList(view, .gates).append(arena.fitted(arena.gateOf(seated), fitting)) catch {},
             .braziers => actorList(view, .braziers).append(arena.fitted(arena.brazierOf(seated), fitting)) catch {},
@@ -743,7 +749,7 @@ pub const View = struct {
         const g = &view.game;
         g.vision.everything = true;
         g.pos = e.startPosition();
-        g.face = sim.facingOf(e.map.start.yaw);
+        g.face = arena.facingOf(e.map.start.yaw);
     }
 
     const unfiltered = retro.Settings{};
@@ -873,7 +879,7 @@ pub fn testRenderer(mesh: grove.Mesh) lighting.Renderer {
     var renderer: lighting.Renderer = undefined;
     renderer.grove = mesh;
     renderer.scene = null;
-    renderer.map_data = null;
+    renderer.map_texture = .{};
     renderer.resetMapEffects();
     return renderer;
 }

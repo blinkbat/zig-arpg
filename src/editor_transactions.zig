@@ -227,9 +227,9 @@ pub fn redo(e: *Editor) !?LookChange {
     return step(e, true);
 }
 
-pub fn stepHistory(e: *Editor, undo_pressed: bool, redo_pressed: bool) !?wardrobe.Looks {
-    if (undo_pressed and !redo_pressed) if (try e.undo()) |l| return l.after;
-    if (redo_pressed) if (try e.redo()) |l| return l.after;
+pub fn stepHistory(e: *Editor, pressed: struct { undo: bool = false, redo: bool = false }) !?wardrobe.Looks {
+    if (pressed.undo and !pressed.redo) if (try e.undo()) |l| return l.after;
+    if (pressed.redo) if (try e.redo()) |l| return l.after;
     return null;
 }
 

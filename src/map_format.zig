@@ -355,6 +355,7 @@ const water_tokens = std.EnumArray(terrain.WaterKind, struct { prefix: []const u
     .clear = .{ .prefix = "", .shallow = "shallow" },
     .murkwater = .{ .prefix = "murk/", .shallow = "murk-shallow" },
     .lava = .{ .prefix = "lava/", .shallow = "lava-shallow" },
+    .fungal_soup = .{ .prefix = "soup/", .shallow = "soup-shallow" },
 });
 
 pub fn recordFields(raw: []const u8) ParseError!?struct { key: []const u8, value: []const u8 } {

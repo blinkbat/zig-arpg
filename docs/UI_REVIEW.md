@@ -30,7 +30,7 @@ Cycling equipment applied every preview. Passing over a unique sword could empty
 ## Performance findings
 
 - Eleven equipment slots and nine picker entries fit without a cache that would need invalidation at each unlock. The command row measures entries in order without heap allocation.
-- Separate [death and area title targets](../src/lighting.zig) avoid framebuffer replacement during overlapping fades. [`drawLootNotices`](../src/hud.zig) skips empty queues. Compute the passive action once for both label and footer.
+- Separate [death and area title targets](../src/lighting.zig) avoid framebuffer replacement during overlapping fades. [`drawLootNotices`](../src/hud_loot.zig) skips empty queues. Compute the passive action once for both label and footer.
 - Up to 262,144 cells can be selected. [`trackCells`](../src/editor.zig) hashes on change. Reuse ordered box results. For uncurved orthographic views, narrow rows by screen X before projection. Keep the full scan for curved views.
 - Skip idle [Script picker](../src/editor_script.zig) input lists. Compare [Look drafts](../src/editor_session.zig) only for gestures that can change them.
 - Keep the Tome live. Direct frames retain UI and world shaders use elapsed time. Measure passive lighting transitions, checkpoint readback and Warp map baking before changing rendering, saving or loading.
@@ -49,7 +49,7 @@ Cycling equipment applied every preview. Passing over a unique sword could empty
 | [Fill the footer](../src/command_row.zig), test "a full row preserves higher priority commands" | Earlier actions survive. Test the measured width as well as buffer capacity. |
 | [Open a list](../src/editor_ui.zig), `listCommands` | Empty lists keep Back. Lists with results add Browse and the applicable verb. |
 | [Undo and Redo together](../src/editor.zig), `Editor.stepHistory` | Redo takes precedence in the map and Script. |
-| [Drag a selection box](../src/editor_tool.zig), test "box selection keeps the exact projected cells across camera rotations and curved views" | Selection matches the full projection scan, including under a curved filter. |
+| [Drag a selection box](../src/editor_box.zig), test "box selection keeps the exact projected cells across camera rotations and curved views" | Selection matches the full projection scan, including under a curved filter. |
 
 ## Review routine
 

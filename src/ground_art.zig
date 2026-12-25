@@ -46,6 +46,8 @@ pub const Tag = enum {
     murkSpill,
     lava,
     lavaSpill,
+    soup,
+    soupSpill,
 
     pub fn value(t: Tag) f32 {
         return -2 * @as(f32, @floatFromInt(@intFromEnum(t) + 1));
@@ -66,6 +68,7 @@ fn tagFor(kind: terrain.WaterKind, spill: bool) f32 {
         .clear => if (spill) .spill else .water,
         .murkwater => if (spill) .murkSpill else .murkwater,
         .lava => if (spill) .lavaSpill else .lava,
+        .fungal_soup => if (spill) .soupSpill else .soup,
     };
     return tag.value();
 }
@@ -388,7 +391,7 @@ test "water and lava spills stop at the receiving waterline and leave submerged 
     const q = v(1, p.y, 0);
     const out = v(0, 0, 1);
     const pond = terrain.Cell{ .y = -terrain.step, .water = terrain.waterRise(0), .wet = true };
-    for (std.enums.values(terrain.WaterKind), [_]f32{ Tag.spill.value(), Tag.murkSpill.value(), Tag.lavaSpill.value() }) |kind, tag| {
+    for (std.enums.values(terrain.WaterKind), [_]f32{ Tag.spill.value(), Tag.murkSpill.value(), Tag.lavaSpill.value(), Tag.soupSpill.value() }) |kind, tag| {
         const source = terrain.Cell{ .y = -terrain.shallow_depth, .water = 0, .wet = true, .shallow = true, .water_kind = kind };
         var list = std.ArrayListUnmanaged(StoneVertex){};
         defer list.deinit(std.heap.page_allocator);
@@ -933,7 +936,7 @@ test "lava sheets stay visible but only water at the same height needs a mirror"
     try std.testing.expectEqual(LiquidView.lava_only, visibleLiquids(&items, &.{.fromVertices(&.{ lava, lip })}, view));
     try std.testing.expectEqual(@as(usize, 2), molten.levels.count());
     try std.testing.expectEqual(@as(usize, 0), molten.reflective.count());
-    for ([_]Tag{ .water, .murkwater }) |kind| {
+    for ([_]Tag{ .water, .murkwater, .soup }) |kind| {
         var pond = lava;
         pond.uv.y = kind.value();
         const mixed = visibleTiles(&items, &.{.fromVertices(&.{ pond, lava, lip })}, view);

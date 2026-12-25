@@ -65,7 +65,7 @@ pub fn placementBound(p: Placement) Bounds {
     const size: [2]f32 = switch (p.kind) {
         .bush => .{ 1.25 * s, 0.8 * s },
         .tree => .{ 4.6 * s, 1.9 * s },
-        .snag => .{ 4.0 * s, 1.4 * s },
+        .snag, .fungal_snag => .{ 4.0 * s, 1.4 * s },
         .grass => .{ 0.5 * s, 0.35 * s },
         .cracked_fragment => .{ 1.1, 0.36 },
         .chest => .{ chest_model.height, chest_model.half_width },

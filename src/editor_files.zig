@@ -1,4 +1,5 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const area_map = @import("areas.zig");
 const map_names = @import("map_names.zig");
 const placement = @import("placement.zig");
@@ -184,11 +185,14 @@ pub fn renameFile(e: *Editor, name: []const u8) !void {
     e.rebaseName(name, true);
     e.markSaved();
     if (slots.skipped.count() == 0) return e.say("Renamed map file to {s}", .{name});
-    var numbers: std.BoundedArray(u8, save_slots.count * 3) = .{};
+    const separator = ", ";
+    const number_text = text_format.Format("{d}", .{std.math.IntFittingRange(0, save_slots.count)});
+    var numbers: std.BoundedArray(u8, save_slots.count * (separator.len + number_text.max)) = .{};
     var skipped = slots.skipped.iterator();
     while (skipped.next()) |slot| {
-        if (numbers.len != 0) numbers.appendSliceAssumeCapacity(", ");
-        numbers.writer().print("{d}", .{slot.number()}) catch unreachable;
+        if (numbers.len != 0) numbers.appendSliceAssumeCapacity(separator);
+        var number: number_text.Buffer = undefined;
+        numbers.appendSliceAssumeCapacity(number_text.print(&number, .{@intCast(slot.number())}));
     }
     e.say("Map renamed. Skipped unreadable saves ({s}).", .{numbers.constSlice()});
 }

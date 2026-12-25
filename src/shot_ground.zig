@@ -17,6 +17,13 @@ const play_view = @import("play_view.zig");
 const hero_action = @import("hero_action.zig");
 const hero_motion = @import("hero_motion.zig");
 const frame_dt = @import("driver.zig").frame_dt;
+const calc = @import("calc.zig");
+const sim_time = @import("sim_time.zig");
+const foe_model = @import("foe.zig");
+const fx = @import("fx.zig");
+
+const V = rl.Vector3;
+const v = V.init;
 
 const Viewer = @import("hero_view.zig").Viewer;
 const reflectionPond = shot_check.reflectionPond;
@@ -34,7 +41,7 @@ const Looks = wardrobe.Looks;
 const EditorSession = @import("editor_session.zig").Session;
 const playing = play_view.playing;
 
-const pond_spot = sim.v(1.5, 0, -3.2);
+const pond_spot = rl.Vector3.init(1.5, 0, -3.2);
 
 pub fn paintCoverBlocks(map: *world.World) void {
     const covers = std.enums.values(arena.terrain.Cover);
@@ -48,7 +55,7 @@ pub fn captureGroundExamples(renderer: *lighting.Renderer, viewer: *Viewer, font
     const Cover = arena.terrain.Cover;
     const Example = struct { name: []const u8, base: Cover, path: Cover, shoulder: Cover, border: arena.terrain.Border, showcase: bool = false };
     const folder = "ground-examples";
-    const camera = play_camera.at(sim.zero, 6);
+    const camera = play_camera.at(calc.zero, 6);
     try capture_image.prepareFolder(folder);
     try step(shot_check.checkGroundUpload, .{ renderer, area });
     try step(captureCavern, .{ renderer, viewer, font, looks, area, folder });
@@ -57,8 +64,9 @@ pub fn captureGroundExamples(renderer: *lighting.Renderer, viewer: *Viewer, font
     try step(captureShallows, .{ renderer, font, looks, area, folder });
     try step(captureArc, .{ renderer, looks, area, folder });
     try step(capturePondStudies, .{ renderer, looks, area, folder });
-    try step(captureMurkLighting, .{ renderer, looks, area, folder });
+    try step(captureThickLighting, .{ renderer, looks, area, folder });
     try step(captureBelch, .{ renderer, looks, area, folder });
+    try step(captureFungalSoup, .{ renderer, viewer, font, looks, area, folder });
     try captureTerraceCorners(renderer, looks, area, folder ++ "/terrace-corners.png");
     for ([_]Example{
         .{ .name = "moss-to-dirt", .base = .moss, .path = .dirt, .shoulder = .moss, .border = .natural, .showcase = true },
@@ -77,7 +85,7 @@ pub fn captureGroundExamples(renderer: *lighting.Renderer, viewer: *Viewer, font
         try renderer.loadMap(&map, area);
         var g = sim.Game.fresh(area);
         defer g.deinit();
-        g.pos = sim.v(12, 0, 12);
+        g.pos = v(12, 0, 12);
         g.vision.revealAll();
         var filename: [96]u8 = undefined;
         try saveScene(renderer, &g, camera, looks, area, try std.fmt.bufPrint(&filename, folder ++ "/{s}.png", .{example.name}));
@@ -90,7 +98,7 @@ pub fn captureGroundExamples(renderer: *lighting.Renderer, viewer: *Viewer, font
                 session.look.selectModel(.floor);
                 session.look.selectSlot(wardrobe.Part.ofCover(example.path));
                 session.editor.orbit.dist = 12;
-                session.tool.cursor = sim.v(2, 0, 1);
+                session.tool.cursor = v(2, 0, 1);
                 try session.shootFixture(renderer, viewer, font, area, folder ++ "/terrain-brush.png");
             }
             for (arena.terrain.Border.paintable) |border| {
@@ -144,7 +152,7 @@ fn captureCavern(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
     try session.enter(&map, map_bundle.default_cave, renderer, looks, area, false);
     inline for (.{ .{ chest, "chest" }, .{ pickup, "pickup" } }) |pair| {
         const p = map.at(pair[0]).?;
-        session.editor.orbit = .{ .target = sim.v(p.x, 0.25, p.z), .dist = 10 };
+        session.editor.orbit = .{ .target = v(p.x, 0.25, p.z), .dist = 10 };
         const cam = session.editor.orbit.camera();
         const pointer = rl.getWorldToScreen(cam.target, cam);
         _ = try session.tool.update(&session.editor, .{ .camera = cam, .ray = rl.getScreenToWorldRay(pointer, cam), .mouse = pointer });
@@ -186,10 +194,10 @@ fn captureFungalDirt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
     defer reloadFixture(renderer, area);
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
-    g.foes[0] = .spawn(.sporeling, sim.v(-2.2, 0, 0));
-    g.foes[1] = .spawn(.sporeling, sim.v(2, 0, 0));
+    g.foes[0] = .spawn(.sporeling, v(-2.2, 0, 0));
+    g.foes[1] = .spawn(.sporeling, v(2, 0, 0));
     try saveScene(renderer, &g, play_view.cameraFor(&g), looks, area, folder ++ "/fungal-dirt-play.png");
-    try saveScene(renderer, &g, play_camera.at(sim.zero, 4), looks, area, folder ++ "/fungal-dirt.png");
+    try saveScene(renderer, &g, play_camera.at(calc.zero, 4), looks, area, folder ++ "/fungal-dirt.png");
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
     try session.enter(&map, map_bundle.mushroom_fixture, renderer, looks, area, false);
@@ -212,9 +220,9 @@ fn captureTerraceCorners(renderer: *lighting.Renderer, looks: Looks, area: *aren
     }
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
-    g.pos = sim.v(-12, arena.floor_y, -12);
+    g.pos = v(-12, arena.floor_y, -12);
     g.traveler.lantern = false;
-    const camera = lookFrom(sim.v(-6, 9, 6), sim.v(0.6, terrain.step, 0), 7);
+    const camera = lookFrom(v(-6, 9, 6), v(0.6, terrain.step, 0), 7);
     try saveScene(renderer, &g, camera, looks, area, name);
 }
 
@@ -227,7 +235,7 @@ pub fn captureWeather(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     defer g.deinit();
     g.clearFoes();
     g.pos = try fixtureSpot(pond_spot, area);
-    g.face = sim.v(0, 0, -1);
+    g.face = v(0, 0, -1);
     inline for (.{ .{ 23, "weather-sunbeams-in.png" }, .{ 33, "weather-sunbeams.png" }, .{ 45, "weather-sunbeams-out.png" } }) |study| {
         g.weather = .clearSkies(159);
         g.weather.advance(study[0], g.pos);
@@ -241,12 +249,12 @@ pub fn captureWeather(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     g.weather.phase = .storm;
     try capture(renderer, font, &g, vision.early_afternoon, play, "weather-overcast-day.png", area);
     g.weather = .{ .phase = .storm, .duration = 60, .seed = 42 };
-    while (g.weather.phase == .storm and g.weather.lightning().power == 0) g.weather.advance(sim.tick, g.pos);
+    while (g.weather.phase == .storm and g.weather.lightning().power == 0) g.weather.advance(sim_time.tick, g.pos);
     if (g.weather.phase != .storm) return error.NoStormStrike;
-    const before = g.weather.age - 2 * sim.tick;
+    const before = g.weather.age - 2 * sim_time.tick;
     var peak = g.weather;
     while (true) {
-        g.weather.advance(sim.tick, g.pos);
+        g.weather.advance(sim_time.tick, g.pos);
         if (g.weather.lightning().power <= peak.lightning().power) break;
         peak = g.weather;
     }
@@ -269,7 +277,7 @@ pub fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     var g = try shot_scene.terrainGame(area);
     defer g.deinit();
     try capture(renderer, font, &g, vision.early_afternoon, play, "terrain.png", area);
-    g.pos = for ([_]sim.V{ sim.v(6, 0, 4.5), sim.v(6, 0, -0.5), sim.v(8.5, 0, 2), sim.v(3.5, 0, 2), sim.v(6, 0, 2) }) |spot| {
+    g.pos = for ([_]V{ v(6, 0, 4.5), v(6, 0, -0.5), v(8.5, 0, 2), v(3.5, 0, 2), v(6, 0, 2) }) |spot| {
         break fixtureSpot(spot, area) catch continue;
     } else return error.FixtureMissingRamp;
     try capture(renderer, font, &g, vision.early_afternoon, play, "terrain-ramp.png", area);
@@ -283,13 +291,13 @@ pub fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
         rise.start = .{ .x = 2, .z = 3 };
         var climb = try sceneOn(renderer, &rise, area, true);
         defer climb.deinit();
-        const ramp_target = sim.v(1.5, 0.3, 0);
-        const ramp_camera = lookFrom(rl.math.vector3Add(ramp_target, sim.v(-1, 9, 7)), ramp_target, 4.5);
+        const ramp_target = v(1.5, 0.3, 0);
+        const ramp_camera = lookFrom(rl.math.vector3Add(ramp_target, v(-1, 9, 7)), ramp_target, 4.5);
         try saveScene(renderer, &climb, ramp_camera, looks, area, "terrain-ramp-close.png");
         try renderer.loadMap(&map, area);
     }
     g.pos = try fixtureSpot(pond_spot, area);
-    g.face = sim.v(0, 0, -1);
+    g.face = v(0, 0, -1);
     try capture(renderer, font, &g, vision.early_afternoon, play, "terrain-water.png", area);
     try capture(renderer, font, &g, vision.midnight, play, "terrain-water-night.png", area);
     try shot_scene.stockPond(&g, area);
@@ -304,9 +312,9 @@ pub fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     if (ladders.len == 0) return error.FixtureMissedLadder;
     g.pos = ladders[0].endpoint(.foot);
     g.update(.{ .interact = true }, area);
-    for (0..70) |_| g.update(.{ .move = sim.v(0, 0, -1) }, area);
+    for (0..70) |_| g.update(.{ .move = v(0, 0, -1) }, area);
     const climb = g.climb orelse return error.FixtureMissedLadder;
-    const ladder_camera = lookFrom(rl.math.vector3Add(g.focusPoint(), sim.v(5, 2, -4)), g.focusPoint(), 3.8);
+    const ladder_camera = lookFrom(rl.math.vector3Add(g.focusPoint(), v(5, 2, -4)), g.focusPoint(), 3.8);
     g.vision.revealAll();
     inline for (.{ "terrain-ladder.png", "pib-ladder.png" }, 0..) |name, i| {
         if (i == 1) {
@@ -353,15 +361,15 @@ fn captureCentipedeShallows(renderer: *lighting.Renderer, looks: Looks, area: *a
         const foe = try shot_scene.prepareCentipede(&g, area);
         const motion = &foe.centipede_motion.?;
         foe.state = .chase;
-        for (0..sim.ticksOf(0.46)) |_| g.update(.{}, area);
+        for (0..sim_time.ticksOf(0.46)) |_| g.update(.{}, area);
         if (!foe.buried()) return error.CentipedeNotTunneling;
         for (0..columns) |column| {
             const target = if (column == 0) foe.centipedeHead().pos else foe.pos;
-            const camera = lookFrom(target.add(sim.v(3.2, 5.6, 4.6)), target, 4.3);
+            const camera = lookFrom(target.add(v(3.2, 5.6, 4.6)), target, 4.3);
             try sceneTile(&sheet, row * columns + column, renderer, &g, camera, vision.noon, g.time, looks, area);
             if (column != 0) break;
             motion.enter(.breaching);
-            for (0..sim.ticksOf(sim.Centipede.breach_tell + 0.23)) |_| g.update(.{}, area);
+            for (0..sim_time.ticksOf(foe_model.Centipede.breach_tell + 0.23)) |_| g.update(.{}, area);
             if (motion.burrow != .rising) return error.CentipedeNotSurfacing;
         }
     }
@@ -380,13 +388,13 @@ fn captureShallows(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, ar
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    const camera = lookFrom(sim.v(-3, 13, 13), sim.zero, 6.5);
-    const stroll = hero_action.Input{ .move = sim.v(1, 0, 0) };
-    for (0..sim.ticksOf(0.12)) |_| g.update(stroll, area);
+    const camera = lookFrom(v(-3, 13, 13), calc.zero, 6.5);
+    const stroll = hero_action.Input{ .move = v(1, 0, 0) };
+    for (0..sim_time.ticksOf(0.12)) |_| g.update(stroll, area);
     try saveScene(renderer, &g, camera, looks, area, folder ++ "/water-shallows.png");
-    for (0..sim.ticksOf(0.46)) |_| g.update(stroll, area);
+    for (0..sim_time.ticksOf(0.46)) |_| g.update(stroll, area);
     try saveWake(renderer, &g, looks, area, folder ++ "/water-wake.png");
-    for (0..sim.ticksOf(0.55)) |_| g.update(stroll, area);
+    for (0..sim_time.ticksOf(0.55)) |_| g.update(stroll, area);
     try saveWake(renderer, &g, looks, area, folder ++ "/murkwater-wake.png");
     try capture(renderer, font, &g, vision.noon, playing(looks), folder ++ "/murkwater-shallows.png", area);
     try captureShallowEdges(renderer, looks, area, folder);
@@ -403,11 +411,11 @@ fn captureArc(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, co
     var staged = try sceneOn(renderer, &map, area, true);
     defer staged.deinit();
     defer reloadFixture(renderer, area);
-    for ([_]sim.V{ sim.v(0, 0, -0.5), sim.v(-3.6, 0, -2.6), sim.v(3.4, 0, -1.4), sim.v(2.2, 0, -5.4) }, [_]arena.FoeKind{ .golem, .pib, .golem, .golem }, staged.foes[0..4]) |at, kind, *foe| foe.* = .spawn(kind, area.grounded(at));
+    for ([_]V{ v(0, 0, -0.5), v(-3.6, 0, -2.6), v(3.4, 0, -1.4), v(2.2, 0, -5.4) }, [_]arena.FoeKind{ .golem, .pib, .golem, .golem }, staged.foes[0..4]) |at, kind, *foe| foe.* = .spawn(kind, area.grounded(at));
     staged.traveler.memorized = .arc;
     staged.traveler.loadout = .{ .right = .{ .staff, .empty } };
-    staged.face = sim.v(0, 0, -1);
-    const camera = lookFrom(sim.v(0, 11, 8), sim.v(0, 0, -1), 7);
+    staged.face = v(0, 0, -1);
+    const camera = lookFrom(v(0, 11, 8), v(0, 0, -1), 7);
     inline for (.{ false, true }, .{ "quick", "charged" }) |charged, label| {
         var g = try staged.clone();
         defer g.deinit();
@@ -416,7 +424,7 @@ fn captureArc(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, co
         try waitFor(&g, area, {}, castLoosed, error.ArcCaptureStuckInCast);
         if (g.arcs.len == 0) return error.ArcCaptureMissedCast;
         inline for (.{ 1, 16, 32 }, .{ "rising", "full", "fading" }) |ticks, moment| {
-            try waitFor(&g, area, @as(f32, ticks * sim.tick), arcAged, error.ArcCaptureStuckBeforeAge);
+            try waitFor(&g, area, @as(f32, ticks * sim_time.tick), arcAged, error.ArcCaptureStuckBeforeAge);
             if (g.arcs.len == 0) return error.ArcCaptureMissedBolt;
             try saveScene(renderer, &g, camera, looks, area, folder ++ "/arc-" ++ label ++ "-" ++ moment ++ ".png");
         }
@@ -439,13 +447,13 @@ fn arcAged(age: f32, g: *const sim.Game) bool {
 }
 
 fn saveWake(renderer: *lighting.Renderer, g: *const sim.Game, looks: Looks, area: *arena.Arena, name: []const u8) !void {
-    const wake = sim.v(g.pos.x + 0.1, g.pos.y, g.pos.z);
-    try saveScene(renderer, g, lookFrom(sim.v(wake.x - 1.5, wake.y + 6, wake.z + 6), wake, 3), looks, area, name);
+    const wake = v(g.pos.x + 0.1, g.pos.y, g.pos.z);
+    try saveScene(renderer, g, lookFrom(v(wake.x - 1.5, wake.y + 6, wake.z + 6), wake, 3), looks, area, name);
 }
 
 fn captureShallowEdges(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
     const terrain = arena.terrain;
-    inline for (.{ terrain.WaterKind.clear, terrain.WaterKind.murkwater }, .{ "/shallows-edges", "/murkwater-edges" }) |kind, name| {
+    inline for (.{ terrain.WaterKind.clear, terrain.WaterKind.murkwater, terrain.WaterKind.fungal_soup }, .{ "/shallows-edges", "/murkwater-edges", "/fungal-soup-edges" }) |kind, name| {
         var map = world.World{ .start = .{ .x = -4.25, .z = 2.75 } };
         defer map.deinit();
         for (&map.terrain.levels, &map.terrain.water, 0..) |*level, *water, c| {
@@ -460,8 +468,8 @@ fn captureShallowEdges(renderer: *lighting.Renderer, looks: Looks, area: *arena.
         var g = try sceneOn(renderer, &map, area, true);
         defer g.deinit();
         g.time = 7.3;
-        try saveScene(renderer, &g, lookFrom(sim.v(-1.5, 10, 10), sim.v(0.5, -0.5, 0), 7), looks, area, folder ++ name ++ ".png");
-        try saveScene(renderer, &g, lookFrom(sim.v(-3, 9, 7), sim.v(3.5, 1.2, 0), 4), looks, area, folder ++ name ++ "-ledge.png");
+        try saveScene(renderer, &g, lookFrom(v(-1.5, 10, 10), v(0.5, -0.5, 0), 7), looks, area, folder ++ name ++ ".png");
+        try saveScene(renderer, &g, lookFrom(v(-3, 9, 7), v(3.5, 1.2, 0), 4), looks, area, folder ++ name ++ "-ledge.png");
     }
 }
 
@@ -472,6 +480,7 @@ fn capturePondStudies(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     for ([_]Study{
         .{ .kind = .clear, .basin = .pond, .name = folder ++ "/water-reflection.png" },
         .{ .kind = .murkwater, .basin = .pond, .name = folder ++ "/murkwater-reflection.png" },
+        .{ .kind = .fungal_soup, .basin = .pond, .name = folder ++ "/fungal-soup-reflection.png" },
         .{ .kind = .clear, .basin = .puddle, .name = folder ++ "/puddle-reflection.png" },
         .{ .kind = .murkwater, .basin = .puddle, .name = folder ++ "/murkwater-puddle-reflection.png" },
     }) |study| {
@@ -489,7 +498,7 @@ fn capturePondStudies(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
         var g = try sceneOn(renderer, &pond, area, true);
         defer g.deinit();
         g.weather = shot_scene.storm;
-        const target = sim.v(-2.5, 0, -2);
+        const target = v(-2.5, 0, -2);
         const camera = shot_scene.rainCloseUp(target);
         const frame = try shot_scene.captureScene(renderer, &g, camera, looks, area);
         defer rl.unloadImage(frame);
@@ -498,66 +507,121 @@ fn capturePondStudies(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     }
 }
 
-fn captureMurkLighting(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
-    var pond = try reflectionPond(.murkwater, .puddle);
+fn captureThickLighting(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
+    try captureLiquidLighting(renderer, looks, area, .murkwater, folder ++ "/murkwater-shallows", checkGreenShallows);
+    try captureLiquidLighting(renderer, looks, area, .fungal_soup, folder ++ "/fungal-soup-shallows", checkWarmShallows);
+}
+
+fn captureLiquidLighting(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, kind: arena.terrain.WaterKind, comptime prefix: []const u8, checkHue: *const fn (rl.Image, rl.Camera3D, V) anyerror!void) !void {
+    var pond = try reflectionPond(kind, .puddle);
     defer pond.deinit();
     var g = try sceneOn(renderer, &pond, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    const target = sim.v(0.2, 0, 1.5);
-    const camera = lookFrom(target.add(sim.v(2, 5, 5)), target, 4.5);
+    const target = v(0.2, 0, 1.5);
+    const camera = lookFrom(target.add(v(2, 5, 5)), target, 4.5);
     const Study = struct { clock: f32, lantern: bool = false, name: []const u8 };
     for ([_]Study{
-        .{ .clock = vision.noon, .name = folder ++ "/murkwater-shallows-day.png" },
-        .{ .clock = vision.dusk, .name = folder ++ "/murkwater-shallows-dusk.png" },
-        .{ .clock = vision.midnight, .name = folder ++ "/murkwater-shallows-night.png" },
-        .{ .clock = vision.midnight, .lantern = true, .name = folder ++ "/murkwater-shallows-lantern.png" },
+        .{ .clock = vision.noon, .name = prefix ++ "-day.png" },
+        .{ .clock = vision.dusk, .name = prefix ++ "-dusk.png" },
+        .{ .clock = vision.midnight, .name = prefix ++ "-night.png" },
+        .{ .clock = vision.midnight, .lantern = true, .name = prefix ++ "-lantern.png" },
     }) |study| {
         g.traveler.lantern = study.lantern;
         const frame = try captureSceneAt(renderer, &g, camera, study.clock, 0, looks, area);
         defer rl.unloadImage(frame);
-        checkGreenShallows(frame, camera, target) catch |err| {
-            std.debug.print("Murkwater hue check failed in {s}\n", .{study.name});
+        checkHue(frame, camera, target) catch |err| {
+            std.debug.print("Liquid hue check failed in {s}\n", .{study.name});
             return err;
         };
         try capture_image.saveImage(frame, study.name);
     }
 }
 
-fn checkGreenShallows(frame: rl.Image, camera: rl.Camera3D, center: sim.V) !void {
-    var green: usize = 0;
-    for ([_]sim.V{ sim.zero, sim.v(-0.45, 0, 0), sim.v(0.45, 0, 0), sim.v(0, 0, -0.45), sim.v(0, 0, 0.45) }) |offset| {
+fn checkGreenShallows(frame: rl.Image, camera: rl.Camera3D, center: V) !void {
+    if (!shallowsKeep(frame, camera, center, .murkwater)) return error.MurkwaterShallowsLostGreen;
+}
+
+fn checkWarmShallows(frame: rl.Image, camera: rl.Camera3D, center: V) !void {
+    if (!shallowsKeep(frame, camera, center, .fungal_soup)) return error.FungalSoupShallowsLostOrange;
+}
+
+fn shallowsKeep(frame: rl.Image, camera: rl.Camera3D, center: V, liquid: fx.Belch.Liquid) bool {
+    var kept: usize = 0;
+    for ([_]V{ calc.zero, v(-0.45, 0, 0), v(0.45, 0, 0), v(0, 0, -0.45), v(0, 0, 0.45) }) |offset| {
         const pixel = rl.getWorldToScreenEx(center.add(offset), camera, frame.width, frame.height);
         const color = shot_scene.colorAt(frame, pixel);
-        if (color.g > color.r and color.g > color.b) green += 1;
+        if (switch (liquid) {
+            .murkwater => color.g > color.r and color.g > color.b,
+            .fungal_soup => color.r > color.g and color.g > color.b,
+        }) kept += 1;
     }
-    if (green < 4) return error.MurkwaterShallowsLostGreen;
+    return kept >= 4;
+}
+
+fn captureFungalSoup(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
+    const terrain = arena.terrain;
+    const soup = terrain.WaterKind.fungal_soup;
+    var map = try map_bundle.loadBundled(map_bundle.mushroom_fixture);
+    defer map.deinit();
+    map.start = .{ .x = 0, .z = 2.5 };
+    var cells = terrain.Window.around(0, 0, 12, 10).cells();
+    while (cells.next()) |c| {
+        const x, const z = terrain.center(c);
+        map.terrain.cover[c] = if (x + 0.9 * @sin(z * 1.2) < 0) .fungal_dirt else .dark_fungal_dirt;
+        map.terrain.border[c] = .natural;
+        if (@abs(x + 3) < 2 and @abs(z) < 2) {
+            map.terrain.levels[c] = -1;
+            map.terrain.water[c] = soup.store(0);
+        } else if (@abs(x - 2.5) < 2.3 - 0.5 * @sin(z * 1.7) and @abs(z) < 2.6) map.terrain.water[c] = soup.storeShallow();
+    }
+    defer reloadFixture(renderer, area);
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    try saveScene(renderer, &g, play_view.cameraFor(&g), looks, area, folder ++ "/fungal-soup-play.png");
+    try saveScene(renderer, &g, play_camera.at(v(-0.5, 0, 0), 4), looks, area, folder ++ "/fungal-soup.png");
+    for (0..sim_time.ticksOf(0.7)) |_| g.update(.{ .move = v(0.75, 0, -0.65) }, area);
+    if (area.wadingAt(g.pos) == null) return error.HeroMissedSoup;
+    try saveWake(renderer, &g, looks, area, folder ++ "/fungal-soup-wake.png");
+    var session = EditorSession.init(null);
+    defer session.closeFixture(renderer);
+    try session.enter(&map, map_bundle.mushroom_fixture, renderer, looks, area, false);
+    session.editor.arm(.{ .shallows = soup });
+    session.look.selectModel(.floor);
+    session.panel.tab = .object;
+    session.editor.orbit.dist = 12;
+    try session.shootFixture(renderer, viewer, font, area, folder ++ "/fungal-soup-brush.png");
 }
 
 fn captureBelch(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
-    var pond = try reflectionPond(.murkwater, .pond);
+    try captureLiquidBelch(renderer, looks, area, .murkwater, folder ++ "/murkwater-belch");
+    try captureLiquidBelch(renderer, looks, area, .fungal_soup, folder ++ "/fungal-soup-belch");
+}
+
+fn captureLiquidBelch(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, kind: arena.terrain.WaterKind, comptime prefix: []const u8) !void {
+    var pond = try reflectionPond(kind, .pond);
     defer pond.deinit();
     pond.start.z = 6;
     var g = try sceneOn(renderer, &pond, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    const spot = sim.v(0.5, area.groundMap().surfaceY(0.5, -0.5), -0.5);
-    g.fx.belch(spot);
-    const camera = lookFrom(spot.add(sim.v(0.8, 2.5, 3.6)), spot.add(sim.v(0, 0.14, 0)), 2.1);
+    const spot = v(0.5, area.groundMap().surfaceY(0.5, -0.5), -0.5);
+    g.fx.belch(spot, fx.Belch.Liquid.of(kind).?);
+    const camera = lookFrom(spot.add(v(0.8, 2.5, 3.6)), spot.add(v(0, 0.14, 0)), 2.1);
     var elapsed: usize = 0;
     while (g.fx.belches[0].progress() < 0.7) : (elapsed += 1) {
         if (elapsed >= shot_scene.harness_ticks) return error.BelchDidNotRise;
-        g.fx.update(sim.tick, area);
+        g.fx.update(sim_time.tick, area);
     }
-    try saveScene(renderer, &g, camera, looks, area, folder ++ "/murkwater-belch.png");
+    try saveScene(renderer, &g, camera, looks, area, prefix ++ ".png");
     while (g.fx.belches[0].life > 0) : (elapsed += 1) {
         if (elapsed >= shot_scene.harness_ticks) return error.BelchDidNotFinish;
-        g.fx.update(sim.tick, area);
+        g.fx.update(sim_time.tick, area);
     }
-    for (0..sim.ticksOf(0.28)) |_| g.fx.update(sim.tick, area);
-    try saveScene(renderer, &g, camera, looks, area, folder ++ "/murkwater-belch-gas.png");
-    for (0..sim.ticksOf(0.44)) |_| g.fx.update(sim.tick, area);
-    try saveScene(renderer, &g, camera, looks, area, folder ++ "/murkwater-belch-waft.png");
+    for (0..sim_time.ticksOf(0.28)) |_| g.fx.update(sim_time.tick, area);
+    try saveScene(renderer, &g, camera, looks, area, prefix ++ "-gas.png");
+    for (0..sim_time.ticksOf(0.44)) |_| g.fx.update(sim_time.tick, area);
+    try saveScene(renderer, &g, camera, looks, area, prefix ++ "-waft.png");
 }
 
 pub fn captureGroundFog(renderer: *lighting.Renderer, g: *sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena) !void {
@@ -588,12 +652,30 @@ pub fn captureSnagShadows(renderer: *lighting.Renderer, looks: Looks, area: *are
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     g.traveler.lantern = false;
-    const camera = lookFrom(sim.v(0, 13, 12), sim.v(0, 1, -1), 13);
+    const camera = lookFrom(v(0, 13, 12), v(0, 1, -1), 13);
     const hours = [_]f32{ 7, 9, 12 };
     var strip = capture_image.Sheet.init(hours.len, hours.len, 500, 500);
     defer strip.deinit();
     for (hours, 0..) |hour, i| try sceneTile(&strip, i, renderer, &g, camera, vision.phaseAtHour(hour), 0, looks, area);
     try strip.save("snag-shadows.png");
+}
+
+pub fn captureFungalSnags(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var map = world.World{ .floor_w = 40, .floor_d = 40, .start = .{ .x = -1.4, .z = 2.6 } };
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .snag, .x = -5.4, .z = -0.4, .seed = 75 });
+    const spreads = std.enums.values(@FieldType(@import("generation.zig").FungalSnag, "spread"));
+    for (spreads, 0..) |spread, i| {
+        const x = -2.4 + 2.9 * @as(f32, @floatFromInt(i));
+        _ = try map.add(.{ .kind = .fungal_snag, .x = x, .z = -0.6, .yaw = 40 * x, .lean = 5, .lean_dir = 90, .seed = 53 + i, .style = .{ .fungal_snag = .{ .spread = spread } } });
+        _ = try map.add(.{ .kind = .fungal_snag, .x = x - 0.8, .z = -4.2, .yaw = 70 * x, .scale = 0.85, .seed = 8 + i, .style = .{ .fungal_snag = .{ .spread = spread, .caps = .crowded, .shelves = .large } } });
+    }
+    defer reloadFixture(renderer, area);
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    g.traveler.lantern = false;
+    try shot_scene.saveScene(renderer, &g, play_camera.at(v(0.2, 0.8, -1), 11), looks, area, "fungal-snags.png");
+    try shot_scene.saveScene(renderer, &g, lookFrom(v(2.6, 4.2, 6.5), v(1.9, 1.7, -0.6), 5.6), looks, area, "fungal-snags-close.png");
 }
 
 pub fn captureRaisedCasters(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -603,8 +685,8 @@ pub fn captureRaisedCasters(renderer: *lighting.Renderer, looks: Looks, area: *a
     _ = try map.add(.{ .kind = .pier, .x = 0.3, .z = -2.4, .yaw = 27, .shape = .{ .w = 0.72, .d = 0.50, .top = 5.2 } });
     _ = try map.add(.{ .kind = .boulder, .x = -1.7, .z = 1.8, .yaw = 49, .scale = 1.38, .lift = 0.55, .lean = 23, .lean_dir = 78 });
     defer reloadFixture(renderer, area);
-    const camera = lookFrom(sim.v(8, 8.1, 12), sim.v(-0.45, 1.6, -0.1), 10.5);
-    const low = lookFrom(sim.v(7.2, 2, 8.2), sim.v(-0.45, 2.3, 0), 9);
+    const camera = lookFrom(v(8, 8.1, 12), v(-0.45, 1.6, -0.1), 10.5);
+    const low = lookFrom(v(7.2, 2, 8.2), v(-0.45, 2.3, 0), 9);
     const times = [_]f32{ vision.morning, vision.afternoon, vision.midnight };
     var strip = capture_image.Sheet.init(times.len * 2, times.len, 380, 380);
     defer strip.deinit();
@@ -636,11 +718,11 @@ pub fn captureFoliage(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     g.traveler.lantern = false;
-    const camera = lookFrom(sim.v(0, 9, 10), sim.v(0, 0.9, 0.2), 6.6);
+    const camera = lookFrom(v(0, 9, 10), v(0, 0.9, 0.2), 6.6);
     const away = g.pos;
-    const Walk = struct { from: sim.V, speed: sim.V };
-    const runner = Walk{ .from = sim.v(-4, 0, 1.2), .speed = sim.v(hero_motion.sprint_speed, 0, 0) };
-    const moments = [_]struct { time: f32, at: sim.V = undefined, walk: ?Walk = null }{
+    const Walk = struct { from: V, speed: V };
+    const runner = Walk{ .from = v(-4, 0, 1.2), .speed = v(hero_motion.sprint_speed, 0, 0) };
+    const moments = [_]struct { time: f32, at: V = undefined, walk: ?Walk = null }{
         .{ .time = 2, .at = away },
         .{ .time = 3.6, .at = away },
         .{ .time = 0.6, .walk = runner },
@@ -655,7 +737,7 @@ pub fn captureFoliage(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
         g.pos = moment.at;
         if (moment.walk) |walk| {
             renderer.tracks = .{};
-            g.face = sim.v(1, 0, 0);
+            g.face = v(1, 0, 0);
             const frames: usize = @intFromFloat(@round(moment.time / frame_dt));
             for (0..frames + 1) |frame| {
                 const time = @as(f32, @floatFromInt(frame)) * frame_dt;

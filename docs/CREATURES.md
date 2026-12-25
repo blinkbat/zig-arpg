@@ -55,18 +55,20 @@ Keep foes of similar size at comparable triangle counts. Before building or revi
 | Reference pose | Mesh height in world units | Triangles |
 | --- | ---: | ---: |
 | Spine Spitter | 1.14 | 608 |
-| Sporeling | 1.03 | 780 |
+| Sporeling | 1.03 | 808 |
 | Pib | 1.40 | 782 |
-| Mold Slime | 0.60 | 792 |
+| Mold Slime | 0.60 | 790 |
 | Fire Imp | 1.84 | 854 |
 | Larva | 0.57 | 876 |
-| Regal Slime | 1.43 | 894 |
-| Mud Golem | 3.24 | 1,002 |
+| Regal Slime | 1.43 | 892 |
+| Fungal Brawler, chanterelle head | 2.62 | 996 |
+| Mud Golem | 3.24 | 996 |
 | [Skeleton Warrior](../src/skeleton_warrior.zig) | 2.22 | 1,023 |
 | Mimic, awake | 1.97 | 1,008 |
 | Twinned Centipede, surfaced | 0.54 | 1,328 |
-| Caustic Bloat | 1.49 | 1,710 |
-| Murkwater Corruptor | 3.47 | 2,142 |
+| Caustic Bloat | 1.49 | 1,638 |
+| Murkwater Corruptor | 3.44 | 2,033 |
+| Fungal Warden | 9.65 | 3,704 |
 | Mother Lantern | 7.80 | 6,546 |
 | Great Twinned Toad | 2.65 | 10,562 |
 
@@ -79,6 +81,33 @@ Cut scars and cracks into the surrounding facets. On the warrior’s skull, the 
 To reproduce these CPU measurements, start with the [mesh cache test](../src/art.zig). Spawn each placeable foe at the origin with code defaults, call `initMotion` and put the Centipede on the surface. Set the Mimic to `chase` so the count includes its tentacles. The disguised chest alone measures 0.68 units and 56 triangles.
 
 At time zero, take each pose from `Actors.init` and call [`FoePose.dress`](../src/figure_pose.zig) with both flags off. Divide the combined body and membrane vertex count by three. Measure height from the lowest to the highest vertex across both meshes. Check the most detailed pose too if the mesh changes during a move. [Measure frame cost separately](VERIFY.md#game-captures-and-timing).
+
+### Travelers and camp
+
+NPCs, pack animals and camp props follow the same rule. Each has a limit in `triangleLimit` in [camp.zig](../src/camp.zig), set from the foes closest to it in size. The mesh test steps through the generator choices to find the most detailed build of each model and fails when it goes over.
+
+| Model | Mesh height in world units | Triangles | Limit |
+| --- | ---: | ---: | ---: |
+| Luido, with his stump | 1.50 | 780 | 800 |
+| Wunda | 2.24 | 794 | 800 |
+| Wolf, with harness | 1.71 | 845 | 900 |
+| Wagon, loaded | 2.22 | 1,024 | 1,024 |
+| Tent | 1.96 | 350 | 360 |
+| Campfire, with pot | 1.46 | 275 | 280 |
+| Goods table, stocked | 1.03 | 283 | 320 |
+| Weapon rack, full | 1.71 | 271 | 320 |
+| Lantern post | 1.79 | 198 | 200 |
+| Sack | 0.60 | 192 | 200 |
+| Log seat | 0.47 | 85 | 96 |
+| Bedroll | 0.24 | 72 | 96 |
+
+Luido, Wunda and the wolf are live models in [camper.zig](../src/camper.zig), posed each frame while they are near the view. Their faces keep the same count, order and materials in every posture, so the mesh keeps its texture coordinates. Hide a face by moving it, never by leaving it out.
+
+The wolf's rests follow dog anatomy. Weight leaves a paw before the paw steps. Sitting keeps the forelegs straight and drops the rump onto the hocks. Lying puts the breastbone down between the forelegs, and getting up lifts the hindquarters first. Breathing slows as it sleeps. Timings and joint positions are in [wolf.zig](../src/wolf.zig).
+
+Give a new model a limit before building it. Spend the triangles on the face, hat and hands. Leave out ends and undersides that nothing can see.
+
+Give metal its own part and list it in `polished` in [wardrobe.zig](../src/wardrobe.zig). High **Metalness** and **Shininess** mirror the sky and catch the light, using the same reflection as the hero’s sword. Bevel broad metal so its facets catch the light one at a time.
 
 ## Spend detail where it moves
 

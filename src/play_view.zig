@@ -3,6 +3,8 @@ const rl = @import("raylib");
 const sim = @import("game.zig");
 const play_camera = @import("play_camera.zig");
 const hud = @import("hud.zig");
+const hud_play = @import("hud_play.zig");
+const hud_tips = @import("hud_tips.zig");
 const lighting = @import("lighting.zig");
 const menu = @import("menu.zig");
 const retro = @import("retro.zig");
@@ -12,13 +14,16 @@ const editor = @import("editor.zig");
 const render_target = @import("render_target.zig");
 const Looks = @import("wardrobe.zig").Looks;
 
-pub fn advanceModal(g: *sim.Game, map: *const @import("world.zig").World, frame: @import("controls.zig").Frame, size: rl.Vector2, dt: f32, allow_wake_press: bool, allow_overlays: bool, area: *arena.Arena) bool {
+const V = rl.Vector3;
+const v = V.init;
+
+pub fn advanceModal(g: *sim.Game, map: *const @import("world.zig").World, library: *const @import("portraits.zig").Library, frame: @import("controls.zig").Frame, size: rl.Vector2, dt: f32, allow: struct { wake_press: bool = true, overlays: bool = true }, area: *arena.Arena) bool {
     if (g.atCrystal()) return false;
-    const wake = allow_wake_press and (frame.any_button or frame.input.moving());
+    const wake = allow.wake_press and (frame.any_button or frame.input.moving());
     if (@import("driver.zig").advanceWake(g, dt, wake)) return true;
-    if (!allow_overlays) return false;
-    if (@import("dialog_view.zig").step(g, map, frame, size, dt, area) or
-        hud.stepTutorialTip(g, frame.menu, frame.pointer, size, dt)) return true;
+    if (!allow.overlays) return false;
+    if (@import("dialog_view.zig").step(g, map, library, frame, size, dt, area) or
+        hud_tips.stepTutorialTip(g, frame.menu, frame.pointer, size, dt)) return true;
     if (g.state == .playing and frame.menu.confirm) g.traveler.loot_notices.dismissPopup();
     return false;
 }
@@ -47,7 +52,7 @@ test "the editor opens on the play camera" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.with(.{}, area);
-    g.pos = sim.v(4, 0, -3);
+    g.pos = v(4, 0, -3);
     const play = heroCamera(&g, 16.0 / 9.0);
     const edit = (editor.Orbit{ .target = play.target }).camera();
     try std.testing.expectEqual(play.projection, edit.projection);
@@ -83,10 +88,10 @@ test "the camera centers the hero at the rim, under lock-on and during impacts" 
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.with(.{ .target = 0, .feel = sim.Feel{ .shake = 1 } }, area);
-    for ([_]sim.V{ sim.v(-26, 0, 1), sim.v(0, 0, 0), sim.v(20, 0, 15) }) |pos| {
+    for ([_]V{ v(-26, 0, 1), v(0, 0, 0), v(20, 0, 15) }) |pos| {
         g.pos = pos;
         const camera = heroCamera(&g, 16.0 / 9.0);
-        try std.testing.expectEqual(sim.v(pos.x, pos.y + play_camera.focus_y, pos.z), camera.target);
+        try std.testing.expectEqual(v(pos.x, pos.y + play_camera.focus_y, pos.z), camera.target);
     }
 }
 
@@ -116,6 +121,7 @@ pub const MenuView = struct {
     prompt: ?std.meta.Tag(@import("editor_panel.zig").Prompt) = null,
     script: bool = false,
     modal: ?@import("editor_script.zig").Workspace.Modal = null,
+    portraits: ?struct { modal: ?@import("editor_portraits.zig").Desk.Modal } = null,
     favorites: bool = false,
     playtest: bool = false,
 
@@ -236,7 +242,7 @@ test "menu fades follow confirmations and pickers without doubling the Tome fade
 pub const SceneDraw = union(enum) { live, freeze, reuse, checkpoint: *[]const u8, opening: *MenuFade };
 
 fn drawPlayHud(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, ui: *const menu.State, camera: rl.Camera3D, film: *const retro.Settings, area: *arena.Arena) !void {
-    try hud.draw(font, g, phase, pad, camera, film, renderer.hudActors(), .play, ui.debug_options.contains(.performance), area, &renderer.death_title);
+    try hud_play.draw(font, g, phase, .{ .pad = pad, .performance = ui.debug_options.contains(.performance) }, camera, film, renderer.hudActors(), .play, area, &renderer.death_title);
 }
 
 pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, ui: *const menu.State, fx_time: f32, mode: SceneDraw, area: *arena.Arena) !bool {

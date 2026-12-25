@@ -53,7 +53,11 @@ pub const Flyover = struct {
     descending: bool = false,
 
     const height = 2.4;
-    const step = 8 * tick;
+    const climb = 8 * tick;
+
+    pub fn glideSpeed(f: *const Foe) f32 {
+        return 2 * f.tune().speed;
+    }
 
     fn plan(from: V, hero: V, face: V, area: *arena.Arena) ?Flyover {
         if (calc.dotXZ(from.subtract(hero), face) < 0 or @abs(from.y - hero.y) > cruise_height) return null;
@@ -66,20 +70,21 @@ pub const Flyover = struct {
     }
 
     fn advance(pass: *Flyover, f: *Foe, area: *arena.Arena) bool {
+        const glide = glideSpeed(f) * tick;
         if (pass.descending) {
             const floor = area.flightFloor(f.pos);
             if (floor > pass.rear.y + combat.level_reach) return true;
-            f.pos.y = calc.approach(f.pos.y, @max(floor, pass.rear.y), step, step);
+            f.pos.y = calc.approach(f.pos.y, @max(floor, pass.rear.y), climb, climb);
             return combat.sameLevel(f.pos, pass.rear);
         }
-        f.pos.y = calc.approach(f.pos.y, pass.rear.y + height, step, step);
+        f.pos.y = calc.approach(f.pos.y, pass.rear.y + height, climb, climb);
         if (ai.bodiesOverlap(f.pos, pass.rear)) return false;
         const distance = calc.distXZ(f.pos, pass.rear);
         f.face = calc.faceToward(f.pos, pass.rear, f.face);
-        const next = ai.displace(f.pos, f.face, @min(distance, step), true, area);
+        const next = ai.displace(f.pos, f.face, @min(distance, glide), f.tune().gait, area);
         if (calc.distSquaredXZ(next, f.pos) == 0) return true;
         f.pos = next;
-        pass.descending = distance <= step;
+        pass.descending = distance <= glide;
         return false;
     }
 };
@@ -105,7 +110,7 @@ fn fly(f: *Foe, goal: V, hero_face: V, area: *arena.Arena, random: std.Random, e
         const nose = calc.offsetXZ(f.pos, f.face, @min(distance, arena.actor_radius));
         const altitude = @max(desired, ahead, area.rise(nose.x, nose.z));
         f.pos.y = calc.approach(f.pos.y, altitude, 1.5 * tick, 2.4 * tick);
-        f.pos = ai.displace(f.pos, f.face, stride, true, area);
+        f.pos = ai.displace(f.pos, f.face, stride, f.tune().gait, area);
     }
     f.stride += tick * t.cadence;
     if (f.state == .chase and f.flyover == null and combat.sameLevel(f.pos, goal)) {
@@ -139,6 +144,28 @@ test "a bloat skips the flyover when already behind or when a gate blocks the la
             if (f.state == .windup) break;
         } else return error.MissingWindup;
     }
+}
+
+test "a bloat glides over the hero at its glide speed and settles behind" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const hero = v(0, 0, 0);
+    const face = v(0, 0, 1);
+    var f = Foe.spawn(.bloat, v(0, 0, 2.5));
+    f.state = .chase;
+    var pass = Flyover.plan(f.pos, hero, face, area) orelse return error.FlyoverRefused;
+    const rear = pass.rear;
+    const limit = Flyover.glideSpeed(&f) * tick + 0.0001;
+    var overhead = false;
+    for (0..time.ticksOf(6)) |_| {
+        const before = f.pos;
+        const done = pass.advance(&f, area);
+        try std.testing.expect(calc.distXZ(before, f.pos) <= limit);
+        overhead = overhead or (calc.distXZ(f.pos, hero) < arena.actor_radius and f.pos.y > cruise_height);
+        if (done) break;
+    } else return error.FlyoverUnfinished;
+    try std.testing.expect(overhead);
+    try std.testing.expect(ai.bodiesOverlap(f.pos, rear) or calc.distXZ(f.pos, rear) < 0.1);
 }
 
 test "a bloat finishes its windup in place even after the hero escapes" {

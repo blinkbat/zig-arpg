@@ -305,12 +305,12 @@ pub const CuttingEdge = struct {
     hand: V,
     shoulder: V,
 
-    pub fn forAttack(pos: V, facing: V, weapon: Item, t: f32, strong: bool, left: bool, breath: f32) ?CuttingEdge {
-        if (weapon != .spear and !(weapon == .sword and strong)) return null;
-        var s = attackStroke(weapon, t, strong, .fore);
+    pub fn forAttack(pos: V, facing: V, weapon: Item, t: f32, blow: struct { strong: bool, left: bool }, breath: f32) ?CuttingEdge {
+        if (weapon != .spear and !(weapon == .sword and blow.strong)) return null;
+        var s = attackStroke(weapon, t, blow.strong, .fore);
         s.reach = swipeReach(weapon, s.reach);
         const frame = bodyFrame(pos, facing, s.tilt, -s.dip);
-        const blade = s.fittedBlade(weapon != .spear and left, breath);
+        const blade = s.fittedBlade(weapon != .spear and blow.left, breath);
         return .{
             .from = frame.point(blade.point(0)),
             .to = frame.point(blade.point(1)),

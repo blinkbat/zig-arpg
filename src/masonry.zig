@@ -1,8 +1,10 @@
 const std = @import("std");
 const rl = @import("raylib");
+const calc = @import("calc.zig");
 const P = rl.Vector2;
 const V = rl.Vector3;
 const p = P.init;
+const number = calc.number;
 const Lean = @import("trunks.zig").Lean;
 pub const floor_y: f32 = -0.015;
 pub const body_height: f32 = 1.8;
@@ -30,7 +32,7 @@ const right_half = voussoirs - 1 - keystone;
 const chipped_voussoirs = [_]usize{ 2, 7 };
 pub const tones = [_]u24{ 0x939383, 0x878b7d, 0x969386, 0x808777, 0xa09a89, 0x929489, 0x899182, 0x989688, 0x828779, 0x9c9989, 0x8b887c };
 
-pub const Turn = @import("calc.zig").Turn;
+pub const Turn = calc.Turn;
 
 // Floor box with local half-extents w (X) and d (Z).
 pub const Block = struct {
@@ -365,10 +367,6 @@ pub const Fabric = struct {
         return f;
     }
 };
-
-pub fn number(i: anytype) f32 {
-    return @floatFromInt(i);
-}
 
 test "large yaw values retain the angle within their last turn" {
     try std.testing.expectEqual(Turn.of(280), Turn.of(1_000_000_000));

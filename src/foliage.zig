@@ -8,6 +8,7 @@ const game = @import("game.zig");
 const grove = @import("grove.zig");
 const render_target = @import("render_target.zig");
 const trunks = @import("trunks.zig");
+const foe_kind = @import("foe_kind.zig");
 const V = rl.Vector3;
 const v = V.init;
 const vec = rl.math;
@@ -148,14 +149,13 @@ pub const Track = struct {
     }
 };
 
-// Residual flattening after age away from the plant.
 fn left(age: f32) f32 {
     return 1 - calc.ease(age, lie_time, lie_time + rise_time);
 }
 
 pub const Tracks = struct {
     hero: Track = .{},
-    foes: [game.foe_slots]Track = @splat(.{}),
+    foes: [foe_kind.slots]Track = @splat(.{}),
 
     pub fn gather(t: *Tracks, g: *const game.Game, actors: *const art.Actors) Treads {
         var steps = Steps{};
@@ -214,7 +214,7 @@ const Step = struct {
 
 const Steps = struct {
     const body_steps = @max(max_marks, @typeInfo(@import("twinned_centipede.zig").Body).array.len);
-    list: std.BoundedArray(Step, (1 + game.foe_slots) * body_steps) = .{},
+    list: std.BoundedArray(Step, (1 + foe_kind.slots) * body_steps) = .{},
 
     fn add(steps: *Steps, center: V, from: V, to: V, girth: f32, from_press: f32, to_press: f32) void {
         const press = @max(from_press, to_press);

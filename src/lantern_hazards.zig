@@ -13,7 +13,7 @@ const v = V.init;
 const tick = time.tick;
 const countDown = time.countDown;
 const distXZ = calc.distXZ;
-const zero = v(0, 0, 0);
+const zero = calc.zero;
 
 pub const Source = struct {
     slot: usize = 0,
@@ -55,6 +55,30 @@ pub const Gob = struct {
         const step = 0.02;
         const t = g.progress();
         return g.at(t + step).subtract(g.at(t)).scale(1 / (step * g.span()));
+    }
+
+    pub fn douse(g: *Gob) void {
+        if (g.doused == null) g.doused = 0;
+    }
+
+    pub const Flight = union(enum) { flying, gone, landed: struct { foot: V, struck: ?V } };
+
+    pub fn advance(g: *Gob, hero: ?Target, area: *arena.Arena) Flight {
+        if (g.doused) |*age| {
+            age.* += tick;
+            return if (g.shown() == 0) .gone else .flying;
+        }
+        const before = g.pos();
+        g.age += tick;
+        const now = g.pos();
+        const blocked = !area.clearStrike(before, now);
+        const struck = if (hero) |target| !blocked and target.vulnerable and now.y <= target.pos.y + combat.hero_height and now.y >= target.pos.y - combat.level_reach and
+            calc.segmentReachesXZ(before, now, target.pos, radius + target.radius) else false;
+        if (!blocked and !struck and g.progress() < 1) return .flying;
+        const foot = area.walkingPoint(if (blocked) before else now);
+        const splashed = if (hero) |target| target.vulnerable and !blocked and combat.sameLevel(foot, target.pos) and distXZ(foot, target.pos) <= splash else false;
+        const clear = (struck or splashed) and area.clearStrike(now, combat.torso(hero.?.pos));
+        return .{ .landed = .{ .foot = foot, .struck = if (clear) calc.dirXZ(g.from, hero.?.pos) else null } };
     }
 
     pub fn shown(g: Gob) f32 {
@@ -145,6 +169,11 @@ pub const Target = struct { pos: V, radius: f32, vulnerable: bool, dodging: bool
 pub const Outcome = struct { struck: ?V = null, burn: u8 = 0, snared: bool = false };
 pub const Pit = struct { pos: V, radius: f32, source: Source = .{} };
 
+pub fn pushEvicting(list: anytype, item: @TypeOf(list.buffer[0])) void {
+    if (list.len == list.capacity()) _ = list.orderedRemove(0);
+    list.appendAssumeCapacity(item);
+}
+
 pub const Hazards = struct {
     pub const gob_capacity = 4;
     pub const puddle_capacity = 8;
@@ -179,11 +208,6 @@ pub const Hazards = struct {
 
     pub fn pool(h: *Hazards, at: V, seed: f32, source: Source) void {
         pushEvicting(&h.puddles, .{ .pos = at, .seed = seed, .source = source });
-    }
-
-    fn pushEvicting(list: anytype, item: @TypeOf(list.buffer[0])) void {
-        if (list.len == list.capacity()) _ = list.orderedRemove(0);
-        list.appendAssumeCapacity(item);
     }
 
     pub fn hang(h: *Hazards, hero: V, count: usize, pit: Pit, area: *arena.Arena, random: std.Random) void {
@@ -229,9 +253,7 @@ pub const Hazards = struct {
     }
 
     pub fn quench(h: *Hazards, slot: usize) void {
-        for (h.gobs.slice()) |*gob| if (gob.source.slot == slot and gob.doused == null) {
-            gob.doused = 0;
-        };
+        for (h.gobs.slice()) |*gob| if (gob.source.slot == slot) gob.douse();
         var burning = false;
         for (h.puddles.slice()) |*puddle| {
             if (puddle.source.slot != slot) {
@@ -263,27 +285,15 @@ pub const Hazards = struct {
         while (i > 0) {
             i -= 1;
             const gob = &h.gobs.slice()[i];
-            if (gob.doused) |*age| {
-                age.* += tick;
-                if (gob.shown() == 0) _ = h.gobs.orderedRemove(i);
-                continue;
+            switch (gob.advance(hero, area)) {
+                .flying => continue,
+                .gone => {},
+                .landed => |landing| {
+                    out.struck = landing.struck orelse out.struck;
+                    if (area.floorClearance(landing.foot) > 0 and !fx.splashAt(effects, landing.foot, area, 16, 0.9))
+                        h.pool(landing.foot, gob.seed, gob.source);
+                },
             }
-            const before = gob.pos();
-            gob.age += tick;
-            const now = gob.pos();
-            const blocked = !area.clearStrike(before, now);
-            const struck = if (hero) |target| !blocked and target.vulnerable and now.y <= target.pos.y + combat.hero_height and now.y >= target.pos.y - combat.level_reach and
-                calc.segmentReachesXZ(before, now, target.pos, Gob.radius + target.radius) else false;
-            if (!blocked and !struck and gob.progress() < 1) continue;
-            const at = if (blocked) before else now;
-            const foot = area.walkingPoint(at);
-            const splashed = if (hero) |target| target.vulnerable and !blocked and combat.sameLevel(foot, target.pos) and distXZ(foot, target.pos) <= Gob.splash else false;
-            if (struck or splashed) {
-                const pos = hero.?.pos;
-                if (area.clearStrike(now, combat.torso(pos))) out.struck = calc.dirXZ(gob.from, pos);
-            }
-            if (area.floorClearance(foot) > 0 and !fx.splashAt(effects, foot, area, 16, 0.9))
-                h.pool(foot, gob.seed, gob.source);
             _ = h.gobs.orderedRemove(i);
         }
     }

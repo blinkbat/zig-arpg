@@ -491,3 +491,127 @@ test "higher-priority entry runs first and a repeat needs a fresh entry" {
     rt.tick(&map, 0, 0, false, 0, null);
     try std.testing.expectEqual(second, rt.shown);
 }
+
+test "a response shows only while its conditions hold and a line with none left continues" {
+    var map = try map_format.parse(
+        \\version: 9
+        \\dialog_line: {"id":1,"next":3,"choices":[{"text":"Plague","next":2,"set_flag":1,"conditions":[{"kind":"flag_off","target":1}]},{"text":"Town","next":2,"set_flag":2,"conditions":[{"kind":"flag_off","target":2}]},{"text":"Unfinished","conditions":[{"kind":"flag_on"}]}]}
+        \\dialog_line: {"id":2,"dialog":1,"next":1}
+        \\dialog_line: {"id":3,"dialog":1}
+        \\script_flag: {"id":1}
+        \\script_flag: {"id":2}
+    );
+    defer map.deinit();
+    const s = &map.script;
+    var rt = Runtime{};
+    rt.open(1);
+    try std.testing.expectEqual(@as(usize, 2), rt.options(s).len);
+    rt.choose(s, 1);
+    rt.choose(s, 0);
+    try std.testing.expectEqual(@as(Id, 1), rt.shown);
+    try std.testing.expectEqual(@as(usize, 1), rt.options(s).len);
+    try std.testing.expectEqualStrings("Plague", rt.options(s).buffer[0].text.items());
+    rt.choose(s, 1);
+    try std.testing.expectEqual(@as(Id, 1), rt.shown);
+    rt.choose(s, 0);
+    rt.choose(s, 0);
+    try std.testing.expectEqual(@as(usize, 0), rt.options(s).len);
+    rt.choose(s, 0);
+    try std.testing.expectEqual(@as(Id, 3), rt.shown);
+}
+
+test "a closing dialogue keeps the responses it offered while it fades" {
+    var map = try map_format.parse(
+        \\version: 9
+        \\dialog_line: {"id":1,"choices":[{"text":"Farewell","set_flag":1,"conditions":[{"kind":"flag_off","target":1}]},{"text":"Secret","conditions":[{"kind":"flag_on","target":1}]}]}
+        \\script_flag: {"id":1}
+    );
+    defer map.deinit();
+    const s = &map.script;
+    for ([_]bool{ false, true }) |leave| {
+        var rt = Runtime{};
+        rt.open(1);
+        if (leave) rt.close(s) else rt.choose(s, 0);
+        rt.flags.set(0);
+        try std.testing.expect(!rt.active);
+        try std.testing.expectEqual(@as(usize, 1), rt.options(s).len);
+        try std.testing.expectEqualStrings("Farewell", rt.options(s).buffer[0].text.items());
+        rt.open(1);
+        try std.testing.expectEqualStrings("Secret", rt.options(s).buffer[0].text.items());
+    }
+}
+
+test "a line trigger sets flags during dialogue and holds other actions until it closes" {
+    var map = try map_format.parse(
+        \\version: 9
+        \\dialog_line: {"id":1,"next":2}
+        \\dialog_line: {"id":2,"dialog":1,"next":1}
+        \\trigger: {"id":1,"event":"line_shown","line":2,"actions":[{"kind":"set_flag","target":2},{"kind":"open_shop","shop":"luido"}]}
+        \\trigger: {"id":2,"event":"map_start","actions":[{"kind":"open_dialog","target":2},{"kind":"set_flag","target":1}]}
+        \\script_flag: {"id":1}
+        \\script_flag: {"id":2}
+    );
+    defer map.deinit();
+    var rt = Runtime{};
+    rt.tick(&map, 0, 0, false, 0, null);
+    try std.testing.expectEqual(@as(Id, 2), rt.shown);
+    try std.testing.expect(!rt.flags.isSet(1));
+    rt.tickDialogue(&map, 0.1, null);
+    try std.testing.expect(rt.flags.isSet(1) and !rt.flags.isSet(0) and rt.shop == null);
+    rt.choose(&map.script, 0);
+    rt.tickDialogue(&map, 0.1, null);
+    try std.testing.expect(rt.shop == null and rt.active);
+    rt.active = false;
+    rt.tick(&map, 0, 0, false, 0.1, null);
+    try std.testing.expect(rt.shop == .luido and rt.active);
+    rt.active = false;
+    rt.tick(&map, 0, 0, false, 0.1, null);
+    try std.testing.expect(!rt.active and rt.flags.isSet(0));
+}
+
+test "the highlight follows its response when others appear or leave" {
+    var map = try map_format.parse(
+        \\version: 9
+        \\dialog_line: {"id":1,"choices":[{"conditions":[{"kind":"flag_on","target":1}]},{},{"conditions":[{"kind":"flag_off","target":2}]}]}
+        \\trigger: {"id":1,"event":"line_shown","line":1,"actions":[{"kind":"wait","seconds":1},{"kind":"set_flag","target":1},{"kind":"wait","seconds":1},{"kind":"set_flag","target":2}]}
+        \\script_flag: {"id":1}
+        \\script_flag: {"id":2}
+    );
+    defer map.deinit();
+    const s = &map.script;
+    const last = &s.line(1).?.choices.items()[2];
+    var rt = Runtime{};
+    rt.open(1);
+    rt.tickDialogue(&map, 0, null);
+    rt.cursor = 1;
+    try std.testing.expectEqual(last, rt.options(s).constSlice()[rt.cursor]);
+    rt.tickDialogue(&map, 1, null);
+    try std.testing.expectEqual(@as(usize, 3), rt.options(s).len);
+    try std.testing.expectEqual(last, rt.options(s).constSlice()[rt.cursor]);
+    rt.tickDialogue(&map, 1, null);
+    try std.testing.expectEqual(@as(usize, 2), rt.options(s).len);
+    try std.testing.expect(rt.cursor < rt.options(s).len);
+}
+
+test "deleting a flag or line clears the responses and triggers that used it" {
+    var map = try map_format.parse(
+        \\version: 9
+        \\dialog_line: {"id":1,"choices":[{"set_flag":1,"conditions":[{"kind":"flag_on","target":1},{"kind":"finished_dialog","target":2}]}]}
+        \\dialog_line: {"id":2}
+        \\dialog_line: {"id":3,"dialog":2}
+        \\trigger: {"id":1,"event":"line_shown","line":3,"actions":[{"kind":"open_dialog","target":3}]}
+        \\script_flag: {"id":1}
+    );
+    defer map.deinit();
+    map.script.removeFlag(1);
+    map.script.removeLine(2);
+    const choice = &map.script.line(1).?.choices.items()[0];
+    try std.testing.expectEqual(@as(Id, 0), choice.set_flag);
+    for (choice.conditions.items()) |condition| try std.testing.expectEqual(@as(Id, 0), condition.target);
+    const rule = &map.script.triggers.items[0];
+    try std.testing.expect(rule.line == null and rule.actions.items()[0].target == 0);
+    try map.script.validate();
+    try std.testing.expectError(error.InvalidScript, map_format.parse("version: 9\ntrigger: {\"id\":1,\"event\":\"line_shown\",\"line\":4}\n"));
+    try std.testing.expectError(error.InvalidScript, map_format.parse("version: 9\ntrigger: {\"id\":1,\"event\":\"line_shown\",\"line\":0}\n"));
+    try std.testing.expectError(error.InvalidScript, map_format.parse("version: 9\ndialog_line: {\"id\":1,\"choices\":[{\"conditions\":[{\"target\":4}]}]}\n"));
+}

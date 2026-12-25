@@ -6,6 +6,7 @@ const arena = @import("arena.zig");
 const vision = @import("vision.zig");
 const world = @import("world.zig");
 const stone_art = @import("stone_art.zig");
+const calc = @import("calc.zig");
 
 const terrain = arena.terrain;
 const V = rl.Vector3;
@@ -569,4 +570,78 @@ test "a fire can move within its tile span with only the fire row changing" {
     try std.testing.expectEqualSlices([4]f32, before.texels, after.texels);
     moved.slice()[0][0] += bin_tile;
     try std.testing.expect(!sameFireBins(old.constSlice(), moved.constSlice()));
+}
+
+test "every stone a plant's trace crosses is binned in a tile the trace covers" {
+    var w = world.World{};
+    defer w.deinit();
+    var random = std.Random.DefaultPrng.init(5);
+    const r = random.random();
+    for (0..40) |_| _ = try w.add(.{ .kind = .pier, .x = calc.between(r, -20, 20), .z = calc.between(r, -20, 20), .yaw = calc.between(r, 0, 360), .shape = .{ .w = calc.between(r, 0.3, 3), .d = calc.between(r, 0.3, 1), .top = 2 } });
+    _ = try w.add(.{ .kind = .gate, .x = 4, .z = -6 });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadEditor(&w);
+    const data = try mapTexels(std.testing.allocator, area, &fireRow(area.braziers()), .play);
+    defer std.testing.allocator.free(data.texels);
+    const stones = area.opaqueBlocks().len + area.gates().len;
+    try std.testing.expect(stones > 40);
+    for (0..200) |_| {
+        const from = [2]f32{ calc.between(r, -22, 22), calc.between(r, -22, 22) };
+        const to = [2]f32{ from[0] + calc.between(r, -5, 5), from[1] + calc.between(r, -5, 5) };
+        var listed = std.StaticBitSet(arena.max_blocks + arena.PlacementCap.limit(.gates)).initEmpty();
+        for (binTile(@min(from[1], to[1]))..binTile(@max(from[1], to[1])) + 1) |tz| for (binTile(@min(from[0], to[0]))..binTile(@max(from[0], to[0])) + 1) |tx| {
+            for (binnedAt(data.texels, data.width, .stones, tx, tz)) |i| listed.set(@intFromFloat(i));
+        };
+        for (0..stones) |i| {
+            const box = mapRow(data.texels, data.width, .footprint)[i];
+            const axis = mapRow(data.texels, data.width, .axis)[i];
+            for (0..65) |step| {
+                const t = @as(f32, @floatFromInt(step)) / 64;
+                const dx = from[0] + (to[0] - from[0]) * t - box[0];
+                const dz = from[1] + (to[1] - from[1]) * t - box[1];
+                if (@abs(axis[0] * dx - axis[1] * dz) <= box[2] and @abs(axis[1] * dx + axis[0] * dz) <= box[3]) {
+                    try std.testing.expect(listed.isSet(i));
+                    break;
+                }
+            }
+        }
+    }
+}
+
+test "every fire that can light or reveal a point is binned in that point's tile" {
+    var w = world.World{};
+    defer w.deinit();
+    var random = std.Random.DefaultPrng.init(9);
+    const r = random.random();
+    const kinds = [_]placement.Kind{ .brazier, .standing_torch };
+    for (0..24) |i| _ = try w.add(.{ .kind = kinds[i % kinds.len], .x = calc.between(r, -30, 30), .z = calc.between(r, -30, 30), .yaw = calc.between(r, 0, 360) });
+    _ = try w.add(.{ .kind = .brazier, .x = terrain.half - 1, .z = 0 });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadEditor(&w);
+    const fires = fireRow(area.braziers());
+    try std.testing.expect(fires.len > 20);
+    const data = try mapTexels(std.testing.allocator, area, &fires, .play);
+    defer std.testing.allocator.free(data.texels);
+    const row = mapRow(data.texels, data.width, .brazier);
+    var reached: usize = 0;
+    for (0..4000) |_| {
+        const p = [2]f32{ calc.between(r, -40, 40), calc.between(r, -40, 40) };
+        var listed = std.StaticBitSet(arena.max_drawn_braziers).initEmpty();
+        for (binnedAt(data.texels, data.width, .fires, binTile(p[0]), binTile(p[1]))) |i| listed.set(@intFromFloat(i));
+        for (row[0..fires.len], 0..) |fire, i| {
+            const dx = p[0] - fire[0];
+            const dz = p[1] - fire[2];
+            if (dx * dx + dz * dz >= fire_bin_reach * fire_bin_reach) continue;
+            reached += 1;
+            try std.testing.expect(listed.isSet(i));
+        }
+    }
+    try std.testing.expect(reached > 100);
+    const rim = for (row[0..fires.len], 0..) |fire, i| {
+        if (fire[0] > terrain.half - 2) break i;
+    } else return error.TestUnexpectedResult;
+    const outside = binnedAt(data.texels, data.width, .fires, binTile(terrain.half + 3), binTile(row[rim][2]));
+    try std.testing.expect(std.mem.indexOfScalar(f32, outside, @floatFromInt(rim)) != null);
 }

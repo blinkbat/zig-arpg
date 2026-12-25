@@ -7,6 +7,7 @@ const art = @import("art.zig");
 const calc = @import("calc.zig");
 const canvas = @import("canvas.zig");
 const effects_art = @import("effects_art.zig");
+const fungal_art = @import("fungal_hazard_art.zig");
 const game = @import("game.zig");
 const hazards = @import("lantern_hazards.zig");
 const lantern = @import("mother_lantern.zig");
@@ -15,6 +16,7 @@ const grove = @import("grove.zig");
 const scenery = @import("scenery.zig");
 const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");
+const sim_time = @import("sim_time.zig");
 
 const V = rl.Vector3;
 const v = V.init;
@@ -23,7 +25,7 @@ const Region = effects_art.Region;
 const Gob = hazards.Gob;
 const Puddle = hazards.Puddle;
 const Thread = hazards.Thread;
-const f = @import("masonry.zig").number;
+const f = calc.number;
 const tau = std.math.tau;
 const lerp = std.math.lerp;
 
@@ -61,13 +63,7 @@ fn puddleTone(color: u24) u24 {
     return wardrobe.blendHex(color, wardrobe.hexOf(Color.init(gray, gray, gray, 255)), 0.28);
 }
 
-// Self-lit goo remains visible beyond night sight.
-fn shownAt(g: *const game.Game, at: V, opacity: f32, fade: ?*const vision.TerrainFade, area: *arena.Arena) f32 {
-    if (opacity == 0) return 0;
-    const seen = effects_art.visibleOpacity(g, at, opacity, fade, area);
-    if (seen == opacity) return opacity;
-    return @max(seen, opacity * g.glowSeen(at, area));
-}
+const shownAt = effects_art.selfLitOpacity;
 
 pub const Visibility = struct {
     const Lit = struct { shown: f32, color: u24 };
@@ -76,12 +72,13 @@ pub const Visibility = struct {
     puddles: [hazards.Hazards.puddle_capacity]Lit = undefined,
     threads: [hazards.Hazards.thread_capacity]u24 = undefined,
     bonds: u24 = 0,
+    fungi: fungal_art.Visibility = .{},
     breaches: std.StaticBitSet(arena.max_props) = .initEmpty(),
     cracks: [arena.max_props]u24 = undefined,
 
     pub fn prepare(g: *const game.Game, fade: ?*const vision.TerrainFade, area: *arena.Arena, looks: *const wardrobe.Looks) Visibility {
         const cuts = area.cuts();
-        var result = Visibility{};
+        var result = Visibility{ .fungi = .prepare(g, fade, area, looks) };
         for (g.hazards.gobs.constSlice(), 0..) |gob, i| result.gobs[i] = .{
             .shown = shownAt(g, gob.pos(), gob.shown(), fade, area),
             .color = lantern.Look.glowOf(looks, cuts, gob.source.fitting),
@@ -612,7 +609,6 @@ fn dropHeight(grain: usize, index: usize, age: f32) f32 {
     return (f(index) + 0.6 + 0.7 * calc.scatter(grain + index)) * drop_gap - creep * (age - Thread.glint);
 }
 
-// Fade strands in from the unseen roof.
 fn risen(high: f32) f32 {
     return calc.ease(strand_top - high, 0, 1.6);
 }
@@ -904,7 +900,7 @@ test "each lantern's spit and fading puddle keep her own bulb color" {
     const flight = glows(&g, &.prepare(&g, null, area, &looks));
     try std.testing.expectEqual(colors.len, flight.len);
     for (flight.constSlice(), colors) |light, color| try std.testing.expectEqual(color, light.color);
-    for (0..game.ticksOf(1)) |_| _ = g.hazards.step(null, area, &g.fx);
+    for (0..sim_time.ticksOf(1)) |_| _ = g.hazards.step(null, area, &g.fx);
     for (0..colors.len) |i| g.hazards.quench(i);
     for (g.hazards.puddles.slice()) |*pool| pool.age += Puddle.fade / 2;
     const fading = glows(&g, &.prepare(&g, null, area, &looks));
@@ -940,7 +936,7 @@ test "silk, fading bonds and parked rock cracks keep the casting lantern's bulb 
     const h = &g.hazards;
     try std.testing.expectEqual(2 * game.Game.thread_volley, h.threads.len);
     const target = hazards.Target{ .pos = h.threads.constSlice()[0].pos, .radius = arena.actor_radius, .dodging = false, .vulnerable = true };
-    for (0..game.ticksOf(1.8)) |_| _ = h.step(target, area, &g.fx);
+    for (0..sim_time.ticksOf(1.8)) |_| _ = h.step(target, area, &g.fx);
     try std.testing.expect(h.rooted());
     h.tear();
     _ = h.step(null, area, &g.fx);
@@ -989,7 +985,7 @@ test "puddles and gobs shed light only while they show, and within the light bud
     g.hazards.quench(0);
     const quenched = glows(&g, &.prepare(&g, null, area, &looks));
     try std.testing.expectEqual(power, quenched.constSlice()[quenched.len - 1].power);
-    for (0..game.ticksOf(0.7 * Puddle.fade)) |_| _ = g.hazards.step(null, area, &g.fx);
+    for (0..sim_time.ticksOf(0.7 * Puddle.fade)) |_| _ = g.hazards.step(null, area, &g.fx);
     const fading = glows(&g, &.prepare(&g, null, area, &looks));
     try std.testing.expectEqual(hazards.Hazards.puddle_capacity, fading.len);
     const dim = fading.constSlice()[fading.len - 1].power;

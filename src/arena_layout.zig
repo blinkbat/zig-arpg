@@ -114,6 +114,7 @@ pub const Layout = struct {
     crystals: std.BoundedArray(Crystal, PlacementCap.limit(.crystals)) = .{},
     birds: std.BoundedArray(placement.Placement, PlacementCap.limit(.birds)) = .{},
     rats: std.BoundedArray(placement.Placement, PlacementCap.limit(.rats)) = .{},
+    campers: std.BoundedArray(placement.Placement, PlacementCap.limit(.campers)) = .{},
     schools: std.BoundedArray(placement.Placement, PlacementCap.limit(.schools)) = .{},
     fireflies: std.BoundedArray(FireflyGroup, PlacementCap.limit(.fireflies)) = .{},
     location_lights: std.BoundedArray(LocationLight, PlacementCap.limit(.locations)) = .{},

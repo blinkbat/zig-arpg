@@ -17,8 +17,10 @@ const paper = @import("paper.zig");
 const shade = paper.tint;
 const wreck = @import("wreck.zig");
 const mushroom = @import("mushroom.zig");
+const camp = @import("camp.zig");
 
-pub const Solid = struct { half: f32, height: f32 };
+// Depth is half the box along Z. A null depth makes the box square.
+pub const Solid = struct { half: f32, height: f32, depth: ?f32 = null };
 
 pub fn solid(kind: Kind) ?Solid {
     return switch (kind) {
@@ -26,27 +28,48 @@ pub fn solid(kind: Kind) ?Solid {
         .rock => .{ .half = 0.38, .height = 1.0 },
         .stalagmite => .{ .half = 0.33, .height = 2.05 },
         .rock_shelf => .{ .half = 0.58, .height = 0.96 },
-        .basalt_columns => .{ .half = 0.59, .height = 1.83 },
+        .basalt_columns => .{ .half = 0.64, .height = 1.83 },
+        .basalt_column => .{ .half = 0.24, .height = 1.2 },
+        .basalt_row => .{ .half = 1.1, .depth = 0.27, .height = 1.1 },
+        .basalt_trio => .{ .half = 0.42, .height = 1.2 },
+        .basalt_stubs => .{ .half = 0.64, .height = 0.38 },
+        .crystal_spire => .{ .half = 0.32, .height = 2.3 },
+        .crystal_crown => .{ .half = 0.5, .height = 1.4 },
+        .crystal_cluster => .{ .half = 0.31, .height = 0.85 },
+        .crystal_ridge => .{ .half = 1.02, .depth = 0.22, .height = 0.95 },
         .stump => .{ .half = 0.27, .height = 0.7 },
         .crate => .{ .half = 0.27, .height = 0.54 },
         .barrel => .{ .half = 0.19, .height = 0.66 },
-        else => mushroom.foot(kind),
+        else => if (camp.pieceOf(kind)) |piece| camp.solid(piece) else mushroom.foot(kind),
     };
 }
 
 pub fn hidesSight(kind: Kind) bool {
-    return kind == .boulder or kind == .basalt_columns or kind == .stalagmite or kind == .rock_shelf;
+    if (camp.pieceOf(kind)) |piece| return camp.hidesSight(piece);
+    return switch (kind) {
+        .boulder, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .crystal_spire, .crystal_crown => true,
+        else => false,
+    };
 }
 
 pub fn block(p: placement.Placement) ?masonry.Block {
     return (collision(p) orelse return null).box;
 }
 
+// Boxes that stop bodies beside the main one and never hide sight.
+pub fn wings(p: placement.Placement) ?[wreck.bow_blocks]masonry.Block {
+    return switch (p.kind) {
+        .shipwreck => wreck.bowBlocks(p),
+        .tent => camp.eaves(p),
+        else => null,
+    };
+}
+
 pub fn collision(p: placement.Placement) ?struct { box: masonry.Block, prism: ?masonry.Prism = null } {
     const bottom = masonry.floor_y + p.lift;
     const upright = if (p.kind == .shipwreck) wreck.block(p) else box: {
         const s = solid(p.kind) orelse return null;
-        break :box masonry.Block{ .x = p.x, .z = p.z, .w = s.half * p.scale, .d = s.half * p.scale, .bottom = bottom, .top = bottom + s.height * p.scale, .turn = .of(p.yaw) };
+        break :box masonry.Block{ .x = p.x, .z = p.z, .w = s.half * p.scale, .d = (s.depth orelse s.half) * p.scale, .bottom = bottom, .top = bottom + s.height * p.scale, .turn = .of(p.yaw) };
     };
     if (p.lean == 0) return .{ .box = upright };
     const tilted = upright.tilted(.init(p.x, p.z), bottom, .degrees(p.lean, p.lean_dir));
@@ -63,10 +86,19 @@ const stump_rim: f32 = 0.09;
 pub fn extents(kind: Kind) Extents {
     if (wreck.pieceOf(kind)) |piece| return wreck.size(piece);
     if (mushroom.grows(kind)) return mushroom.extents(kind);
+    if (camp.pieceOf(kind)) |piece| return camp.extents(piece);
     return switch (kind.base()) {
         .stalagmite => .{ .height = 2.35, .reach = 0.78 },
         .rock_shelf => .{ .height = 1.16, .reach = 1.22 },
-        .basalt_columns => .{ .height = 2.1, .reach = 1.06 },
+        .basalt_columns => .{ .height = 2.05, .reach = 0.95 },
+        .basalt_column => .{ .height = 1.75, .reach = 0.37 },
+        .basalt_row => .{ .height = 1.85, .reach = 1.22 },
+        .basalt_trio => .{ .height = 1.7, .reach = 0.7 },
+        .basalt_stubs => .{ .height = 0.62, .reach = 0.95 },
+        .crystal_spire => .{ .height = 3.05, .reach = 0.95 },
+        .crystal_crown => .{ .height = 2.05, .reach = 1.3 },
+        .crystal_cluster => .{ .height = 1.15, .reach = 0.8 },
+        .crystal_ridge => .{ .height = 1.7, .reach = 1.65 },
         .crystal_growth => .{ .height = 1.07, .reach = 0.77 },
         .floor_crystals => .{ .height = 0.22, .reach = 0.81 },
         .wall_crystals => .{ .height = 1.38, .reach = 0.84 },
@@ -88,8 +120,9 @@ pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zi
     const r = prng.random();
     if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, r, sink);
     if (mushroom.grows(kind)) return mushroom.build(kind, seed, recipes, sink);
+    if (camp.pieceOf(kind)) |piece| return camp.build(piece, seed, recipes, sink);
     switch (kind.base()) {
-        .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => @import("formations.zig").build(kind, r, sink),
+        .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals => @import("formations.zig").build(kind, r, sink),
         .boulder => boulder(sink, r, round, boulders[@intFromBool(!round)]),
         .rock => if (round) lump(sink, r, 6, &rock_profile, rocks[0]) else lump(sink, r, 6, &shard_profile, rocks[1]),
         .small_rocks => if (round) pebbles(sink, r, &pebble_profile, 0) else pebbles(sink, r, &chip_profile, 0.16),
@@ -103,7 +136,7 @@ pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zi
 }
 
 fn builtHere(kind: Kind) bool {
-    return kind.scenery() and wreck.pieceOf(kind) == null and !mushroom.grows(kind);
+    return kind.scenery() and wreck.pieceOf(kind) == null and !mushroom.grows(kind) and camp.pieceOf(kind) == null;
 }
 
 fn facet(sink: anytype, r: std.Random, part: Part, a: V, b: V, c: V) void {
@@ -583,7 +616,7 @@ test "solid rock meshes have two opposing faces at every edge" {
     };
     var shell = Shell{};
     defer shell.faces.deinit();
-    for ([_]Kind{ .boulder, .rock, .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals }) |kind| for ([_]bool{ true, false }) |round| for (0..4) |seed| for (0..if (kind == .boulder) @as(usize, 3) else 1) |cuts| {
+    for ([_]Kind{ .boulder, .rock, .stalagmite, .rock_shelf, .basalt_columns, .basalt_trio, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals }) |kind| for ([_]bool{ true, false }) |round| for (0..4) |seed| for (0..if (kind == .boulder) @as(usize, 3) else 1) |cuts| {
         shell.faces.clearRetainingCapacity();
         if (cuts == 0) build(kind, seed, round, .{}, &shell) else crackedBoulder(seed, round, cuts, &shell);
         try std.testing.expect(shell.faces.items.len > 0);
@@ -621,7 +654,7 @@ test "a solid prop's box stands inside its mesh and no taller" {
         for ([_]bool{ true, false }) |round| for (0..32) |seed| {
             var b = Bounds{};
             build(kind, seed, round, .{}, &b);
-            try std.testing.expect(size.half * std.math.sqrt2 <= b.reach);
+            try std.testing.expect(std.math.hypot(size.half, size.depth orelse size.half) <= b.reach);
             try std.testing.expect(size.height <= b.hi.y + 0.15);
         };
     }

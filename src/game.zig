@@ -1,5 +1,4 @@
 const std = @import("std");
-const map_items = @import("map_items.zig");
 const map_names = @import("map_names.zig");
 const placement = @import("placement.zig");
 const rl = @import("raylib");
@@ -8,7 +7,7 @@ const fx = @import("fx.zig");
 const arena = @import("arena.zig");
 const foe_kind = @import("foe_kind.zig");
 const foe_model = @import("foe.zig");
-pub const hazard_model = @import("lantern_hazards.zig");
+const hazard_model = @import("lantern_hazards.zig");
 const projectiles = @import("projectile.zig");
 const combat = @import("combat.zig");
 const sim_time = @import("sim_time.zig");
@@ -18,7 +17,7 @@ const melee = @import("melee.zig");
 const hero_motion = @import("hero_motion.zig");
 const centipede = @import("twinned_centipede.zig");
 const world_file = @import("world.zig");
-pub const progression = @import("progression.zig");
+const progression = @import("progression.zig");
 const hero_action = @import("hero_action.zig");
 const arc = @import("arc.zig");
 const ailment_model = @import("ailments.zig");
@@ -31,7 +30,7 @@ const script = @import("script.zig");
 const vision = @import("vision.zig");
 const sporeling = @import("sporeling.zig");
 const mimic = @import("mimic.zig");
-pub const cave_model = @import("cave.zig");
+const cave_model = @import("cave.zig");
 const game_attack = @import("game_attack.zig");
 const game_bodies = @import("game_bodies.zig");
 const game_foes = @import("game_foes.zig");
@@ -56,13 +55,30 @@ const Weapon = hero_action.Weapon;
 const HeldItem = hero_action.HeldItem;
 const strikeWeight = hero_action.strikeWeight;
 const Charge = hero_action.Charge;
-pub const V = rl.Vector3;
-pub const v = V.init;
-
-pub const zero = v(0, 0, 0);
-pub const tick = sim_time.tick;
+const V = rl.Vector3;
+const v = V.init;
+const FoeKind = foe_kind.Kind;
+const Spine = projectiles.Spine;
+const tuning = foe_model.tuning;
+const Foe = foe_model.Foe;
+const Firebolt = projectiles.Firebolt;
+const Arrow = projectiles.Arrow;
+const Feedback = combat.Feedback;
+const foe_slots = foe_kind.slots;
+const empty_slot = foe_model.empty_slot;
+const Bird = @import("bird.zig").Bird;
+const Rat = @import("rat.zig").Rat;
+const School = @import("fish.zig").School;
+const Cave = cave_model.Cave;
+const Reach = interaction.Reach;
+const zero = calc.zero;
+const tick = sim_time.tick;
 const countDown = sim_time.countDown;
-pub const ticksOf = sim_time.ticksOf;
+const ticksOf = sim_time.ticksOf;
+const Capstone = progression.Capstone;
+const distXZ = calc.distXZ;
+const drift = game_bodies.drift;
+
 pub const trail_fraction: f32 = 0.095;
 pub const trail_ticks = blk: {
     var longest: f32 = 0;
@@ -71,12 +87,9 @@ pub const trail_ticks = blk: {
     }
     break :blk ticksOf(longest * trail_fraction);
 };
-pub const stagger_time = combat.stagger_time;
 pub const fall_time: f32 = 3.6;
 pub const death_hold: f32 = 0.85;
 pub const stamina_flash_time: f32 = 0.24;
-pub const torso_y = combat.torso_y;
-const Capstone = progression.Capstone;
 
 pub const EvergreenRecovery = combat.DamageWindow(Capstone.evergreen_seconds, u32);
 pub const roll_turn_start: f32 = 0.65;
@@ -85,41 +98,10 @@ pub const shake_decay: f32 = 4.2;
 pub const hurt_flash: f32 = 0.45;
 const dazzle_time: f32 = 2.4;
 pub const flash_stun_range: f32 = 4.2;
-pub const corpse_fade = foe_model.corpse_fade;
 const hero_flash_visible: f32 = 0.19;
-
-const distXZ = calc.distXZ;
-
-pub const offset = calc.offsetXZ;
-
-pub const FoeState = foe_model.FoeState;
-pub const FoeKind = foe_model.FoeKind;
-pub const FoeFamily = foe_model.FoeFamily;
-pub const SwipeFamily = foe_model.SwipeFamily;
-pub const GolemBlow = foe_model.GolemBlow;
-pub const golem_blows = foe_model.golem_blows;
-pub const golemCommit = foe_model.golemCommit;
-
-pub const Spine = projectiles.Spine;
-
-pub const Dash = foe_model.Dash;
-
-pub const tuning = foe_model.tuning;
-pub const Centipede = foe_model.Centipede;
-pub const Foe = foe_model.Foe;
-pub const Contact = foe_model.Contact;
-
-pub const Firebolt = projectiles.Firebolt;
-pub const Arrow = projectiles.Arrow;
 
 const GroundJolt = struct { began: f32, strength: f32, duration: f32 };
 
-pub const Feedback = combat.Feedback;
-
-pub const foe_slots = foe_kind.slots;
-pub const empty_slot = foe_model.empty_slot;
-
-pub const facingOf = arena.facingOf;
 pub const fireball_slots = foe_slots;
 pub const gas_slots = foe_slots;
 comptime {
@@ -128,7 +110,6 @@ comptime {
     if (sim_time.overlap(lifetime, spacing) > 1) @compileError("gas_slots allows one active cloud per foe");
 }
 
-pub const Bird = @import("bird.zig").Bird;
 pub const flock_capacity = arena.PlacementCap.birds.drawn();
 pub const chest_capacity = arena.PlacementCap.chests.drawn();
 pub const item_capacity = arena.max_items + arena.max_spawns;
@@ -138,22 +119,16 @@ comptime {
     }
 }
 pub const Flock = std.BoundedArray(Bird, flock_capacity);
-pub const Rat = @import("rat.zig").Rat;
 pub const pack_capacity = arena.PlacementCap.rats.drawn();
 pub const Pack = std.BoundedArray(Rat, pack_capacity);
-pub const School = @import("fish.zig").School;
+const Camper = @import("camper.zig").Camper;
+pub const camper_capacity = arena.PlacementCap.campers.drawn();
 pub const school_capacity = arena.PlacementCap.schools.drawn();
 pub const Schools = std.BoundedArray(School, school_capacity);
-pub const Item = map_items.Item;
-pub const Loot = map_items.Loot;
 
 pub const crystal_capacity = arena.PlacementCap.crystals.drawn();
 
-const drift = game_bodies.drift;
-
 pub const cave_capacity = arena.PlacementCap.caves.drawn();
-pub const Cave = cave_model.Cave;
-pub const Reach = interaction.Reach;
 
 pub const FoeTrail = struct {
     const capacity = blk: {
@@ -176,7 +151,7 @@ pub const FoeTrail = struct {
             trail.len = 0;
             return;
         }
-        trail.samples[trail.next] = anchor(foe);
+        trail.samples[trail.next] = foe.head();
         trail.next = (trail.next + 1) % capacity;
         trail.len = @min(trail.len + 1, capacity);
     }
@@ -185,16 +160,12 @@ pub const FoeTrail = struct {
         return trail.samples[(trail.next + capacity - ticks_back) % capacity];
     }
 
-    fn anchor(foe: *const Foe) Sample {
-        return if (foe.kind == .twinned_centipede) foe.centipedeHead() else .{ .pos = foe.pos, .face = foe.face };
-    }
-
     pub fn previous(trail: *const FoeTrail, foe: *const Foe, seconds: f32) Sample {
-        if (trail.len == 0 or seconds <= 0) return anchor(foe);
+        if (trail.len == 0 or seconds <= 0) return foe.head();
         const age = @min(seconds / tick, @as(f32, @floatFromInt(trail.len)));
         const whole: usize = @intFromFloat(age);
         const earlier = trail.sample(@min(whole + 1, trail.len));
-        const later = if (whole == 0) anchor(foe) else trail.sample(whole);
+        const later = if (whole == 0) foe.head() else trail.sample(whole);
         const share = age - @as(f32, @floatFromInt(whole));
         return .{
             .pos = rl.math.vector3Lerp(later.pos, earlier.pos, share),
@@ -204,7 +175,7 @@ pub const FoeTrail = struct {
     }
 };
 
-const Queue = struct {
+pub const Queue = struct {
     action: Action = .idle,
     charge: ?Charge = null,
     weapon: Weapon = .sword,
@@ -326,6 +297,9 @@ pub const Traveler = struct {
     tips: Tips = .{},
 
     const starting_stats = Stats{};
+
+    pub const castManaCost = game_attack.castManaCost;
+    pub const flaskCharges = game_hero.flaskCharges;
 };
 
 pub const Game = struct {
@@ -345,6 +319,7 @@ pub const Game = struct {
     drop_luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0),
     birds: Flock = .{},
     rats: Pack = .{},
+    campers: std.BoundedArray(Camper, camper_capacity) = .{},
     schools: Schools = .{},
     pos: V = zero,
     face: V = v(0, 0, -1),
@@ -357,12 +332,13 @@ pub const Game = struct {
     foe_trails: [foe_slots]FoeTrail = @splat(.{}),
     gas: [gas_slots]GasCloud = @splat(.{}),
     hazards: hazard_model.Hazards = .{},
+    fungi: @import("fungal_hazards.zig").Fungi = .{},
     spines: std.BoundedArray(Spine, foe_slots * Spine.slots_per_spitter) = .{},
     fireballs: std.BoundedArray(projectiles.Fireball, fireball_slots) = .{},
     shots: std.BoundedArray(Arrow, Arrow.capacity) = .{},
     luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x7069622d74726970),
     lava_damage: sim_time.Debt = .{},
-    murk_stir: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x6d75726b),
+    bubble_stir: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x6d75726b),
     target: ?usize = null,
     target_tail: bool = false,
     target_hidden_since: ?f32 = null,
@@ -403,7 +379,6 @@ pub const Game = struct {
     pub const cameraKick = game_harm.cameraKick;
     pub const canAllocatePassive = game_rest.canAllocatePassive;
     pub const canRefundPassive = game_rest.canRefundPassive;
-    pub const castManaCost = game_attack.castManaCost;
     pub const castPoint = game_attack.castPoint;
     pub const caveTremor = game_harm.caveTremor;
     pub const centipedeStrike = game_foes.centipedeStrike;
@@ -411,10 +386,8 @@ pub const Game = struct {
     pub const collectChestLoot = game_hero.collectChestLoot;
     pub const crackRocks = game_foes.crackRocks;
     pub const crystalCloseUp = game_rest.crystalCloseUp;
-    pub const flaskCharges = game_hero.flaskCharges;
     pub const hangThreads = game_foes.hangThreads;
     pub const landWeaponHit = game_attack.landWeaponHit;
-    pub const lanternSource = game_foes.lanternSource;
     pub const leaveCrystal = game_rest.leaveCrystal;
     pub const localBud = game_rest.localBud;
     pub const memorize = game_rest.memorize;
@@ -511,10 +484,6 @@ pub const Game = struct {
 
     pub fn weapon(g: *const Game) Weapon {
         return g.attackGear().item;
-    }
-
-    pub fn hasBuckler(g: *const Game) bool {
-        return g.traveler.loadout.hasBuckler();
     }
 
     pub fn canGuard(g: *const Game) bool {
@@ -680,6 +649,7 @@ pub const Game = struct {
         g.drop_luck = std.Random.DefaultPrng.init(std.crypto.random.int(u64));
         for (area.items()) |pickup| g.items.appendAssumeCapacity(.fromPlacement(pickup, g.time));
         for (area.chests()) |c| g.chests.appendAssumeCapacity(.{ .at = c });
+        for (area.campers()) |p| g.campers.appendAssumeCapacity(.spawn(p, area.cuts().fitting(p)));
         for (area.crystals()) |c| g.crystals.appendAssumeCapacity(.{ .at = c });
         for (area.caves()) |c| g.caves.appendAssumeCapacity(.init(c));
         g.placeLiveFoes(area);
@@ -842,6 +812,7 @@ pub const Game = struct {
         if (g.current.grabbed_by != null) g.endAction();
         g.spines.len = 0;
         g.fireballs.len = 0;
+        g.fungi = .{};
         g.pending_foes = .initEmpty();
         for (&g.foes, &g.foe_trails) |*f, *trail| {
             f.hp = 0;
@@ -874,7 +845,7 @@ pub const Game = struct {
 
     pub fn grabber(g: *const Game) ?*const Foe {
         const f = &g.foes[g.current.grabbed_by orelse return null];
-        if (f.hp == 0 or f.kind != .mimic or f.state != .recover or !f.using(mimic.Move, .grab) or !f.landed) return null;
+        if (f.hp == 0 or !f.gripping()) return null;
         return f;
     }
 
@@ -956,7 +927,7 @@ pub const Game = struct {
             g.pos = rl.math.vector3Lerp(pass.from, pass.to, calc.ease(pass.age, 0, duration));
             step.walking = true;
             game_harm.advanceAilments(g);
-            game_surroundings.advanceGas(g, area);
+            game_surroundings.advanceGas(g, area, true);
             game_projectiles.advanceProjectiles(g, step.before, area, true);
             game_foes.advanceFoes(g, area);
             if (pass.age >= duration) {
@@ -968,7 +939,7 @@ pub const Game = struct {
             return;
         }
 
-        game_rest.kindleCrystals(g);
+        game_rest.kindleCrystals(g.crystals.slice(), g.resting);
         if (!game_hero.advanceUpright(g, input, &step, area)) return;
         if (!game_harm.sufferAilments(g, area)) return;
         if (g.current.grabbed_by != null) {
@@ -1013,7 +984,7 @@ pub const Game = struct {
         }
         const gait_before = g.motion.gait;
         const roll_arch = if (g.current.action == .roll) calc.arch(g.actionProgress()) else 0;
-        g.motion.step(v(g.pos.x - step.before.x, 0, g.pos.z - step.before.z), g.face, step.heading, step.walking, g.guard, roll_arch, g.time, tick);
+        g.motion.step(v(g.pos.x - step.before.x, 0, g.pos.z - step.before.z), g.face, step.heading, .{ .walking = step.walking, .guarding = g.guard }, roll_arch, g.time, tick);
         if (g.climb == null and g.state == .playing and g.resting == null) {
             if (g.motion.footfall(gait_before) != null) area.bridgeFootfall(g.pos);
             game_surroundings.heroWade(g, step.before, gait_before, area);

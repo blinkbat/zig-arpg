@@ -318,6 +318,10 @@ pub const Marks = struct {
         return .{ .bar = m.bar + lift, .lock = m.lock + lift };
     }
 
+    pub fn scaled(m: Marks, size: f32) Marks {
+        return .{ .bar = m.bar * size, .lock = m.lock * size };
+    }
+
     pub fn radius(m: Marks) f32 {
         return m.bar - m.lock;
     }
@@ -840,9 +844,11 @@ pub fn appendCrowd(comptime Pose: type, poses: []const ?Pose, previous: ?[]const
     mesh.cacheDrape(key);
 }
 
+pub const FoeLook = struct { flash: bool = false, tell: bool = false };
+
 pub const Mesh = struct {
     pub const LayoutKey = struct {
-        shape: enum { hero, pib, golem, bloat_core, bloat_membrane, flock, rats },
+        shape: enum { hero, pib, golem, bloat_core, bloat_membrane, flock, rats, campers },
         gear: [2]?@import("progression.zig").Item = @splat(null),
         lantern: bool = false,
         fitting: wardrobe.Fitting = .{},

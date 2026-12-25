@@ -2,7 +2,7 @@
 
 Start with [Feeling and discovery](DISCOVERY.md). What can the player learn by watching, then by risking a hit? Show the evidence in the creature, arena and impact. Keep advice off the boss bar and preserve the player's target.
 
-[Mother Lantern](MOTHER_LANTERN.md) is the reference for a fight built around a place. The [Great Twinned Toad](GREAT_TWINNED_TOAD.md), our first field boss, is our benchmark for how much fun the exchange itself can be.
+[Mother Lantern](MOTHER_LANTERN.md) is the reference for a fight built around a place. The [Great Twinned Toad](GREAT_TWINNED_TOAD.md), our first field boss, is our benchmark for how much fun the exchange itself can be. The [Fungal Warden](FUNGAL_WARDEN.md) shows a tall boss who walks on planted feet.
 
 ## What the Toad teaches
 
@@ -84,4 +84,4 @@ Mother Lantern signals readiness, commitment and strike with the weapon itself.
 - Store motion as plain `Foe` fields for exact replay. Draw random numbers only for active effects to preserve other sequences.
 - Check materials at full stretch. Her glowing claw turned half black beyond 3.5 metres when UVs entered the next material. Keep coordinates in band with `paper.uv`.
 - Use a separate test map and a separate test file that sets up the attacks directly. [Fight tests](../src/mother_lantern_test.zig)
-- Set `Tuning.boss` for the wide health bar in `hud.BossMeter`. Anchored bosses keep the bar beyond the leash radius.
+- Set `Tuning.boss` for the wide health bar in `hud_meters.BossMeter`. Anchored bosses keep the bar beyond the leash radius.

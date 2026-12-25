@@ -17,7 +17,7 @@ const editor_look = @import("editor_look.zig");
 const editor_panel = @import("editor_panel.zig");
 const editor_view = @import("editor_view.zig");
 const fx = @import("fx.zig");
-const hud = @import("hud.zig");
+const hud_title = @import("hud_title.zig");
 const lighting = @import("lighting.zig");
 const loot_model = @import("loot.zig");
 const menu = @import("menu.zig");
@@ -27,6 +27,14 @@ const rest_model = @import("rest.zig");
 const sim = @import("game.zig");
 const vision = @import("vision.zig");
 const world = @import("world.zig");
+const sim_time = @import("sim_time.zig");
+const progression = @import("progression.zig");
+const cave_model = @import("cave.zig");
+const map_items = @import("map_items.zig");
+const foe_model = @import("foe.zig");
+
+const V = rl.Vector3;
+const v = V.init;
 
 const EditorSession = @import("editor_session.zig").Session;
 const Travel = @import("cave_travel.zig").Travel;
@@ -64,12 +72,12 @@ pub fn captureFogDoor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fo
     var g = try sceneOn(renderer, &map, area, false);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.face = calc.dirXZ(g.pos, sim.zero);
+    g.face = calc.dirXZ(g.pos, calc.zero);
     g.vision.reveal(g.pos, area);
     const camera = cameraFor(&g);
     try saveScene(renderer, &g, camera, looks, area, "fog-door.png");
-    const target = sim.v(0, 1.35, 0);
-    const close = lookFrom(target.add(sim.v(-1, 1.9, 8)), target, 4);
+    const target = v(0, 1.35, 0);
+    const close = lookFrom(target.add(v(-1, 1.9, 8)), target, 4);
     try saveScene(renderer, &g, close, looks, area, "fog-door-detail.png");
     area.sealDoors(0);
     area.advanceGates(0.5);
@@ -101,20 +109,20 @@ pub fn captureFogRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     const fog = map.placements.items[editor.firstOfKind(map.placements.items, .fog_door) orelse return error.MissingFogDoor];
     var nearest: ?placement.Placement = null;
     for (map.placements.items) |p| if (p.kind == .crystal) {
-        const d = calc.distXZ(sim.v(p.x, 0, p.z), sim.v(fog.x, 0, fog.z));
-        if (nearest == null or d < calc.distXZ(sim.v(nearest.?.x, 0, nearest.?.z), sim.v(fog.x, 0, fog.z))) nearest = p;
+        const d = calc.distXZ(v(p.x, 0, p.z), v(fog.x, 0, fog.z));
+        if (nearest == null or d < calc.distXZ(v(nearest.?.x, 0, nearest.?.z), v(fog.x, 0, fog.z))) nearest = p;
     };
     const crystal = nearest orelse return error.MissingCrystal;
     try renderer.loadMap(&map, area);
     defer reloadFixture(renderer, area);
-    const foot = sim.v(crystal.x, 0, crystal.z);
+    const foot = v(crystal.x, 0, crystal.z);
     var rested = false;
     inline for (0..6) |side| {
         var g = sim.Game.fresh(area);
         defer g.deinit();
         g.weather = .forArea(area, shot_scene.weather_seed);
         g.placeFoes(area.spawns(), area);
-        const toward = calc.Rotation.of(@as(f32, side) * std.math.tau / 6).yaw(calc.dirXZ(foot, sim.v(fog.x, 0, fog.z)));
+        const toward = calc.Rotation.of(@as(f32, side) * std.math.tau / 6).yaw(calc.dirXZ(foot, v(fog.x, 0, fog.z)));
         g.pos = area.grounded(calc.offsetXZ(foot, toward, 1.6));
         g.face = calc.dirXZ(g.pos, foot);
         driver.prime(&g, vision.dusk, area);
@@ -141,12 +149,12 @@ pub fn captureIronGate(renderer: *lighting.Renderer, looks: Looks, area: *arena.
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.face = calc.dirXZ(g.pos, sim.v(0, 0, -1.2));
+    g.face = calc.dirXZ(g.pos, v(0, 0, -1.2));
     const camera = cameraFor(&g);
     try saveScene(renderer, &g, camera, looks, area, "iron-gate-closed.png");
 
-    const target = sim.v(0, 2.1, -1.2);
-    const close = lookFrom(target.add(sim.v(1.5, 1.9, 8)), target, 5.3);
+    const target = v(0, 2.1, -1.2);
+    const close = lookFrom(target.add(v(1.5, 1.9, 8)), target, 5.3);
     try saveScene(renderer, &g, close, looks, area, "iron-gate-detail.png");
 
     area.openGate(0);
@@ -166,12 +174,12 @@ pub fn captureDropLadder(renderer: *lighting.Renderer, looks: Looks, area: *aren
     defer reloadFixture(renderer, area);
     const ladder = area.groundMap().ladders.constSlice()[0];
     const below = g.pos;
-    const target = sim.v(ladder.x, 3.4, ladder.z);
-    const side = lookFrom(target.add(sim.v(7, 1.5, 6)), target, 7.5);
+    const target = v(ladder.x, 3.4, ladder.z);
+    const side = lookFrom(target.add(v(7, 1.5, 6)), target, 7.5);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-raised-below.png");
     try saveScene(renderer, &g, side, looks, area, "ladder-raised-side.png");
     g.pos = ladder.endpoint(.top);
-    g.face = sim.v(-ladder.dx, 0, -ladder.dz);
+    g.face = v(-ladder.dx, 0, -ladder.dz);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-raised-top.png");
     area.dropLadder(0);
     _ = area.advanceLadders(arena.terrain.Ladder.drop_time / 2);
@@ -205,7 +213,7 @@ pub fn captureWaterfalls(renderer: *lighting.Renderer, looks: Looks, area: *aren
     defer g.deinit();
     defer reloadFixture(renderer, area);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "waterfall-play.png");
-    const close = lookFrom(sim.v(2, 4, 9), sim.v(0, 0.65, -1), 5.2);
+    const close = lookFrom(v(2, 4, 9), v(0, 0.65, -1), 5.2);
     try saveScene(renderer, &g, close, looks, area, "waterfall-close.png");
     try shot_scene.saveSceneAt(renderer, &g, close, vision.noon, 0.14, looks, area, "waterfall-later.png");
 }
@@ -221,7 +229,7 @@ pub fn captureBoulderFractures(renderer: *lighting.Renderer, looks: Looks, area:
     defer g.deinit();
     defer reloadFixture(renderer, area);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "boulder-fractures.png");
-    const close = play_camera.at(sim.v(0, 1.1, -2.3), 4.1);
+    const close = play_camera.at(v(0, 1.1, -2.3), 4.1);
     try saveScene(renderer, &g, close, looks, area, "boulder-fractures-close.png");
     if (area.crackBoulder(2) != .cracked) return error.MissingBoulderFracture;
     _ = area.advanceBoulders(null, 0.65);
@@ -235,9 +243,22 @@ pub fn captureLavaCave(renderer: *lighting.Renderer, looks: Looks, area: *arena.
     defer g.deinit();
     defer reloadFixture(renderer, area);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "lava-cave.png");
-    g.pos = sim.v(-0.45, 0, 4.5);
-    const target = sim.v(0, 0.55, -1.6);
-    try saveScene(renderer, &g, lookFrom(target.add(sim.v(-1.1, 5.2, 7.8)), target, 5.3), looks, area, "lava-cave-close.png");
+    g.pos = v(-0.45, 0, 4.5);
+    const target = v(0, 0.55, -1.6);
+    try saveScene(renderer, &g, lookFrom(target.add(v(-1.1, 5.2, 7.8)), target, 5.3), looks, area, "lava-cave-close.png");
+}
+
+pub fn captureFormations(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var map = try map_bundle.loadBundled(map_bundle.formation_fixture);
+    defer map.deinit();
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "formations.png");
+    for ([_]struct { target: V, name: []const u8 }{
+        .{ .target = v(-3.6, 0.8, -1.2), .name = "formations-basalt.png" },
+        .{ .target = v(3.4, 0.9, -1.2), .name = "formations-crystals.png" },
+    }) |close| try saveScene(renderer, &g, play_camera.at(close.target, 6.2), looks, area, close.name);
 }
 
 pub fn captureRockShapes(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -252,8 +273,8 @@ pub fn captureRockShapes(renderer: *lighting.Renderer, looks: Looks, area: *aren
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.v(0, 0, 8);
-    try saveScene(renderer, &g, play_camera.at(sim.v(0, 0.5, 0.4), 12), looks, area, "rock-shapes.png");
+    g.pos = v(0, 0, 8);
+    try saveScene(renderer, &g, play_camera.at(v(0, 0.5, 0.4), 12), looks, area, "rock-shapes.png");
 }
 
 pub fn captureMushrooms(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
@@ -263,11 +284,11 @@ pub fn captureMushrooms(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
     var g = try sceneOn(renderer, &map, area, false);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    const camera = lookFrom(sim.v(2.0, 7.75, 9.6), sim.v(0, 0.8, -1.2), 10.5);
+    const camera = lookFrom(v(2.0, 7.75, 9.6), v(0, 0.8, -1.2), 10.5);
     g.vision.fillRows(0, vision.side, .white);
     try saveScene(renderer, &g, camera, looks, area, "mushroom-grove.png");
     const edge = vision.side / 2;
-    const back = sim.v(-0.8, 0, -2.9);
+    const back = v(-0.8, 0, -2.9);
     g.vision.fillRows(0, edge, .blank);
     g.time += vision.TerrainFade.seconds / 2;
     try saveScene(renderer, &g, camera, looks, area, "mushroom-fade-out.png");
@@ -319,9 +340,9 @@ pub fn captureOpening(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     try saveOpening(renderer, font, looks, &g, phase, "opening-wake.png", area);
     _ = driver.advanceWake(&g, 2, false);
     var stepper = driver.Driver{};
-    for (0..sim.ticksOf(1)) |_| {
-        g.advanceNotices(sim.tick);
-        stepper.run(&g, &phase, sim.tick, .{ .move = sim.v(-1, 0, 0) }, false, &map, area);
+    for (0..sim_time.ticksOf(1)) |_| {
+        g.advanceNotices(sim_time.tick);
+        stepper.run(&g, &phase, sim_time.tick, .{ .move = v(-1, 0, 0) }, false, &map, area);
     }
     try saveOpening(renderer, font, looks, &g, phase, "opening-title.png", area);
     if (g.script.title == null) return error.MissingCoastTitle;
@@ -337,7 +358,7 @@ pub fn saveOpening(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, g:
     defer rl.endDrawing();
     var play = shot_scene.unmetered(looks);
     _ = try draw(renderer, font, g, phase, false, &play, g.time, .live, area);
-    try hud.drawScriptOverlay(font, g, &renderer.menu_title);
+    try hud_title.drawScriptOverlay(font, g, &renderer.menu_title);
     try capture_image.saveScreen(name);
 }
 
@@ -357,8 +378,8 @@ pub fn captureCaveIn(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
     var rolling = false;
     var impact = false;
     var landed_at: ?f32 = null;
-    for (0..sim.ticksOf(3)) |_| {
-        stepper.run(&g, &phase, sim.tick, .{}, false, &map, area);
+    for (0..sim_time.ticksOf(3)) |_| {
+        stepper.run(&g, &phase, sim_time.tick, .{}, false, &map, area);
         const boulder = &area.dropBoulders()[0];
         if (!rolling and !boulder.landed() and boulder.pose(area.groundMap()).foot.y < boulder.impactPoint().y + 1.55) {
             try shot_ui.saveDialogue("cave-in-roll.png", renderer, viewer, font, looks, &g, phase, &playing(looks), g.time, &map, area);
@@ -386,11 +407,11 @@ pub fn captureShipwreck(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    const camera = lookFrom(sim.v(9, 7, 12), sim.v(0.3, 0.30, -0.82), 8.5);
+    const camera = lookFrom(v(9, 7, 12), v(0.3, 0.30, -0.82), 8.5);
     try saveScene(renderer, &g, camera, looks, area, "shipwreck.png");
     g.time = 0.95;
     try saveScene(renderer, &g, camera, looks, area, "shipwreck-float.png");
-    try saveScene(renderer, &g, lookFrom(sim.v(8, 4.2, 8), sim.v(-2.0, 1.0, 0.15), 5.2), looks, area, "shipwreck-bow.png");
+    try saveScene(renderer, &g, lookFrom(v(8, 4.2, 8), v(-2.0, 1.0, 0.15), 5.2), looks, area, "shipwreck-bow.png");
     try capture(renderer, font, &g, vision.noon, play, "shipwreck-game-view.png", area);
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
@@ -466,8 +487,8 @@ pub fn capturePlankBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: 
     for (area.bridges()) |span| if (!span.usable) return error.FixtureBridgeUnreachable;
     g.pos = area.bridges()[0].deck(0, 0.31);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "plank-bridges-play.png");
-    const target = sim.v(0, 0.4, 0);
-    const camera = lookFrom(target.add(sim.v(-4, 8, 12)), target, 9);
+    const target = v(0, 0.4, 0);
+    const camera = lookFrom(target.add(v(-4, 8, 12)), target, 9);
     try saveScene(renderer, &g, camera, looks, area, "plank-bridges.png");
     const probe = SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = camera };
     try probe.checkParts(.rope_bridge);
@@ -492,27 +513,27 @@ pub fn captureBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fo
     defer reloadFixture(renderer, area);
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
-    const target = sim.v(0, 0.4, -2.5);
-    const camera = lookFrom(target.add(sim.v(-3, 10, 9)), target, 10);
+    const target = v(0, 0.4, -2.5);
+    const camera = lookFrom(target.add(v(-3, 10, 9)), target, 10);
     const reachable = g.reachable(area) orelse return error.FixtureBridgeUnreachable;
     if (reachable != .bridge or area.bridges()[reachable.bridge].snag) return error.FixtureBridgeUnreachable;
     try saveScene(renderer, &g, camera, looks, area, "bridge-standing.png");
     g.update(.{ .interact = true }, area);
-    for (0..sim.ticksOf(arena.bridge.fall_time * 0.72)) |_| g.update(.{}, area);
+    for (0..sim_time.ticksOf(arena.bridge.fall_time * 0.72)) |_| g.update(.{}, area);
     try saveScene(renderer, &g, camera, looks, area, "bridge-falling.png");
-    try shot_scene.waitForTicks(&g, area, sim.ticksOf(arena.bridge.fall_time), &area.bridges()[reachable.bridge], bridgeLanded, error.BridgeDidNotLand);
-    for (0..sim.ticksOf(arena.bridge.rebound_time / 2)) |_| g.update(.{}, area);
+    try shot_scene.waitForTicks(&g, area, sim_time.ticksOf(arena.bridge.fall_time), &area.bridges()[reachable.bridge], bridgeLanded, error.BridgeDidNotLand);
+    for (0..sim_time.ticksOf(arena.bridge.rebound_time / 2)) |_| g.update(.{}, area);
     try saveScene(renderer, &g, camera, looks, area, "bridge-impact.png");
-    for (0..sim.ticksOf(0.5)) |_| g.update(.{}, area);
+    for (0..sim_time.ticksOf(0.5)) |_| g.update(.{}, area);
     try saveScene(renderer, &g, camera, looks, area, "bridge-landed.png");
     const wound = area.bridges()[reachable.bridge].deck(0, 0.5);
-    g.fx.stain(wound, sim.v(1, 0, 0), 0.12, .blood, area);
-    g.fx.burst(.blood, wound, sim.v(1, 0, 0), 8, 0.4);
-    for (0..sim.ticksOf(0.12)) |_| g.fx.update(sim.tick, area);
+    g.fx.stain(wound, v(1, 0, 0), 0.12, .blood, area);
+    g.fx.burst(.blood, wound, v(1, 0, 0), 8, 0.4);
+    for (0..sim_time.ticksOf(0.12)) |_| g.fx.update(sim_time.tick, area);
     try saveScene(renderer, &g, camera, looks, area, "bridge-blood.png");
     try (SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = camera }).checkParts(.trunk_bridge);
-    const snag_target = sim.v(0, 0.1, 5);
-    const snag_camera = lookFrom(snag_target.add(sim.v(5, 6, 5.4)), snag_target, 7);
+    const snag_target = v(0, 0.1, 5);
+    const snag_camera = lookFrom(snag_target.add(v(5, 6, 5.4)), snag_target, 7);
     try (SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = snag_camera }).checkParts(.snag_bridge);
     try shot_check.checkBridgeMemory(renderer, &g, camera, looks, area);
 
@@ -544,7 +565,7 @@ pub fn captureTreePreview(renderer: *lighting.Renderer, looks: Looks, area: *are
     try view.adopt(&e, renderer, area);
     _ = try e.place(.{ .kind = .tree, .x = -2, .z = 0, .seed = 41, .yaw = 27, .lean = 22, .lean_dir = 80, .scale = 1.4 });
     _ = try e.place(.{ .kind = .snag, .x = 2, .z = 0, .seed = 53, .yaw = 62, .lean = 18, .lean_dir = 250, .scale = 1.25 });
-    const camera = play_camera.at(sim.v(0, 2, 0), 8);
+    const camera = play_camera.at(v(0, 2, 0), 8);
     var live: ?rl.Image = null;
     defer if (live) |image| rl.unloadImage(image);
     inline for (.{ "tree-preview.png", "tree-baked.png" }, 0..) |name, i| {
@@ -606,7 +627,7 @@ pub fn captureCaves(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font
     g.script.fade = 0;
     inline for (.{ "sword-found.png", "sword-equipped-left.png", "sword-equipped-right.png" }, 0..) |name, i| {
         g.traveler.tips.sword = .{ .active = true, .opacity = 1, .hand = if (i == 0) null else if (i == 1) .left else .right };
-        var character = sim.progression.Character.new_game;
+        var character = progression.Character.new_game;
         character.gear_access = .sword;
         if (g.traveler.tips.sword.hand) |hand| character.loadout.put(hand, 0, .sword);
         g.restoreCharacter(character);
@@ -617,7 +638,7 @@ pub fn captureCaves(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font
     const vines = &g.caves.slice()[vine_index];
     vines.hp = 0;
     vines.hit = g.time;
-    g.time += sim.cave_model.vine_fade / 2;
+    g.time += cave_model.vine_fade / 2;
     try capture(renderer, font, &g, vision.noon, play, "cave-vines-fading.png", area);
     g.update(.{ .interact = true }, area);
     if (g.cave_request != vine_index) return error.FixtureCaveUnreachable;
@@ -645,7 +666,7 @@ pub fn captureFragmentGrove(renderer: *lighting.Renderer, font: rl.Font, looks: 
     g.time = vision.TerrainFade.seconds;
     try capture(renderer, font, &g, vision.noon, playing(looks), "bush-and-tree.png", area);
     try capture(renderer, font, &g, vision.midnight, playing(looks), "cracked-fragment.png", area);
-    try saveScene(renderer, &g, play_camera.at(sim.v(2.7, 0.4, 0.4), 2.2), looks, area, "cracked-fragment-close.png");
+    try saveScene(renderer, &g, play_camera.at(v(2.7, 0.4, 0.4), 2.2), looks, area, "cracked-fragment-close.png");
 }
 
 pub fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
@@ -653,14 +674,14 @@ pub fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
     defer camp.deinit();
     camp.start.z = 1.6;
     _ = try camp.add(.{ .kind = .chest, .x = -1.3, .z = -0.4, .yaw = 15 });
-    var starting_loot = sim.Loot.one(.sword);
+    var starting_loot = map_items.Loot.one(.sword);
     starting_loot.set(.arrows, 12);
     _ = try camp.add(.{ .kind = .chest, .x = 1.3, .z = -0.4, .yaw = -20, .loot = starting_loot });
-    for ([_]sim.Item{ .sword, .cracked_fragment, .cracked_fragment }, 0..) |item, i| {
+    for ([_]map_items.Item{ .sword, .cracked_fragment, .cracked_fragment }, 0..) |item, i| {
         _ = try camp.add(.{ .kind = .chest, .x = 15 + 2 * @as(f32, @floatFromInt(i)), .z = -8, .loot = .one(item) });
     }
     var extra_x: f32 = 11;
-    for (std.enums.values(sim.Item)) |item| {
+    for (std.enums.values(map_items.Item)) |item| {
         if (item == .sword or item == .cracked_fragment) continue;
         for ([_]f32{ -10, -12 }) |z| _ = try camp.add(.{ .kind = .chest, .x = extra_x, .z = z, .loot = .one(item) });
         extra_x += 2;
@@ -674,23 +695,23 @@ pub fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
         const chest = g.chests.constSlice()[1].at;
         const size = @import("chest.zig");
         const beside = chest.block().world(-0.42, size.half_depth + arena.actor_radius + 0.24);
-        g.pos = sim.v(beside.x, chest.y, beside.y);
-        g.face = sim.v(-chest.turn.s, 0, -chest.turn.c);
+        g.pos = v(beside.x, chest.y, beside.y);
+        g.face = v(-chest.turn.s, 0, -chest.turn.c);
         const play = playing(looks);
         g.update(.{ .interact = true }, area);
         if (g.chests.constSlice()[1].opened == null) return error.ChestDidNotOpen;
-        for (0..sim.ticksOf(0.75 * size.open_time)) |_| g.update(.{}, area);
+        for (0..sim_time.ticksOf(0.75 * size.open_time)) |_| g.update(.{}, area);
         try capture(renderer, font, &g, vision.noon, play, "chest-opening.png", area);
-        for (0..sim.ticksOf(0.25 * size.open_time) + 12) |_| g.update(.{}, area);
+        for (0..sim_time.ticksOf(0.25 * size.open_time) + 12) |_| g.update(.{}, area);
         try capture(renderer, font, &g, vision.noon, play, "chests.png", area);
-        const detail = lookFrom(sim.v(chest.x + 1.8, chest.y + 2.5, chest.z + 3), sim.v(chest.x, chest.y + 0.52, chest.z), 1.75);
+        const detail = lookFrom(v(chest.x + 1.8, chest.y + 2.5, chest.z + 3), v(chest.x, chest.y + 0.52, chest.z), 1.75);
         driver.prime(&g, vision.noon, area);
         try saveScene(renderer, &g, detail, looks, area, "chest-contents.png");
         g.update(.{ .interact = true }, area);
         if (g.chests.constSlice()[1].collected == null) return error.ChestItemWasNotTaken;
         g.traveler.tips.sword = .{};
-        for (0..sim.ticksOf(vision.TerrainFade.seconds / 2)) |_| {
-            g.advanceNotices(sim.tick);
+        for (0..sim_time.ticksOf(vision.TerrainFade.seconds / 2)) |_| {
+            g.advanceNotices(sim_time.tick);
             g.update(.{}, area);
         }
         try capture(renderer, font, &g, vision.noon, play, "chest-taking.png", area);
@@ -699,8 +720,8 @@ pub fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
             other.opened = g.time - size.open_time;
             g.collectChestLoot(i);
         }
-        for (0..sim.ticksOf(loot_model.LootNotices.fade)) |_| {
-            g.advanceNotices(sim.tick);
+        for (0..sim_time.ticksOf(loot_model.LootNotices.fade)) |_| {
+            g.advanceNotices(sim_time.tick);
             g.update(.{}, area);
         }
         inline for (.{ g.traveler.loot_notices.popups.constSlice(), g.traveler.loot_notices.toasts.constSlice() }) |stack| {
@@ -727,7 +748,7 @@ pub fn captureCrystallineBud(renderer: *lighting.Renderer, font: rl.Font, looks:
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.zero;
+    g.pos = calc.zero;
     g.traveler.fragments = 40;
     g.traveler.hp = 0;
     g.update(.{}, area);
@@ -735,12 +756,12 @@ pub fn captureCrystallineBud(renderer: *lighting.Renderer, font: rl.Font, looks:
     const beats = 4;
     var sheet = capture_image.Sheet.init(beats, beats, 400, 400);
     defer sheet.deinit();
-    const camera = lookFrom(sim.v(3.2, 2.8, 5), sim.v(-0.25, 0.7, 0), 3.35);
+    const camera = lookFrom(v(3.2, 2.8, 5), v(-0.25, 0.7, 0), 3.35);
     for (0..beats) |i| {
         switch (i) {
             0 => {
                 g.rise(area);
-                g.pos = sim.v(-1.05, 0, 0.3);
+                g.pos = v(-1.05, 0, 0.3);
                 g.time = bud.born + 0.22;
             },
             1 => g.time = bud.born + 0.65,
@@ -770,16 +791,16 @@ pub fn captureCrystal(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     defer g.deinit();
     defer reloadFixture(renderer, area);
     try shot_check.checkCrystalLight(renderer, &g, area);
-    const seat = sim.v(0, 0, crystal.seat_gap);
-    const toward = sim.v(0, 0, -1);
+    const seat = v(0, 0, crystal.seat_gap);
+    const toward = v(0, 0, -1);
     const settled = rest_model.sit_time + 2;
-    const frames = [_]struct { age: ?f32, glow: f32, phase: f32, eye: sim.V }{
-        .{ .age = null, .glow = 0, .phase = vision.midnight, .eye = sim.v(2.6, 2.2, 4.4) },
-        .{ .age = rest_model.sit_time / 2, .glow = 0.3, .phase = vision.midnight, .eye = sim.v(2.6, 2.2, 4.4) },
-        .{ .age = settled, .glow = 1, .phase = vision.midnight, .eye = sim.v(2.6, 2.2, 4.4) },
-        .{ .age = settled, .glow = 1, .phase = vision.noon, .eye = sim.v(3.2, 1.1, 1.2) },
-        .{ .age = settled, .glow = 1, .phase = vision.noon, .eye = sim.v(-2.0, 1.1, -0.3) },
-        .{ .age = null, .glow = 0.3, .phase = vision.midnight, .eye = sim.v(2.6, 2.2, 4.4) },
+    const frames = [_]struct { age: ?f32, glow: f32, phase: f32, eye: V }{
+        .{ .age = null, .glow = 0, .phase = vision.midnight, .eye = v(2.6, 2.2, 4.4) },
+        .{ .age = rest_model.sit_time / 2, .glow = 0.3, .phase = vision.midnight, .eye = v(2.6, 2.2, 4.4) },
+        .{ .age = settled, .glow = 1, .phase = vision.midnight, .eye = v(2.6, 2.2, 4.4) },
+        .{ .age = settled, .glow = 1, .phase = vision.noon, .eye = v(3.2, 1.1, 1.2) },
+        .{ .age = settled, .glow = 1, .phase = vision.noon, .eye = v(-2.0, 1.1, -0.3) },
+        .{ .age = null, .glow = 0.3, .phase = vision.midnight, .eye = v(2.6, 2.2, 4.4) },
     };
     const reach = crystal.size;
     var strip = capture_image.Sheet.init(frames.len, 3, 512, 512);
@@ -790,7 +811,7 @@ pub fn captureCrystal(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
         g.time = 3;
         g.resting = if (frame.age) |age| .{ .crystal = 0, .age = age, .from = seat, .seat = seat, .face_from = toward, .face_to = toward } else null;
         g.crystals.slice()[0].glow = frame.glow;
-        const camera = lookFrom(rl.math.vector3Scale(frame.eye, reach), sim.v(0, 0.6 * reach, 0.5), 3 * reach);
+        const camera = lookFrom(rl.math.vector3Scale(frame.eye, reach), v(0, 0.6 * reach, 0.5), 3 * reach);
         try sceneTile(&strip, i, renderer, &g, camera, frame.phase, g.time, looks, area);
     }
     try strip.save("crystal.png");
@@ -859,7 +880,7 @@ pub fn captureRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, ar
     var panel = playing(looks);
     try openCrystalMenu(&panel, &blocked, area);
     const behind = &blocked.resting.?.portrait.?;
-    behind.eye = sim.v(behind.target.x - calc.distXZ(behind.eye, behind.target), behind.eye.y, behind.target.z);
+    behind.eye = v(behind.target.x - calc.distXZ(behind.eye, behind.target), behind.eye.y, behind.target.z);
     inline for (.{ 10, 30, 90 }) |seconds| {
         blocked.resting.?.age = rest_model.renew_time + seconds;
         try capture(renderer, font, &blocked, vision.dusk, panel, std.fmt.comptimePrint("crystal-wall-{d}.png", .{seconds}), area);
@@ -872,9 +893,9 @@ pub fn captureBrazier(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     var g = sim.Game.fresh(area);
     defer g.deinit();
     g.clearFoes();
-    g.pos = sim.v(bowl.pos.x - 3, bowl.foot.y, bowl.pos.z + 2);
+    g.pos = v(bowl.pos.x - 3, bowl.foot.y, bowl.pos.z + 2);
     g.vision.revealAll();
-    const camera = play_camera.at(sim.v(bowl.pos.x, bowl.pos.y + 0.59 * bowl.scale, bowl.pos.z), 3.35 * bowl.scale);
+    const camera = play_camera.at(v(bowl.pos.x, bowl.pos.y + 0.59 * bowl.scale, bowl.pos.z), 3.35 * bowl.scale);
     const times = [_]f32{ 0.17, 0.49, 0.86 };
     var strip = capture_image.Sheet.init(times.len, times.len, 384, 384);
     defer strip.deinit();
@@ -894,9 +915,9 @@ pub fn captureTorches(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     var g = try sceneOn(renderer, &yard, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.v(4.2, 0, 2.7);
+    g.pos = v(4.2, 0, 2.7);
     g.time = 0.72;
-    const camera = lookFrom(sim.v(1.5, 2.4, 6), sim.v(0.05, 0.78, 0.25), 2.6);
+    const camera = lookFrom(v(1.5, 2.4, 6), v(0.05, 0.78, 0.25), 2.6);
     try shot_scene.saveSceneAt(renderer, &g, camera, vision.midnight, g.time, looks, area, "torches.png");
 }
 
@@ -909,26 +930,26 @@ pub fn captureGroundStains(renderer: *lighting.Renderer, looks: Looks, area: *ar
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    g.pos = sim.v(0, 0, 8);
+    g.pos = v(0, 0, 8);
 
     const length = 32;
     var tail: ?fx.MucusPoint = null;
     for (0..length + 1) |i| {
         const angle = std.math.lerp(@as(f32, -1.1), 0.58, @as(f32, @floatFromInt(i)) / length);
-        const pos = sim.v(2.5 * @sin(angle), 0, 1.1 - 2.5 * @cos(angle));
-        const direction = sim.v(@cos(angle), 0, @sin(angle));
-        tail = g.fx.mucus(tail, pos, direction, spitter.scale, sim.tuning(.spine_spitter).fluid, g.time, area);
+        const pos = v(2.5 * @sin(angle), 0, 1.1 - 2.5 * @cos(angle));
+        const direction = v(@cos(angle), 0, @sin(angle));
+        tail = g.fx.mucus(tail, pos, direction, spitter.scale, foe_model.tuning(.spine_spitter).fluid, g.time, area);
         g.fx.update(0.06, area);
         g.time += 0.06;
         if (i == length) {
-            g.foes[0] = .spawn(.spine_spitter, sim.offset(pos, direction, spitter.trail_offset));
+            g.foes[0] = .spawn(.spine_spitter, calc.offsetXZ(pos, direction, spitter.trail_offset));
             g.foes[0].face = direction;
         }
     }
     if (g.fx.next_stain != length) return error.BrokenMucusStreak;
 
     const fluids = std.enums.values(fx.Stain.Fluid);
-    const stain_drops = [_]sim.V{ sim.v(0.08, 0.3, 0.85), sim.v(0.39, 0.4, 0.99), sim.v(0.18, 0.31, 1.23), sim.v(-0.04, 0.25, 1.05) };
+    const stain_drops = [_]V{ v(0.08, 0.3, 0.85), v(0.39, 0.4, 0.99), v(0.18, 0.31, 1.23), v(-0.04, 0.25, 1.05) };
     const spacing: f32 = 1.5;
     const span = spacing * @as(f32, @floatFromInt(fluids.len - 1));
     for (fluids, 0..) |fluid, column| {
@@ -936,17 +957,17 @@ pub fn captureGroundStains(renderer: *lighting.Renderer, looks: Looks, area: *ar
         for (stain_drops, [_]f32{ 0.14, 0.10, 0.085, 0.05 }, 0..) |drop, size, i| {
             g.fx.particles[column * stain_drops.len + i] = .{
                 .kind = fx.fluidKind(fluid),
-                .pos = drop.add(sim.v(x, 0, 0)),
-                .velocity = sim.v(0.1, -0.5, 0.08),
+                .pos = drop.add(v(x, 0, 0)),
+                .velocity = v(0.1, -0.5, 0.08),
                 .size = size,
                 .life = 1,
                 .max_life = 1,
             };
         }
     }
-    for (0..sim.ticksOf(0.6)) |_| g.fx.update(sim.tick, area);
+    for (0..sim_time.ticksOf(0.6)) |_| g.fx.update(sim_time.tick, area);
     if (g.fx.next_stain != length + fluids.len * stain_drops.len) return error.MissingSplashStains;
-    const camera = lookFrom(sim.v(0, 5, 3), sim.v(0, 0, 0), @max(3.7, (span + 1.5) / render_target.windowAspect()));
+    const camera = lookFrom(v(0, 5, 3), v(0, 0, 0), @max(3.7, (span + 1.5) / render_target.windowAspect()));
     try saveScene(renderer, &g, camera, looks, area, "ground-stains.png");
 }
 

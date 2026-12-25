@@ -1,4 +1,5 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 
 pub const Tree = struct {
     trunk: enum { bent, straight, windswept } = .bent,
@@ -19,6 +20,23 @@ pub const Snag = struct {
     crown: enum { split, splintered, single_spike } = .split,
     roots: enum { natural, buttressed, shallow } = .natural,
     seed_variation: u16 = 0,
+};
+
+pub const FungalSnag = struct {
+    trunk: @FieldType(Snag, "trunk") = .twisted,
+    limbs: @FieldType(Snag, "limbs") = .jagged,
+    crown: @FieldType(Snag, "crown") = .split,
+    roots: @FieldType(Snag, "roots") = .natural,
+    spread: enum { creeping, climbing, engulfed } = .climbing,
+    shelves: enum { small, medium, large } = .medium,
+    caps: enum { bare, sprouting, crowded } = .sprouting,
+    seed_variation: u16 = 0,
+
+    pub fn bones(style: FungalSnag) Snag {
+        var out: Snag = undefined;
+        inline for (std.meta.fields(Snag)) |f| @field(out, f.name) = @field(style, f.name);
+        return out;
+    }
 };
 
 pub const Grass = struct {
@@ -76,12 +94,161 @@ pub const GreatTwinnedToad = struct {
     seed_variation: u16 = 0,
 };
 
+// The factor for a three-step choice whose middle step is the plain size.
+pub fn sized(choice: anytype, small: f32, large: f32) f32 {
+    return switch (@intFromEnum(choice)) {
+        0 => small,
+        1 => 1,
+        2 => large,
+        else => unreachable,
+    };
+}
+
+pub const FungalWarden = struct {
+    pose: enum { rest, stomp, whip, slaps, spores, shrooms, summon } = .rest,
+    build: enum { lean, narrow, stout } = .narrow,
+    cap: enum { squat, bell, tall } = .bell,
+    hem: enum { smooth, wavy, ragged } = .wavy,
+    spots: enum { sparse, rows, dense } = .rows,
+    crystal: enum { small, large, towering } = .large,
+    eyes: enum { small, round, huge } = .round,
+    neck: enum { short, natural, long } = .natural,
+    torso: enum { short, long, towering } = .long,
+    arms: enum { thin, soft, heavy } = .soft,
+    legs: enum { slender, flared, heavy } = .flared,
+    growths: enum { bare, clustered, crowded } = .clustered,
+    seed_variation: u16 = 0,
+};
+
+pub const FungalBrawler = struct {
+    pose: enum { rest, guard, hook, pound } = .rest,
+    head: enum { oyster, chanterelle } = .oyster,
+    build: enum { lean, stout, heavy } = .stout,
+    cap: enum { small, broad, huge } = .broad,
+    frill: enum { smooth, wavy, ragged } = .wavy,
+    arms: enum { thin, thick, massive } = .thick,
+    legs: enum { thin, stubby, heavy } = .stubby,
+    seed_variation: u16 = 0,
+};
+
+pub const Luido = struct {
+    build: enum { lean, stout, heavy } = .stout,
+    coat: enum { short, long, trailing } = .long,
+    hat: enum { bare, narrow, wide } = .wide,
+    scarf: enum { bare, wrapped, hanging } = .hanging,
+    ears: enum { short, natural, long } = .natural,
+    brow: enum { light, heavy, furrowed } = .light,
+    mustache: enum { bare, trimmed, curled } = .trimmed,
+    feather: enum { bare, short, long } = .short,
+    hand: enum { bottle, empty } = .bottle,
+    stance: enum { standing, seated } = .standing,
+    seed_variation: u16 = 0,
+};
+
+pub const Wunda = struct {
+    robe: enum { narrow, full, heavy } = .full,
+    shoes: enum { plain, pointed, curled } = .curled,
+    shawl: enum { short, ragged, long } = .ragged,
+    hat_height: enum { short, tall, towering } = .tall,
+    hat_sag: enum { upright, sagging, fallen } = .sagging,
+    hat_dents: enum { smooth, dimpled, battered } = .dimpled,
+    hat_brim: enum { narrow, wide, drooping } = .wide,
+    hair: enum { short, long, wild } = .long,
+    staff: enum { straight, crooked, gnarled } = .crooked,
+    tome: enum { open, closed } = .open,
+    seed_variation: u16 = 0,
+};
+
+pub const Wolf = struct {
+    build: enum { lean, strong, heavy } = .strong,
+    coat: enum { short, thick, shaggy } = .thick,
+    muzzle: enum { short, natural, long } = .natural,
+    ears: enum { flat, turned, pricked } = .pricked,
+    head: enum { low, level, high } = .level,
+    tail: enum { tucked, hanging, raised } = .hanging,
+    stance: enum { standing, walking } = .standing,
+    gear: enum { bare, harness, blanket } = .blanket,
+    seed_variation: u16 = 0,
+};
+
+pub const Wagon = struct {
+    canopy: enum { low, medium, tall } = .medium,
+    canvas: enum { taut, sagging, patched } = .patched,
+    sides: enum { low, medium, high } = .medium,
+    spokes: enum { six, eight, ten } = .eight,
+    load: enum { empty, light, full } = .full,
+    shafts: enum { raised, grounded } = .raised,
+    seed_variation: u16 = 0,
+};
+
+pub const Tent = struct {
+    size: enum { small, medium, large } = .medium,
+    pitch: enum { low, medium, steep } = .medium,
+    slack: enum { taut, natural, sagging } = .natural,
+    door: enum { closed, half_open, open } = .open,
+    ropes: enum { two, four, six } = .four,
+    wear: enum { sound, mended, torn } = .mended,
+    floor: enum { bare, bedroll } = .bedroll,
+    seed_variation: u16 = 0,
+};
+
+pub const Campfire = struct {
+    stones: enum { sparse, ring, heavy } = .ring,
+    logs: enum { crossed, leaning, stacked } = .leaning,
+    cooking: enum { bare, tripod, kettle } = .kettle,
+    seed_variation: u16 = 0,
+};
+
+pub const LanternPost = struct {
+    post: enum { straight, crooked, forked } = .crooked,
+    brace: enum { bare, plain, bound } = .bound,
+    lantern: enum { slim, broad, caged } = .broad,
+    footing: enum { bare, stones } = .bare,
+    seed_variation: u16 = 0,
+};
+
+pub const LogSeat = struct {
+    height: enum { low, medium, high } = .medium,
+    width: enum { narrow, medium, wide } = .medium,
+    seat: enum { worn, split, cushioned } = .cushioned,
+    seed_variation: u16 = 0,
+};
+
+pub const Sack = struct {
+    fill: enum { slack, full, bulging } = .full,
+    mouth: enum { tied, folded, open } = .tied,
+    count: enum { one, two, three } = .one,
+    seed_variation: u16 = 0,
+};
+
+pub const WeaponRack = struct {
+    weapons: enum { mixed, swords, polearms } = .mixed,
+    stock: enum { light, full } = .full,
+    shield: enum { bare, round, kite } = .round,
+    frame: enum { plain, braced } = .braced,
+    seed_variation: u16 = 0,
+};
+
+pub const GoodsTable = struct {
+    wares: enum { mixed, armor, bottles } = .mixed,
+    stock: enum { light, full } = .full,
+    cloth: enum { bare, short, long } = .short,
+    seed_variation: u16 = 0,
+};
+
+pub const Bedroll = struct {
+    state: enum { spread, rolled } = .spread,
+    blanket: enum { neat, folded, rumpled } = .folded,
+    pillow: enum { bare, bundle } = .bundle,
+    seed_variation: u16 = 0,
+};
+
 pub const Kind = std.meta.FieldEnum(Recipes);
 
 pub fn specimen(kind: Kind) bool {
     return switch (kind) {
-        .tree, .snag, .grass, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad => true,
-        .mother_lantern => false,
+        .tree, .snag, .fungal_snag, .grass, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => true,
+        .mother_lantern, .fungal_warden, .fungal_brawler => false,
     };
 }
 
@@ -109,6 +276,7 @@ pub fn Override(comptime R: type) type {
 pub const Style = union(enum) {
     tree: Override(Tree),
     snag: Override(Snag),
+    fungal_snag: Override(FungalSnag),
     flowers: Override(Flowers),
     mushroom_cluster: Override(Mushroom),
     puffballs: Override(Puffballs),
@@ -117,6 +285,20 @@ pub const Style = union(enum) {
     bellcap: Override(Mushroom),
     tablecap: Override(Mushroom),
     great_twinned_toad: Override(GreatTwinnedToad),
+    fungal_warden: Override(FungalWarden),
+    fungal_brawler: Override(FungalBrawler),
+    luido: Override(Luido),
+    wunda: Override(Wunda),
+    wolf: Override(Wolf),
+    wagon: Override(Wagon),
+    tent: Override(Tent),
+    campfire: Override(Campfire),
+    lantern_post: Override(LanternPost),
+    log_seat: Override(LogSeat),
+    sack: Override(Sack),
+    weapon_rack: Override(WeaponRack),
+    goods_table: Override(GoodsTable),
+    bedroll: Override(Bedroll),
 
     pub const Model = std.meta.Tag(Style);
 
@@ -174,7 +356,7 @@ pub const Style = union(enum) {
         }
     }
 
-    pub fn shown(style: ?Style, recipes: Recipes, model: Model, row: usize, buf: []u8) Shown {
+    pub fn shown(style: ?Style, recipes: Recipes, model: Model, row: usize, buf: *Label) Shown {
         switch (model) {
             inline else => |m| {
                 const grown = @field(recipes.with(style), @tagName(m));
@@ -210,6 +392,7 @@ pub const Style = union(enum) {
 pub const Recipes = struct {
     tree: Tree = .{},
     snag: Snag = .{},
+    fungal_snag: FungalSnag = .{},
     grass: Grass = .{},
     flowers: Flowers = .{},
     mushroom_cluster: Mushroom = .{},
@@ -220,6 +403,20 @@ pub const Recipes = struct {
     tablecap: Mushroom = .{},
     mother_lantern: MotherLantern = .{},
     great_twinned_toad: GreatTwinnedToad = .{},
+    fungal_warden: FungalWarden = .{},
+    fungal_brawler: FungalBrawler = .{},
+    luido: Luido = .{},
+    wunda: Wunda = .{},
+    wolf: Wolf = .{},
+    wagon: Wagon = .{},
+    tent: Tent = .{},
+    campfire: Campfire = .{},
+    lantern_post: LanternPost = .{},
+    log_seat: LogSeat = .{},
+    sack: Sack = .{},
+    weapon_rack: WeaponRack = .{},
+    goods_table: GoodsTable = .{},
+    bedroll: Bedroll = .{},
 
     pub fn with(recipes: Recipes, style: ?Style) Recipes {
         var out = recipes;
@@ -234,8 +431,12 @@ pub const Recipes = struct {
         return out;
     }
 
+    pub fn snagOf(recipes: Recipes, fungal: bool) Snag {
+        return if (fungal) recipes.fungal_snag.bones() else recipes.snag;
+    }
+
     pub fn sameTrunks(a: Recipes, b: Recipes) bool {
-        return a.matches(b, .tree) and a.matches(b, .snag);
+        return a.matches(b, .tree) and a.matches(b, .snag) and a.matches(b, .fungal_snag);
     }
 
     pub fn matches(a: Recipes, b: Recipes, kind: Kind) bool {
@@ -292,6 +493,16 @@ pub const Recipes = struct {
                 .roots => "Shape the exposed roots\nwhere they meet the ground.",
                 .seed_variation => seed,
             },
+            .fungal_snag => switch (rowField(FungalSnag, row)) {
+                .trunk => "Change the path of\nthe rotting trunk.",
+                .limbs => "Angle the dead limbs\nalong their length.",
+                .crown => "Change the number of\nprongs at the break.",
+                .roots => "Shape the exposed roots\nwhere they meet the ground.",
+                .spread => "Set how far the fungus\nhas climbed the trunk.",
+                .shelves => "Size the shelves growing\nfrom the trunk.",
+                .caps => "Change the number of mushrooms\nat the foot and the break.",
+                .seed_variation => seed,
+            },
             .flowers => switch (rowField(Flowers, row)) {
                 .petal_shape => "Choose the outline of each petal.",
                 .bloom_size => "Scale the bloom at the stem tip.",
@@ -323,6 +534,131 @@ pub const Recipes = struct {
                 .tongues => "Set tongue length in\nthe lash pose.",
                 .seed_variation => "Vary the skin and warts.",
             },
+            .fungal_warden => switch (rowField(FungalWarden, row)) {
+                .pose => "Hold a pose from one of\nhis attacks.",
+                .build => "Change the girth of the trunk.",
+                .cap => "Flatten or stretch the cap.",
+                .hem => "Change how far the edge of\nthe cap ripples.",
+                .spots => "Change the number of bumps\non the cap.",
+                .crystal => "Size the crystal in the\nfront of the cap.",
+                .eyes => "Size the three eyes.",
+                .neck => "Set the distance between the\nshoulders and the cap.",
+                .arms => "Set the thickness of the arms.",
+                .torso => "Set the height of the torso.",
+                .legs => "Set the thickness of the\nlegs and cuffs.",
+                .growths => "Change the number of\nshelf mushrooms.",
+                .seed_variation => "Vary the skin, the bumps and\nthe edge of the cap.",
+            },
+            .fungal_brawler => switch (rowField(FungalBrawler, row)) {
+                .pose => "Hold a pose from one of\nits attacks.",
+                .head => "Choose a one-sided oyster\nfan or a chanterelle trumpet.",
+                .build => "Change the girth of the body.",
+                .cap => "Size the cap.",
+                .frill => "Change how far the edge of\nthe cap ripples.",
+                .arms => "Set the thickness of the\narms and fists.",
+                .legs => "Set the thickness of the\nlegs and feet.",
+                .seed_variation => "Vary the skin and the edge\nof the cap.",
+            },
+            .luido => switch (rowField(Luido, row)) {
+                .build => "Change the girth of his\nbody and coat.",
+                .coat => "Set how far the greatcoat\nhangs below the belt.",
+                .hat => "Change the hat brim or\ntake the hat off.",
+                .scarf => "Wrap the scarf, let one end\nhang or take it off.",
+                .ears => "Set the length of the ears.",
+                .brow => "Change the weight and angle\nof the brow.",
+                .mustache => "Trim or curl the mustache,\nor shave it off.",
+                .feather => "Set the length of the feather\nin the hat or take it out.",
+                .hand => "Choose what he holds out.",
+                .stance => "Let him stand until night or\nkeep him on his stool.",
+                .seed_variation => "Vary the wear in his coat,\nhat and hide.",
+            },
+            .wunda => switch (rowField(Wunda, row)) {
+                .robe => "Change the width and folds\nof the skirt.",
+                .shoes => "Shape the toes of her shoes.",
+                .shawl => "Set the length of the shawl\nand its torn edge.",
+                .hat_height => "Set the height of the hat.",
+                .hat_sag => "Set how far the point of\nthe hat droops.",
+                .hat_dents => "Change the depth of the\ndimples in the hat.",
+                .hat_brim => "Shape the brim of the hat.",
+                .hair => "Change the length of\nher hair.",
+                .staff => "Change the bends and knots\nalong the staff.",
+                .tome => "Open or close the tome.",
+                .seed_variation => "Vary the folds, dents\nand tears.",
+            },
+            .wolf => switch (rowField(Wolf, row)) {
+                .build => "Change the width of the\nchest, back and limbs.",
+                .coat => "Set the length of the fur\non the neck and flanks.",
+                .muzzle => "Set the length of\nthe muzzle.",
+                .ears => "Set the angle of the ears.",
+                .head => "Raise or lower the head.",
+                .tail => "Set how the tail is carried.",
+                .stance => "Stand still or hold a\nwalking step.",
+                .gear => "Choose the harness, with or\nwithout the blanket.",
+                .seed_variation => "Vary the fur and markings.",
+            },
+            .wagon => switch (rowField(Wagon, row)) {
+                .canopy => "Set the height of the canvas.",
+                .canvas => "Change the wear and slack\nof the canvas.",
+                .sides => "Set the height of the\nside boards.",
+                .spokes => "Change the number of spokes\nin each wheel.",
+                .load => "Choose how much cargo\nit carries.",
+                .shafts => "Raise the shafts to a wolf\nor rest them on the ground.",
+                .seed_variation => "Vary the boards and canvas.",
+            },
+            .tent => switch (rowField(Tent, row)) {
+                .size => "Change the footprint.",
+                .pitch => "Set the height of the ridge.",
+                .slack => "Set how far the canvas and\nridge sag.",
+                .door => "Set how far the front flaps\nare tied back.",
+                .ropes => "Change the number of ropes\npegged to the ground.",
+                .wear => "Add patches or a tear.",
+                .floor => "Lay out a bedroll or leave\nthe groundsheet bare.",
+                .seed_variation => "Vary the panels and pegs.",
+            },
+            .campfire => switch (rowField(Campfire, row)) {
+                .stones => "Change the ring of stones.",
+                .logs => "Arrange the burning logs.",
+                .cooking => "Hang a kettle over the fire\nor clear the tripod.",
+                .seed_variation => "Vary the stones and logs.",
+            },
+            .lantern_post => switch (rowField(LanternPost, row)) {
+                .post => "Shape the post.",
+                .brace => "Add a brace below the arm\nor bind it with cord.",
+                .lantern => "Change the frame around\nthe flame.",
+                .footing => "Pack stones around the foot\nof the post.",
+                .seed_variation => "Vary the grain and bends.",
+            },
+            .log_seat => switch (rowField(LogSeat, row)) {
+                .height => "Set the height of the log.",
+                .width => "Set the width of the log.",
+                .seat => "Change the surface of\nthe seat.",
+                .seed_variation => "Vary the bark.",
+            },
+            .sack => switch (rowField(Sack, row)) {
+                .fill => "Change how full it is.",
+                .mouth => "Tie, fold or open the top.",
+                .count => "Add sacks to the pile.",
+                .seed_variation => "Vary the lumps and lean.",
+            },
+            .weapon_rack => switch (rowField(WeaponRack, row)) {
+                .weapons => "Choose what hangs on the rack.",
+                .stock => "Fill the rack or leave gaps.",
+                .shield => "Lean a round or kite shield\nagainst the rack.",
+                .frame => "Brace the corners of\nthe frame.",
+                .seed_variation => "Vary the blades, lean\nand wood.",
+            },
+            .goods_table => switch (rowField(GoodsTable, row)) {
+                .wares => "Choose what is for sale.",
+                .stock => "Fill the table or leave gaps.",
+                .cloth => "Set how far the cloth hangs\nor take it off.",
+                .seed_variation => "Vary the cloth, wood and\nplacing of the goods.",
+            },
+            .bedroll => switch (rowField(Bedroll, row)) {
+                .state => "Spread it out or roll it up.",
+                .blanket => "Change how the blanket lies.",
+                .pillow => "Add or remove the\nbundled pillow.",
+                .seed_variation => "Vary the folds.",
+            },
             .mother_lantern => switch (rowField(MotherLantern, row)) {
                 .neck => "Set how far the head\nstrains from the body.",
                 .head => "Change the width and\nweight of the head.",
@@ -344,14 +680,14 @@ pub const Recipes = struct {
         };
     }
 
-    pub fn value(recipes: Recipes, kind: Kind, row: usize, buf: []u8) [:0]const u8 {
+    pub fn value(recipes: Recipes, kind: Kind, row: usize, buf: *Label) [:0]const u8 {
         switch (kind) {
             inline else => |k| {
                 const recipe = @field(recipes, @tagName(k));
                 switch (rowField(@TypeOf(recipe), row)) {
                     inline else => |field| {
                         const v = @field(recipe, @tagName(field));
-                        return if (@TypeOf(v) == u16) std.fmt.bufPrintZ(buf, "{d}", .{v}) catch unreachable else display(@tagName(v), buf);
+                        return if (@TypeOf(v) == u16) text_format.Format("{d}", .{u16}).print(buf, .{v}) else display(@tagName(v), buf);
                     },
                 }
             },
@@ -365,10 +701,20 @@ pub fn rows(kind: Kind) []const [:0]const u8 {
     };
 }
 
-pub const Label = [40]u8;
+pub const Label = [label_max + 1]u8;
+const label_max = blk: {
+    @setEvalBranchQuota(100_000);
+    var most: usize = 0;
+    for (std.meta.fields(Recipes)) |recipe| {
+        for (std.meta.fields(recipe.type)) |field| {
+            most = @max(most, field.name.len, if (field.type == u16) text_format.Format("{d}", .{u16}).max else text_format.longestTag(field.type));
+        }
+    }
+    break :blk most;
+};
 
 pub fn display(name: []const u8, buf: []u8) [:0]const u8 {
-    const label = std.fmt.bufPrintZ(buf, "{s}", .{name}) catch unreachable;
+    const label = text_format.copy(buf, name);
     for (label) |*c| if (c.* == '_') {
         c.* = ' ';
     };

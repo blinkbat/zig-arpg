@@ -38,11 +38,11 @@ const block_time = 0.19;
 const idle_cycle = 6;
 pub const break_time = 0.62;
 const stuck_until = 0.46;
-pub const chase_speed: f32 = 4.15;
+pub const chase_speed: f32 = 2.2;
 pub const melee_range = 1.54;
 
 pub fn cadence(travel_speed: f32) f32 {
-    return std.math.tau * travel_speed / motion.forwardCycle(travel_speed);
+    return strideOver(travel_speed, travel_speed);
 }
 
 pub const Move = enum(u8) {
@@ -75,6 +75,24 @@ pub fn available(f: *const Foe, m: Move, distance: f32) bool {
     };
 }
 
+pub fn touchingDown(f: *const Foe) bool {
+    return Move.of(f) == .smash and f.recoverProgress() < 0.18;
+}
+
+pub fn followUp(f: *Foe) bool {
+    if (f.timer > 0 or Move.of(f) != .cut) return false;
+    f.windUpMove(Move, .backhand);
+    return true;
+}
+
+pub fn strideOver(distance: f32, travel_speed: f32) f32 {
+    return std.math.tau * distance / cycleOver(travel_speed);
+}
+
+fn cycleOver(travel_speed: f32) f32 {
+    return 0.65 + 0.46 * travel_speed;
+}
+
 fn brace(t: f32) f32 {
     return calc.window(t, 0, 0.6, 3.8, 4.5);
 }
@@ -102,7 +120,7 @@ pub fn block(f: *Foe, direction: V, damage: f64, clock: f32, area: *arena.Arena,
     if (guardOf(f, clock) < 0.8 or calc.dotXZ(f.face, direction) > -0.48) return false;
     const center = Pose.of(f, clock, area).shieldCenter();
     const at = center.add(f.face.scale(0.06));
-    if (f.state == .idle) f.restartPursuit(.chase);
+    f.provoke();
     f.shield_hp -|= f.shield_damage.take(damage);
     const broken = f.shield_hp == 0;
     f.shield_impact = if (broken) break_time else block_time;
@@ -288,45 +306,70 @@ const Gait = struct {
     weight: f32,
     phase: f32,
     cycle: f32,
-    run: f32,
     swing: f32,
+    drag: f32,
     sway: f32,
     bob: f32,
+    loll: f32,
+    slump: f32,
+
+    const splinted = 1;
+    const splint_lands = 0.56;
+    const reach = 72;
 
     fn of(p: Pose, plant: f32) Gait {
-        const m = motion.Motion{
-            .gait = @mod(p.stride / std.math.tau, 1),
-            .moving = p.pace * (1 - plant) * (1 - p.climb.weight),
-            .speed = p.travel_speed,
-        };
+        const weight = p.pace * (1 - plant) * (1 - p.climb.weight);
+        const phase = @mod(p.stride / std.math.tau, 1);
+        const now = support(phase);
+        const late = support(phase - 0.09);
         return .{
-            .weight = m.moving,
-            .phase = m.gait,
-            .cycle = motion.forwardCycle(m.speed) / scale,
-            .run = m.run(),
-            .swing = m.armSwing(),
-            .sway = m.stepSway(),
-            .bob = m.bob() / scale,
+            .weight = weight,
+            .phase = phase,
+            .cycle = cycleOver(p.travel_speed) / scale,
+            .swing = weight * @cos(std.math.tau * phase),
+            .drag = weight * @cos(std.math.tau * (phase - 0.07)),
+            .sway = weight * now.sway,
+            .bob = weight * (7 * now.rise - 4),
+            .loll = weight * late.sway,
+            .slump = weight * (1 - late.rise),
         };
     }
 
-    fn stanceEnd(g: Gait) f32 {
-        return @min(0.55, 68 / g.cycle);
+    fn support(phase: f32) struct { sway: f32, rise: f32 } {
+        const u = @mod(phase, 1);
+        if (u < splint_lands) {
+            const vault = calc.arch(u / splint_lands);
+            return .{ .sway = vault, .rise = vault };
+        }
+        const vault = calc.arch((u - splint_lands) / (1 - splint_lands));
+        return .{ .sway = -0.6 * vault, .rise = 0.45 * vault };
     }
 
-    fn foot(g: Gait, s: f32) struct { at: V, pitch: f32 } {
-        const phase = @mod(g.phase + if (s < 0) @as(f32, 0) else 0.5, 1);
-        const stance = g.stanceEnd();
+    fn stanceEnd(g: Gait, s: f32) f32 {
+        return @min(if (s == splinted) @as(f32, 0.5) else 0.62, reach / g.cycle);
+    }
+
+    fn foot(g: Gait, s: f32) struct { at: V, pitch: f32, turn: f32 } {
+        const dragged = s == splinted;
+        const phase = @mod(g.phase - if (dragged) @as(f32, splint_lands) else 0, 1);
+        const stance = g.stanceEnd(s);
         const travel = calc.ramp(phase, stance, 1);
-        const reach = g.cycle * (0.5 * stance - phase + ease(travel, 0, 1));
-        const stride = motion.stride(phase, g.run);
-        const shin = stride.hip - stride.knee;
+        const ahead = g.cycle * (0.5 * stance - phase + ease(travel, 0, 1));
         const upstroke = calc.arch(travel);
+        const stride = motion.stride(phase, 0);
+        const shin = stride.hip - stride.knee;
         const flex = 36 * (2 - @cos(stride.hip) - @cos(shin));
-        const pitch = (stride.foot + 0.18 * shin) * upstroke - (0.26 + g.run * 0.55) * calc.window(phase, stance - 0.1, stance, stance + 0.03, 0.81);
+        const pitch = if (dragged)
+            -0.42 * calc.window(phase, stance - 0.1, stance + 0.03, 0.86, 1)
+        else
+            (stride.foot + 0.18 * shin) * upstroke - 0.26 * calc.window(phase, stance - 0.1, stance, stance + 0.03, 0.81);
         const sole = 8 * @cos(pitch) + @max(8 * @sin(pitch), -24 * @sin(pitch));
-        const clearance = upstroke * (3 + 0.36 * flex + 10 * g.run);
-        return .{ .at = v(12 * s, sole + clearance, reach - 2), .pitch = pitch };
+        const clearance = upstroke * if (dragged) @as(f32, 0.8) else 3 + 0.36 * flex;
+        return .{
+            .at = v(if (dragged) 15 * s else 12 * s, sole + clearance, ahead - 2),
+            .pitch = pitch,
+            .turn = if (dragged) 0.42 * s else 0.055 * s,
+        };
     }
 };
 
@@ -345,21 +388,21 @@ const Rig = struct {
         const lean = ease(age, 0.08, 0.58);
         const gait = Gait.of(p, plant);
         const moving = gait.weight;
-        const swing = gait.swing;
+        const drag = gait.drag;
         const climb = p.climb;
         const raised = @max(p.guard, ease(p.breaking, 0.65, 1)) * (1 - plant);
         const ready = p.brace_weight;
-        const carry = v(-42 - 4 * raised, 70 + 6 * raised + 6 * gait.run + gait.bob - 3 * swing, 12 - (20 + 17 * gait.run) * swing);
+        const carry = v(-42 - 4 * raised - 6 * gait.sway, 66 + 6 * raised + gait.bob - 2 * drag, 14 - 12 * drag);
         var hand = v(-67 + 8 * ready, 109 + raised * 7 + 2 * p.settle, 26 + 9 * ready).lerp(carry, moving);
         var yaw: f32 = -0.08;
-        var pitch = lerp(0.34 - 0.3 * ready, -0.74 + 0.19 * swing, moving);
+        var pitch = lerp(0.34 - 0.3 * ready, -1.25 + 0.12 * drag, moving);
         var roll = -0.17 + 0.46 * moving;
         var edge_turn: f32 = 0;
         var shift: f32 = 0;
-        var bank: f32 = 0;
-        var twist = lerp(-0.29 - ready * 0.18 + p.glance * 0.19, -0.18 * raised, moving) - swing * 0.16;
-        var crouch = (@max(raised, ready) * 6 + p.settle * 1.4) * (1 - moving) - gait.bob - 2.4 * gait.sway * gait.sway;
-        var bend = moving * (-0.07 + 0.23 * gait.run) + ready * 0.09;
+        var bank = 0.18 * gait.sway;
+        var twist = lerp(-0.29 - ready * 0.18 + p.glance * 0.19, -0.18 * raised, moving) - drag * 0.1;
+        var crouch = (@max(raised, ready) * 6 + p.settle * 1.4) * (1 - moving) - gait.bob;
+        var bend = 0.2 * moving + 0.07 * gait.slump + ready * 0.09;
         var cut: f32 = 0;
         var two: f32 = 0;
         var push: f32 = 0;
@@ -425,11 +468,11 @@ const Rig = struct {
         crouch = lerp(crouch, 34, lean);
         bend = lerp(bend, 0.96, lean) - (p.recoil * 0.24 + p.block_recoil * 0.09) * (1 - plant);
         twist += 0.1 * p.block_recoil;
-        const sway = -3.1 * gait.sway + shift;
-        const pelvis = frame(v(sway, 76 - crouch, -2), 0.29 * swing + cut * twist * 0.35, 0, -0.035 * gait.sway);
+        const sway = -6 * gait.sway + shift;
+        const pelvis = frame(v(sway, 76 - crouch, -2), 0.29 * gait.swing + cut * twist * 0.35, 0, -0.09 * gait.sway);
         const ribs = frame(v(-6 * (1 - moving) + sway, 112 - crouch - 15 * bend, 24 * bend), twist, -0.11 - bend, 0.2 - 0.15 * lean - 0.16 * moving + bank);
-        const head = frame(ribs.point(v(0, 38.4, 13 - 9 * moving)), 0.065 + p.glance, 0.34 - bend - 0.58 * lean, 0.15 - 0.12 * moving);
-        const carry_shield = v(48 - 30 * raised, 74 + 38 * raised + gait.bob, 20 + 23 * raised + (18 - 12 * raised) * swing);
+        const head = frame(ribs.point(v(0, 38.4, 13 - 9 * moving)), 0.065 + p.glance, 0.34 - bend - 0.58 * lean - 0.2 * moving - 0.1 * gait.slump, 0.15 - 0.12 * moving + 0.24 * gait.loll);
+        const carry_shield = v(48 - 30 * raised - 6 * gait.sway, 70 + 38 * raised + gait.bob, 20 + 23 * raised + (11 - 7 * raised) * drag);
         var center = v(45 - 36 * raised, 101 + 19 * raised, 50 - 4 * raised + 36 * push).lerp(carry_shield, moving);
         center = center.lerp(v(63, 93, 8), cut);
         center = center.add(v(4, -3, -10).scale(p.block_recoil));
@@ -441,7 +484,7 @@ const Rig = struct {
         center.y = lerp(center.y, 4.1, drop * drop) + 4 * calc.arch(calc.ramp(age, 0.74, 0.91));
         const guard = frame(center, (0.4 + 0.52 * moving) * (1 - raised) + drop + 0.89 * cut, lerp(0.42 - 0.37 * raised - 0.12 * moving + 0.19 * p.block_recoil, std.math.pi / 2.0, drop), 0.23 - 0.2 * raised);
         const fist = guard.point(v(0, 0, -11));
-        const free = if (p.shielded or climb.weight > 0) fist else v(55 - 15 * moving, 81 + gait.bob + 6 * swing, 18 + 26 * swing).lerp(fist, raised);
+        const free = if (p.shielded or climb.weight > 0) fist else v(55 - 15 * moving - 6 * gait.sway, 81 - 9 * moving + gait.bob + 3 * drag, 18 + 14 * drag).lerp(fist, raised);
         const support = free.lerp(haft.point(v(0, -16, 0)), @max(two, lean));
         return .{ .ribs = ribs, .head = head, .haft = haft, .guard = guard, .support = support, .pelvis = pelvis, .gait = gait };
     }
@@ -614,7 +657,7 @@ const Leg = struct {
         const step = rig.gait.foot(s);
         var goal = rest.lerp(step.at, pace);
         goal = goal.lerp(v(17 * s, 8 + pose.climb.rung(s, 0) / scale, 18), pose.climb.weight);
-        var turn = lerp(if (s < 0) @as(f32, -0.86) else 0.34, 0.055 * s, @max(pace, pose.climb.weight));
+        var turn = lerp(if (s < 0) @as(f32, -0.86) else 0.34, step.turn, @max(pace, pose.climb.weight));
         var pitch = step.pitch * pace;
         if (pose.move == .smash) {
             const u = flight(pose.progress);
@@ -817,7 +860,7 @@ fn fallPiece(p: Figure, start: usize, elapsed: f32, dx: f32, dz: f32, turn: f32)
     const b = farthest(piece, a);
     const pivot = a.lerp(b, 0.5);
     const axis = calc.yawPitch(b.subtract(a));
-    const zero = v(0, 0, 0);
+    const zero = calc.zero;
     const rotation = frame(zero, axis.yaw + turn * u, -axis.pitch * u, 0).nested(frame(zero, -axis.yaw, 0, 0));
     var low: f32 = std.math.inf(f32);
     for (piece) |*vertex| {
@@ -974,6 +1017,39 @@ test "skeleton warrior breaks his shield on blocked damage and loses the push" {
     }
     g.landWeaponHit(0, strike, 2, f.ownBody(), front.negate(), .hit, area);
     try expect(f.hp == f.max_hp - 2);
+}
+
+test "a blocked hit keeps a skeleton warrior from turning home" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = loneFoe(.skeleton_warrior, 1, area);
+    defer g.deinit();
+    const f = &g.foes[0];
+    f.state = .chase;
+    f.return_left = ai.return_timeout;
+    g.landWeaponHit(0, @import("hero_action.zig").light_strike.hit, 2, f.ownBody(), front.negate(), .hit, area);
+    try expect(f.shield_hp < shield_hp and f.hp == f.max_hp);
+    try expect(f.state == .chase and f.return_left == 0);
+}
+
+test "a parried shove or smash still starts its cooldown" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]Move{ .push, .smash }) |move| {
+        var g = loneFoe(.skeleton_warrior, 1, area);
+        defer g.deinit();
+        const f = &g.foes[0];
+        if (move == .smash) f.shield_hp = 0;
+        f.windUpMove(Move, move);
+        for (0..ticksOf(f.attack().tell)) |_| {
+            if (f.state != .windup) break;
+            @import("game_fixture.zig").holdParry(&g);
+            g.advanceFoe(f, area);
+        }
+        try std.testing.expectEqual(.parry, g.feel.feedback);
+        try std.testing.expectEqual(g.traveler.stats.maxHp(), g.traveler.hp);
+        try std.testing.expectEqual(f.attack().cooldown, f.wait(Move, move).*);
+    }
 }
 
 test "skeleton warrior chooses the shield up close and can shove from axe range" {
@@ -1143,42 +1219,50 @@ fn checkMesh(pose: Pose, mesh: *paper.Mesh) !void {
     for (mesh.vertices.items) |vertex| try expect(pose.bounds().contains(vertex.p));
 }
 
-test "skeleton warrior patrol and chase plant the supporting foot and counter-swing the hands" {
+test "skeleton warrior lurches over planted feet and drags the splinted leg" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    const samples = 100;
     for ([_]f32{ ai.Wander.speed_scale, 1 }) |speed_scale| {
         const travel_speed = chase_speed * speed_scale;
-        const cycle = motion.forwardCycle(travel_speed);
+        const cycle = cycleOver(travel_speed);
         try std.testing.expectApproxEqAbs(@as(f32, std.math.tau), cadence(travel_speed) * cycle / travel_speed, 0.0001);
         var pose = Pose{ .pos = v(0, 0, 0), .face = front, .pace = 1, .travel_speed = travel_speed };
-        const start = Rig.of(pose);
-        const planted = Leg.of(-1, pose, start).heel;
-        var high: f32 = 0;
-        for (0..100) |i| {
-            const phase = @as(f32, @floatFromInt(i)) / 100;
-            pose.stride = phase * std.math.tau;
-            const rig = Rig.of(pose);
-            const left = Leg.of(-1, pose, rig);
-            const right = Leg.of(1, pose, rig);
-            try expect(@abs(rig.head.origin.z - rig.pelvis.origin.z) < 11);
-            if (i == 25) {
-                try expect(rig.pelvis.origin.x < 0);
-                try expect(left.hip.subtract(left.heel).length() > 71);
-            }
-            for ([_]Leg{ left, right }) |chain| {
+        var lift = [_]f32{ 0, 0 };
+        var hips = [_]f32{ 0, 0 };
+        for (sides, 0..) |s, side| {
+            const lands = if (s == Gait.splinted) @as(f32, Gait.splint_lands) else 0;
+            var planted: f32 = undefined;
+            for (0..samples) |i| {
+                const phase = @as(f32, @floatFromInt(i)) / samples;
+                pose.stride = (lands + phase) * std.math.tau;
+                const rig = Rig.of(pose);
+                const chain = Leg.of(s, pose, rig);
                 try std.testing.expectApproxEqAbs(@as(f32, Leg.thigh), chain.hip.subtract(chain.knee).length(), 0.001);
                 try std.testing.expectApproxEqAbs(@as(f32, Leg.shin), chain.heel.subtract(chain.knee).length(), 0.001);
                 try expect(chain.heel.y >= 7.99);
-            }
-            if (phase < rig.gait.stanceEnd()) {
-                if (left.pitch == 0) try std.testing.expectApproxEqAbs(@as(f32, 8), left.heel.y, 0.1);
-                try std.testing.expectApproxEqAbs(planted.z * scale, left.heel.z * scale + phase * cycle, 0.002);
-            }
-            high = @max(high, left.heel.y);
-            if (i == 50) {
-                try expect(left.heel.z < right.heel.z);
-                try expect(rig.haft.origin.z > start.haft.origin.z and rig.support.z < start.support.z);
+                try expect(rig.head.origin.z - rig.pelvis.origin.z > 10);
+                if (i == 0) planted = chain.heel.z;
+                if (phase < rig.gait.stanceEnd(s)) {
+                    if (chain.pitch == 0) try std.testing.expectApproxEqAbs(@as(f32, 8), chain.heel.y, 0.1);
+                    try std.testing.expectApproxEqAbs(planted * scale, chain.heel.z * scale + phase * cycle, 0.002);
+                    hips[side] = @max(hips[side], rig.pelvis.origin.y);
+                    if (i == samples / 4) try expect(rig.pelvis.origin.x * s > 0);
+                }
+                leg(.{ .map = .{ .frame = frame(v(0, 0, 0), 0, 0, 0) }, .mesh = mesh.start() }, s, pose, rig);
+                var sole: f32 = std.math.inf(f32);
+                for (mesh.vertices.items) |vertex| sole = @min(sole, vertex.p.y);
+                try expect(sole > -1);
+                lift[side] = @max(lift[side], sole);
             }
         }
-        try expect(high > 16 and high < 34);
+        try expect(hips[0] > hips[1] + 2);
+        try expect(lift[0] > 3 * lift[1]);
+        pose.stride = 0;
+        const start = Rig.of(pose);
+        pose.stride = std.math.pi;
+        const half = Rig.of(pose);
+        try expect(half.haft.origin.z > start.haft.origin.z and half.support.z < start.support.z);
     }
 }
 
@@ -1235,9 +1319,9 @@ test "skeleton warrior advances each gait by actual ground travel" {
         }
         for (0..ticksOf(0.2)) |_| g.update(.{}, area);
         const pose = Pose.of(f, g.time, area);
-        try expect(f.pos.z > 0.3 and pose.pace == 1);
-        try std.testing.expectApproxEqAbs(f.pos.z, pose.stride / std.math.tau * motion.forwardCycle(pose.travel_speed), 0.001);
-        try expect((pose.travel_speed < motion.walk_speed) == patrol);
+        try expect(f.pos.z > 0.1 * pose.travel_speed and pose.pace == 1);
+        try std.testing.expectApproxEqAbs(f.pos.z, pose.stride / std.math.tau * cycleOver(pose.travel_speed), 0.001);
+        try expect((pose.travel_speed < chase_speed) == patrol);
     }
 }
 

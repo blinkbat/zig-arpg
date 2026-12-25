@@ -20,9 +20,14 @@ const melee = @import("melee.zig");
 const stone_art = @import("stone_art.zig");
 const figure_pose = @import("figure_pose.zig");
 const effects_art = @import("effects_art.zig");
+const fungal_art = @import("fungal_hazard_art.zig");
 const hero_action = @import("hero_action.zig");
 const ailment_model = @import("ailments.zig");
 const wardrobe = @import("wardrobe.zig");
+const foe_model = @import("foe.zig");
+const cave = @import("cave.zig");
+const foe_kind = @import("foe_kind.zig");
+const progression = @import("progression.zig");
 
 const Layer = effects_art.Layer;
 const trail_segments = effects_art.trail_segments;
@@ -30,15 +35,15 @@ const appendFoeSwooshes = effects_art.appendFoeSwooshes;
 const FoePose = figure_pose.FoePose;
 const LampFace = stone_art.LampFace;
 const Props = stone_art.Props;
-const V = game.V;
-const v = game.v;
+const V = rl.Vector3;
+const v = V.init;
 const particleColor = @import("fx.zig").particleColor;
 
 const tau: f32 = std.math.tau;
 const canvas = @import("canvas.zig");
 const rgb = canvas.rgb;
 const height = canvas.height;
-const f = @import("masonry.zig").number;
+const f = calc.number;
 
 const grove_mesh = @import("grove.zig");
 const ground_art = @import("ground_art.zig");
@@ -63,12 +68,12 @@ fn drawWorldCasters(grove: *const grove_mesh.Mesh, view: grove_mesh.View, castin
 }
 
 test "the regal slime's meshes stay within bounds through movement, a lunge, healing and death" {
-    var foe = game.Foe.spawn(.regal_slime, v(2, 1, 3));
+    var foe = foe_model.Foe.spawn(.regal_slime, v(2, 1, 3));
     var body = paper.Mesh{};
     defer body.deinit();
     var membrane = paper.Mesh{};
     defer membrane.deinit();
-    for ([_]game.FoeState{ .idle, .chase, .windup, .recover, .stagger, .stunned, .fallen }) |state| {
+    for ([_]foe_model.FoeState{ .idle, .chase, .windup, .recover, .stagger, .stunned, .fallen }) |state| {
         foe.state = state;
         for (0..24) |frame| {
             const progress = f(frame) / 23;
@@ -79,7 +84,7 @@ test "the regal slime's meshes stay within bounds through movement, a lunge, hea
             if (state == .windup) foe.setWindupProgress(progress);
             if (state == .recover) foe.setRecoverProgress(progress);
             const pose = figure_pose.slimePose(foe, progress);
-            slime.dress(pose, false, false, &body, &membrane);
+            slime.dress(pose, .{}, &body, &membrane);
             try std.testing.expect(!body.out_of_memory and !membrane.out_of_memory);
             for ([_][]const paper.Vertex{ body.vertices.items, membrane.vertices.items }) |mesh| {
                 for (mesh) |vertex| {
@@ -104,9 +109,9 @@ const bird = @import("bird.zig");
 const BirdPose = bird.Pose;
 const RatPose = @import("rat.zig").Pose;
 const ChestPose = @import("chest.zig").Pose;
+const camper = @import("camper.zig");
 const BridgePose = arena.bridge.Pose;
 const bridge_capacity = arena.PlacementCap.bridges.drawn();
-const cave = game.cave_model;
 const weather = @import("weather.zig");
 
 fn gateFixture(at: arena.Gate) paper.Fixture {
@@ -450,7 +455,7 @@ test "the iron gate raises its panel inside the fixed frame and fades the whole 
     try std.testing.expectEqual(@as(usize, 0), posed.vertices.items.len);
 }
 
-fn distantGolemEye(g: *const game.Game, foe: *const game.Foe, body_opacity: f32, area: *arena.Arena) ?golem.IrisGlow {
+fn distantGolemEye(g: *const game.Game, foe: *const foe_model.Foe, body_opacity: f32, area: *arena.Arena) ?golem.IrisGlow {
     const reach = @import("vision.zig").day_radius;
     if (foe.hp == 0 or foe.family() != .golem or body_opacity >= 1 or calc.distSquaredXZ(g.pos, foe.pos) >= reach * reach) return null;
     const darkness = 1 - calc.ease(g.vision.reach, reach - 3, reach);
@@ -467,6 +472,8 @@ pub const Actors = struct {
     rig: hero_model.Rig,
     birds: [game.flock_capacity]?BirdPose = @splat(null),
     rats: [game.pack_capacity]?RatPose = @splat(null),
+    shrooms: fungal_art.ShroomPoses = @splat(null),
+    campers: [game.camper_capacity]?camper.Pose = @splat(null),
     chests: [game.chest_capacity]?ChestPose = @splat(null),
     chest_shadows: bool = false,
     bridges: [bridge_capacity]?BridgePose = @splat(null),
@@ -478,8 +485,8 @@ pub const Actors = struct {
     vines: [game.cave_capacity]?cave.Pose = @splat(null),
     mouth_shadows: bool = false,
     vine_shadows: bool = false,
-    foes: [game.foe_slots]?Foe,
-    visibility: [game.foe_slots]f32,
+    foes: [foe_kind.slots]?Foe,
+    visibility: [foe_kind.slots]f32,
     fireballs: std.BoundedArray(effects_art.ShownFire, game.fireball_slots) = .{},
     fade: ?*const @import("vision.zig").TerrainFade = null,
 
@@ -526,6 +533,8 @@ pub const Actors = struct {
                 .bloat => .{ .bloat = figure_pose.bloatPose(foe.*, g.time) },
                 .sporeling => .{ .sporeling = @import("sporeling.zig").Pose.of(foe, g.time) },
                 .corruptor => .{ .corruptor = @import("corruptor.zig").Pose.of(foe, g.time, preview != null).onGround(ground) },
+                .fungal_warden => .{ .fungal_warden = @import("fungal_warden.zig").Pose.of(foe, preview != null, g.time) },
+                .fungal_brawler => .{ .fungal_brawler = @import("fungal_brawler.zig").Pose.of(foe, g.time) },
                 .mimic => blk: {
                     const pose = @import("mimic.zig").Pose.of(foe, g.time);
                     break :blk .{ .mimic = if (g.grabber() == foe) pose.around(g.pos) else pose };
@@ -555,6 +564,14 @@ pub const Actors = struct {
             var pose = rat.pose(g.time);
             pose.shadow_opacity = opacity;
             result.rats[i] = pose;
+        }
+        result.shrooms = fungal_art.shroomPoses(g, fade, area);
+        const farthest = @import("vision.zig").day_radius + 2 * play_camera.height;
+        for (g.campers.constSlice(), 0..) |*c, i| {
+            var pose = c.pose(g.time);
+            if (preview == null and !g.vision.everything and calc.distSquaredXZ(g.pos, pose.pos) > farthest * farthest) continue;
+            pose.shadow_opacity = if (preview != null) 1 else g.vision.renderOpacity(g.pos, pose.pos, fade, area);
+            result.campers[i] = pose;
         }
         for (g.chests.constSlice(), 0..) |c, i| {
             const foot = v(c.at.x, c.at.y, c.at.z);
@@ -650,9 +667,18 @@ pub const Actors = struct {
                 actor.bounds = pose.bounds();
             },
             .corruptor => |*pose| pose.bulbs = cuts.dyed(pose.fitting, .corruptor_bulbs, looks),
+            .fungal_warden => |*pose| {
+                pose.wear(cuts, looks);
+                actor.bounds = pose.bounds();
+            },
+            .fungal_brawler => |*pose| pose.wear(looks),
             .larva => |*pose| pose.eyes = cuts.dyed(pose.fitting, .larva_eyes, looks),
             else => {},
         };
+        for (&a.shrooms) |*optional| if (optional.*) |*pose| {
+            pose.glow = cuts.dyed(pose.fitting, .neruj_crystal, looks);
+        };
+        for (&a.campers) |*optional| if (optional.*) |*pose| pose.wear(looks.generators);
     }
 
     pub fn lantern(a: *const Actors) V {
@@ -706,7 +732,7 @@ pub const Actors = struct {
         solidShadows(shader, uniforms);
     }
 
-    fn look(g: *const game.Game, i: usize) figure_pose.FoeLook {
+    fn look(g: *const game.Game, i: usize) paper.FoeLook {
         const foe = &g.foes[i];
         return .{ .flash = foe.flashing(), .tell = foe.hp > 0 and (foe.state == .crouch or (foe.state == .windup and foe.attackProgress() > 0.26)) };
     }
@@ -789,6 +815,12 @@ pub const Figures = struct {
     birds: Crowd(BirdPose, game.flock_capacity) = .{},
     flyers: Crowd(BirdPose, weather.mixed_flyers) = .{},
     rats: Crowd(RatPose, game.pack_capacity) = .{},
+    shrooms: Fixtures(fungal_art.ShroomPose, @import("fungal_hazards.zig").Fungi.shroom_capacity, fungal_art.ShroomPose.append) = .{},
+    campers: Cached(camper.Pose, game.camper_capacity, struct {
+        fn append(poses: *const [game.camper_capacity]?camper.Pose, prior: ?*const [game.camper_capacity]?camper.Pose, mesh: *paper.Mesh) void {
+            camper.appendAll(poses, if (prior) |last| last else null, mesh);
+        }
+    }.append) = .{},
     fish: paper.Mesh = .{},
     chests: Fixtures(ChestPose, game.chest_capacity, ChestPose.append) = .{},
     bridges: Fixtures(BridgePose, bridge_capacity, BridgePose.append) = .{},
@@ -799,15 +831,15 @@ pub const Figures = struct {
     vines: Fixtures(cave.Pose, game.cave_capacity, cave.vines) = .{},
     hero: paper.Mesh = .{},
     hero_bounds: ?rl.BoundingBox = null,
-    foes: [game.foe_slots]paper.Mesh = @splat(.{}),
-    membranes: [game.foe_slots]paper.Mesh = @splat(.{}),
+    foes: [foe_kind.slots]paper.Mesh = @splat(.{}),
+    membranes: [foe_kind.slots]paper.Mesh = @splat(.{}),
     built: Built = .{},
 
     const Hero = struct { rig: hero_model.Rig, flash: bool };
     const Foe = struct { pose: FoePose, flash: bool, tell: bool };
     const Built = struct {
         hero: ?Hero = null,
-        foes: [game.foe_slots]?Foe = @splat(null),
+        foes: [foe_kind.slots]?Foe = @splat(null),
 
         fn update(cache: *Built, models: anytype, a: *const Actors, g: *const game.Game) !void {
             const hero = Hero{ .rig = a.rig, .flash = g.flashing() };
@@ -836,8 +868,8 @@ pub const Figures = struct {
     };
 
     const Changed = struct {
-        slots: std.BoundedArray(std.math.IntFittingRange(0, game.foe_slots - 1), game.foe_slots) = .{},
-        foes: [game.foe_slots]Foe = undefined,
+        slots: std.BoundedArray(std.math.IntFittingRange(0, foe_kind.slots - 1), foe_kind.slots) = .{},
+        foes: [foe_kind.slots]Foe = undefined,
     };
 
     fn dressFoes(figures: *Figures, changed: *const Changed) void {
@@ -848,13 +880,13 @@ pub const Figures = struct {
             fn run(d: *const @This(), index: usize) void {
                 const i = d.changed.slots.constSlice()[index];
                 const foe = d.changed.foes[i];
-                foe.pose.dress(foe.flash, foe.tell, &d.figures.foes[i], &d.figures.membranes[i]);
+                foe.pose.dress(.{ .flash = foe.flash, .tell = foe.tell }, &d.figures.foes[i], &d.figures.membranes[i]);
             }
         };
         workers.each(changed.slots.len, &Dress{ .figures = figures, .changed = changed }, Dress.run);
     }
 
-    const shadow_batches = .{ "birds", "rats", "bridges", "iron_gates", "fog_doors" };
+    const shadow_batches = .{ "birds", "rats", "shrooms", "campers", "bridges", "iron_gates", "fog_doors" };
 
     pub fn build(figures: *Figures, a: *const Actors, g: *const game.Game) !void {
         inline for (shadow_batches) |name| try @field(figures, name).rebuild(&@field(a, name), true);
@@ -893,7 +925,7 @@ pub const Figures = struct {
             const member = &@field(figures, field.name);
             if (field.type == paper.Mesh) {
                 member.deinit();
-            } else if (field.type == [game.foe_slots]paper.Mesh) {
+            } else if (field.type == [foe_kind.slots]paper.Mesh) {
                 for (member) |*mesh| mesh.deinit();
             } else if (@typeInfo(field.type) == .@"struct" and @hasField(field.type, "mesh")) {
                 member.mesh.deinit();
@@ -909,7 +941,7 @@ test "a golem eye glows beyond the lantern when the observer can see its face" {
     defer area.destroy();
     var g = game.Game.fresh(area);
     g.vision.setPhase(@import("vision.zig").midnight, null);
-    const foe = game.Foe.spawn(.golem, v(0, 0, -8));
+    const foe = foe_model.Foe.spawn(.golem, v(0, 0, -8));
     try std.testing.expectEqual(@as(f32, 0), g.vision.renderOpacity(g.pos, foe.pos, null, area));
     const glow = distantGolemEye(&g, &foe, 0, area).?;
     try std.testing.expect(glow.opacity > 0.5);
@@ -919,7 +951,7 @@ test "a golem eye glows beyond the lantern when the observer can see its face" {
     for (mesh.vertices.items) |vertex| {
         try std.testing.expectEqual(@as(i32, wardrobe.eye_glow_band), wardrobe.bandAt(vertex.uv.x));
     }
-    const beyond = game.Foe.spawn(.golem, v(0, 0, -12));
+    const beyond = foe_model.Foe.spawn(.golem, v(0, 0, -12));
     const faint = distantGolemEye(&g, &beyond, 0, area).?;
     try std.testing.expect(faint.opacity > 0 and faint.opacity < glow.opacity);
     g.vision.blindness = 0.5;
@@ -1118,14 +1150,14 @@ test "foe mesh cache keys preserve body and membrane vertices for every kind" {
     defer g.deinit();
     g.clearFoes();
     g.vision.revealAll();
-    const kinds = std.enums.values(game.FoeKind);
+    const kinds = std.enums.values(foe_kind.Kind);
     for (kinds, g.foes[0..kinds.len]) |kind, *foe| {
         foe.* = .spawn(kind, v(0, 0, 2));
         foe.initMotion(area);
         if (foe.centipede_motion) |*motion| motion.enter(.surface);
     }
     const actors = Actors.init(&g, area);
-    const looks = [_]figure_pose.FoeLook{ .{ .flash = true }, .{ .tell = true }, .{ .flash = true, .tell = true } };
+    const looks = [_]paper.FoeLook{ .{ .flash = true }, .{ .tell = true }, .{ .flash = true, .tell = true } };
     for (actors.foes[0..kinds.len]) |actor| {
         const pose = (actor orelse return error.MissingActor).pose;
         for (looks) |look| {
@@ -1135,8 +1167,8 @@ test "foe mesh cache keys preserve body and membrane vertices for every kind" {
             defer for (&raw) |*mesh| mesh.deinit();
             var cached = [2]paper.Mesh{ .{}, .{} };
             defer for (&cached) |*mesh| mesh.deinit();
-            pose.dress(look.flash, look.tell, &raw[0], &raw[1]);
-            pose.dress(key.flash, key.tell, &cached[0], &cached[1]);
+            pose.dress(look, &raw[0], &raw[1]);
+            pose.dress(key, &cached[0], &cached[1]);
             for (&raw, &cached) |*a, *b| {
                 try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(a.vertices.items), std.mem.sliceAsBytes(b.vertices.items));
             }
@@ -1235,7 +1267,7 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     const foe = &g.foes[0];
     foe.* = .spawn(.twinned_centipede, g.pos);
     foe.state = .windup;
-    var visibility: [game.foe_slots]f32 = @splat(0);
+    var visibility: [foe_kind.slots]f32 = @splat(0);
     var buffer: [2 * trail_segments]Layer = undefined;
     var layers = std.ArrayListUnmanaged(Layer).initBuffer(&buffer);
     const forward = v(0, 0, 1);
@@ -1299,7 +1331,8 @@ test "every effect layer's bounds hold the points it paints" {
     for (effects.buffer[0..effects.count]) |layer| {
         const b = layer.bounds();
         switch (layer.shape) {
-            .puff, .bubble => |puff| {
+            .bubble => unreachable,
+            .puff => |puff| {
                 puffs += 1;
                 for (effects_art.blob(2, 5, puff.center, puff.radii, puff.turn)) |row| for (row) |p| try std.testing.expect(rl.math.vector3Distance(p, b.center) <= b.radius + 1e-5);
             },
@@ -1334,7 +1367,7 @@ test "the textured heavy blade agrees with gameplay contact geometry through imp
     defer area.destroy();
     var g = game.Game.with(.{ .face = v(0.6, 0, 0.8) }, area);
     g.clearFoes();
-    for ([_]game.progression.Loadout{ .{}, .{ .right = .{ .buckler, .bow }, .left = .{ .sword, .wand } } }, [_]bool{ false, true }) |loadout, left| {
+    for ([_]progression.Loadout{ .{}, .{ .right = .{ .buckler, .bow }, .left = .{ .sword, .wand } } }, [_]bool{ false, true }) |loadout, left| {
         g.restoreCharacter(.{ .loadout = loadout });
         g.current.action = .idle;
         g.update(.{ .heavy = true }, area);
@@ -1342,7 +1375,7 @@ test "the textured heavy blade agrees with gameplay contact geometry through imp
         for ([_]f32{ 0.47, 0.58, 0.72 }) |t| {
             g.current.timer = g.current.duration * (1 - t);
             const rig = Actors.init(&g, area).rig;
-            const contact = melee.CuttingEdge.forAttack(g.pos, g.face, g.current.weapon, t, true, left, g.motion.breathLift()).?;
+            const contact = melee.CuttingEdge.forAttack(g.pos, g.face, g.current.weapon, t, .{ .strong = true, .left = left }, g.motion.breathLift()).?;
             try std.testing.expect(rl.math.vector3Distance(rig.point(rig.bladePoint(0)), contact.from) < 0.0001);
             try std.testing.expect(rl.math.vector3Distance(rig.point(rig.bladePoint(1)), contact.to) < 0.0001);
         }
@@ -1354,7 +1387,7 @@ test "spear thrusts keep the model, trail and hit segment together at contact" {
     defer area.destroy();
     var g = game.Game.with(.{
         .face = v(0.6, 0, 0.8),
-        .loadout = game.progression.Loadout{ .right = .{ .spear, .sword } },
+        .loadout = progression.Loadout{ .right = .{ .spear, .sword } },
     }, area);
     g.clearFoes();
     for ([_]bool{ false, true }) |strong| {
@@ -1363,7 +1396,7 @@ test "spear thrusts keep the model, trail and hit segment together at contact" {
         const t = melee.thrustContact(strong);
         g.current.timer = g.current.duration * (1 - t);
         const rig = Actors.init(&g, area).rig;
-        const impact = melee.CuttingEdge.forAttack(g.pos, g.face, g.current.weapon, g.actionProgress(), strong, g.current.left, g.motion.breathLift()).?;
+        const impact = melee.CuttingEdge.forAttack(g.pos, g.face, g.current.weapon, g.actionProgress(), .{ .strong = strong, .left = g.current.left }, g.motion.breathLift()).?;
         const tip = rig.point(rig.bladePoint(1));
         try std.testing.expect(rl.math.vector3Distance(rig.point(rig.bladePoint(0)), impact.from) < 0.0001);
         try std.testing.expect(rl.math.vector3Distance(tip, impact.to) < 0.0001);

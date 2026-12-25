@@ -36,7 +36,6 @@ const trunk_sidestep = 0.5;
 const trunk_graze = 0.001;
 const trunk_centered = 1e-6;
 
-// Reuse until exhausted, blocked or too far from the quarry.
 pub const Pursuit = struct {
     points: std.BoundedArray([2]f32, plan_points) = .{},
     more: bool = false,
@@ -218,7 +217,6 @@ pub const Navigation = struct {
         return at(plan.follow(ground, here, .fresh) orelse return to, from.y);
     }
 
-    // Share a goal only if the quarry can walk both ways directly.
     fn sharedGoal(ground: *const terrain.Ground, held: ?usize, goal: usize, to: V, slack: f32) usize {
         const aim = held orelse return goal;
         if (aim == goal or terrain_paths.gridDistance(aim, goal) > slack) return goal;

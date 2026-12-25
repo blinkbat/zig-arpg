@@ -5,7 +5,7 @@ Start with [Creature models and animation](CREATURES.md) for the play view, rig 
 ## Adding a foe
 
 1. Register spawn, family and split descendants in [`foe_kind.zig`](../src/foe_kind.zig) for shared slot accounting. Placeable foes need matching `placement.Kind` and `wardrobe.Model` tags plus a `foe_kind.placeable` entry in palette order for the arena, **Units** and viewer.
-2. Set reach, windup and contact zones in [`foe.zig`](../src/foe.zig). Keep shared pursuit and attack choices in [`foe_ai.zig`](../src/foe_ai.zig). Put creature-specific movement and contact checks in the creature module. Return hits, tremors and other outcomes to the game tick to apply.
+2. Set reach, windup and contact zones in [`foe.zig`](../src/foe.zig). Keep shared pursuit and attack choices in [`foe_ai.zig`](../src/foe_ai.zig). Put creature-specific movement and contact checks in the creature module. Return hits, tremors and other outcomes to the game tick to apply. Give the foe a `foe_kind.Behavior` tag and handle it in every phase of [`game_foes.zig`](../src/game_foes.zig) and [`game_attack.zig`](../src/game_attack.zig). Their switches name every tag, so a missed phase fails to compile.
 3. Register Look parts in `wardrobe.zig`. Shared poses can have distinct materials, as with the Regal Slime.
 4. Define `Pose`, `bounds` and `dress`. Register in `figure_pose.FoePose` and `art.Actors.prepare`. `Foe.marks` supplies health-bar and lock heights. [Picking](../src/pick.zig) uses these marks unless a Toad pose supplies bounds. [Projectiles](../src/projectile.zig) fall back to marks when contacts lack height spans.
 5. Register death and fast swings, test the model, [capture visuals and benchmark significant draw costs](VERIFY.md#game-captures-and-timing), then add tells to the [foe table](../README.md#foe-guide).
@@ -40,19 +40,21 @@ Hero hits start pursuit beyond detection range, wake sleepers and turn returning
 
 `Foe.slain` tracks time since death and `Foe.fate` varies the collapse. Continue from the current pose where needed. Fade marks, settle idle motion and use `corpseHold` and `corpseShown` for bodies that remain. Test ground contact, bounds and settling across fates.
 
-Mother Lantern and the Great Twinned Toad share [`boss_hold` and `boss_fade`](../src/foe.zig). Measure the hold from the killing blow. The final pose can settle and collision can end while the body is still visible. Check each event separately, then check the body and shadow halfway through the fade.
+Mother Lantern and the Great Twinned Toad share [`boss_hold` and `boss_fade`](../src/foe.zig). The Fungal Warden sets his own because his cap has to fall first. Measure the hold from the killing blow. The final pose can settle and collision can end while the body is still visible. Check each event separately, then check the body and shadow halfway through the fade.
 
 Combine `bodyShown` with sight opacity for bodies, swipes and shadows. Use `marksShown` for the additional fade on health bars and lock-on marks. Cull at zero and use faded-foe layers for partial visibility. Independent particles sample fog at their own positions. A living Mud Golem's eye can glow beyond body sight range until solid cover hides it. Check intermediate opacity in both directions, including effects such as the Regal Slime's healing pulse. [Faded-foe layers](../src/foe_layers.zig) · [Verification](VERIFY.md)
 
 ## Individual foes
 
-For the bosses, see [Amphis, Great Twinned Toad](GREAT_TWINNED_TOAD.md) and [Ljósa, Mother Lantern](MOTHER_LANTERN.md).
+For the bosses, see [Amphis, Great Twinned Toad](GREAT_TWINNED_TOAD.md), [Neruj, Fungal Warden](FUNGAL_WARDEN.md) and [Ljósa, Mother Lantern](MOTHER_LANTERN.md).
 
 ### Murkwater Corruptor
 
 Place **Units → Murkwater Corruptor** in [murkwater shallows](WATER.md) or open [the test pool](../worlds/test/test_corruptor.world). **Skin** and **Bulbs** have separate Look controls. The [corruptor](../src/corruptor.zig) stays rooted and pumps even when the hero is far away.
 
-As the bulbs swell, they light the surrounding water. Roots in murkwater splash as a ring of gas and flecks travels outward. Only the moving band deals damage and builds poison. Each pulse can hit once. Solid cover shields the hero.
+Its lopsided body sags over six thin, crooked legs. Two bulbs have burst and weep down the hide. The rest droop and throb out of step.
+
+As the bulbs swell, they light the surrounding water. Roots in murkwater splash as a ring of gas and flecks travels outward. Only the moving band deals damage and builds poison. Each pulse can hit once. Solid cover shields the hero. Stunning it stops the damage while the glow and gas fade.
 
 Defeating it leaves a dim, slack body in place until foes reset. The map determines the extent of the murkwater, which stays poisonous.
 
@@ -66,7 +68,7 @@ The Mimic rocks onto its back edge and pitches forward into a low hop. Dust kick
 
 Up close the Mimic lifts its lid for a heavy bite. It can follow the bite with a grab or reach for the hero just outside biting distance. If both attacks are recharging at biting distance, it waits. Both arms draw back together for a grab and the Mimic turns to follow the hero until it commits. A successful grab lifts and squeezes the hero. Nearby foes give the pair room and the hero takes only the squeeze damage until released. Breaking the Mimic’s poise, stunning it or killing it ends the hold.
 
-When it loses interest it folds back into a chest where it stopped and faces its original direction. Defeating it awards Fragments. Resetting foes restores the original placement and disguise.
+When it loses interest it folds back into a chest where it stopped and faces its original direction. Hitting it as it folds makes it swell open again. Defeating it awards Fragments. Resetting foes restores the original placement and disguise.
 
 ### Fire Imp
 
@@ -74,13 +76,13 @@ Choose **Units → Fire Imp** to place an imp on the map. The [model](../src/fir
 
 The imp approaches in broad steps, turning its shoulders against its stride. Its elbows follow the moving hands as it cups and releases the flame. At close range the free claw cuts three times. Each cut can miss, be blocked or be parried. A parry ends the combo. When pressed after a combo, the imp can jump backward and beat its wings twice to gain distance.
 
-At medium range the imp draws the flame to its mouth, sweeps both arms back and breathes fire in a fixed direction. Standing in the stream costs health and builds burning. When the imp stops blowing, the last flames drift away harmlessly. At long range it draws the orb outside its shoulder, drives the elbow forward and rolls the claw over the orb on release. The fireball scatters sparks on each bounce and sputters out on impact or at the end of its flight. An unblocked hit deals damage and builds burning.
+At medium range the imp draws the flame to its mouth, sweeps both arms back and breathes fire in a fixed direction. Standing in the stream costs health and builds burning. When the imp stops blowing or is interrupted, the last flames drift away harmlessly. At long range it draws the orb outside its shoulder, drives the elbow forward and rolls the claw over the orb on release. The fireball scatters sparks on each bounce and sputters out on impact or at the end of its flight. An unblocked hit deals damage and builds burning.
 
 [`fire_imp.advance`](../src/fire_imp.zig) moves the imp and checks contact against the posed claw, flame and breath stream. Breath contact builds burning even on ticks with zero whole damage. [`game_foes.impAttack`](../src/game_foes.zig) applies hits, burning and fireball launches before ending the windup so a parry can interrupt the combo. Release sparks require a free projectile slot.
 
 ### Skeleton Warrior
 
-The [Skeleton Warrior](../src/skeleton_warrior.zig) braces, checks both sides and lowers his guard for a moment. His shield stops frontal hits while raised. Each block wears it down. A break interrupts his shove and leaves him exposed. Patrol and pursuit use the [hero’s stride](../src/hero_motion.zig) at different speeds. He walks upright with the axe low and brings the shield up in pursuit.
+The [Skeleton Warrior](../src/skeleton_warrior.zig) braces, checks both sides and lowers his guard for a moment. His shield stops frontal hits while raised. Each block wears it down. A break interrupts his shove and leaves him exposed. He lumbers after the hero, hunched, with his skull lolling and his arms hanging. He heaves himself over the good leg, drags the splinted one behind him with its toes on the ground, then drops onto it. Patrol and pursuit share this limp at different speeds. The shield comes up in pursuit. A walking hero can leave him behind.
 
 Each block rocks his shield back and scatters sparks from its face. When it breaks, the rim and boards tumble apart and **GUARD BROKEN!** appears above him. The controller gives a short pulse for a block and a heavier thump for the break.
 
@@ -102,7 +104,7 @@ The [Regal Slime](../src/slime.zig) stops wandering to charge a healing pulse wh
 
 ### Caustic Bloat
 
-The [Caustic Bloat](../src/bloat.zig) flies over pits and climbs to clear ledges. In combat it rises out of sword reach only to dart behind the hero. It picks a clear spot at takeoff, so turning or moving can foil the pass. If it's already behind the hero or the route is blocked, it approaches directly. Once it starts to swell, it stops pursuing the hero and bursts even if the hero moves away. A hit can burst it early.
+The [Caustic Bloat](../src/bloat.zig) flies over pits and climbs to clear ledges. In combat it rises out of sword reach only to pass behind the hero. It climbs and drops quickly but drifts across slowly enough to follow. It picks a clear spot at takeoff, so turning or moving can foil the pass. If it's already behind the hero or the route is blocked, it approaches directly. Once it starts to swell, it stops pursuing the hero and bursts even if the hero moves away. A hit can burst it early.
 
 `bloat.advance` handles flight, trailing drips and the countdown. When the countdown expires, the game uses the same defeat path as a lethal hit. It awards Fragments, calls `bloat.rupture` and places the poison cloud on the surface below the burst. The cloud can set off other Bloats.
 
@@ -115,6 +117,16 @@ For a leap, the Sporeling crouches deeply and commits to the hero’s position. 
 [`sporeling.advance`](../src/sporeling.zig) handles idle hops, pursuit, attacks and recovery. A blocked idle hop finishes in place using the same spacing rules as walking foes. A trip raises dust once and leaves no cloud. On landing, the game releases spores before applying any hit. Dodging the impact still leaves the cloud behind.
 
 The hero’s active ailments and timed foe indicators share the same marks. Poison bubbles rise and pop in muted green. Burning sends up short, pale flames. Bleeding sheds dark red drops. These marks vary in size, brightness and timing from one head to the next. Dark motes spiral around the head for blindness and question marks orbit for confusion. Use `foe.indicators.show` for a visual cue. Gas hits refresh the poison cue without adding ongoing damage to foes.
+
+### Fungal Brawler
+
+![Fungal Brawler sketch: a squat body with a mushroom head, heavy arms and big fists](../concept-art/neruj-brawler.png)
+
+[Neruj](FUNGAL_WARDEN.md) raises these in his second phase. **Units → Fungal Brawler** places one anywhere. The head is a one-sided oyster fan or a chanterelle trumpet. Summoned brawlers get either at random. A placed one takes its head and proportions from **Object → Generator**. Each cap, the gills and the flesh have separate Look controls.
+
+The [brawler](../src/fungal_brawler.zig) stands a little over the hero, slow and easily staggered. It walks up with its fists raised and throws a hook that leads into a cross from the other arm. Both can be guarded or parried. For a pound it lifts both fists over its head and slams the ground in front of it, which breaks through a guard. It is open for a moment afterwards. On death it falls on its back and wilts.
+
+`fungal_brawler.advance` checks contact against the posed fists. `game_foes.raise` brings up both these and the Mother Lantern's larvae, and `Foe.summoner` ties each one to its caller.
 
 ### Larva
 

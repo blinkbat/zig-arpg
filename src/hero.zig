@@ -1,9 +1,12 @@
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const std = @import("std");
+const expression = @import("expression.zig");
 const rl = @import("raylib");
 const hero_action = @import("hero_action.zig");
 const rest_model = @import("rest.zig");
+const progression = @import("progression.zig");
+const sim_time = @import("sim_time.zig");
 const V = rl.Vector3;
 const v = V.init;
 
@@ -84,6 +87,76 @@ const RollFlip = struct {
     const end: f32 = 0.80;
 };
 
+pub const Draught = struct {
+    reach: f32,
+    raise: f32,
+    load: f32,
+    tip: f32,
+    gulp: f32,
+    fling: f32,
+    flask: f32,
+    gear: f32,
+
+    pub const sip_start: f32 = 0.40;
+    pub const sip_end: f32 = 0.70;
+    const gulps: f32 = 3;
+    const belt = v(0.37, 0.86, -0.13);
+    const flung = v(0.62, 0.80, 0.10);
+    const flung_axis = v(-0.55, 0.80, -0.24);
+    const swing_out = v(0.24, 0, 0.13);
+    const balance_hand = v(-0.55, 0.94, -0.06);
+    const lips = v(0, 1.344, 0.252);
+    const sip_axis = v(-0.26, 0.30, -0.92);
+    const mouth_to_grip: f32 = 0.115;
+
+    pub fn at(t: f32) Draught {
+        const swallow = @sin(std.math.pi * gulps * calc.ramp(t, sip_start, sip_end));
+        return .{
+            .reach = calc.window(t, 0, 0.11, 0.88, 1),
+            .raise = calc.ease(t, 0.15, 0.33),
+            .load = calc.window(t, 0.02, 0.14, 0.18, 0.33),
+            .tip = calc.window(t, 0.25, sip_start, sip_end, 0.80),
+            .gulp = swallow * swallow,
+            .fling = calc.ease(t, 0.72, 0.84),
+            .flask = calc.window(t, 0.05, 0.12, 0.86, 0.94),
+            .gear = 1 - calc.window(t, 0, 0.09, 0.91, 1),
+        };
+    }
+
+    fn exhale(d: Draught) f32 {
+        return d.fling * d.reach;
+    }
+
+    pub fn bob(d: Draught) f32 {
+        return -0.050 * d.load - 0.060 * d.exhale() - 0.012 * d.gulp;
+    }
+
+    fn mouth(r: *const Rig) V {
+        return r.torso(r.headLocal(lips));
+    }
+
+    fn pose(d: Draught, r: *Rig, kind: hero_action.Flask) void {
+        const breath_out = d.exhale();
+        r.bend = .of(r.bend.radians() + 0.24 * d.load - 0.27 * d.tip - 0.025 * d.gulp + 0.30 * breath_out);
+        r.twist = .of(r.twist.radians() + 0.22 * d.load - 0.26 * d.tip + 0.24 * breath_out);
+        r.head = .of(r.head.radians() + 0.16 * d.load - 0.56 * d.tip - 0.075 * d.gulp + 0.12 * breath_out);
+
+        const at_lips = Draught.mouth(r);
+        const tipped = rl.math.vector3Normalize(r.torso(r.headLocal(add(lips, sip_axis))).subtract(at_lips));
+        const drinking_axis = blendDirection(v(0, 1, 0), tipped, d.tip);
+        const to_lips = along(rl.math.vector3Lerp(belt, along(at_lips, drinking_axis, -mouth_to_grip), d.raise), swing_out, calc.arch(d.raise));
+        const flask_at = along(rl.math.vector3Lerp(to_lips, flung, d.fling), swing_out, calc.arch(d.fling));
+        const flask_axis = blendDirection(drinking_axis, rl.math.vector3Normalize(flung_axis), d.fling);
+        const carried = r.mainHandAxis();
+        r.grip = rl.math.vector3Lerp(r.grip, flask_at, d.reach);
+        r.axis = blendDirection(carried, flask_axis, d.reach);
+        r.hand = rl.math.vector3Lerp(r.hand, balance_hand, @max(d.tip, breath_out));
+        r.mood.mouth_open = breath_out;
+        r.flask = .{ .kind = kind, .opacity = d.flask };
+        r.weapon_opacity *= d.gear;
+    }
+};
+
 pub const Rig = struct {
     frame: Frame,
     floor: f32,
@@ -117,6 +190,7 @@ pub const Rig = struct {
     nock_opacity: f32,
     flask: ?struct { kind: hero_action.Flask, opacity: f32 } = null,
     wake_hands: ?struct { forward: V, up: V, plant: f32, relax: f32 } = null,
+    mood: expression.Expression = .{},
 
     pub fn init(g: *const sim.Game, tilt: f32, bob: f32, stroke: melee.Stroke, area: *arena.Arena) Rig {
         const t = g.actionProgress();
@@ -317,17 +391,7 @@ pub const Rig = struct {
             r.off_edge = melee.inHand(r.edge, true);
             r.hold(melee.carry);
         } else r.off_edge = edgeAcross(r.off_axis);
-        if (g.drinking) |kind| {
-            const raise = calc.window(t, 0.05, 0.35, 0.63, 1);
-            const sip = calc.window(t, 0.26, 0.43, 0.57, 0.79);
-            r.grip = rl.math.vector3Lerp(r.grip, v(0.16, 1.39, 0.30), raise);
-            const bottle_axis = rl.math.vector3Normalize(v(-0.35 * sip, 1 - 0.9 * sip, -0.8 * sip));
-            r.axis = blendDirection(r.mainHandAxis(), bottle_axis, raise);
-            r.head = .of(r.head.radians() - 0.16 * sip);
-            const opacity = calc.window(t, 0, 0.18, 0.78, 1);
-            r.flask = .{ .kind = kind, .opacity = opacity };
-            r.weapon_opacity *= 1 - opacity;
-        }
+        if (g.drinking) |kind| Draught.at(t).pose(&r, kind);
         if (g.script.wake) |wake| r.wakeUp(wake);
         if (r.wake_hands == null) {
             r.grip = melee.fitGrip(r.torso(melee.shoulderSocket(1)), r.grip, r.mainHandAxis());
@@ -669,13 +733,17 @@ fn hat(p: anytype, color: u24) void {
     p.fan(v(0.088, hat_apex, -0.015), &crown, color);
 }
 
-fn head(p: Paper) void {
+pub fn skull(p: anytype, color: u24, under: u24) void {
     const chin = ring(7, v(0, 1.245, 0.043), 0.143, 0.14);
     const cheeks = ring(7, v(0, 1.325, 0.034), 0.235, 0.196);
     const temple = ring(7, v(0, 1.535, 0.018), 0.253, 0.217);
-    p.join(&chin, &cheeks, skin);
-    p.join(&cheeks, &temple, skin);
-    p.fan(v(0, 1.232, 0.043), &chin, leather);
+    p.join(&chin, &cheeks, color);
+    p.join(&cheeks, &temple, color);
+    p.fan(v(0, 1.232, 0.043), &chin, under);
+}
+
+fn head(p: Paper) void {
+    skull(p, skin, leather);
     var hairline = ring(7, v(0, 0, 0.018), 0.254, 0.224);
     for (&hairline) |*a| a.y = 1.385 - hat_drop + 0.50 * a.z;
     const roots = ring(7, v(0, 1.56 - hat_drop, 0.018), 0.258, 0.224);
@@ -684,6 +752,12 @@ fn head(p: Paper) void {
         const b = hairline[(i + 1) % hairline.len];
         const tip = v(a.x * 0.34 + b.x * 0.66, (a.y + b.y) * 0.5 - 0.054, a.z * 0.34 + b.z * 0.66);
         p.tri(a, b, tip, if (i % 3 == 0) 0x493d35 else 0x705b46);
+    }
+    const mood = p.map.rig.mood;
+    if (mood.mouthMoves()) {
+        const shape = expression.Mouth{ .at = v(0, 1.344, 0.241), .reach = 0.068, .bow = 0.017, .curl = 0.026, .gape = 0.028 };
+        for (shape.strips(mood)) |c| p.quad(c[0], c[1], c[2], c[3], ink);
+        return;
     }
     const mouth = v(0.002, 1.35, 0.238);
     p.tri(v(-0.071, 1.338, 0.222), mouth, v(0, 1.336, 0.239), ink);
@@ -805,13 +879,13 @@ fn boots(p: Paper) void {
     }
 }
 
-const Arm = struct {
+pub const Arm = struct {
     shoulder: V,
     elbow: V,
     wrist: V,
     hinge: V,
 
-    fn solve(shoulder: V, hand: V, grip_axis: V, side: f32) Arm {
+    pub fn solve(shoulder: V, hand: V, grip_axis: V, side: f32) Arm {
         return at(shoulder, melee.wristAt(shoulder, hand, grip_axis), pole(side));
     }
 
@@ -896,7 +970,7 @@ const Shield = struct {
     const rx: f32 = 0.315;
     const ry: f32 = 0.329;
 
-    fn init(r: *const Rig, hand: sim.progression.Hand) Shield {
+    fn init(r: *const Rig, hand: progression.Hand) Shield {
         const side: f32 = if (hand == .right) -1 else 1;
         const f = calc.frame(r.shield_yaw * side, r.shield_pitch);
         return .{ .normal = f.forward, .right = f.right, .up = f.up, .handle = rl.math.vector3Normalize(along(f.up, f.right, 0.28 * side)) };
@@ -1143,20 +1217,23 @@ fn emit(figure: Paper) void {
     if (rig.flask) |flask| {
         p = faded(p, flask.opacity);
         const pigment: u24 = if (flask.kind == .life) 0xae4739 else 0x427d9f;
-        const bottom = along(grip, main_axis, -0.039);
-        const shoulder = along(grip, main_axis, 0.060);
-        const neck = along(grip, main_axis, 0.100);
-        p.rod(bottom, along(grip, main_axis, -0.019), 0.039, 0.062, pigment);
-        p.rod(along(grip, main_axis, -0.019), shoulder, 0.062, 0.053, pigment);
-        p.rod(shoulder, neck, 0.053, 0.022, pigment);
-        p.rod(neck, along(neck, main_axis, 0.020), 0.025, 0.025, 0xa78056);
+        const bottom = along(grip, main_axis, -0.235);
+        const belly = along(grip, main_axis, -0.175);
+        const shoulder = along(grip, main_axis, -0.095);
+        const neck = along(grip, main_axis, -0.030);
+        const lip = along(grip, main_axis, Draught.mouth_to_grip);
+        p.rod(bottom, belly, 0.062, 0.102, pigment);
+        p.rod(belly, shoulder, 0.102, 0.088, pigment);
+        p.rod(shoulder, neck, 0.088, 0.034, pigment);
+        p.rod(neck, along(lip, main_axis, -0.028), 0.034, 0.030, pigment);
+        p.rod(along(lip, main_axis, -0.028), lip, 0.041, 0.041, 0xa78056);
     }
 }
 
 test "the wake-up lifts the hero from the ground and settles the head shake back to idle" {
     const area = try arena.testArena();
     defer area.destroy();
-    var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1) }, area);
+    var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
     const actors = @import("art.zig").Actors;
     const idle = actors.init(&g, area).rig;
     var mesh = paper.Mesh{};
@@ -1167,8 +1244,8 @@ test "the wake-up lifts the hero from the ground and settles the head shake back
     var supported: ?V = null;
     var shoulder_at_plant: ?f32 = null;
     var shoulder_at_release: f32 = 0;
-    for (0..sim.ticksOf(motion.Wake.rise_time) + 1) |sample| {
-        const age = @as(f32, @floatFromInt(sample)) * sim.tick;
+    for (0..sim_time.ticksOf(motion.Wake.rise_time) + 1) |sample| {
+        const age = @as(f32, @floatFromInt(sample)) * sim_time.tick;
         g.script.wake = .{ .elapsed = age, .rise = age };
         const rig = actors.init(&g, area).rig;
         if (sample == 0) {
@@ -1257,12 +1334,47 @@ test "raising a flask or the guard eases the head from its current pose" {
     try std.testing.expect(Rig.init(&g, lean, 0, melee.carry, area).head.radians() > running + 0.2);
 }
 
+test "a drink holds the flask to the lips through every gulp and moves without snapping" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
+    g.clearFoes();
+    const actors = @import("art.zig").Actors;
+    const idle = actors.init(&g, area).rig;
+    g.start(.drink);
+    g.drinking = .life;
+    const ticks = sim_time.ticksOf(hero_action.drink_time);
+    var last: ?V = null;
+    var highest: f32 = 0;
+    for (0..ticks + 1) |i| {
+        const t = calc.number(i) / calc.number(ticks);
+        g.current.timer = g.current.duration * (1 - t);
+        const r = actors.init(&g, area).rig;
+        const arm = Arm.solve(r.torso(melee.shoulderSocket(1)), r.grip, r.axis, 1);
+        try std.testing.expectApproxEqAbs(melee.forearm_length, rl.math.vector3Distance(arm.elbow, arm.wrist), 0.001);
+        for (r.legs) |leg| try std.testing.expectApproxEqAbs(motion.Motion.shin_length, rl.math.vector3Distance(leg.knee, leg.ankle), 0.001);
+        if (last) |from| try std.testing.expect(rl.math.vector3Distance(from, r.grip) < 0.13);
+        last = r.grip;
+        highest = @max(highest, r.grip.y);
+        if (t >= Draught.sip_start and t <= Draught.sip_end) {
+            const rim = along(r.grip, r.axis, Draught.mouth_to_grip);
+            try std.testing.expect(rl.math.vector3Distance(rim, Draught.mouth(&r)) < 0.03);
+            try std.testing.expect(r.axis.y < 0 and r.flask.?.opacity == 1 and r.weapon_opacity == 0);
+        }
+    }
+    try std.testing.expect(highest > idle.grip.y + 0.6);
+    const settled = actors.init(&g, area).rig;
+    try std.testing.expect(settled.flask.?.opacity == 0 and settled.weapon_opacity == idle.weapon_opacity);
+    try std.testing.expect(rl.math.vector3Distance(settled.grip, idle.grip) < 0.001);
+    try std.testing.expectApproxEqAbs(idle.head.radians(), settled.head.radians(), 0.001);
+}
+
 test "the bow clears the ground from standing to seated at a crystal" {
     const area = try arena.testArena();
     defer area.destroy();
     const forward = v(0, 0, 1);
-    var g = sim.Game.with(.{ .pos = sim.zero, .face = forward, .loadout = sim.progression.Loadout{ .right_slot = 1 } }, area);
-    g.resting = .{ .crystal = 0, .from = sim.zero, .seat = sim.zero, .face_from = forward, .face_to = forward };
+    var g = sim.Game.with(.{ .pos = calc.zero, .face = forward, .loadout = progression.Loadout{ .right_slot = 1 } }, area);
+    g.resting = .{ .crystal = 0, .from = calc.zero, .seat = calc.zero, .face_from = forward, .face_to = forward };
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     for (0..9) |sample| {
@@ -1277,7 +1389,7 @@ test "texture rides with the hero's legs, arms, cape and sword instead of slidin
     const area = try arena.testArena();
     defer area.destroy();
     const art = @import("art.zig");
-    var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1) }, area);
+    var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
     g.clearFoes();
     var still = paper.Mesh{};
     defer still.deinit();
@@ -1311,10 +1423,10 @@ test "sidestep pushes off the trailing boot, clears the ground and lands on the 
     const area = try arena.testArena();
     defer area.destroy();
     for ([_]f32{ -1, 1 }) |dir| for ([_]f32{ motion.guard_speed, motion.walk_speed, motion.sprint_speed }) |speed| {
-        var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1) }, area);
+        var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
         const guard = speed == motion.guard_speed;
-        const delta = v(dir * speed * sim.tick, 0, 0);
-        const ticks = sim.ticksOf(1);
+        const delta = v(dir * speed * sim_time.tick, 0, 0);
+        const ticks = sim_time.ticksOf(1);
         var cycles: f32 = 0;
         var last_plant: [2]?V = .{ null, null };
         var planted_ticks = [_]usize{ 0, 0 };
@@ -1324,7 +1436,7 @@ test "sidestep pushes off the trailing boot, clears the ground and lands on the 
         for (0..ticks * 2) |i| {
             const before = g.motion.gait;
             g.pos = add(g.pos, delta);
-            g.motion.step(delta, g.face, g.face, true, guard, 0, @as(f32, @floatFromInt(i)) * sim.tick, sim.tick);
+            g.motion.step(delta, g.face, g.face, .{ .walking = true, .guarding = guard }, 0, @as(f32, @floatFromInt(i)) * sim_time.tick, sim_time.tick);
             if (i < ticks) continue;
             cycles += @mod(g.motion.gait - before, 1);
             const r = @import("figure_pose.zig").heroRig(&g, area);
@@ -1367,7 +1479,7 @@ test "directional gait keeps both leg segments rigid and the carried sword above
     defer area.destroy();
     const art = @import("art.zig");
     for ([_]V{ v(0, 0, 0.46), v(0, 0, 1), v(0, 0, -1), v(1, 0, 0), v(-0.7, 0, 0.7) }) |move| {
-        var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1) }, area);
+        var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
         g.clearFoes();
         for (0..120) |_| {
             g.update(.{ .move = move, .aim = v(0, 0, 1) }, area);
@@ -1386,7 +1498,7 @@ test "sitting cross-legged keeps bones rigid, crosses the shins and keeps boots,
     defer area.destroy();
     const art = @import("art.zig");
     const forward = v(0, 0, 1);
-    var g = sim.Game.with(.{ .pos = sim.zero, .face = forward, .resting = rest_model.Rest{ .crystal = 0, .from = sim.zero, .seat = sim.zero, .face_from = forward, .face_to = forward } }, area);
+    var g = sim.Game.with(.{ .pos = calc.zero, .face = forward, .resting = rest_model.Rest{ .crystal = 0, .from = calc.zero, .seat = calc.zero, .face_from = forward, .face_to = forward } }, area);
     for (0..21) |i| {
         g.resting.?.age = @as(f32, @floatFromInt(i)) / 20 * rest_model.sit_time;
         const r = art.Actors.init(&g, area).rig;
@@ -1464,7 +1576,7 @@ test "a sole left weapon is drawn and used in its owning hand" {
     const area = try arena.testArena();
     defer area.destroy();
     const actors = @import("art.zig").Actors;
-    var g = sim.Game.with(.{ .loadout = sim.progression.Loadout{ .right = @splat(.empty), .left = .{ .sword, .buckler } } }, area);
+    var g = sim.Game.with(.{ .loadout = progression.Loadout{ .right = @splat(.empty), .left = .{ .sword, .buckler } } }, area);
     g.clearFoes();
     const idle = actors.init(&g, area).rig;
     try std.testing.expectEqual(@as(?hero_action.Weapon, null), idle.weapon);
@@ -1475,7 +1587,7 @@ test "a sole left weapon is drawn and used in its owning hand" {
     try std.testing.expect(g.current.action == .swing and swinging.left_attack);
     try std.testing.expectEqual(@as(?hero_action.Weapon, .sword), swinging.off_weapon);
 
-    g = sim.Game.with(.{ .loadout = sim.progression.Loadout{ .right = @splat(.empty), .left = .{ .buckler, .sword } } }, area);
+    g = sim.Game.with(.{ .loadout = progression.Loadout{ .right = @splat(.empty), .left = .{ .buckler, .sword } } }, area);
     for (0..24) |_| g.update(.{ .guard = true }, area);
     const guarding = actors.init(&g, area).rig;
     try std.testing.expectEqual(@as(?hero_action.Weapon, null), guarding.weapon);
@@ -1487,7 +1599,7 @@ test "left sword swings mirror the shoulder rotation and preserve arm lengths" {
     const area = try arena.testArena();
     defer area.destroy();
     const art = @import("art.zig");
-    var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1), .current = sim.CurrentAction{ .duration = 1 } }, area);
+    var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1), .current = sim.CurrentAction{ .duration = 1 } }, area);
     const samples = [_]struct { action: hero_action.Action, cut: melee.Cut, progress: f32 }{
         .{ .action = .swing, .cut = .fore, .progress = 0.45 },
         .{ .action = .swing, .cut = .back, .progress = 0.63 },
@@ -1518,7 +1630,7 @@ test "off-hand sword geometry follows contact and its steel keeps the rest layou
     defer area.destroy();
     const art = @import("art.zig");
     var g = sim.Game.with(.{
-        .loadout = sim.progression.Loadout{ .right = .{ .buckler, .bow }, .left = .{ .sword, .wand } },
+        .loadout = progression.Loadout{ .right = .{ .buckler, .bow }, .left = .{ .sword, .wand } },
         .current = sim.CurrentAction{ .duration = 1 },
     }, area);
     var idle_mesh = paper.Mesh{};
@@ -1559,7 +1671,7 @@ test "arms keep their bone lengths and the blade clears the floor and buckler du
     defer area.destroy();
     const art = @import("art.zig");
     for ([_]hero_action.Action{ .idle, .swing, .heavy, .roll }) |action| {
-        var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1), .current = sim.CurrentAction{ .action = action, .duration = 1 } }, area);
+        var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1), .current = sim.CurrentAction{ .action = action, .duration = 1 } }, area);
         for (0..101) |i| {
             const t = @as(f32, @floatFromInt(i)) / 100;
             g.current.timer = 1 - t;
@@ -1599,7 +1711,7 @@ test "heavy weapons stay within the reach of both arms through a swing" {
     const actors = @import("art.zig").Actors;
     for ([_]hero_action.Weapon{ .mace, .spear, .poleaxe }) |weapon| {
         var g = sim.Game.with(.{
-            .loadout = sim.progression.Loadout{ .right = .{ weapon, .empty }, .left = @splat(.empty) },
+            .loadout = progression.Loadout{ .right = .{ weapon, .empty }, .left = @splat(.empty) },
             .current = sim.CurrentAction{ .weapon = weapon },
         }, area);
         for ([_]hero_action.Action{ .idle, .swing, .heavy }) |action| {
@@ -1708,7 +1820,7 @@ test "the hat clears the ground during a roll out of a guarded strafe" {
         const fan = paper.fan;
         const join = paper.join;
     };
-    var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1) }, area);
+    var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
     g.clearFoes();
     for (0..68) |_| g.update(.{ .guard = true, .move = v(1, 0, 0), .aim = v(0, 0, 1) }, area);
     g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);

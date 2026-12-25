@@ -187,6 +187,8 @@ pub const NodeId = passives.NodeId;
 pub const Modifier = passives.Modifier;
 pub const Capstone = passives.Capstone;
 pub const nodes = passives.nodes;
+pub const node_label_max = passives.label_max;
+pub const bonus_label_max = passives.bonus_label_max;
 pub const node_ids = std.enums.values(NodeId);
 
 const NodeMask = u128;

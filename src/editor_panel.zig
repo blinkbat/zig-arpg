@@ -8,6 +8,7 @@ const editor_fields = @import("editor_fields.zig");
 const Icon = prompts.Icon;
 const arena = @import("arena.zig");
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const foes = @import("foe_kind.zig");
 const rl = @import("raylib");
 const render_target = @import("render_target.zig");
@@ -18,6 +19,8 @@ const map_files = @import("map_files.zig");
 const wardrobe = @import("wardrobe.zig");
 const editor = @import("editor.zig");
 const editor_tool = @import("editor_tool.zig");
+const editor_box = @import("editor_box.zig");
+const editor_wheel = @import("editor_wheel.zig");
 const editor_input = @import("editor_input.zig");
 const editor_look = @import("editor_look.zig");
 const controls = @import("controls.zig");
@@ -232,11 +235,13 @@ fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
         .water => |kind| switch (kind) {
             .clear => "Water",
             .murkwater => "Murkwater",
+            .fungal_soup => "Fungal soup",
             .lava => "Lava",
         },
         .shallows => |kind| switch (kind) {
             .clear => "Water shallows",
             .murkwater => "Murkwater shallows",
+            .fungal_soup => "Fungal soup shallows",
             .lava => "Lava shallows",
         },
         .area_border => "Area borders",
@@ -245,9 +250,11 @@ fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
 }
 
 pub fn kindGroup(kind: Kind) Group {
+    const group = Model.of(kind).group();
+    if (group == .units) return group;
     if (kind.prop()) return .props;
     if (kind.decor()) return .decor;
-    return Model.of(kind).group();
+    return group;
 }
 
 fn armedGroup(armed: editor.Armed, model: Model) Group {
@@ -309,11 +316,13 @@ pub const Entry = struct {
             .water => |water| switch (water) {
                 .clear => "Fill an enclosed basin, or change an existing pond to clear water at its current level.",
                 .murkwater => "Fill a basin or convert a pond. Wading in murkwater builds up poison.",
+                .fungal_soup => "Fill a basin or convert a pond. Fungal soup is thick and harmless.",
                 .lava => "Fill an enclosed basin or convert a pond. Deep lava blocks movement.",
             },
             .shallows => |water| switch (water) {
                 .clear => "Paint walkable water without a rim. Paint up to a drop to form a waterfall.",
                 .murkwater => "Paint walkable water that builds up poison. It stays filled without a rim.",
+                .fungal_soup => "Paint walkable soup. It is harmless and stays filled without a rim.",
                 .lava => "Paint shallow lava. Wading in it drains health and builds up Burning.",
             },
             .area_border => "Click three corners to name an area. Start on a map edge to split the floor instead.",
@@ -327,6 +336,8 @@ pub const Entry = struct {
                 .skeleton_warrior => "Carries a double axe and a battered shield.",
                 .fire_imp => "Slashes with its claws, breathes fire and throws bouncing fireballs.",
                 .corruptor => "Stays rooted and releases rings of poisonous gas.",
+                .fungal_warden => "A boss with a long stride. Link fog doors to him with Set boss.",
+                .fungal_brawler => "A tough fighter that swings both fists and pounds the ground.",
                 .mimic => "Hides in a chest. Hops, slaps, bites and grabs when opened.",
                 .golem => "A heavy melee fighter with wide sweeps and a rushing punch.",
                 .spine_spitter => "Fires spines at range and leaves a trail of mucus.",
@@ -338,13 +349,29 @@ pub const Entry = struct {
                 .fireflies => "Place a roaming group. Scale sets its range and Lift sets its height.",
                 .rope_bridge, .wood_bridge => "Rest both ends on land. A red outline means the span is too steep, blocked or missing a landing.",
                 .trunk_bridge, .snag_bridge => "Place the bridge where it will land. Choose Fell from this end to set the starting bank.",
+                .fungal_snag => "The trunk blocks movement. Set how far the fungus has climbed in Generator.",
                 .boulder => "Use Drop on location for a cave-in, or set how many flashes can break the boulder.",
                 .broadcap, .bellcap, .tablecap => "The main stem blocks movement. Shape the cap, stem and gills in Generator.",
+                .luido => "A pib merchant. Shape his coat, hat and face in Generator.",
+                .wunda => "A witch. The fire on her staff lights the ground around her.",
+                .wolf => "A wolf that pulls the wagon. Place it ahead of the shafts, facing the same way.",
+                .wagon => "Blocks movement and sight. Its lantern lights the ground.",
+                .tent => "Blocks movement and sight. Change the ropes, door and canvas in Generator.",
+                .campfire => "Lights the ground. The ring of stones blocks movement.",
+                .lantern_post => "Lights the ground. The post blocks movement.",
+                .weapon_rack => "Blocks movement. Choose the weapons and shield in Generator.",
+                .goods_table => "Blocks movement. Choose the goods and cloth in Generator.",
+                .log_seat, .sack => "Blocks movement. Shape it in Generator.",
+                .bedroll => "Lay it flat or roll it up in Generator. It allows passage.",
                 .crate, .barrel => "Blocks movement on land. Find the floating version in Decor.",
                 .floating_plank, .floating_crate, .floating_barrel => "Place on water. The hero can pass through floating debris.",
                 .stalagmite => "Place a tapering stone spire. Its base blocks movement.",
-                .rock_shelf, .basalt_columns => "Place solid rock. Change the seed to vary the formation.",
-                .crystal_growth => "Place a decorative crystal cluster. It allows passage.",
+                .rock_shelf => "Place solid rock. Change the seed to vary the formation.",
+                .basalt_columns, .basalt_column, .basalt_row, .basalt_trio => "Basalt pieces lock together at matching turns and scales. The seed varies the heights.",
+                .basalt_stubs => "Low basalt that blocks movement. It locks together with the taller pieces.",
+                .crystal_spire, .crystal_crown => "Solid crystals that block movement and sight. The seed varies the layout and color.",
+                .crystal_cluster, .crystal_ridge => "Solid crystals that block movement. The seed varies the layout and color.",
+                .crystal_growth => "Place a decorative crystal cluster. It allows passage. Find solid crystals in Props.",
                 .floor_crystals => "Set a shallow vein of crystals into the floor.",
                 .wall_crystals => "Place at a cliff foot, wall or pier. Adjust Lift to move the crystals up or down.",
                 .wall_torch => "Mount on a wall or pier. The torch turns to face away from the surface.",
@@ -463,17 +490,24 @@ pub const foe_entries = entries: {
 };
 
 const mushrooms_heading = "Mushrooms";
+const travelers_heading = "Travelers";
+const camp_heading = "Camp";
 
 pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entries ++ [_]Entry{
     .place(.bird),
     .place(.fish),
     .place(.rat),
     .place(.fireflies),
+    .heading(.luido, .units, travelers_heading),
+    .nested(.luido),
+    .nested(.wunda),
+    .nested(.wolf),
     .place(.tree),
     .nested(.bush),
     .nested(.trunk_bridge),
     .place(.snag),
     .nested(.snag_bridge),
+    .place(.fungal_snag),
     .place(.rope_bridge),
     .place(.wood_bridge),
     .place(.stump),
@@ -483,11 +517,30 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .nested(.rock),
     .place(.stalagmite),
     .place(.rock_shelf),
-    .place(.basalt_columns),
+    .{ .armed = .none, .model = .basalt_columns },
+    .nested(.basalt_columns),
+    .nested(.basalt_column),
+    .nested(.basalt_row),
+    .nested(.basalt_trio),
+    .nested(.basalt_stubs),
+    .{ .armed = .none, .model = .crystals },
+    .nested(.crystal_spire),
+    .nested(.crystal_crown),
+    .nested(.crystal_cluster),
+    .nested(.crystal_ridge),
     .heading(.broadcap, .props, mushrooms_heading),
     .nested(.broadcap),
     .nested(.bellcap),
     .nested(.tablecap),
+    .heading(.wagon, .props, camp_heading),
+    .nested(.wagon),
+    .nested(.tent),
+    .nested(.campfire),
+    .nested(.lantern_post),
+    .nested(.log_seat),
+    .nested(.sack),
+    .nested(.weapon_rack),
+    .nested(.goods_table),
     .heading(.debris, .props, null),
     .nested(.crate),
     .nested(.barrel),
@@ -503,6 +556,8 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .place(.crystal_growth),
     .place(.floor_crystals),
     .place(.wall_crystals),
+    .heading(.bedroll, .decor, camp_heading),
+    .nested(.bedroll),
     .heading(.debris, .decor, null),
     .nested(.plank),
     .nested(.floating_plank),
@@ -522,9 +577,11 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .{ .armed = .ground, .model = .floor, .indent = true },
     .{ .armed = .{ .water = .clear }, .model = .floor, .indent = true },
     .{ .armed = .{ .water = .murkwater }, .model = .floor, .indent = true },
+    .{ .armed = .{ .water = .fungal_soup }, .model = .floor, .indent = true },
     .{ .armed = .{ .water = .lava }, .model = .floor, .indent = true },
     .{ .armed = .{ .shallows = .clear }, .model = .floor, .indent = true },
     .{ .armed = .{ .shallows = .murkwater }, .model = .floor, .indent = true },
+    .{ .armed = .{ .shallows = .fungal_soup }, .model = .floor, .indent = true },
     .{ .armed = .{ .shallows = .lava }, .model = .floor, .indent = true },
     .nested(.ramp),
     .nested(.ladder),
@@ -692,10 +749,27 @@ pub fn playButton(view: hud.View) rl.Rectangle {
     return row;
 }
 
-pub const Tab = enum { object, look, script };
+pub const Tab = enum { object, look, script, portraits };
 
 pub fn tabButton(view: hud.View, t: Tab) rl.Rectangle {
-    return ui.tabStrip(view, 16, ui.tab_height, std.enums.values(Tab).len, @intFromEnum(t));
+    // Tabs share the row by the length of their titles.
+    const padding = 3;
+    const all = comptime std.enums.values(Tab);
+    var before: usize = 0;
+    var total: usize = 0;
+    for (all) |tab| {
+        const width = ui.tagTitle(tab).len + padding;
+        if (@intFromEnum(tab) < @intFromEnum(t)) before += width;
+        total += width;
+    }
+    const row = ui.inspectorRow(view, 16, ui.tab_height);
+    const unit = (row.width - ui.tab_gap * @as(f32, @floatFromInt(all.len))) / @as(f32, @floatFromInt(total));
+    return rl.Rectangle.init(
+        row.x + unit * @as(f32, @floatFromInt(before)) + ui.tab_gap * @as(f32, @floatFromInt(@intFromEnum(t))),
+        row.y,
+        unit * @as(f32, @floatFromInt(ui.tagTitle(t).len + padding)),
+        row.height,
+    );
 }
 
 const Unselected = struct {
@@ -712,6 +786,7 @@ fn unselected(armed: editor.Armed) Unselected {
         .water => |kind| .{ .heading = armedLabel(armed).?, .hint = switch (kind) {
             .clear => .{ "Water settings apply", "to every map." },
             .murkwater => .{ "Fill an enclosed basin", "with murkwater." },
+            .fungal_soup => .{ "Fill an enclosed basin", "with fungal soup." },
             .lava => .{ "Fill an enclosed basin", "with lava." },
         } },
         .shallows => .{ .heading = armedLabel(armed).?, .settings = &cover_settings, .hint = .{ "Shallows follow the", "ground height." } },
@@ -874,7 +949,7 @@ pub const Save = struct {
     pub const Copy = struct { name: map_names.Name, w: f32, d: f32 };
 };
 pub const MapRename = struct { before: map_names.Name, after: map_names.Name };
-pub const Request = union(enum) { none, opened, renamed: MapRename, save: Save, save_as, leave, transition: Destination, discard: Destination, playtest, play_here: rl.Vector3, fight: foes.Kind, isolate, script };
+pub const Request = union(enum) { none, opened, renamed: MapRename, save: Save, save_as, leave, transition: Destination, discard: Destination, playtest, play_here: rl.Vector3, fight: foes.Kind, isolate, script, portraits };
 
 fn objectOpponent(e: *const editor.Editor) ?foes.Kind {
     if (e.selection.items.len > 1) return null;
@@ -891,6 +966,7 @@ pub const Panel = struct {
     palette_group: ?Group = null,
     gauge: ?struct { gauge: Gauge, press_x: f32, started: bool } = null,
     prompt: ?Prompt = null,
+    typing: ?editor_prompt.NameEdit = null,
 
     pub fn deinit(p: *Panel) void {
         p.closePrompt();
@@ -925,6 +1001,7 @@ pub const Panel = struct {
             .unsaved, .leave, .new, .title, .area, .rename_file, .item, .menu, .favorite_name, .favorite_menu, .remove_favorite => {},
         };
         p.prompt = null;
+        p.typing = null;
     }
 
     pub fn overUi(p: *const Panel, view: hud.View, mouse: rl.Vector2) bool {
@@ -1053,6 +1130,7 @@ pub const Panel = struct {
         if (rl.checkCollisionPointRec(mouse, playButton(view))) return .playtest;
         for (std.enums.values(Tab)) |t| if (rl.checkCollisionPointRec(mouse, tabButton(view, t))) {
             if (t == .script) return .script;
+            if (t == .portraits) return .portraits;
             if (t == .object) look.setIsolated(false);
             p.tab = t;
             return .none;
@@ -1236,7 +1314,7 @@ pub const Panel = struct {
         }
         const box = promptBox(view);
         const mouse = view.toView(in.mouse);
-        const c = PromptInput{ .in = in, .view = view, .box = box, .mouse = mouse, .answer = promptAnswer(in, mouse, box), .area = area };
+        const c = PromptInput{ .in = in, .view = view, .box = box, .mouse = mouse, .answer = promptAnswer(in, mouse, box), .edited = p.typeName(&in, mouse, box), .area = area };
         return switch (p.prompt.?) {
             .unsaved => |destination| UnsavedPrompt.update(destination, p, &c),
             .leave => LeavePrompt.update(p, &c),
@@ -1244,6 +1322,18 @@ pub const Panel = struct {
             .favorite_menu => |*menu| p.chooseFavoriteAction(e, menu, &c),
             inline else => |*prompt| prompt.update(p, e, &c),
         };
+    }
+
+    fn typeName(p: *Panel, in: *const editor_input.Input, mouse: rl.Vector2, box: rl.Rectangle) bool {
+        const entry = p.prompt.?.entry(box) orelse return false;
+        if (p.typing == null) p.typing = .init(entry.value.constSlice(), entry.rules, map_names.name_capacity);
+        const typing = &p.typing.?;
+        typing.place(entry.row, Size.value, 1);
+        _ = typing.point(mouse, .{ .mouse_pressed = in.pressed, .mouse_down = in.down, .mouse_released = in.released }, in.shift, rl.getTime());
+        typing.press(in.textKeys());
+        if (std.mem.eql(u8, typing.value(), entry.value.constSlice())) return false;
+        entry.value.* = map_names.boundedName(typing.value());
+        return true;
     }
 
     fn chooseMenuAction(p: *Panel, e: *editor.Editor, menu: *const editor.Menu, c: *const PromptInput) !Request {
@@ -1281,11 +1371,15 @@ pub const Panel = struct {
         return .none;
     }
 
+    fn typingNow(p: *const Panel) ?*const editor_prompt.NameEdit {
+        return if (p.typing) |*typing| typing else null;
+    }
+
     pub fn drawModal(p: *const Panel, e: *const editor.Editor, font: rl.Font) void {
         const prompt = p.prompt orelse return;
         const view = ui.begin();
         defer rl.endMode2D();
-        drawPrompt(prompt, e, font, view, false);
+        drawPrompt(prompt, p.typingNow(), e, font, view, false);
         drawMessage(e, font, view);
     }
 
@@ -1304,25 +1398,35 @@ pub const Panel = struct {
     pub fn placementTip(view: hud.View, map: *const world.World, id: ?u32, hover: *Hover) void {
         if (!ui.inViewport(view, hover.pointer orelse return)) return;
         const p = map.at(id orelse return) orelse return;
-        var buf: [256]u8 = undefined;
         if (p.kind == .chest or p.kind == .cracked_fragment) {
-            var text_stream = std.io.fixedBufferStream(&buf);
-            const out = text_stream.writer();
-            out.writeAll(if (p.kind == .chest) "Chest" else "Pickup") catch unreachable;
+            const chest = "Chest";
+            const pickup = "Pickup";
+            const loot_text = text_format.Format("\n{s}   {d}", .{ text_format.longest(map_items.Item, map_items.Item.name), u8 });
+            var tip: std.BoundedArray(u8, @max(chest.len, pickup.len) + map_items.Loot.items.len * loot_text.max) = .{};
+            tip.appendSliceAssumeCapacity(if (p.kind == .chest) chest else pickup);
             for (map_items.Loot.items) |item| {
                 const count = p.loot.count(item);
-                if (count > 0) out.print("\n{s}   {d}", .{ item.name(), count }) catch unreachable;
+                var row: loot_text.Buffer = undefined;
+                if (count > 0) tip.appendSliceAssumeCapacity(loot_text.print(&row, .{ item.name(), count }));
             }
-            return hover.atPointer(p.id, text_stream.getWritten());
+            return hover.atPointer(p.id, tip.constSlice());
         }
         const kind = p.kind.spawnKind() orelse return;
-        const info = std.fmt.bufPrint(&buf, "{s}   {d} HP\nAI   {s}\nSpawn time   {s}", .{
-            Model.of(p.kind).fullName(), @import("foe.zig").tuning(kind).hp, if (kind == .mimic) "Waits for opening" else p.foeAI().label(), p.spawnTime().label(),
-        }) catch unreachable;
+        const ambush = "Waits for opening";
+        const foe_text = text_format.Format("{s}   {d} HP\nAI   {s}\nSpawn time   {s}", .{
+            text_format.longest(Model, Model.fullName),
+            u16,
+            @max(ambush.len, text_format.longest(map_placement.FoeAI, map_placement.FoeAI.label)),
+            text_format.longest(map_placement.SpawnTime, map_placement.SpawnTime.label),
+        });
+        var buf: foe_text.Buffer = undefined;
+        const info = foe_text.print(&buf, .{
+            Model.of(p.kind).fullName(), @import("foe.zig").tuning(kind).hp, if (kind == .mimic) ambush else p.foeAI().label(), p.spawnTime().label(),
+        });
         hover.atPointer(p.id, info);
     }
 
-    pub fn draw(p: *const Panel, e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, draft: wardrobe.Looks, font: rl.Font, pad: bool, script_open: bool, hover: *Hover, sky_preview: ?rl.Texture2D) void {
+    pub fn draw(p: *const Panel, e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, draft: wardrobe.Looks, font: rl.Font, mode: struct { pad: bool, covered: bool }, hover: *Hover, sky_preview: ?rl.Texture2D) void {
         const view = ui.begin();
         defer rl.endMode2D();
         if (!look.isolated) placementTip(view, &e.map, tool.hover, hover);
@@ -1379,18 +1483,19 @@ pub const Panel = struct {
         hover.offer(fileButton(view, .save_as), "Save a separate map and keep editing the copy. Local doors link within the copy.");
         hover.offer(tabButton(view, .look), if (look.isolated) "Changes here affect every map that uses these defaults." else "Edit selected objects of the same type or open the shared defaults.");
         hover.offer(tabButton(view, .script), "Write dialogue, set flags and choose what happens when a trigger fires.");
+        hover.offer(tabButton(view, .portraits), "Set the angle, lighting, filter and expression of every portrait, and save versions for different lines.");
         drawStatus(e, tool, look.isolated, font, view);
-        if (!script_open or p.prompt != null) drawMessage(e, font, view);
-        if (p.prompt == null and !script_open) drawHints(e, tool, look, view, pad, p.tab == .look, layout);
+        if (!mode.covered or p.prompt != null) drawMessage(e, font, view);
+        if (p.prompt == null and !mode.covered) drawHints(e, tool, look, view, mode.pad, p.tab, layout);
         if (tool.box) |b| {
-            const r = editor_tool.BoxSelect.span(view.toView(b.from), view.toView(b.to));
+            const r = editor_box.BoxSelect.span(view.toView(b.from), view.toView(b.to));
             rl.drawRectangleRec(r, hud.withAlpha(ui.chosen, 40));
             rl.drawRectangleLinesEx(r, 1, hud.withAlpha(ui.chosen, 200));
         }
 
         drawInspector(font, view, p.tab);
         if (p.tab == .object) drawObject(e, draft, font, view, hover, sky_preview) else if (look.isolated) look.draw(draft, font, view, hover) else look.drawObject(e, draft, font, view, hover);
-        if (p.prompt) |pr| drawPrompt(pr, e, font, view, pad);
+        if (p.prompt) |pr| drawPrompt(pr, p.typingNow(), e, font, view, mode.pad);
     }
 
     pub fn selectPaint(p: *Panel, e: *editor.Editor, look: *editor_look.Look) void {
@@ -1404,11 +1509,13 @@ pub const Panel = struct {
     fn drawObject(e: *const editor.Editor, draft: wardrobe.Looks, font: rl.Font, view: hud.View, hover: *Hover, sky_preview: ?rl.Texture2D) void {
         const x = inspectorX(view);
         var buf: [map_names.name_capacity + 1]u8 = undefined;
+        const count_text = text_format.Format("{d} selected", .{usize});
+        var count_buf: count_text.Buffer = undefined;
         const empty = unselected(e.armed);
         const heading: [:0]const u8 = if (e.lead() == null)
             empty.heading
         else if (e.selection.items.len > 1)
-            std.fmt.bufPrintZ(&buf, "{d} selected", .{e.selection.items.len}) catch unreachable
+            count_text.print(&count_buf, .{e.selection.items.len})
         else if (e.lead() == editor.start_id)
             armedLabel(.start).?
         else if (e.firstPlacement()) |first|
@@ -1432,16 +1539,16 @@ pub const Panel = struct {
             if (hover.over(row)) hover.offer(row, gauge.tip(e.leadKind()));
             const value = gaugeValue(e, &draft.water, gauge);
             const r = gauge.range(e.leadKind());
+            var value_buf: ui.ValueBuffer = undefined;
+            var water_buf: WaterControl.ValueBuffer = undefined;
             const shown = if (gauge == .field)
-                gauge.field.valueText(&buf, r.step, value)
+                gauge.field.valueText(&value_buf, r.step, value)
             else if (gauge.setting == .sky and gauge.setting.sky != .height)
-                std.fmt.bufPrintZ(&buf, "{d:.0}%", .{value}) catch unreachable
+                ui.percentText(&value_buf, value)
             else if (gauge.water())
-                switch (gauge.setting.water) {
-                    inline else => |control| std.fmt.bufPrintZ(&buf, comptime control.valueFormat(), .{value}) catch unreachable,
-                }
+                gauge.setting.water.valueText(&water_buf, value)
             else
-                ui.valueText(&buf, r.step, value);
+                ui.valueText(&value_buf, r.step, value);
             ui.rowText(font, row, gauge.label(e.leadKind()), shown, gauge_text);
             ui.stepButtons(font, GaugeAt{ .view = view, .i = i }, GaugeAt.step, ui.rowColors(false));
             if (gauge == .field and gauge.field == .light_tint)
@@ -1517,7 +1624,9 @@ pub const Panel = struct {
         switch (DetailRows.of(at.kind)) {
             .none => {},
             .item => |action| {
-                const title = if (at.loot.total() == 1) at.loot.first().?.name() else std.fmt.bufPrintZ(&buf, "{d} items", .{at.loot.total()}) catch unreachable;
+                const total_text = text_format.Format("{d} items", .{u16});
+                var total_buf: total_text.Buffer = undefined;
+                const title = if (at.loot.total() == 1) at.loot.first().?.name() else total_text.print(&total_buf, .{at.loot.total()});
                 text(font, title, x, heading_y, Size.body, pen);
                 button(font, first, action.label(), ui.rowColors(false), Size.body);
                 hover.offer(first, actionTip(action));
@@ -1598,8 +1707,9 @@ fn drawStatus(e: *const editor.Editor, tool: *const editor_tool.Tool, isolated: 
     const bar = ui.statusBar(view);
     rl.drawRectangleRec(bar, forest);
     rl.drawRectangleRec(rl.Rectangle.init(bar.x, bar.y, bar.width, 1), ui.rule);
-    var fps_buf: [24]u8 = undefined;
-    const fps = std.fmt.bufPrintZ(&fps_buf, "{d} FPS", .{rl.getFPS()}) catch unreachable;
+    const fps_text = text_format.Format("{d} FPS", .{i32});
+    var fps_buf: fps_text.Buffer = undefined;
+    const fps = fps_text.print(&fps_buf, .{rl.getFPS()});
     const fps_x = bar.x + bar.width - hud.width(font, fps, Size.caption, 0) - 12;
     const y = ui.middleY(bar, Size.caption);
     text(font, fps, fps_x, y, Size.caption, ui.muted);
@@ -1663,7 +1773,7 @@ fn mapAction(e: *const editor.Editor, tool: *const editor_tool.Tool) []const Hin
         .ground => &.{ .{ left, "Sculpt height" }, .{ shifted, "Flatten" } },
         .water => comptime &.{ .{ left, editor.Action.fill.label() }, .{ shifted, editor.Action.drain.label() } },
         .shallows => &.{ .{ left, "Paint shallows" }, .{ shifted, "Erase" } },
-        .area_border => switch (tool.border) {
+        .area_border => switch (tool.border.draft) {
             .choose => &.{ .{ left, "Choose the new area" }, .{ right_click, "Remove last point" } },
             .triangle => |*path| if (path.len == 1)
                 &.{ .{ left, "Place second corner" }, .{ right_click, "Remove last point" } }
@@ -1671,7 +1781,7 @@ fn mapAction(e: *const editor.Editor, tool: *const editor_tool.Tool) []const Hin
                 &.{ .{ left, "Place last corner and name area" }, .{ right_click, "Remove last point" } },
             .draw => &.{ .{ left, "Add points and end on a border" }, .{ right_click, "Remove last point" } },
             .shape => &.{.{ left, "Release to place the point" }},
-            .begin => if (tool.border_grip) |grip| switch (grip.part) {
+            .begin => if (tool.border.grip) |grip| switch (grip.part) {
                 .point => if (e.map.areas.cuts.items[grip.cut].isTriangle())
                     &.{ .{ left, "Drag point" }, .{ shifted, "Start a border" } }
                 else
@@ -1688,7 +1798,7 @@ fn mapAction(e: *const editor.Editor, tool: *const editor_tool.Tool) []const Hin
 
 const pan_keys = controls.direction_glyphs ++ "/" ++ Icon.arrows.text();
 
-fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, view: hud.View, pad: bool, look_tab: bool, layout: PaletteLayout) void {
+fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, view: hud.View, pad: bool, tab: Tab, layout: PaletteLayout) void {
     var h = hud.CommandRow{ .pad = pad };
     defer drawCommands(&h, view);
     const b = controls.bindings;
@@ -1702,7 +1812,7 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
         if (look.opponent() != null) h.bind(b.confirm, "Fight");
         h.bind(b.model, "Next model");
     }
-    if (look.isolated or (look_tab and look.wearer(e) != null)) {
+    if (look.isolated or (tab == .look and look.wearer(e) != null)) {
         if (look.model.parts().len > 0) {
             h.bind(b.part, "Next part");
             if (!look.generating and !look.slot.colorOnly()) {
@@ -1726,16 +1836,16 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
             return;
         }
     }
-    const hints: []const Hint = if (tool.location_path.len != 0)
+    const hints: []const Hint = if (tool.location.path.len != 0)
         &.{ .{ left, "Add a point or close at the first" }, .{ right_click, "Remove last point" } }
-    else if (tool.location_drag != null)
+    else if (tool.location.held != null)
         &.{.{ left, "Release to place the point" }}
-    else if (tool.location_grip) |grip|
+    else if (tool.location.grip) |grip|
         (if (grip.part == .line) &.{.{ left, "Add point" }} else &.{ .{ left, "Drag point" }, .{ right_click, "Delete point" } })
     else
         mapAction(e, tool);
     for (hints) |hint| h.action(hint[0], hint[1]);
-    if (tool.drag != null or tool.box != null or tool.location_from != null or tool.location_path.len != 0 or tool.location_drag != null or tool.border != .begin) {
+    if (tool.drag != null or tool.box != null or tool.location.from != null or tool.location.path.len != 0 or tool.location.held != null or tool.border.draft != .begin) {
         h.action(esc, "Cancel");
         return;
     }
@@ -1745,9 +1855,9 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
     if (e.armed == .area_border) return;
     if (!drawing_location and tool.hover != null and e.selected(tool.hover.?)) {
         const fields = e.editable(tool.hover.?);
-        for (editor_tool.wheel_hints) |hint| if (editor_fields.listed(fields, hint.field)) h.add(hint.text);
+        for (editor_wheel.wheel_hints) |hint| if (editor_fields.listed(fields, hint.field)) h.add(hint.text);
     } else h.action(Icon.wheel.text(), "Zoom");
-    if (!drawing_location and (tool.location_grip == null or tool.location_grip.?.part != .point)) h.action(Icon.right.text(), "Menu");
+    if (!drawing_location and (tool.location.grip == null or tool.location.grip.?.part != .point)) h.action(Icon.right.text(), "Menu");
     h.add(comptime "Drag " ++ Icon.right.text() ++ " Orbit");
     if (!drawing_location) {
         if (e.selection.items.len > 1 or e.leadKind() != null) {

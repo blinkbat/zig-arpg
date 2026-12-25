@@ -8,6 +8,8 @@ const workers = @import("workers.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
+
+const v = V.init;
 const terrain = arena.terrain;
 const V = rl.Vector3;
 
@@ -1104,7 +1106,7 @@ test "walking updates a bounded fog rectangle with the map's source row stride" 
     var rows_total: usize = 0;
     var rects_total: usize = 0;
     for (0..24) |_| {
-        for (0..2) |_| g.update(.{ .move = sim.v(1, 0, 0) }, area);
+        for (0..2) |_| g.update(.{ .move = v(1, 0, 0) }, area);
         g.vision.reveal(g.pos, area);
         const r = fade.update(&g.vision, g.time, serial) orelse continue;
         const height = r.y1 - r.y0;
@@ -1147,7 +1149,7 @@ test "a local fog reveal scans fewer chunks and matches a full fade rescan" {
     var total_partial: usize = 0;
     for (0..40) |step| {
         if (step % 3 == 0) {
-            for (0..2) |_| g.update(.{ .move = sim.v(1, 0, if (step % 2 == 0) 0.5 else -0.5) }, area);
+            for (0..2) |_| g.update(.{ .move = v(1, 0, if (step % 2 == 0) 0.5 else -0.5) }, area);
             g.vision.reveal(g.pos, area);
         }
         time += TerrainFade.seconds / 7;

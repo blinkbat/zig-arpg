@@ -17,6 +17,7 @@ const wood = @import("trunks.zig");
 const foes = @import("foe_kind.zig");
 const wardrobe = @import("wardrobe.zig");
 const cave = @import("cave.zig");
+const camper = @import("camper.zig");
 pub const bridge = @import("bridge.zig");
 const wreck = @import("wreck.zig");
 const arena_layout = @import("arena_layout.zig");
@@ -59,6 +60,7 @@ pub const spawnOf = arena_props.spawnOf;
 pub const fitted = arena_props.fitted;
 pub const gateOf = arena_props.gateOf;
 pub const brazierOf = arena_props.brazierOf;
+pub const litKind = arena_props.litKind;
 const belowGround = arena_props.belowGround;
 const V = rl.Vector3;
 const v = V.init;
@@ -112,6 +114,7 @@ pub const max_sight_blocks = max_blocks + max_gates * (Gate.stone_count - Gate.p
 pub const max_trees = 8192;
 pub const max_birds = 512;
 pub const max_rats = 512;
+pub const max_campers = 32;
 pub const max_schools = 512;
 pub const max_firefly_groups = 512;
 pub const max_spawns = foes.slots / 2;
@@ -144,6 +147,7 @@ pub const PlacementCap = enum {
     birds,
     schools,
     rats,
+    campers,
     items,
     chests,
     crystals,
@@ -166,7 +170,7 @@ pub const PlacementCap = enum {
                 .cliff => .caves,
                 .bridge => .bridges,
                 .location => .locations,
-                .prop => .props,
+                .prop => if (camper.kindOf(k) != null) .campers else .props,
                 .fixture, .landform, .wildlife => switch (k.base()) {
                     .gate => .gates,
                     .brazier => .braziers,
@@ -182,6 +186,14 @@ pub const PlacementCap = enum {
         };
     }
 
+    fn shared(kind: map_placement.Kind) std.EnumSet(PlacementCap) {
+        var caps = std.EnumSet(PlacementCap).initEmpty();
+        caps.insert(of(kind) orelse return caps);
+        if (camper.kindOf(kind) != null) caps.insert(.props);
+        if (litKind(kind)) caps.insert(.braziers);
+        return caps;
+    }
+
     pub fn limit(cap: PlacementCap) usize {
         return switch (cap) {
             .gates => max_gates,
@@ -191,6 +203,7 @@ pub const PlacementCap = enum {
             .spawns => max_spawns,
             .birds => max_birds,
             .rats => max_rats,
+            .campers => max_campers,
             .schools => max_schools,
             .fireflies => max_firefly_groups,
             .items => max_items,
@@ -222,15 +235,15 @@ pub const PlacementCensus = struct {
     }
 
     pub fn add(c: *PlacementCensus, kind: map_placement.Kind) void {
-        const cap = PlacementCap.of(kind) orelse return;
-        c.counts.getPtr(cap).* += 1;
+        var caps = PlacementCap.shared(kind).iterator();
+        while (caps.next()) |cap| c.counts.getPtr(cap).* += 1;
         if (foeKind(kind)) |foe| c.bodies += foe.slotsNeeded();
     }
 
     pub fn full(c: *const PlacementCensus, kind: map_placement.Kind) bool {
-        const cap = PlacementCap.of(kind) orelse return false;
-        const bodies = if (foeKind(kind)) |foe| c.bodies + foe.slotsNeeded() else 0;
-        return c.counts.get(cap) + 1 > cap.limit() or bodies > foes.slots;
+        var caps = PlacementCap.shared(kind).iterator();
+        while (caps.next()) |cap| if (c.counts.get(cap) + 1 > cap.limit()) return true;
+        return if (foeKind(kind)) |foe| c.bodies + foe.slotsNeeded() > foes.slots else false;
     }
 };
 
@@ -801,6 +814,10 @@ pub const Arena = struct {
         return self.loaded_layout.rats.constSlice();
     }
 
+    pub fn campers(self: *const Arena) []const map_placement.Placement {
+        return self.loaded_layout.campers.constSlice();
+    }
+
     pub fn schools(self: *const Arena) []const map_placement.Placement {
         return self.loaded_layout.schools.constSlice();
     }
@@ -1104,10 +1121,12 @@ pub const Arena = struct {
                 .rats => next.rats.append(p) catch return error.TooManyRats,
                 .schools => next.schools.append(p) catch return error.TooManySchools,
                 .fireflies => next.fireflies.append(.of(p)) catch return error.TooManyFireflyGroups,
-                .props => {
+                .campers, .props => {
                     if (next.props.len + next.drop_boulders.len == max_props) return error.TooManyProps;
+                    if (cap == .campers) next.campers.append(p) catch return error.TooManyCampers;
                     if (!raw.isLooseBoulder()) {
                         next.props.appendAssumeCapacity(propOf(p));
+                        if (litKind(p.kind)) next.braziers.append(brazierOf(p)) catch return error.TooManyBraziers;
                     } else if (!raw.isDropBoulder()) {
                         next.drop_boulders.appendAssumeCapacity(.of(raw, ground, null));
                     } else {
@@ -1157,9 +1176,8 @@ pub const Arena = struct {
         for (next.chests.constSlice()) |c| next.blocks.append(c.block()) catch return error.TooManyBlocks;
         for (next.crystals.constSlice()) |c| next.blocks.append(c.block()) catch return error.TooManyBlocks;
         for (next.props.constSlice()) |*prop| {
-            if (prop.hides) continue;
-            if (!belowGround(prop.box, ground)) next.blocks.appendAssumeCapacity(prop.box);
-            if (prop.bow) |bow| for (bow) |box| {
+            if (!prop.hides and !belowGround(prop.box, ground)) next.blocks.appendAssumeCapacity(prop.box);
+            if (prop.wings) |wings| for (wings) |box| {
                 if (!belowGround(box, ground)) next.blocks.appendAssumeCapacity(box);
             };
         }
@@ -1432,7 +1450,7 @@ pub const Arena = struct {
         var fires = Layout.nearIn(&layout.brazier_cells, layout.braziers.len, a, b, 0);
         while (fires.next()) |i_fire| {
             const brazier = &layout.braziers.constSlice()[i_fire];
-            if (!strike.overlaps(brazier.strike_bounds)) continue;
+            if (brazier.carried() or !strike.overlaps(brazier.strike_bounds)) continue;
             const start = brazier.local(a);
             const end = brazier.local(b);
             var t = Interval{};

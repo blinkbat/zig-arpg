@@ -13,13 +13,16 @@ pub fn fixtureName(comptime name: []const u8) []const u8 {
 
 pub const fixture_map = fixtureName("fixture");
 pub const lava_fixture = fixtureName("lava_cave");
+pub const formation_fixture = fixtureName("formations");
 pub const mushroom_fixture = fixtureName("mushrooms");
+pub const camp_fixture = fixtureName("camp");
 pub const terrain_fixture = fixtureName("terrain");
 pub const shore_fixture = fixtureName("shore");
 pub const cliffs_fixture = fixtureName("cliffs");
 pub const bridge_fixture = fixtureName("bridges");
 pub const plank_bridges_fixture = fixtureName("plank_bridges");
 pub const corruptor_fixture = fixtureName("corruptor");
+pub const fungal_fixture = fixtureName("fungal_warden");
 pub const lantern_fixture = fixtureName("mother_lantern");
 pub const toad_fixture = fixtureName("great_twinned_toad");
 pub const centipede_fixture = fixtureName("twinned_centipede");

@@ -2,6 +2,8 @@ const std = @import("std");
 const V = @import("raylib").Vector3;
 const v = V.init;
 
+pub const zero = v(0, 0, 0);
+
 pub fn validText(text: []const u8) bool {
     return std.mem.indexOfScalar(u8, text, 0) == null and std.unicode.utf8ValidateSlice(text);
 }
@@ -46,6 +48,10 @@ pub fn ramp(t: f32, lo: f32, hi: f32) f32 {
 pub fn ease(t: f32, lo: f32, hi: f32) f32 {
     const u = ramp(t, lo, hi);
     return u * u * (3 - 2 * u);
+}
+
+pub fn number(i: usize) f32 {
+    return @floatFromInt(i);
 }
 
 pub fn toByte(unit: f32) u8 {

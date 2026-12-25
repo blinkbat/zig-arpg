@@ -84,7 +84,7 @@ pub const Field = enum {
         };
     }
 
-    pub fn valueText(f: Field, buf: []u8, step: f32, value: f32) [:0]const u8 {
+    pub fn valueText(f: Field, buf: *ui.ValueBuffer, step: f32, value: f32) [:0]const u8 {
         return switch (f) {
             .spawn_time => optionLabel(placement.SpawnTime, value),
             .ai => optionLabel(placement.FoeAI, value),
@@ -93,8 +93,8 @@ pub const Field = enum {
             .light_tint => placement.light_tints[@intFromFloat(value)].name,
             .light_night => if (value == 0) "Always" else "Night only",
             .light_sight => if (value == 0) "Normal" else "Extended",
-            .light => if (value == 0) "Off" else percent(buf, value),
-            .ricketiness, .light_fade, .light_round => percent(buf, value),
+            .light => if (value == 0) "Off" else ui.percentText(buf, value),
+            .ricketiness, .light_fade, .light_round => ui.percentText(buf, value),
             .yaw, .lean, .lean_dir, .scale, .lift, .seed, .w, .d, .top, .missing => ui.valueText(buf, step, value),
         };
     }
@@ -105,10 +105,6 @@ pub const Field = enum {
 
     comptime {
         if (@intFromEnum(placement.LocalWeather.moonbeams) != std.enums.values(placement.LocalWeather).len - 1) @compileError("Day weather stops before the night-only weather, so moonbeams must stay last");
-    }
-
-    fn percent(buf: []u8, value: f32) [:0]const u8 {
-        return std.fmt.bufPrintZ(buf, "{d:.0}%", .{value}) catch unreachable;
     }
 
     fn bounded(kind: ?Kind, f: Field, step: f32) ui.Range {

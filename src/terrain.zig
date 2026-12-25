@@ -21,7 +21,6 @@ const grid_data = @import("terrain_grid.zig");
 pub const side = grid_data.side;
 pub const CoverRows = grid_data.CoverRows;
 pub const legacy_side = grid_data.legacy_side;
-pub const legacy_pad = grid_data.legacy_pad;
 pub const padFor = grid_data.padFor;
 pub const count = grid_data.count;
 pub const CellId = grid_data.CellId;
@@ -58,7 +57,6 @@ pub const levelRise = grid_data.levelRise;
 pub const waterRise = grid_data.waterRise;
 pub const index = grid_data.index;
 pub const coords = grid_data.coords;
-pub const lastCell = grid_data.lastCell;
 pub const cellEdge = grid_data.cellEdge;
 pub const cellSpan = grid_data.cellSpan;
 pub const coord = grid_data.coord;
@@ -92,7 +90,6 @@ pub fn tileIndex(ti: usize, tj: usize) usize {
 }
 const TileRise = struct { inner: f32 = -std.math.inf(f32), west: f32 = -std.math.inf(f32), east: f32 = -std.math.inf(f32), north: f32 = -std.math.inf(f32), south: f32 = -std.math.inf(f32) };
 pub const Ramp = terrain_features.Ramp;
-pub const CliffEdge = terrain_features.CliffEdge;
 pub const cliffCells = terrain_features.cliffCells;
 pub const facingUp = terrain_features.facingUp;
 pub const rampYaw = terrain_features.rampYaw;
@@ -171,14 +168,11 @@ pub const Spread = terrain_ponds.Spread;
 pub const Ladder = terrain_features.Ladder;
 pub const advanceProgress = terrain_features.advanceProgress;
 
-pub const bend_points = terrain_corners.bend_points;
 pub const max_rim_points = terrain_corners.max_rim_points;
 pub const z_profile_start = terrain_corners.z_profile_start;
-pub const Profile = terrain_corners.Profile;
 pub const profiles = terrain_corners.profiles;
 pub const corner_bits = terrain_corners.corner_bits;
 pub const corner_mask = terrain_corners.corner_mask;
-pub const Bend = terrain_corners.Bend;
 
 pub fn underSurface(pos: Vector3, surface: f32) bool {
     return pos.y < surface - 0.01;

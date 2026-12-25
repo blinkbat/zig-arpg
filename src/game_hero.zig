@@ -6,9 +6,11 @@ const progression = @import("progression.zig");
 const game_attack = @import("game_attack.zig");
 const game_bodies = @import("game_bodies.zig");
 const game_foes = @import("game_foes.zig");
+const fx = @import("fx.zig");
 const game_harm = @import("game_harm.zig");
 const game_projectiles = @import("game_projectiles.zig");
 const game_rest = @import("game_rest.zig");
+const game_surroundings = @import("game_surroundings.zig");
 const hero_action = @import("hero_action.zig");
 const world_file = @import("world.zig");
 const arena = @import("arena.zig");
@@ -21,6 +23,9 @@ const mimic = @import("mimic.zig");
 const script = @import("map_script.zig");
 
 const Game = game.Game;
+const Queue = game.Queue;
+const Feel = game.Feel;
+const Traveler = game.Traveler;
 const Action = hero_action.Action;
 const Charge = hero_action.Charge;
 const Flask = hero_action.Flask;
@@ -43,19 +48,19 @@ const stamina_flash_time = game.stamina_flash_time;
 const tick = sim_time.tick;
 const v = V.init;
 pub const windrunner_cost_scale = hero_action.percentFactor(Capstone.windrunner_discount_percent, true);
-const zero = game.zero;
+const zero = calc.zero;
 const Capstone = progression.Capstone;
 
-pub fn flaskCharges(g: *const Game, kind: Flask) u8 {
+pub fn flaskCharges(hero: *const Traveler, kind: Flask) u8 {
     return switch (kind) {
-        .life => g.traveler.life_flasks,
-        .mana => g.traveler.mana_flasks,
+        .life => hero.life_flasks,
+        .mana => hero.mana_flasks,
     };
 }
 
 pub fn beginDrink(g: *Game) bool {
     const flask = g.traveler.selected_flask;
-    if (flaskCharges(g, flask) == 0) return false;
+    if (flaskCharges(&g.traveler, flask) == 0) return false;
     if (switch (flask) {
         .life => g.traveler.hp >= g.traveler.stats.maxHp(),
         .mana => g.traveler.mana >= g.traveler.stats.maxMana(),
@@ -70,7 +75,7 @@ pub fn finishDrink(g: *Game, flask: Flask) void {
         .life => {
             g.traveler.life_flasks -= 1;
             g.traveler.hp = @min(g.traveler.stats.maxHp(), g.traveler.hp +| hero_action.flask_heal);
-            if (g.traveler.hp == g.traveler.stats.maxHp()) game_harm.clearLifeRecovery(g);
+            if (g.traveler.hp == g.traveler.stats.maxHp()) game_harm.clearLifeRecovery(&g.traveler);
         },
         .mana => {
             const max = g.traveler.stats.maxMana();
@@ -78,12 +83,12 @@ pub fn finishDrink(g: *Game, flask: Flask) void {
             g.traveler.mana = @min(max, g.traveler.mana + max * hero_action.flask_mana_fraction);
         },
     }
-    healBurst(g);
-    game_harm.jolt(g, .{ .high = 0.15 });
+    healBurst(&g.fx, g.pos);
+    game_harm.jolt(&g.feel, .{ .high = 0.15 });
 }
 
-pub fn healBurst(g: *Game) void {
-    g.fx.burst(.heal, g.pos, zero, 14, 0.65);
+pub fn healBurst(effects: *fx.Effects, at: V) void {
+    effects.burst(.heal, at, zero, 14, 0.65);
 }
 
 pub fn interruptAction(g: *Game) void {
@@ -103,40 +108,40 @@ pub fn think(g: *Game, comptime thought: *const script.Line) void {
     g.script.openStandalone(thought);
 }
 
-pub fn warnStamina(g: *Game) void {
-    refuse(g, &g.feel.stamina_flash, .{ .low = 0.17, .high = 0.19 });
+pub fn warnStamina(feel: *Feel) void {
+    refuse(feel, &feel.stamina_flash, .{ .low = 0.17, .high = 0.19 });
 }
 
-pub fn refuse(g: *Game, flash: *f32, kick: Jolt) void {
+pub fn refuse(feel: *Feel, flash: *f32, kick: Jolt) void {
     flash.* = stamina_flash_time;
-    game_harm.jolt(g, kick);
+    game_harm.jolt(feel, kick);
 }
 
-pub fn acquire(g: *Game, loot: Loot) void {
+pub fn acquire(hero: *Traveler, loot: Loot) void {
     for (Loot.items) |item| {
         const count = loot.count(item);
         if (count == 0) continue;
-        const fragments_before = g.traveler.fragments;
+        const fragments_before = hero.fragments;
         const gained = switch (item) {
             .cracked_fragment => fragments: {
-                g.traveler.fragments +|= @as(u16, count) * cracked_fragment_value;
-                break :fragments if (g.traveler.fragments > fragments_before) count else 0;
+                hero.fragments +|= @as(u16, count) * cracked_fragment_value;
+                break :fragments if (hero.fragments > fragments_before) count else 0;
             },
             .arrows => arrows: {
-                const before = g.traveler.arrows;
-                g.traveler.arrows +|= count;
-                break :arrows g.traveler.arrows - before;
+                const before = hero.arrows;
+                hero.arrows +|= count;
+                break :arrows hero.arrows - before;
             },
             inline else => |gear| gain: {
                 const equipment = comptime gear.equipment().?;
-                g.traveler.gear_access = g.traveler.gear_access.unlock(equipment);
-                if (@hasField(Tips, @tagName(gear)) and !g.traveler.loot_notices.seen.contains(gear)) {
-                    @field(g.traveler.tips, @tagName(gear)) = .{ .active = true };
+                hero.gear_access = hero.gear_access.unlock(equipment);
+                if (@hasField(Tips, @tagName(gear)) and !hero.loot_notices.seen.contains(gear)) {
+                    @field(hero.tips, @tagName(gear)) = .{ .active = true };
                 }
                 break :gain count;
             },
         };
-        if (gained != 0) g.traveler.loot_notices.gain(item, gained, g.traveler.fragments - fragments_before);
+        if (gained != 0) hero.loot_notices.gain(item, gained, hero.fragments - fragments_before);
     }
 }
 
@@ -144,7 +149,7 @@ pub fn collectChestLoot(g: *Game, i: usize) void {
     const c = &g.chests.slice()[i];
     if (c.opened == null or c.collected != null) return;
     c.collected = g.time;
-    acquire(g, c.at.loot);
+    acquire(&g.traveler, c.at.loot);
 }
 
 pub fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) void {
@@ -158,7 +163,7 @@ pub fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) voi
         .item => |i| {
             const pickup = &g.items.slice()[i];
             pickup.collected = g.time;
-            acquire(g, pickup.loot);
+            acquire(&g.traveler, pickup.loot);
         },
         .chest => |i| {
             g.chests.slice()[i].opened = g.time;
@@ -204,11 +209,13 @@ pub fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) voi
 pub fn advanceUpright(g: *Game, input: Input, step: *Step, area: *arena.Arena) bool {
     if (g.state == .dead) {
         game_projectiles.advanceProjectiles(g, step.before, area, false);
+        game_surroundings.advanceGas(g, area, false);
         g.death_age = @min(fall_time + death_hold, g.death_age + tick);
         return false;
     }
     if (g.resting != null) {
         game_projectiles.advanceProjectiles(g, step.before, area, false);
+        game_surroundings.advanceGas(g, area, false);
         game_rest.advanceRest(g, input, area);
         return false;
     }
@@ -229,7 +236,7 @@ pub fn struggle(g: *Game, input: Input) Input {
     g.velocity = zero;
     if (input.requestedAction() != .idle or input.guard_pressed or input.interact or input.drink_flask) {
         g.hazards.struggle();
-        game_harm.jolt(g, .{ .shake = 0.05, .low = 0.2, .high = 0.3 });
+        game_harm.jolt(&g.feel, .{ .shake = 0.05, .low = 0.2, .high = 0.3 });
     }
     return .{
         .aim = input.facingDirection(),
@@ -255,9 +262,9 @@ pub const Intent = struct { request: Action, aim: V, locked_aim: ?V };
 
 pub fn readIntent(g: *Game, input: Input, step: *Step, area: *arena.Arena) Intent {
     if (input.cycle_flask) g.traveler.selected_flask = calc.cycle(Flask, g.traveler.selected_flask, true);
-    game_foes.shedSpores(g);
+    game_foes.shedSpores(&g.foes, &g.fx);
     countDown(&g.traveler.rest);
-    const released_queue = ageQueue(g, input);
+    const released_queue = ageQueue(&g.queue, input);
     countDown(&g.current.chain);
     g.refreshTarget(area);
     if (g.target) |i| step.lock = .{ .index = i, .hero = g.pos, .foe = g.foes[i].pos };
@@ -281,12 +288,12 @@ pub fn readIntent(g: *Game, input: Input, step: *Step, area: *arena.Arena) Inten
     return .{ .request = queueRequest(g, input, locked_aim, released_queue), .aim = locked_aim orelse input.facingDirection(), .locked_aim = locked_aim };
 }
 
-pub fn ageQueue(g: *Game, input: Input) ?Charge.Source {
-    countDown(&g.queue.time);
-    if (g.queue.time == 0 and g.queue.action != .idle) g.queue.clear();
-    if (g.queue.charge) |*charge| if (charge.phase == .drawing and charge.released(input)) {
+pub fn ageQueue(queue: *Queue, input: Input) ?Charge.Source {
+    countDown(&queue.time);
+    if (queue.time == 0 and queue.action != .idle) queue.clear();
+    if (queue.charge) |*charge| if (charge.phase == .drawing and charge.released(input)) {
         charge.phase = .committed;
-        if (charge.releaseAim(input)) |aim| g.queue.direction = calc.directionOrFacing(aim, g.queue.direction);
+        if (charge.releaseAim(input)) |aim| queue.direction = calc.directionOrFacing(aim, queue.direction);
         return charge.source;
     };
     return null;
@@ -344,7 +351,7 @@ pub fn braceForSprint(g: *Game, input: Input) void {
     const denied_run = g.current.action == .idle and input.run and !g.guard and g.traveler.sprint_exhausted and input.moving();
     if (denied_run and !g.sprint_denied) {
         g.traveler.rest = 0;
-        warnStamina(g);
+        warnStamina(&g.feel);
     }
     g.sprint_denied = denied_run;
 }
@@ -361,7 +368,7 @@ pub fn actOn(g: *Game, input: Input, intent: Intent, step: *Step, area: *arena.A
     if (g.current.action != .idle and g.current.action != .drink) return action_input;
     g.face = calc.directionOrFacing(intent.aim, g.face);
     refuseUnpaidQueue(g);
-    if (g.queue.action != .idle and g.traveler.stamina >= game_attack.cost(g, g.queue.action, g.queue.weapon)) {
+    if (g.queue.action != .idle and g.traveler.stamina >= game_attack.cost(&g.traveler, g.queue.action, g.queue.weapon)) {
         const attack_direction = if (g.queue.action == .roll) g.queue.direction else intent.locked_aim orelse g.queue.direction;
         g.face = calc.directionOrFacing(attack_direction, g.face);
         game_attack.startWith(g, g.queue.action, g.queue.weapon, g.queue.left, g.queue.charge);
@@ -376,24 +383,24 @@ pub fn actOn(g: *Game, input: Input, intent: Intent, step: *Step, area: *arena.A
 
 pub fn refuseUnpaidQueue(g: *Game) void {
     if (g.queue.action.shot() != null and g.traveler.arrows == 0) {
-        refuse(g, &g.feel.dry_bow, refused_kick);
+        refuse(&g.feel, &g.feel.dry_bow, refused_kick);
         g.queue.clear();
     }
     const bolts_full = g.traveler.memorized == .firebolt and g.firebolts.len == g.firebolts.capacity();
-    if (g.queue.action == .cast and (g.traveler.memorized == null or g.traveler.mana < game_attack.castManaCost(g, game_attack.castsCharged(g.queue.charge)) or bolts_full)) {
-        refuse(g, &g.feel.mana_flash, refused_kick);
+    if (g.queue.action == .cast and (g.traveler.memorized == null or g.traveler.mana < game_attack.castManaCost(&g.traveler, game_attack.castsCharged(g.queue.charge)) or bolts_full)) {
+        refuse(&g.feel, &g.feel.mana_flash, refused_kick);
         g.queue.clear();
     }
-    if (g.queue.action != .idle and g.traveler.stamina < game_attack.cost(g, g.queue.action, g.queue.weapon) and !g.queue.warned) {
+    if (g.queue.action != .idle and g.traveler.stamina < game_attack.cost(&g.traveler, g.queue.action, g.queue.weapon) and !g.queue.warned) {
         g.traveler.rest = 0;
-        warnStamina(g);
+        warnStamina(&g.feel);
         g.queue.warned = true;
     }
 }
 
 pub fn walk(g: *Game, input: Input, step: *Step, area: *arena.Arena) void {
     const movement = g.traveler.stats.factor(.move_speed);
-    const velocity = input.moveVelocity(g.guard, !g.traveler.sprint_exhausted).scale(movement);
+    const velocity = input.moveVelocity(.{ .guarding = g.guard, .can_run = !g.traveler.sprint_exhausted }).scale(movement);
     const next = game_bodies.moveHero(g, g.pos, offset(g.pos, velocity, tick), area);
     if (input.run and !g.guard and !g.traveler.sprint_exhausted) {
         const distance = distXZ(g.pos, next);
@@ -418,5 +425,5 @@ pub fn recover(g: *Game, request: Action, sprinted: bool) void {
     if ((g.current.action != .cast and request != .cast) or g.traveler.passives.hasCapstone(.wellspring)) {
         g.traveler.mana = @min(g.traveler.stats.maxMana(), g.traveler.mana + g.traveler.stats.manaRegen() * tick);
     }
-    game_harm.regenerateLife(g);
+    game_harm.regenerateLife(&g.traveler);
 }

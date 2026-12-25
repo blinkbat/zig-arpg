@@ -79,6 +79,7 @@ fn icon(token: [:0]const u8) art.Prompt {
 }
 
 pub fn width(font: rl.Font, text: [:0]const u8, size: f32, spacing: f32) f32 {
+    if (font.glyphCount == 0) return 0;
     if (!has(text)) return rl.measureTextEx(font, text, size, spacing).x;
     return layout(font, text, size, spacing, null);
 }

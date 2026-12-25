@@ -14,7 +14,7 @@ const ascii_count = ascii_last - ascii_first + 1;
 var small: rl.Texture2D = undefined;
 var large: rl.Texture2D = undefined;
 var panel_paper: rl.Texture2D = undefined;
-pub var data: rl.Font = undefined;
+pub var data: rl.Font = std.mem.zeroes(rl.Font);
 
 pub fn texture(bytes: []const u8) !rl.Texture2D {
     const image = try rl.loadImageFromMemory(".png", bytes);

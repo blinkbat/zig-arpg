@@ -1,4 +1,5 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const map_items = @import("map_items.zig");
 const map_names = @import("map_names.zig");
 const terrain_grid = @import("terrain_grid.zig");
@@ -31,6 +32,7 @@ const linkInput = editor_links.linkInput;
 const moss_ink = ui.moss_ink;
 const pen = ui.pen;
 const text = ui.text;
+const text_edit = @import("text_edit.zig");
 const warn = ui.warn;
 
 pub const FavoriteAction = enum {
@@ -90,10 +92,7 @@ pub const FavoriteName = struct {
     }
 
     pub fn update(edit: *FavoriteName, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
-        if (c.in.typed.len != 0 or c.in.backspace) {
-            editName(&edit.name, c.in, .title);
-            edit.failure = null;
-        }
+        if (c.edited) edit.failure = null;
         if (c.answer == .create) {
             edit.apply(e) catch |err| {
                 edit.failure = err;
@@ -108,7 +107,7 @@ pub const FavoriteName = struct {
     pub fn draw(edit: *const FavoriteName, c: PromptPaint) void {
         var buf: [prompt_text]u8 = undefined;
         promptTitle(c.font, c.box, if (edit.target == .rename) "Rename favorite" else "Name favorite");
-        drawName(c.font, linkInput(c.box, 0), edit.name.constSlice(), &buf, edit.failure != null);
+        c.drawName(linkInput(c.box, 0), edit.name, edit.failure != null);
         if (edit.failure) |err| text(c.font, favoriteFailure(&buf, err), c.box.x + prompt_inset, c.box.y + 148, Size.body, warn);
         c.drawAnswers("Apply", edit.ready() and edit.failure != @as(?anyerror, error.FavoriteNameInUse));
     }
@@ -133,6 +132,7 @@ pub const PromptInput = struct {
     box: rl.Rectangle,
     mouse: rl.Vector2,
     answer: ?NewChoice,
+    edited: bool = false,
     area: *arena.Arena,
 
     pub fn pointerButtons(c: *const PromptInput) controls.MenuInput {
@@ -146,6 +146,16 @@ pub const PromptPaint = struct {
     view: hud.View,
     box: rl.Rectangle,
     pad: bool,
+    typing: ?*const NameEdit = null,
+
+    pub fn drawName(c: PromptPaint, row: rl.Rectangle, name: map_names.Name, invalid: bool) void {
+        var edit = if (c.typing) |typing| typing.* else NameEdit.init(name.constSlice(), .line, map_names.name_capacity);
+        edit.place(row, Size.value, 1);
+        ui.fieldFrame(row, if (invalid) .invalid else .typing, false);
+        c.view.beginScissor(hud.outset(row, -4));
+        edit.draw();
+        rl.endScissorMode();
+    }
 
     pub fn buttons(c: PromptPaint, label: [:0]const u8, ready: bool) void {
         button(c.font, newButton(c.box, .create), label, if (ready) ui.approve else ui.quiet, Size.button);
@@ -175,10 +185,7 @@ pub const AreaName = struct {
     }
 
     pub fn update(edit: *AreaName, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
-        if (c.in.typed.len != 0 or c.in.backspace) {
-            editName(&edit.title, c.in, .title);
-            edit.message = null;
-        }
+        if (c.edited) edit.message = null;
         if (c.answer == .create) {
             e.editArea(edit.edit, map_names.titleName(edit.title.constSlice())) catch |err| {
                 edit.message = switch (err) {
@@ -196,9 +203,8 @@ pub const AreaName = struct {
     }
 
     pub fn draw(edit: *const AreaName, c: PromptPaint) void {
-        var buf: [prompt_text]u8 = undefined;
         promptTitle(c.font, c.box, if (edit.edit == .rename) "Rename area" else "Name area");
-        drawName(c.font, linkInput(c.box, 0), edit.title.constSlice(), &buf, edit.message != null);
+        c.drawName(linkInput(c.box, 0), edit.title, edit.message != null);
         if (edit.message) |message| text(c.font, message, c.box.x + prompt_inset, c.box.y + 188, Size.body, warn);
         c.drawAnswers("Apply", edit.ready());
     }
@@ -245,7 +251,8 @@ pub const OpenMap = struct {
         var buf: [prompt_text]u8 = undefined;
         promptTitle(c.font, c.box, if (o.tests) "Test maps" else "Open map");
         const total = o.names.len + 1;
-        const count = ui.listCount(&buf, o.focus, total);
+        var count_buf: ui.ListCount.Buffer = undefined;
+        const count = ui.listCount(&count_buf, o.focus, total);
         ui.textRight(c.font, count, c.box, prompt_inset, c.box.y + 23, Size.body, moss_ink);
         const first = o.focus.first;
         for (first..@min(total, first + open_rows)) |index| {
@@ -303,8 +310,9 @@ pub const ItemPick = struct {
             const size = @import("dialog_view.zig").fit(c.font, item.name(), Size.body, minus.x - row.x - 12);
             ui.labeledTile(c.font, row, item.name(), 8, colors, size);
             ui.stepButtons(c.font, row, lootStep, colors);
-            var count_buf: [4]u8 = undefined;
-            const label = std.fmt.bufPrintZ(&count_buf, "{d}", .{count}) catch unreachable;
+            const count_text = text_format.Format("{d}", .{u8});
+            var count_buf: count_text.Buffer = undefined;
+            const label = count_text.print(&count_buf, .{count});
             const bounds = rl.Rectangle.init(minus.x + minus.width, row.y, lootStep(row, true).x - (minus.x + minus.width), row.height);
             const count_size = @import("dialog_view.zig").fit(c.font, label, Size.small, bounds.width - 2);
             text(c.font, label, ui.centeredX(c.font, bounds, label, count_size), ui.middleY(bounds, count_size), count_size, colors.ink);
@@ -378,12 +386,30 @@ pub const Prompt = union(enum) {
         return p == .menu or p == .item or p == .favorite_menu;
     }
 
+    const Entry = struct { value: *map_names.Name, rules: text_edit.Rules, row: rl.Rectangle };
+
+    // The one name field a prompt can hold.
+    pub fn entry(p: *Prompt, box: rl.Rectangle) ?Entry {
+        return switch (p.*) {
+            .title => |*title| .{ .value = &title.text, .rules = .line, .row = linkInput(box, 0) },
+            .area => |*area| .{ .value = &area.title, .rules = .line, .row = linkInput(box, 0) },
+            .favorite_name => |*favorite| .{ .value = &favorite.name, .rules = .line, .row = linkInput(box, 0) },
+            .rename_file => |*rename| .{ .value = &rename.name, .rules = .filename, .row = linkInput(box, 0) },
+            .new => |*new| .{ .value = &new.name, .rules = .filename, .row = NewMap.nameRow(box) },
+            .link => |*link| if (link.selecting()) null else .{
+                .value = &link.values[0],
+                .rules = if (link.mode == .name_crystal) .line else .identifier,
+                .row = linkInput(box, 0),
+            },
+            .unsaved, .leave, .open, .item, .menu, .favorite_menu, .remove_favorite => null,
+        };
+    }
+
     const Title = struct {
         text: map_names.Name = .{},
         can_rename: bool = false,
 
         pub fn update(value: *Title, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
-            editName(&value.text, c.in, .title);
             if (c.answer == .create) {
                 try e.setMapTitle(value.text.constSlice());
                 p.closePrompt();
@@ -396,9 +422,8 @@ pub const Prompt = union(enum) {
         }
 
         pub fn draw(value: *const Title, c: PromptPaint) void {
-            var buf: [prompt_text]u8 = undefined;
             promptTitle(c.font, c.box, "Map title");
-            drawName(c.font, linkInput(c.box, 0), value.text.constSlice(), &buf, false);
+            c.drawName(linkInput(c.box, 0), value.text, false);
             if (value.can_rename) button(c.font, renameFileButton(c.box), "Rename map file", ui.quiet, Size.button);
             c.drawAnswers("Apply", true);
         }
@@ -412,6 +437,10 @@ pub const Prompt = union(enum) {
         name_error: ?anyerror = null,
         dragging: ?Dimension = null,
         floor_fit: ?struct { floor: terrain_grid.Floor, fits: bool } = null,
+
+        fn nameRow(box: rl.Rectangle) rl.Rectangle {
+            return promptRow(box, box.y + 84, ui.button_height);
+        }
 
         fn floor(n: *NewMap, dimension: Dimension) *f32 {
             return dimension.in(n);
@@ -433,11 +462,7 @@ pub const Prompt = union(enum) {
         }
 
         pub fn update(n: *NewMap, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
-            if (c.in.typed.len != 0 or c.in.backspace) {
-                const previous = n.name;
-                editName(&n.name, c.in, .filename);
-                if (!std.mem.eql(u8, previous.constSlice(), n.name.constSlice())) n.name_error = null;
-            }
+            if (c.edited) n.name_error = null;
             if (c.in.pressed) {
                 n.dragging = null;
                 for (std.enums.values(Dimension), 0..) |setting, i| {
@@ -475,10 +500,9 @@ pub const Prompt = union(enum) {
         }
 
         pub fn draw(n: *const NewMap, c: PromptPaint) void {
-            var buf: [prompt_text]u8 = undefined;
             promptTitle(c.font, c.box, if (n.save_as == null) "New map" else "Save map as");
             text(c.font, "Filename", c.box.x + prompt_inset, c.box.y + 62, Size.small, moss_ink);
-            drawName(c.font, promptRow(c.box, c.box.y + 84, ui.button_height), n.name.constSlice(), &buf, n.name_error != null);
+            c.drawName(nameRow(c.box), n.name, n.name_error != null);
             const hint: [:0]const u8 = if (n.name_error) |err| switch (err) {
                 error.MapNameInUse => "Filename in use. Choose another name.",
                 else => "Could not check the filename. Try again.",
@@ -489,8 +513,10 @@ pub const Prompt = union(enum) {
                 const track = promptTrack(c.box, i);
                 const value = floors.floor(setting).*;
                 const r = setting.range();
-                var number: [32]u8 = undefined;
-                const label = std.fmt.bufPrintZ(&buf, "{s}: {s} m", .{ setting.label(), ui.valueText(&number, r.step, value) }) catch unreachable;
+                const size_text = text_format.Format("{s}: {s} m", .{ text_format.longest(Dimension, Dimension.label), @typeInfo(ui.ValueBuffer).array.len });
+                var number: ui.ValueBuffer = undefined;
+                var size_buf: size_text.Buffer = undefined;
+                const label = size_text.print(&size_buf, .{ setting.label(), ui.valueText(&number, r.step, value) });
                 text(c.font, label, track.x, track.y - ui.label_rise, Size.body, pen);
                 ui.gauge(track, r.fraction(value), moss_ink);
             }
@@ -510,9 +536,7 @@ pub const FileRename = struct {
     }
 
     pub fn update(rename: *FileRename, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
-        const previous = rename.name;
-        editName(&rename.name, c.in, .filename);
-        if (!std.mem.eql(u8, previous.constSlice(), rename.name.constSlice())) rename.failure = null;
+        if (c.edited) rename.failure = null;
         if (c.answer == .create) {
             if (!rename.changed(e)) return .none;
             const before = e.name;
@@ -532,7 +556,7 @@ pub const FileRename = struct {
     pub fn draw(rename: *const FileRename, c: PromptPaint) void {
         var buf: [prompt_text]u8 = undefined;
         promptTitle(c.font, c.box, "Rename map file");
-        drawName(c.font, linkInput(c.box, 0), rename.name.constSlice(), &buf, rename.failure != null);
+        c.drawName(linkInput(c.box, 0), rename.name, rename.failure != null);
         text(c.font, "Filename", c.box.x + prompt_inset, c.box.y + 65, Size.body, pen);
         text(c.font, identifier_hint, c.box.x + prompt_inset, c.box.y + 136, Size.small, ui.muted);
         text(c.font, "Saves this map and updates linked doors.", c.box.x + prompt_inset, c.box.y + 178, Size.body, pen);
@@ -576,28 +600,7 @@ pub const open_rows = rows: {
     break :rows n;
 };
 
-pub const NameEntry = enum { filename, identifier, title };
-
-pub const backspaceName = ui.backspaceName;
-
-pub fn editName(value: *map_names.Name, in: editor_input.Input, entry: NameEntry) void {
-    if (in.backspace and entry != .filename) backspaceName(value);
-    const typed = in.typed.constSlice();
-    if (entry != .title) {
-        for (typed) |c| {
-            if (!map_names.validMapNameByte(c)) continue;
-            value.append(if (entry == .filename) std.ascii.toLower(c) else c) catch break;
-        }
-        if (in.backspace and entry == .filename) backspaceName(value);
-        return;
-    }
-    var chars = (std.unicode.Utf8View.init(typed) catch return).iterator();
-    while (chars.nextCodepointSlice()) |bytes| {
-        const point = std.unicode.utf8Decode(bytes) catch unreachable;
-        if (!map_names.printable(point)) continue;
-        value.appendSlice(bytes) catch break;
-    }
-}
+pub const NameEdit = text_edit.TextEdit(map_names.name_capacity);
 
 pub const prompt_w: f32 = 500;
 
@@ -641,7 +644,7 @@ pub fn renameFileButton(box: rl.Rectangle) rl.Rectangle {
     return promptRow(box, box.y + 158, ui.large_button_height);
 }
 
-pub fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View, pad: bool) void {
+pub fn drawPrompt(pr: Prompt, typing: ?*const NameEdit, e: *const editor.Editor, font: rl.Font, view: hud.View, pad: bool) void {
     if (pr == .menu or pr == .favorite_menu) {
         var row = hud.CommandRow{ .pad = false };
         row.action(left, "Select");
@@ -653,7 +656,7 @@ pub fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.
     ui.dim(view);
     const box = promptBox(view);
     ui.surfacePanel(box);
-    const c = PromptPaint{ .e = e, .font = font, .view = view, .box = box, .pad = pad };
+    const c = PromptPaint{ .e = e, .font = font, .view = view, .box = box, .pad = pad, .typing = typing };
     if (pr == .unsaved or pr == .remove_favorite) promptCommands(view, null);
     switch (pr) {
         .unsaved => |destination| UnsavedPrompt.draw(destination, c),
@@ -672,18 +675,6 @@ pub fn promptCommands(view: hud.View, action: ?[:0]const u8) void {
 }
 
 pub const identifier_hint = "Use letters, numbers, hyphens or underscores.";
-
-pub fn drawName(font: rl.Font, row: rl.Rectangle, name: []const u8, buf: []u8, invalid: bool) void {
-    ui.fieldFrame(row, if (invalid) .invalid else .typing, false);
-    var shown = hud.copyText(buf, name);
-    while (hud.width(font, shown, Size.value, 0) > row.width - 2 * ui.field_inset - 4 and shown.len > 0) {
-        shown = shown[@import("calc.zig").charLen(shown[0])..];
-    }
-    const x = row.x + ui.field_inset;
-    const y = ui.middleY(row, Size.value);
-    text(font, shown, x, y, Size.value, pen);
-    ui.caret(x + hud.width(font, shown, Size.value, 0), y, Size.value);
-}
 
 pub const open_footer_cells = 4;
 

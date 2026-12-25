@@ -22,7 +22,7 @@ pub fn eligible(foe: *const Foe) bool {
 }
 
 pub fn nearestPart(pos: V, foe: *const Foe) V {
-    if (foe.lantern_motion == null and foe.centipede_motion == null and foe.girth() <= arena.actor_radius) return foe.pos;
+    if (foe.single() and foe.girth() <= arena.actor_radius) return foe.pos;
     var best = foe.pos;
     var least = distXZ(pos, foe.pos);
     var bodies = foe.contacts();
@@ -140,7 +140,7 @@ pub fn lockedFacing(pos: V, foe: *const Foe, tail: bool, fallback: V) V {
 }
 
 pub fn lockElevation(pos: V, foe: *const Foe, tail: bool) f32 {
-    if (!aloft(foe) and foe.lantern_motion == null) return 0;
+    if (!aloft(foe) and !foe.towering()) return 0;
     const mark = foe.aimPoint(tail);
     const height = mark.y - (pos.y + hero_motion.eye_y);
     return std.math.atan2(@max(0, height), @max(arena.touch_eps, distXZ(pos, mark)));

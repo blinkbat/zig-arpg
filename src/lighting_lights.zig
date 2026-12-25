@@ -3,7 +3,6 @@ const area_map = @import("areas.zig");
 const map_bundle = @import("map_bundle.zig");
 const placement = @import("placement.zig");
 const rl = @import("raylib");
-const lighting = @import("lighting.zig");
 const game = @import("game.zig");
 const lighting_map = @import("lighting_map.zig");
 const arena = @import("arena.zig");
@@ -18,11 +17,16 @@ const fx = @import("fx.zig");
 const ground_art = @import("ground_art.zig");
 const grove_mesh = @import("grove.zig");
 const hazard_art = @import("lantern_hazard_art.zig");
+const fungal = @import("fungal_warden.zig");
+const fungal_art = @import("fungal_hazard_art.zig");
 const loot_model = @import("loot.zig");
 const mother_lantern = @import("mother_lantern.zig");
 const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");
 const world = @import("world.zig");
+const foe_kind = @import("foe_kind.zig");
+const map_format = @import("map_format.zig");
+const sim_time = @import("sim_time.zig");
 
 const Game = game.Game;
 const MapRow = lighting_map.MapRow;
@@ -36,7 +40,7 @@ const v = V.init;
 
 pub const pickup_light_capacity = game.item_capacity + game.chest_capacity;
 
-pub const regal_light_capacity = game.foe_slots;
+pub const regal_light_capacity = foe_kind.slots;
 
 pub const crystal_light_capacity = game.crystal_capacity + regal_light_capacity;
 
@@ -232,9 +236,9 @@ pub const GlowLight = extern struct {
 
 pub const jet_samples = [_]f32{ 0.29, 0.78 };
 
-pub const foe_glow_capacity = game.foe_slots * @as(usize, @max(mother_lantern.glow_count, 1 + jet_samples.len));
+pub const foe_glow_capacity = foe_kind.slots * @as(usize, @max(mother_lantern.glow_count, fungal.Pose.glow_count, 1 + jet_samples.len));
 
-pub const glow_light_capacity = foe_glow_capacity + game.fireball_slots + hazard_art.max_glows + bud_light_capacity;
+pub const glow_light_capacity = foe_glow_capacity + game.fireball_slots + hazard_art.max_glows + fungal_art.max_glows + bud_light_capacity;
 
 pub const pickup_light_reach: f32 = 1.85;
 
@@ -604,6 +608,10 @@ pub const PlacedLights = struct {
                 if (p.power() * opacity > 0) lights.glows.appendAssumeCapacity(.of(.{ .at = p.center(), .power = p.power(), .reach = 4.7, .color = p.bulbs, .halo = 0 }, opacity));
                 continue;
             }
+            if (foe == .fungal_warden) {
+                for (foe.fungal_warden.glows()) |glow| if (glow.power * opacity > 0) lights.glows.appendAssumeCapacity(.of(glow, opacity));
+                continue;
+            }
             if (foe == .fire_imp) {
                 const p = foe.fire_imp;
                 const power = p.fireScale() * (1.44 + 1.15 * p.charge() + 0.08 * @sin(p.clock * 6.7));
@@ -625,6 +633,8 @@ pub const PlacedLights = struct {
         }
         const goo = hazard_art.glows(g, &lights.hazard_visibility);
         for (goo.constSlice()) |glow| lights.glows.appendAssumeCapacity(.of(glow, 1));
+        const spores = fungal_art.glows(g, &lights.hazard_visibility.fungi);
+        for (spores.constSlice()) |glow| lights.glows.appendAssumeCapacity(.of(glow, 1));
     }
 
     fn keepSeen(items: anytype, partner: anytype, view: ground_art.LightView, comptime sees: anytype) usize {
@@ -674,3 +684,132 @@ pub const PlacedLights = struct {
         lights.pickups.appendAssumeCapacity(light);
     }
 };
+
+test "Mother Lantern casts flash shadows from behind cover without revealing her body" {
+    var map = try map_format.parse(
+        \\version: 5
+        \\floor: 36 36
+        \\start: 0 10
+        \\at: mother_lantern 0 0
+        \\at: boulder 0 5 0 1.2
+    );
+    defer map.deinit();
+    const area = try @import("game_fixture.zig").loadedArena(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.vision.setPhase(vision.midnight, null);
+    const f = &g.foes[0];
+    try std.testing.expectEqual(@as(f32, 0), g.beacon(f, area));
+    f.windUpMove(mother_lantern.Move, .flash);
+    var peak: f32 = 0;
+    var previous: f32 = 0;
+    var fading = false;
+    for (0..sim_time.ticksOf(f.attack().tell + 1)) |_| {
+        g.advanceFoe(f, area);
+        const actors = art.Actors.init(&g, area);
+        try std.testing.expect(actors.foes[0] == null);
+        var lights: PlacedLights = undefined;
+        lights.gather(&g, &actors, null, &.{}, area, false);
+        var power: f32 = 0;
+        for (lights.glows.constSlice()) |glow| {
+            try std.testing.expect(glow.tint.w < 0);
+            power += glow.at.w;
+        }
+        if (power > 0 and power < previous) fading = true;
+        peak = @max(peak, power);
+        previous = power;
+    }
+    try std.testing.expect(peak > 180 and fading);
+    try std.testing.expectEqual(@as(f32, 0), previous);
+    try std.testing.expect(!g.traveler.ailments.blinded.active());
+}
+
+test "corruptor bulb light follows the body through both directions of sight fade" {
+    const area = try arena.Arena.loaded(&.{});
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    const foe = &g.foes[0];
+    foe.* = .spawn(.corruptor, v(0, 0, -2));
+    foe.windUp(0);
+    foe.setWindupProgress(1);
+    var fade = vision.TerrainFade{};
+    defer fade.deinit();
+    var actors: art.Actors = undefined;
+    var lights: PlacedLights = undefined;
+    const peak = @import("corruptor.zig").Pose.of(foe, 0, false).power();
+    for ([_]f32{ 0, 0.5, 1, 0.5, 0 }, 0..) |shown, i| {
+        g.vision.fillRows(0, vision.side, if (i == 1 or i == 2) .white else .blank);
+        _ = fade.update(&g.vision, @as(f32, @floatFromInt(i)) * vision.TerrainFade.seconds * 0.5, 1);
+        actors.prepare(&g, &fade, null, area);
+        lights.gather(&g, &actors, &fade, &.{}, area, false);
+        try std.testing.expectApproxEqAbs(shown, actors.visibility[0], 0.005);
+        if (shown == 0) {
+            try std.testing.expect(actors.foes[0] == null and lights.glows.len == 0);
+        } else {
+            try std.testing.expectEqual(1, lights.glows.len);
+            try std.testing.expectApproxEqAbs(shown * peak, lights.glows.constSlice()[0].at.w, 0.025);
+        }
+    }
+}
+
+test "fireballs and their lights share visibility from launch to full capacity" {
+    var map = world.World{};
+    defer map.deinit();
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.vision.revealAll();
+    const at = g.pos.add(v(0, 1, 0));
+    const dir = v(0, 0, 1);
+    try g.fireballs.append(.{ .flight = .{ .tip = at, .dir = dir } });
+    try g.fireballs.append(.{ .flight = .{ .tip = at, .dir = dir, .distance = 0.15 } });
+    const actors = art.Actors.init(&g, area);
+    var lights: PlacedLights = undefined;
+    lights.gather(&g, &actors, null, &.{}, area, false);
+    try std.testing.expectEqual(1, actors.fireballs.len);
+    try std.testing.expectEqual(1, lights.glows.len);
+    const fire = actors.fireballs.constSlice()[0];
+    try std.testing.expectEqual(1, fire.index);
+    try std.testing.expect(fire.shown > 0 and fire.shown < 1);
+    const dim = lights.glows.constSlice()[0].at.w;
+
+    g.fireballs.len = 0;
+    while (g.fireballs.len < game.fireball_slots) try g.fireballs.append(.{ .flight = .{ .tip = at, .dir = dir, .distance = 1 } });
+    const full = art.Actors.init(&g, area);
+    try std.testing.expect(actors.sameCasters(&full));
+    lights.gather(&g, &full, null, &.{}, area, false);
+    try std.testing.expectEqual(game.fireball_slots, full.fireballs.len);
+    try std.testing.expectEqual(game.fireball_slots, lights.glows.len);
+    try std.testing.expect(dim > 0 and dim < lights.glows.constSlice()[0].at.w);
+}
+
+test "crowded scenes keep every crown and lantern light in the map texture" {
+    var map = world.World{};
+    defer map.deinit();
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.vision.revealAll();
+    const count = arena.max_spawns / 2;
+    for (g.foes[0..count]) |*foe| {
+        foe.* = .spawn(.regal_slime, g.pos);
+        foe.heal_glow = 1;
+    }
+    for (g.foes[count..][0..count]) |*foe| {
+        foe.* = .spawn(.mother_lantern, g.pos);
+        foe.lantern_motion = .init(foe);
+    }
+    const actors = art.Actors.init(&g, area);
+    var lights: PlacedLights = undefined;
+    lights.gather(&g, &actors, null, &.{}, area, false);
+    try std.testing.expectEqual(count, lights.crystal_lights.len);
+    const width = lights.glows.len * GlowLight.stride;
+    try std.testing.expect(width > lighting_map.min_map_width);
+    const data = try lighting_map.mapTexelsForLights(std.testing.allocator, area, &.{}, .play, width);
+    defer std.testing.allocator.free(data.texels);
+    try std.testing.expect(data.width >= width);
+}

@@ -17,13 +17,15 @@ const calc = @import("calc.zig");
 const centipede_ai = @import("centipede_ai.zig");
 const combat = @import("combat.zig");
 const corruptor = @import("corruptor.zig");
+const fungal = @import("fungal_warden.zig");
+const fungal_ai = @import("fungal_warden_ai.zig");
+const brawler = @import("fungal_brawler.zig");
 const sim_time = @import("sim_time.zig");
 const foe_ai = @import("foe_ai.zig");
 const foe_kind = @import("foe_kind.zig");
 const fx = @import("fx.zig");
 const golem_model = @import("golem.zig");
 const hazard_model = @import("lantern_hazards.zig");
-const hero_motion = @import("hero_motion.zig");
 const imp = @import("fire_imp.zig");
 const lantern_ai = @import("mother_lantern_ai.zig");
 const larva = @import("larva.zig");
@@ -52,7 +54,6 @@ const earthshaker_stun_scale = hero_action.percentFactor(Capstone.earthshaker_bo
 const environmental_poison = ailment_model.environmental_poison;
 const faceToward = calc.faceToward;
 const flash_stun_range = game.flash_stun_range;
-const foeSpacing = foe_ai.foeSpacing;
 const foe_slots = foe_kind.slots;
 const hurt_flash = game.hurt_flash;
 const hurt_shove = game_harm.hurt_shove;
@@ -66,7 +67,7 @@ const tick = sim_time.tick;
 const torsoStrike = combat.torsoStrike;
 const tuning = foe_model.tuning;
 const v = V.init;
-const zero = game.zero;
+const zero = calc.zero;
 const Capstone = progression.Capstone;
 
 pub fn settleFoes(g: *Game, area: *arena.Arena) void {
@@ -79,7 +80,7 @@ pub fn settleFoes(g: *Game, area: *arena.Arena) void {
         if (f.hp > 0 and f.hatch > 0) {
             const before = 1 - f.sink();
             countDown(&f.hatch);
-            shedHatching(g, f, before, 1 - f.sink());
+            shedHatching(&g.fx, f, before, 1 - f.sink());
             f.stride += tick * f.tune().cadence;
         }
         countDown(&f.flash);
@@ -94,31 +95,48 @@ pub fn settleFoes(g: *Game, area: *arena.Arena) void {
             if (f.hp > 0) f.stride = 0;
         }
         countDown(&f.heal_motes);
-        f.ageSwarmCut(tick);
+        f.ageCuts(tick);
         if (f.hp == 0) {
             const age = if (f.slain) |*seconds| seconds else continue;
             const previous_age = age.*;
             age.* += tick;
-            if (f.family() == .slime and previous_age < slime_model.shudder_time) {
-                const spit_age = @min(age.*, slime_model.shudder_time);
-                if (@floor(spit_age / slime_model.spit_interval) > @floor(previous_age / slime_model.spit_interval)) game_projectiles.spitGoo(g, f);
-            }
+            decay(g, f, previous_age, age.*, area);
             if (age.* >= f.corpseLife()) f.slain = null;
         }
-        if (f.kind == .twinned_centipede) {
-            f.ensureMotion(area);
-            if (f.slain) |age| centipede_ai.writhe(f, age, area, &g.fx);
-            f.centipede_motion.?.settle(f, area);
-            continue;
-        }
-        if (f.tune().gait == .anchored) {
+        settleBody(&g.fx, f, area);
+    }
+}
+
+fn shedHatching(effects: *fx.Effects, f: *const Foe, before: f32, after: f32) void {
+    switch (f.behavior()) {
+        .larva => larva.shedHatching(f, before, after, effects),
+        .fungal_brawler => brawler.shedRising(f, before, after, effects),
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_warden => {},
+    }
+}
+
+fn decay(g: *Game, f: *const Foe, before: f32, age: f32, area: *arena.Arena) void {
+    switch (f.behavior()) {
+        .slime, .regal_slime => if (slime_model.spitsBetween(before, age)) game_projectiles.spitGoo(&g.fx, f),
+        .fungal_warden => if (fungal_ai.decay(f, before, age, &g.fx, area)) |tremor| game_harm.groundImpact(g, tremor),
+        .pib, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_brawler => {},
+    }
+}
+
+fn settleBody(effects: *fx.Effects, f: *Foe, area: *arena.Arena) void {
+    switch (f.behavior()) {
+        .twinned_centipede => centipede_ai.settleBody(f, area, effects),
+        .mother_lantern => {
             f.velocity = zero;
             if (f.hp == 0) if (f.lantern_motion) |*m| m.follow(f);
-            continue;
-        }
-        if (f.diving()) continue;
-        drift(&f.pos, &f.velocity, 8, area, null);
-        if (f.tune().gait != .float and f.climb == null) area.settle(&f.pos, &f.fall, tick);
+        },
+        .corruptor => f.velocity = zero,
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .fungal_warden, .fungal_brawler => {
+            if (f.diving()) return;
+            drift(&f.pos, &f.velocity, 8, area, null);
+            if (f.tune().gait != .float and f.climb == null) area.settle(&f.pos, &f.fall, tick);
+            fungal_ai.follow(f, area);
+        },
     }
 }
 
@@ -136,10 +154,10 @@ pub fn advanceFoes(g: *Game, area: *arena.Arena) void {
         stepFoe(g, f, area, &peers);
         if (g.state != .playing) return;
         if (f.hp == 0) continue;
-        if (was_burrowing or f.burrowing() or f.diving()) f.splash_distance = 0 else game_surroundings.wadeSplash(g, &f.splash_distance, from, f.pos, area);
-        paceFoe(g, f, from, stride, area);
+        if (was_burrowing or f.burrowing() or f.diving()) f.splash_distance = 0 else game_surroundings.wadeSplash(&g.fx, &f.splash_distance, from, f.pos, area);
+        paceFoe(&g.fx, g.time, f, from, stride, area);
         spaceFoe(g, i, area, &blockers);
-        enemy_close = enemy_close or (!g.traveler.tips.dodge.seen and threatens(g, f, area));
+        enemy_close = enemy_close or (!g.traveler.tips.dodge.seen and threatens(f, g.pos, area));
     }
     if (enemy_close) g.traveler.tips.dodge = .{ .seen = true, .active = true };
 }
@@ -147,32 +165,31 @@ pub fn advanceFoes(g: *Game, area: *arena.Arena) void {
 pub fn wander(f: *Foe, area: *arena.Arena, peers: *foe_ai.Peers) void {
     const next = foe_ai.wanderStep(f, area) orelse return;
     if (!peers.wanderClear(f, next)) return;
-    if (f.kind == .skeleton_warrior) {
-        const speed = f.tune().speed * foe_ai.Wander.speed_scale;
-        f.stride += std.math.tau * distXZ(f.pos, next) / hero_motion.forwardCycle(speed);
-    } else f.stride += f.tune().cadence * foe_ai.Wander.speed_scale * tick;
+    const speed_scale = foe_ai.Wander.speed_scale;
+    f.stride += switch (f.behavior()) {
+        .skeleton_warrior => warrior.strideOver(distXZ(f.pos, next), f.tune().speed * speed_scale),
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => f.tune().cadence * speed_scale * tick,
+    };
     f.pos = next;
 }
 
-pub fn paceFoe(g: *Game, f: *Foe, from: V, stride: f32, area: *arena.Arena) void {
-    const striding = if (f.kind == .twinned_centipede)
-        f.stride != stride
-    else
-        (f.state == .idle or f.state == .chase or f.state == .returning or (f.state == .dash and f.kind == .golem)) and distXZ(from, f.pos) > 0;
-    const rate = f.tune().pace_rate;
-    f.pace = calc.fadeToward(f.pace, striding, rate * tick);
-    if (f.kind != .spine_spitter) return;
-    if (f.fall != 0) {
-        f.mucus_tail = null;
-    } else if (striding and f.dripDue(distXZ(from, f.pos))) {
-        const trail = offset(f.pos, f.face, -spitter.trail_offset);
-        f.mucus_tail = if (sameLevel(f.pos, area.grounded(trail))) g.fx.mucus(f.mucus_tail, trail, f.face, spitter.scale, f.tune().fluid, g.time, area) else null;
-        f.drip_distance = spitter.trail_spacing;
+pub fn paceFoe(effects: *fx.Effects, time: f32, f: *Foe, from: V, stride: f32, area: *arena.Arena) void {
+    const moved = distXZ(from, f.pos);
+    const walking = f.state == .idle or f.state == .chase or f.state == .returning;
+    const striding = switch (f.behavior()) {
+        .twinned_centipede => f.stride != stride,
+        .golem => (walking or f.state == .dash) and moved > 0,
+        .pib, .slime, .regal_slime, .bloat, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => walking and moved > 0,
+    };
+    f.pace = calc.fadeToward(f.pace, striding, f.tune().pace_rate * tick);
+    switch (f.behavior()) {
+        .spine_spitter => spitter.leaveTrail(f, if (striding) moved else null, time, area, effects),
+        .pib, .slime, .regal_slime, .bloat, .golem, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => {},
     }
 }
 
 pub fn jointedBody(f: *const Foe) bool {
-    return f.centipede_motion != null or f.tune().gait == .anchored;
+    return f.centipede_motion != null or f.fungal_motion != null or f.tune().gait == .anchored;
 }
 
 pub fn spaceFoe(g: *Game, i: usize, area: *arena.Arena, blockers: *Blockers) void {
@@ -187,39 +204,42 @@ pub fn spaceFoe(g: *Game, i: usize, area: *arena.Arena, blockers: *Blockers) voi
         if (other.hp == 0 or holding == other) continue;
         const other_jointed = jointedBody(other);
         if (jointed and other_jointed) continue;
-        const spacing = foeSpacing(girth, other.girth());
+        const spacing = foe_ai.spacingBetween(f, other);
         if (!jointed and !other_jointed and
             (@abs(f.pos.x - other.pos.x) >= spacing or @abs(f.pos.z - other.pos.z) >= spacing)) continue;
         if (foe_ai.skipsSpacing(other)) continue;
         const their_rule = other.tune();
         if (jointed) {
-            if (canDisplace(other)) blockers.keepClear(f, &other.pos, spacing - rule.girth, their_rule.gait == .float, area, null);
+            if (canDisplace(other)) blockers.keepClear(f, &other.pos, spacing - rule.girth, their_rule.gait, area, null);
         } else if (other_jointed) {
-            if (canDisplace(f)) blockers.keepClear(other, &f.pos, spacing - their_rule.girth, rule.gait == .float, area, null);
+            if (canDisplace(f)) blockers.keepClear(other, &f.pos, spacing - their_rule.girth, rule.gait, area, null);
         } else {
-            const share = separationShare(canDisplace(f), canDisplace(other), 0.5) orelse continue;
-            separate(&f.pos, &other.pos, spacing, share, rule.gait == .float, their_rule.gait == .float, area, null);
+            const share = separationShare(.{ .a = canDisplace(f), .b = canDisplace(other) }, 0.5) orelse continue;
+            separate(&f.pos, &other.pos, spacing, share, rule.gait, their_rule.gait, area, null);
         }
     }
     if (holding != null or g.crossing != null or (game_bodies.slipsThroughFoes(g) and !f.disguised())) return;
     if (jointed) {
-        if (g.climb == null) blockers.keepClear(f, &g.pos, g.bodyRadius(), false, area, g);
-    } else if (separationShare(canDisplace(f), g.climb == null, 0.78)) |share| {
+        if (g.climb == null) blockers.keepClear(f, &g.pos, g.bodyRadius(), .walk, area, g);
+    } else if (separationShare(.{ .a = canDisplace(f), .b = g.climb == null }, 0.78)) |share| {
         const spacing = g.bodyRadius() + girth;
         const gap = if (f.landing()) @min(spacing, distXZ(f.pos, g.pos) + 7 * tick) else spacing;
-        separate(&f.pos, &g.pos, gap, share, rule.gait == .float, false, area, g);
+        separate(&f.pos, &g.pos, gap, share, rule.gait, .walk, area, g);
     }
 }
 
-pub fn threatens(g: *const Game, f: *const Foe, area: *arena.Arena) bool {
-    if (f.kind == .mimic and f.state == .windup and f.using(mimic.Move, .reveal)) return false;
-    return !f.buried() and (f.state == .chase or f.state == .crouch or f.state == .dash or f.state == .windup) and
-        combat.radialReach(f.pos, g.pos, dodge_tip_range, area);
+pub fn threatens(f: *const Foe, hero: V, area: *arena.Arena) bool {
+    const harmless = switch (f.behavior()) {
+        .mimic => mimic.revealing(f),
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .corruptor, .fungal_warden, .fungal_brawler => false,
+    };
+    return !harmless and !f.buried() and (f.state == .chase or f.state == .crouch or f.state == .dash or f.state == .windup) and
+        combat.radialReach(f.pos, hero, dodge_tip_range, area);
 }
 
 pub fn defeat(g: *Game, f: *Foe, area: *arena.Arena) void {
-    if (g.state == .playing) g.traveler.fragments +|= if (f.brood) foe_model.Lantern.brood_fragments else f.tune().fragments;
-    if (!f.brood) if (f.tune().drop_odds) |odds| if (g.traveler.stats.rollsDrop(odds, g.drop_luck.random())) {
+    if (g.state == .playing) g.traveler.fragments +|= if (f.summoner != null) foe_model.summoned_fragments else f.tune().fragments;
+    if (f.summoner == null) if (f.tune().drop_odds) |odds| if (g.traveler.stats.rollsDrop(odds, g.drop_luck.random())) {
         const pos = area.walkingPoint(f.pos);
         g.items.appendAssumeCapacity(.{ .pos = pos, .born = g.time, .dropped = true });
     };
@@ -227,21 +247,29 @@ pub fn defeat(g: *Game, f: *Foe, area: *arena.Arena) void {
 }
 
 pub fn killFoe(g: *Game, f: *Foe, area: *arena.Arena) void {
-    if (f.kind == .skeleton_warrior) f.velocity = zero;
     f.hp = 0;
     f.climb = null;
-    if (f.tune().gait == .float) {
-        bloat_model.rupture(f, &g.fx);
-        game_surroundings.releaseGas(g, .poison, f.pos, area);
-    } else {
-        f.slain = 0;
-        f.fate = g.fx.random().int(u32);
-        g.fx.burst(switch (f.tune().fluid) {
-            .blood, .toad_blood => .ember,
-            else => fx.fluidKind(f.tune().fluid),
-        }, f.pos.add(v(0, f.hop_height, 0)), zero, 12, 0.85);
+    switch (f.behavior()) {
+        .bloat => {
+            bloat_model.rupture(f, &g.fx);
+            game_surroundings.releaseGas(&g.gas, g.fx.random(), .poison, f.pos, area);
+        },
+        .skeleton_warrior => {
+            f.velocity = zero;
+            leaveCorpse(&g.fx, f);
+        },
+        .mother_lantern => {
+            leaveCorpse(&g.fx, f);
+            forsake(g, f, true, area);
+        },
+        .fungal_warden => {
+            leaveCorpse(&g.fx, f);
+            const slot = foeSlot(&g.foes, f) orelse foe_slots;
+            g.fungi.quench(slot);
+            dismiss(g, slot, area);
+        },
+        .pib, .slime, .regal_slime, .golem, .spine_spitter, .twinned_centipede, .larva, .great_twinned_toad, .sporeling, .fire_imp, .mimic, .corruptor, .fungal_brawler => leaveCorpse(&g.fx, f),
     }
-    if (f.kind == .mother_lantern) forsake(g, f, true, area);
     for (area.gates()) |gate| {
         const door = gate.fog orelse continue;
         const slot = door.mist.boss orelse continue;
@@ -250,6 +278,15 @@ pub fn killFoe(g: *Game, f: *Foe, area: *arena.Arena) void {
             break;
         }
     }
+}
+
+fn leaveCorpse(effects: *fx.Effects, f: *Foe) void {
+    f.slain = 0;
+    f.fate = effects.random().int(u32);
+    effects.burst(switch (f.tune().fluid) {
+        .blood, .toad_blood => .ember,
+        else => fx.fluidKind(f.tune().fluid),
+    }, f.pos.add(v(0, f.hop_height, 0)), zero, 12, 0.85);
 }
 
 pub fn hurtFoeFrom(g: *Game, i: usize, damage: u16, source: V, direct: bool, area: *arena.Arena) ?usize {
@@ -269,10 +306,10 @@ pub fn resolveWound(g: *Game, i: usize, direction: V, area: *arena.Arena) ?usize
     return split(g, i, direction, area);
 }
 
-pub fn shedSpores(g: *Game) void {
-    for (&g.foes) |*f| {
+pub fn shedSpores(foes: *const [foe_slots]Foe, effects: *fx.Effects) void {
+    for (foes) |*f| {
         if (f.hp == 0 or !f.tune().spores) continue;
-        if (g.fx.random().float(f32) < 1.6 * tick) g.fx.burst(.spore, f.pos, zero, 1, 0.18 * f.tune().size);
+        if (effects.random().float(f32) < 1.6 * tick) effects.burst(.spore, f.pos, zero, 1, 0.18 * f.tune().size);
     }
 }
 
@@ -281,7 +318,7 @@ pub const split_reel: f32 = 0.4;
 pub fn openSlot(g: *const Game, splitting: *const Foe, faded: bool, area: *const arena.Arena) ?usize {
     for (&g.foes, 0..) |*other, i| {
         if (other.hp != 0 or other == splitting or g.target == i or g.pending_foes.isSet(i) or area.guardsBoss(i)) continue;
-        if (other.slain != null and (faded or other.tune().boss or other.kind == .corruptor)) continue;
+        if (other.slain != null and (faded or other.tune().keeps_corpse)) continue;
         return i;
     }
     return null;
@@ -341,11 +378,25 @@ pub fn impAttack(g: *Game, f: *Foe, area: *arena.Arena) void {
             g.fx.cinders(at, f.face.scale(1.65), 9, 1.26);
         },
         .breath => |damage| {
-            game_harm.ignite(g, ailment_model.flame_buildup_per_second * tick);
+            game_harm.ignite(&g.traveler, ailment_model.flame_buildup_per_second * tick);
             game_harm.loseHealth(g, damage);
             if (g.traveler.hp == 0) game_harm.die(g, area);
         },
     }
+}
+
+pub fn fungalAttack(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peers) void {
+    defer f.finishWindupIfDone();
+    const outcome = fungal_ai.strike(f, prey(g), area, &g.fx);
+    feelOutcome(g, f, outcome.strike, area);
+    if (f.hp == 0) return;
+    const source = hazardSource(&g.foes, f);
+    if (outcome.spit) |spit| g.fungi.spit(spit.from, spit.aim, calc.between(g.luck.random(), 0, std.math.tau), source);
+    if (outcome.summons != 0) {
+        raise(g, f, .{ .kind = .fungal_brawler, .count = outcome.summons, .out = fungal_ai.skirt(f) + foe_ai.foeSpacing(0, brawler.girth) + brawler.berth, .berths = 8, .lag = brawler.rise_lag }, area);
+        peers.invalidate();
+    }
+    if (outcome.sprouts != 0) g.fungi.sprout(f.pos, g.pos, outcome.sprouts, source, area, g.luck.random());
 }
 
 pub fn mimicAttack(g: *Game, f: *Foe, area: *arena.Arena) void {
@@ -359,7 +410,7 @@ pub fn mimicAttack(g: *Game, f: *Foe, area: *arena.Arena) void {
     if (f.state != .recover or !f.using(mimic.Move, .grab) or !game_harm.vulnerable(g) or g.climb != null) return;
     const blow = f.attack();
     if (!torsoStrike(f.pos, f.face, g.pos, blow.reach, blow.zone.arc, area)) return;
-    const slot = foeSlot(g, f) orelse return;
+    const slot = foeSlot(&g.foes, f) orelse return;
     game_hero.halt(g);
     g.hazards.tear();
     game_attack.start(g, .stagger);
@@ -368,7 +419,7 @@ pub fn mimicAttack(g: *Game, f: *Foe, area: *arena.Arena) void {
     g.current.duration = blow.recover;
     f.velocity = zero;
     f.landed = true;
-    game_harm.jolt(g, .{ .shake = 0.13, .low = 0.42, .high = 0.23 });
+    game_harm.jolt(&g.feel, .{ .shake = 0.13, .low = 0.42, .high = 0.23 });
 }
 
 pub fn squeeze(g: *Game, f: *Foe, area: *arena.Arena) void {
@@ -380,7 +431,7 @@ pub fn squeeze(g: *Game, f: *Foe, area: *arena.Arena) void {
         game_harm.damageHealth(g, f.attack().damage, .squeeze);
         g.feel.flashFor(hurt_flash);
         g.fx.burstAt(.blood, g.pos.add(v(0, 1.17, 0)), f.face, 9, 0.83);
-        game_harm.impact(g, .hurt);
+        game_harm.impact(&g.feel, .hurt);
         if (g.traveler.hp == 0) game_harm.die(g, area);
         if (g.grabber() == null) f.landed = false;
     }
@@ -392,13 +443,12 @@ pub fn squeeze(g: *Game, f: *Foe, area: *arena.Arena) void {
 
 pub fn stepFoe(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peers) void {
     const distance = distXZ(f.pos, g.pos);
-    const t = f.tune();
     const idle_weight = f.idleBlend();
+    const previous_face = f.face;
     defer f.idle_weight = calc.approach(idle_weight, if (f.state == .idle and !f.wander.active()) 1 else 0, 5 * tick, 2.5 * tick);
     foe_ai.tickCooldowns(f);
     f.indicators.advance();
-    const regal = f.kind == .regal_slime;
-    defer if (regal) slime_model.Regal.updateHealingGlow(f);
+    defer finishStep(f, previous_face);
     if (f.hatch > 0 or f.disguised()) return;
     if (g.grabber()) |holder| {
         if (holder == f) return squeeze(g, f, area);
@@ -408,116 +458,188 @@ pub fn stepFoe(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peers) void
             if (f.state == .idle or f.state == .chase) return;
         }
     }
-    if (f.kind == .mother_lantern) return advanceLantern(g, f, area, peers);
-    if (f.kind == .corruptor) {
-        if (corruptor.advance(f, prey(g), area, &g.fx)) {
-            game_harm.hurt(g, corruptor.pulse.damage, area);
-            game_harm.addPoison(g, environmental_poison, corruptor.poison_dose);
-        }
-        return;
+    switch (f.behavior()) {
+        .mother_lantern => return advanceLantern(g, f, area, peers),
+        .corruptor => return advanceCorruptor(g, f, area),
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .fungal_warden, .fungal_brawler => {},
     }
     const outside = foe_ai.trackLeash(f, g.pos);
-    if (f.kind == .mimic and f.state == .returning) return mimic.close(f);
     const asleep = foe_ai.updateSleep(f, g.vision.night_weight > 0);
-    const previous_face = f.face;
-    defer if (f.kind == .great_twinned_toad) toad_ai.updateScuttle(f, previous_face);
-    if (f.kind == .great_twinned_toad) toad_ai.watchFront(f, g.pos, area);
+    if (prepare(g, f, area)) return;
     if (foe_ai.climb(f, area)) return;
-    if (f.centipede_motion) |*c| {
-        centipede_ai.considerMending(f);
-        if (c.burrow != .surface) return feelOutcome(g, f, centipede_ai.burrow(f, prey(g), area, g.luck.random(), &g.fx), area);
-    }
-    if (foe_ai.acquireTarget(f, g.pos, distance, outside, asleep, area) or asleep) return;
-    if (f.kind == .sporeling) {
-        const outcome = sporeling.advance(f, prey(g), peers, area, g.luck.random(), &g.fx);
-        if (outcome.spores) game_surroundings.releaseGas(g, .spores, f.pos, area);
-        if (outcome.hit) |hit| receiveFoeHit(g, f, hit, area);
-        return;
-    }
-    if (regal and slime_model.Regal.advance(f, g.pos, distance, peers, area, g.luck.random())) return;
-    if (t.gait == .float) switch (bloat_model.advance(f, g.pos, g.face, area, g.luck.random(), &g.fx)) {
-        .use_shared_ai => {},
-        .handled => return,
-        .burst => return defeat(g, f, area),
-    };
+    if (foe_ai.acquireTarget(f, g.pos, distance, .{ .outside = outside, .asleep = asleep }, area) or asleep) return;
+    if (takeTurn(g, f, distance, area, peers)) return;
     switch (f.state) {
         .idle => wander(f, area, peers),
         .chase, .returning => {
-            const goal = foe_ai.pursuitGoal(f, g.pos) orelse {
-                if (f.centipede_motion) |*c| {
-                    c.dive(false);
-                    c.resting_dive = true;
-                }
-                return;
-            };
-            if (f.kind == .great_twinned_toad) return toad_ai.pursue(f, goal, area, g.luck.random(), &g.fx);
-            if (f.kind == .mimic) return mimic.pursue(f, goal, area, &g.fx);
-            if (f.centipede_motion != null) return centipede_ai.pursue(f, goal, g.pos, area, g.luck.random());
-            foe_ai.groundChase(f, goal, g.pos, distance, area, g.luck.random(), &g.fx, g.time);
+            const goal = foe_ai.pursuitGoal(f, g.pos) orelse return arrive(g, f, area);
+            pursue(g, f, goal, distance, area);
         },
-        .windup => {
-            if (f.kind == .twinned_centipede) return centipedeStrike(g, f, area);
-            if (f.kind == .fire_imp) return impAttack(g, f, area);
-            if (f.kind == .mimic) return mimicAttack(g, f, area);
-            if (f.kind == .skeleton_warrior) return feelOutcome(g, f, warrior.advance(f, prey(g), area, &g.fx), area);
-            if (f.kind == .great_twinned_toad) {
-                feelOutcome(g, f, toad_ai.strike(f, prey(g), area, &g.fx), area);
-                f.finishWindupIfDone();
-                return;
-            }
-            const before = f.attackProgress();
-            foe_ai.advanceWindup(f, g.pos, before, g.time, area);
-            const b = f.attack();
-            if (b.zone == .sweep and !f.landed and game_harm.vulnerable(g) and
-                inArc(f.pos, f.face, g.pos, b.reach, b.zone.sweep) and
-                golem_model.sweepContact(f.*, before, g.time, g.pos) and clearTorso(f.pos, g.pos, area))
-            {
-                f.landed = true;
-                game_harm.receive(g, f, b.damage, area);
-            }
-            if (f.state == .windup and f.timer <= 0) {
-                foe_ai.finishLunge(f, b);
-                const hit = switch (b.zone) {
-                    .pillar => golemSlam(g, f, b.damage, area, peers),
-                    .arc => |cosine| torsoStrike(f.pos, f.face, g.pos, b.reach, cosine, area),
-                    .sweep => false,
-                    .spine => hit: {
-                        game_projectiles.fireSpine(g, f, area);
-                        break :hit false;
-                    },
-                };
-                if (hit and game_harm.vulnerable(g)) game_harm.receive(g, f, b.damage, area);
-                if (f.state == .recover and f.golemBlow() == .sweep and
-                    !f.return_sweep and distance <= b.reach and g.luck.random().boolean())
-                {
-                    f.windUp(f.blow);
-                    f.return_sweep = true;
-                    f.setWindupProgress(0.5);
-                }
-            }
-        },
-        .crouch => foe_ai.advanceCrouch(f, g.pos, t.dash.?),
-        .dash => advanceDash(g, f, t.dash.?, area),
+        .windup => attack(g, f, distance, area, peers),
+        .crouch => foe_ai.advanceCrouch(f, g.pos, f.tune().dash.?),
+        .dash => advanceDash(g, f, f.tune().dash.?, area),
         .recover, .stagger, .fallen => {
             f.timer -= tick;
-            if (f.state == .recover and f.kind == .mimic and f.timer <= 0 and f.using(mimic.Move, .lash)) {
-                return f.windUpMove(mimic.Move, .backhand);
-            }
-            if (f.state == .recover and f.kind == .skeleton_warrior and f.timer <= 0 and warrior.Move.of(f) == .cut) {
-                return f.windUpMove(warrior.Move, .backhand);
-            }
-            if (f.state == .recover and f.kind == .great_twinned_toad and f.toadMove() == .topple) {
-                if (toad_ai.thrash(f, prey(g), area, &g.fx)) |hit| game_harm.receiveHit(g, null, hit.damage, hit.away, hit.crushing, .{}, area);
-            }
+            if (f.state == .recover and recover(g, f, area)) return;
             if (f.timer > 0) return;
-            if (f.kind == .great_twinned_toad and f.state == .recover) {
-                if (f.double_slam) return f.windUp(foe_model.toadIndex(.second_slam));
-                if (f.toadMove() == .topple) f.face = f.face.negate();
-            }
             f.state = .chase;
         },
         .stunned => {},
     }
+}
+
+fn finishStep(f: *Foe, previous_face: V) void {
+    switch (f.behavior()) {
+        .regal_slime => slime_model.Regal.updateHealingGlow(f),
+        .great_twinned_toad => toad_ai.updateScuttle(f, previous_face),
+        .pib, .slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => {},
+    }
+}
+
+fn prepare(g: *Game, f: *Foe, area: *arena.Arena) bool {
+    switch (f.behavior()) {
+        .mimic => {
+            if (f.state != .returning) return false;
+            mimic.close(f);
+            return true;
+        },
+        .fungal_warden => {
+            const slot = foeSlot(&g.foes, f) orelse return false;
+            fungal_ai.muster(f, company(g, slot));
+            return false;
+        },
+        .great_twinned_toad => {
+            toad_ai.watchFront(f, g.pos, area);
+            return false;
+        },
+        .twinned_centipede => {
+            const motion = if (f.centipede_motion) |*c| c else return false;
+            centipede_ai.considerMending(f);
+            if (motion.burrow == .surface) return false;
+            feelOutcome(g, f, centipede_ai.burrow(f, prey(g), area, g.luck.random(), &g.fx), area);
+            return true;
+        },
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .corruptor, .fungal_brawler => return false,
+    }
+}
+
+fn takeTurn(g: *Game, f: *Foe, distance: f32, area: *arena.Arena, peers: *foe_ai.Peers) bool {
+    switch (f.behavior()) {
+        .sporeling => {
+            const outcome = sporeling.advance(f, prey(g), peers, area, g.luck.random(), &g.fx);
+            if (outcome.spores) game_surroundings.releaseGas(&g.gas, g.fx.random(), .spores, f.pos, area);
+            if (outcome.hit) |hit| receiveFoeHit(g, f, hit, area);
+            return true;
+        },
+        .regal_slime => return slime_model.Regal.advance(f, g.pos, distance, peers, area, g.luck.random()),
+        .bloat => switch (bloat_model.advance(f, g.pos, g.face, area, g.luck.random(), &g.fx)) {
+            .use_shared_ai => return false,
+            .handled => return true,
+            .burst => {
+                defeat(g, f, area);
+                return true;
+            },
+        },
+        .pib, .slime, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => return false,
+    }
+}
+
+fn arrive(g: *Game, f: *Foe, area: *arena.Arena) void {
+    switch (f.behavior()) {
+        .twinned_centipede => centipede_ai.rest(f),
+        .fungal_warden => if (foeSlot(&g.foes, f)) |slot| dismiss(g, slot, area),
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_brawler => {},
+    }
+}
+
+fn pursue(g: *Game, f: *Foe, goal: V, distance: f32, area: *arena.Arena) void {
+    switch (f.behavior()) {
+        .great_twinned_toad => toad_ai.pursue(f, goal, area, g.luck.random(), &g.fx),
+        .mimic => mimic.pursue(f, goal, area, &g.fx),
+        .fungal_warden => feelOutcome(g, f, fungal_ai.pursue(f, goal, area, g.luck.random(), &g.fx, prey(g)), area),
+        .twinned_centipede => centipede_ai.pursue(f, goal, g.pos, area, g.luck.random()),
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .larva, .skeleton_warrior, .fire_imp, .fungal_brawler => {
+            foe_ai.groundChase(f, goal, g.pos, distance, area, g.luck.random(), &g.fx, g.time);
+        },
+        .sporeling, .mother_lantern, .corruptor => unreachable,
+    }
+}
+
+fn attack(g: *Game, f: *Foe, distance: f32, area: *arena.Arena, peers: *foe_ai.Peers) void {
+    switch (f.behavior()) {
+        .twinned_centipede => centipedeStrike(g, f, area),
+        .fire_imp => impAttack(g, f, area),
+        .mimic => mimicAttack(g, f, area),
+        .fungal_warden => fungalAttack(g, f, area, peers),
+        .fungal_brawler => {
+            feelOutcome(g, f, brawler.advance(f, prey(g), area, &g.fx), area);
+            f.finishWindupIfDone();
+        },
+        .skeleton_warrior => {
+            feelOutcome(g, f, warrior.advance(f, prey(g), area, &g.fx), area);
+            f.finishWindupIfDone();
+        },
+        .great_twinned_toad => {
+            feelOutcome(g, f, toad_ai.strike(f, prey(g), area, &g.fx), area);
+            f.finishWindupIfDone();
+        },
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .larva => sharedAttack(g, f, distance, area, peers),
+        .sporeling, .mother_lantern, .corruptor => unreachable,
+    }
+}
+
+fn sharedAttack(g: *Game, f: *Foe, distance: f32, area: *arena.Arena, peers: *foe_ai.Peers) void {
+    const before = f.attackProgress();
+    foe_ai.advanceWindup(f, g.pos, before, g.time, area);
+    const b = f.attack();
+    if (b.zone == .sweep and !f.landed and game_harm.vulnerable(g) and
+        inArc(f.pos, f.face, g.pos, b.reach, b.zone.sweep) and
+        golem_model.sweepContact(f.*, before, g.time, g.pos) and clearTorso(f.pos, g.pos, area))
+    {
+        f.landed = true;
+        game_harm.receive(g, f, b.damage, area);
+    }
+    if (f.state == .windup and f.timer <= 0) {
+        foe_ai.finishLunge(f, b);
+        const hit = switch (b.zone) {
+            .pillar => golemSlam(g, f, b.damage, area, peers),
+            .arc => |cosine| torsoStrike(f.pos, f.face, g.pos, b.reach, cosine, area),
+            .sweep => false,
+            .spine => hit: {
+                game_projectiles.fireSpine(g, f, area);
+                break :hit false;
+            },
+        };
+        if (hit and game_harm.vulnerable(g)) game_harm.receive(g, f, b.damage, area);
+        if (f.state == .recover and f.golemBlow() == .sweep and
+            !f.return_sweep and distance <= b.reach and g.luck.random().boolean())
+        {
+            f.windUp(f.blow);
+            f.return_sweep = true;
+            f.setWindupProgress(0.5);
+        }
+    }
+}
+
+fn recover(g: *Game, f: *Foe, area: *arena.Arena) bool {
+    switch (f.behavior()) {
+        .mimic => return mimic.followUp(f),
+        .skeleton_warrior => return warrior.followUp(f),
+        .fungal_brawler => return brawler.followUp(f),
+        .great_twinned_toad => {
+            if (f.toadMove() == .topple) {
+                if (toad_ai.thrash(f, prey(g), area, &g.fx)) |hit| game_harm.receiveHit(g, null, hit.damage, hit.away, hit.crushing, .{}, area);
+            }
+            return toad_ai.followUp(f);
+        },
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .fire_imp, .corruptor, .fungal_warden => return false,
+    }
+}
+
+fn advanceCorruptor(g: *Game, f: *Foe, area: *arena.Arena) void {
+    if (!corruptor.advance(f, prey(g), area, &g.fx)) return;
+    game_harm.hurt(g, corruptor.pulse.damage, area);
+    game_harm.addPoison(&g.traveler, environmental_poison, corruptor.poison_dose);
 }
 
 pub fn advanceLantern(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peers) void {
@@ -525,7 +647,7 @@ pub fn advanceLantern(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peer
     const outcome = lantern_ai.step(f, prey(g), &g.foes, area, g.luck.random(), &g.fx);
     if (outcome.tremor) |tremor| game_harm.groundImpact(g, tremor);
     if (outcome.quit) forsake(g, f, false, area);
-    if (outcome.spit) |from| g.hazards.spit(from, g.pos, calc.between(g.luck.random(), 0, std.math.tau), lanternSource(g, f));
+    if (outcome.spit) |from| g.hazards.spit(from, g.pos, calc.between(g.luck.random(), 0, std.math.tau), hazardSource(&g.foes, f));
     if (outcome.brood != 0) {
         bear(g, f, outcome.brood, area);
         peers.invalidate();
@@ -535,7 +657,7 @@ pub fn advanceLantern(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peer
         sufferFlash(g, f, area);
         if (f.lantern_motion.?.fury) crackRocks(g, f, area);
     }
-    if (f.state == .windup and f.lanternMove() == .flash) game_harm.jolt(g, .{ .low = 0.3 * f.attackProgress() * g.beacon(f, area) });
+    if (f.state == .windup and f.lanternMove() == .flash) game_harm.jolt(&g.feel, .{ .low = 0.3 * f.attackProgress() * g.beacon(f, area) });
     const struck = outcome.hit != null;
     if (outcome.hit) |hit| receiveFoeHit(g, f, hit, area);
     if (if (f.state == .windup) f.timer == 0 else struck) if (!lantern_ai.follows(f, g.pos)) f.finishWindup();
@@ -543,60 +665,71 @@ pub fn advanceLantern(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peer
 
 pub const thread_volley = 4;
 
-pub fn foeSlot(g: *const Game, f: *const Foe) ?usize {
-    for (&g.foes, 0..) |*foe, i| if (foe == f) return i;
+pub fn foeSlot(foes: *const [foe_slots]Foe, f: *const Foe) ?usize {
+    for (foes, 0..) |*foe, i| if (foe == f) return i;
     return null;
 }
 
-pub fn lanternSource(g: *const Game, f: *const Foe) hazard_model.Source {
-    return .{ .slot = foeSlot(g, f) orelse foe_slots, .fitting = f.fitting };
+pub fn hazardSource(foes: *const [foe_slots]Foe, f: *const Foe) hazard_model.Source {
+    return .{ .slot = foeSlot(foes, f) orelse foe_slots, .fitting = f.fitting };
 }
 
 pub fn hangThreads(g: *Game, f: *const Foe, area: *arena.Arena) void {
-    g.hazards.hang(g.pos, thread_volley, .{ .pos = f.pos, .radius = mother_lantern.hole_radius + arena.actor_radius, .source = lanternSource(g, f) }, area, g.luck.random());
-}
-
-pub fn shedHatching(g: *Game, f: *const Foe, before: f32, after: f32) void {
-    const rim = offset(f.pos, f.face, -0.45);
-    for (larva.scuffs_at) |scuff| if (before < scuff and after >= scuff) g.fx.burst(.dust, rim, zero, 4, 0.5);
-    if (before < larva.flop_at and after >= larva.flop_at) {
-        g.fx.burst(.landing_dust, f.pos, zero, 6, 0.5);
-        g.fx.burst(.hemolymph, f.pos, zero, 6, 0.6);
-    }
-    if (before < larva.shake_at and after >= larva.shake_at) g.fx.burstAt(.hemolymph, f.pos.add(v(0, 0.35, 0)), zero, 14, 0.9);
+    g.hazards.hang(g.pos, thread_volley, .{ .pos = f.pos, .radius = mother_lantern.hole_radius + arena.actor_radius, .source = hazardSource(&g.foes, f) }, area, g.luck.random());
 }
 
 pub fn bear(g: *Game, mother: *const Foe, count: u8, area: *arena.Arena) void {
-    const berths = 12;
-    const girth = tuning(.larva).girth;
-    const toward = calc.dirXZ(mother.pos, g.pos);
+    raise(g, mother, .{ .kind = .larva, .count = count, .out = mother_lantern.hole_radius + tuning(.larva).girth + 0.15, .berths = 12, .lag = larva.hatch_lag }, area);
+}
+
+const Litter = struct { kind: foe_model.FoeKind, count: u8, out: f32, berths: usize, lag: f32 };
+
+// Calls foes out of the ground around `parent`, starting on the hero's side.
+fn raise(g: *Game, parent: *const Foe, litter: Litter, area: *arena.Arena) void {
+    const girth = tuning(litter.kind).girth;
+    const toward = calc.dirXZ(parent.pos, g.pos);
     const middle = calc.yawOf(toward) + calc.between(g.luck.random(), -0.2, 0.2);
-    var left = count;
-    for (0..berths) |i| {
+    var left = litter.count;
+    for (0..litter.berths) |i| {
         if (left == 0) return;
         const aside: f32 = @floatFromInt((i + 1) / 2);
-        const angle = middle + std.math.tau / @as(f32, berths) * (if (i % 2 == 0) aside else -aside);
+        const angle = middle + std.math.tau / calc.number(litter.berths) * (if (i % 2 == 0) aside else -aside);
         const out = calc.heading(angle, 0);
-        const at = area.walkingPoint(offset(mother.pos, out, mother_lantern.hole_radius + girth + 0.15));
+        const at = area.walkingPoint(offset(parent.pos, out, litter.out));
         if (!area.fitsAt(at, girth) or distXZ(at, g.pos) < girth + arena.actor_radius + 0.3) continue;
-        const slot = vacantSlot(g, mother, area) orelse return;
-        var foe: Foe = .spawn(.larva, at);
+        if (!combat.sameLevel(parent.pos, at) or !combat.clearTorso(parent.pos, at, area) or combat.acrossMist(parent.pos, at, area)) continue;
+        const slot = vacantSlot(g, parent, area) orelse return;
+        var foe: Foe = .spawn(litter.kind, at);
         foe.face = out;
         foe.state = .chase;
-        foe.hatch = larva.hatch_time + larva.hatch_lag * @as(f32, @floatFromInt(count - left));
-        foe.brood = true;
+        foe.hatch = tuning(litter.kind).hatch + litter.lag * calc.number(litter.count - left);
+        foe.summoner = foeSlot(&g.foes, parent);
+        if (litter.kind == .fungal_brawler) {
+            foe.brawler_build = .{ .seed = g.luck.random().int(u32), .style = .{ .fungal_brawler = .{ .head = if (g.luck.random().boolean()) .oyster else .chanterelle } } };
+            foe.initMotion(area);
+        }
         fillSlot(g, slot, foe);
         g.current.struck.unset(slot);
         left -= 1;
     }
 }
 
+fn company(g: *const Game, slot: usize) u8 {
+    var living: u8 = 0;
+    for (&g.foes) |*other| living += @intFromBool(other.hp > 0 and other.summoner == slot);
+    return living;
+}
+
+fn dismiss(g: *Game, slot: usize, area: *arena.Arena) void {
+    for (&g.foes) |*other| if (other.hp > 0 and other.summoner == slot) killFoe(g, other, area);
+}
+
 pub fn forsake(g: *Game, mother: *const Foe, dead: bool, area: *arena.Arena) void {
-    const slot = lanternSource(g, mother).slot;
+    const slot = hazardSource(&g.foes, mother).slot;
     g.hazards.quench(slot);
     if (!dead and area.mendBoulders(.{ .slot = slot, .occupied = game_surroundings.boulderOccupants(g, area, true) })) game_rest.seatBud(g, area);
     for (&g.foes) |*other| {
-        if (other.kind != .larva or other.hp == 0 or !lantern_ai.attends(mother, other) or !(dead or other.brood)) continue;
+        if (!lantern_ai.tends(mother, other) or !(dead or other.summoner != null)) continue;
         killFoe(g, other, area);
         other.slain = -0.09 * distXZ(mother.pos, other.pos);
     }
@@ -608,7 +741,7 @@ pub fn crackRocks(g: *Game, mother: *const Foe, area: *arena.Arena) void {
     for (area.dropBoulders(), 0..) |*boulder, i| {
         if (boulder.brittle != 0 and boulder.stands() and lantern_ai.lights(mother, boulder.prop.box, area)) lit.set(i);
     }
-    const source = lanternSource(g, mother);
+    const source = hazardSource(&g.foes, mother);
     var hit = lit.iterator(.{});
     while (hit.next()) |i| {
         const breakage = area.crackBoulderFrom(i, source);
@@ -632,7 +765,7 @@ pub fn sufferFlash(g: *Game, f: *const Foe, area: *arena.Arena) void {
     if (game_harm.protected(g)) return;
     const seen = g.state == .playing and lantern_ai.seesHero(f, g.pos, area);
     g.feel.dazzle = if (seen) 1 else covered_dazzle;
-    game_harm.jolt(g, .{ .shake = 0.3 * g.feel.dazzle, .low = 0.5 * g.feel.dazzle, .high = 0.6 * g.feel.dazzle });
+    game_harm.jolt(&g.feel, .{ .shake = 0.3 * g.feel.dazzle, .low = 0.5 * g.feel.dazzle, .high = 0.6 * g.feel.dazzle });
     if (!seen) return;
     g.hazards.tear();
     const before = g.traveler.hp;
@@ -653,7 +786,7 @@ pub fn receiveFoeHit(g: *Game, f: *Foe, hit: foe_ai.Hit, area: *arena.Arena) voi
         const dose = @as(u32, g.traveler.stats.maxHp()) * hit.damage;
         game_harm.hurt(g, @intCast((dose + max_hp - 1) / max_hp), area);
         g.fx.burst(.blood, g.pos, hit.away, 2, 0.45);
-        game_harm.jolt(g, .{ .shake = 0.23, .high = 0.51 });
+        game_harm.jolt(&g.feel, .{ .shake = 0.23, .high = 0.51 });
         return;
     }
     game_harm.receiveHit(g, f, hit.damage, hit.away, hit.crushing, hit.afflictions, area);
@@ -686,6 +819,6 @@ pub fn advanceDash(g: *Game, f: *Foe, dash: Dash, area: *arena.Arena) void {
     game_harm.receive(g, f, damage, area);
 }
 
-pub fn dazeFoe(g: *const Game, f: *Foe, amount: f32) void {
-    f.dazeFor(amount, if (g.traveler.passives.hasCapstone(.earthshaker)) earthshaker_stun_scale else 1);
+pub fn dazeFoe(passives: *const progression.Tree, f: *Foe, amount: f32) void {
+    f.dazeFor(amount, if (passives.hasCapstone(.earthshaker)) earthshaker_stun_scale else 1);
 }

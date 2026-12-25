@@ -61,7 +61,7 @@ const ticksOf = sim_time.ticksOf;
 const tuning = foe_model.tuning;
 const V = rl.Vector3;
 const v = V.init;
-const zero = game.zero;
+const zero = calc.zero;
 
 test "the sword tip waits for the Tome to close and follows a left-hand equip" {
     const area = try arena.testArena();
@@ -69,11 +69,12 @@ test "the sword tip waits for the Tome to close and follows a left-hand equip" {
     var g = Game.fresh(area);
     g.clearFoes();
     game_rest.restoreCharacter(&g, .new_game);
-    game_hero.acquire(&g, .one(.sword));
+    game_hero.acquire(&g.traveler, .one(.sword));
     const hud = @import("hud.zig");
+    const hud_tips = @import("hud_tips.zig");
     const size = hud.View.reference;
     const pointer = rl.Vector2.init(0, 0);
-    try std.testing.expect(hud.stepSwordTip(&g, .{ .confirm = true }, pointer, size, 0.2));
+    try std.testing.expect(hud_tips.stepSwordTip(&g, .{ .confirm = true }, pointer, size, 0.2));
     var tome = @import("character_view.zig").State{};
     try std.testing.expect(tome.update(&g, .{ .menu = .{ .tome = true }, .pointer = pointer }, size, &.{}, 0.2));
     try std.testing.expect(!g.traveler.tips.sword.active and g.traveler.tips.sword.waiting_for_equip);
@@ -85,7 +86,7 @@ test "the sword tip waits for the Tome to close and follows a left-hand equip" {
     try std.testing.expect(tome.update(&g, .{ .menu = .{ .tome = true }, .pointer = pointer }, size, &.{}, 0.2));
     try std.testing.expect(g.traveler.tips.sword.active and !g.traveler.tips.sword.waiting_for_equip);
     try std.testing.expectEqual(progression.Hand.left, g.traveler.tips.sword.hand.?);
-    try std.testing.expect(hud.stepSwordTip(&g, .{ .confirm = true }, pointer, size, 0.2));
+    try std.testing.expect(hud_tips.stepSwordTip(&g, .{ .confirm = true }, pointer, size, 0.2));
 
     g.update(.{ .guard_pressed = true }, area);
     try std.testing.expect(g.current.action == .swing and g.current.left and g.current.weapon == .sword);
@@ -98,25 +99,26 @@ test "the sword tip waits for the Tome to close and follows a left-hand equip" {
 
 test "bow and buckler tips pause once per pickup and dismiss separately" {
     const hud = @import("hud.zig");
+    const hud_tips = @import("hud_tips.zig");
     var g = Game{};
     game_rest.restoreCharacter(&g, .new_game);
-    game_hero.acquire(&g, .one(.arrows));
+    game_hero.acquire(&g.traveler, .one(.arrows));
     try std.testing.expect(!g.tutorialPauses());
     var loot = Loot.one(.bow);
     loot.set(.buckler, 1);
-    game_hero.acquire(&g, loot);
+    game_hero.acquire(&g.traveler, loot);
     inline for (.{ Game.Tutorial.bow, Game.Tutorial.buckler }) |tip| {
         try std.testing.expectEqual(tip, g.tutorial(true).?);
-        try std.testing.expect(hud.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade / 2));
+        try std.testing.expect(hud_tips.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade / 2));
         try std.testing.expectEqual(tip, g.tutorial(false).?);
         try std.testing.expect(g.tipOpacity() > 0 and g.tipOpacity() < 1);
-        try std.testing.expect(hud.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade));
-        try std.testing.expect(hud.stepTutorialTip(&g, .{ .confirm = true }, .zero(), hud.View.reference, hud.ui_fade / 2));
+        try std.testing.expect(hud_tips.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade));
+        try std.testing.expect(hud_tips.stepTutorialTip(&g, .{ .confirm = true }, .zero(), hud.View.reference, hud.ui_fade / 2));
         try std.testing.expect(g.tipOpacity() > 0 and g.tipOpacity() < 1);
-        _ = hud.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade);
+        _ = hud_tips.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade);
     }
     try std.testing.expect(!g.tutorialPauses());
-    game_hero.acquire(&g, loot);
+    game_hero.acquire(&g.traveler, loot);
     try std.testing.expect(!g.tutorialPauses());
 }
 
@@ -124,14 +126,14 @@ test "first pickups stack, repeat toasts stack by item and both expire independe
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
-    game_hero.acquire(&g, .one(.cracked_fragment));
+    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
     g.advanceNotices(1);
-    game_hero.acquire(&g, .one(.sword));
+    game_hero.acquire(&g.traveler, .one(.sword));
     try std.testing.expectEqual(@as(usize, 2), g.traveler.loot_notices.popups.len);
     g.traveler.tips.sword = .{};
-    game_hero.acquire(&g, .one(.cracked_fragment));
-    game_hero.acquire(&g, .one(.sword));
-    game_hero.acquire(&g, .one(.cracked_fragment));
+    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
+    game_hero.acquire(&g.traveler, .one(.sword));
+    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
     try std.testing.expect(!g.traveler.tips.sword.active);
     try std.testing.expectEqual(3 * cracked_fragment_value, g.traveler.fragments);
     try std.testing.expectEqual(@as(usize, 2), g.traveler.loot_notices.toasts.len);
@@ -146,17 +148,17 @@ test "first pickups stack, repeat toasts stack by item and both expire independe
     g.advanceNotices(1);
     try std.testing.expect(g.traveler.loot_notices.popups.len == 0 and g.traveler.loot_notices.toasts.len == 0);
     try std.testing.expectEqual(@as(f32, 0), g.traveler.loot_notices.time);
-    game_hero.acquire(&g, .one(.cracked_fragment));
+    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
     try std.testing.expect(g.traveler.loot_notices.popups.len == 0 and g.traveler.loot_notices.toasts.len == 1);
 }
 
 test "a fragment loot notice records only the credit that fits in the wallet" {
     var g = Game{ .traveler = .{ .fragments = std.math.maxInt(u16) - 5 } };
     defer g.deinit();
-    game_hero.acquire(&g, .one(.cracked_fragment));
+    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
     try std.testing.expectEqual(std.math.maxInt(u16), g.traveler.fragments);
     try std.testing.expectEqual(@as(u32, 5), g.traveler.loot_notices.popups.constSlice()[0].fragments);
-    game_hero.acquire(&g, .one(.cracked_fragment));
+    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
     try std.testing.expectEqual(@as(usize, 0), g.traveler.loot_notices.toasts.len);
 }
 
@@ -182,9 +184,9 @@ test "pickup popups and timed toasts follow the traveler across maps" {
     defer area.destroy();
     var surface = Game.fresh(area);
     surface.time = 60;
-    game_hero.acquire(&surface, .default);
+    game_hero.acquire(&surface.traveler, .default);
     surface.advanceNotices(0.5);
-    game_hero.acquire(&surface, .default);
+    game_hero.acquire(&surface.traveler, .default);
     surface.advanceNotices(0.5);
     surface.traveler.loot_notices.dismissPopup();
 
@@ -203,7 +205,7 @@ test "pickup popups and timed toasts follow the traveler across maps" {
     try std.testing.expectEqual(@as(usize, 1), cave.traveler.loot_notices.toasts.len);
     cave.advanceNotices(LootNotices.duration);
     try std.testing.expect(cave.traveler.loot_notices.toasts.len == 0);
-    game_hero.acquire(&cave, .default);
+    game_hero.acquire(&cave.traveler, .default);
     try std.testing.expect(cave.traveler.loot_notices.popups.len == 0 and cave.traveler.loot_notices.toasts.len == 1);
 }
 
@@ -241,7 +243,6 @@ test "ranged hits wake night sleepers and restart pursuit beyond normal sight ra
 
     f.* = .spawn(.golem, v(0, 0, 8));
     f.headHome();
-    f.return_left = return_timeout;
     game_projectiles.fireBolt(&g, area);
     for (0..ticksOf(1)) |_| game_projectiles.advanceFirebolts(&g, area, true);
     try std.testing.expect(f.hp < f.max_hp and f.state == .chase and f.return_left == 0);
@@ -279,8 +280,8 @@ test "crystal gains, spells and loadout survive death while carried fragments go
     try std.testing.expectEqual(@as(u16, spare), game_rest.localBud(&g).?.fragments);
     try std.testing.expectEqual(Weapon.mace, g.weapon());
     try std.testing.expectEqual(progression.Spell.firebolt, g.traveler.memorized.?);
-    try std.testing.expectEqual(@as(u8, 1), game_hero.flaskCharges(&g, .life));
-    try std.testing.expectEqual(@as(u8, 2), game_hero.flaskCharges(&g, .mana));
+    try std.testing.expectEqual(@as(u8, 1), game_hero.flaskCharges(&g.traveler, .life));
+    try std.testing.expectEqual(@as(u8, 2), game_hero.flaskCharges(&g.traveler, .mana));
     try std.testing.expect(g.traveler.passives.has(.strength) and g.traveler.passives.has(.vitality));
     try std.testing.expectEqual(g.traveler.stats.maxHp(), g.traveler.hp);
 }
@@ -629,13 +630,14 @@ test "the first close enemy shows the dodge tip before dealing damage" {
     try std.testing.expectEqual(paused, g.time);
 
     const hud = @import("hud.zig");
+    const hud_tips = @import("hud_tips.zig");
     const size = hud.View.reference;
-    try std.testing.expect(hud.stepTutorialTip(&g, .{}, .zero(), size, 0.075));
+    try std.testing.expect(hud_tips.stepTutorialTip(&g, .{}, .zero(), size, 0.075));
     try std.testing.expect(g.traveler.tips.dodge.opacity > 0 and g.traveler.tips.dodge.opacity < 1);
-    try std.testing.expect(hud.stepTutorialTip(&g, .{}, .zero(), size, 0.075));
-    try std.testing.expect(hud.stepTutorialTip(&g, .{ .confirm = true }, .zero(), size, 0.075));
+    try std.testing.expect(hud_tips.stepTutorialTip(&g, .{}, .zero(), size, 0.075));
+    try std.testing.expect(hud_tips.stepTutorialTip(&g, .{ .confirm = true }, .zero(), size, 0.075));
     try std.testing.expect(!g.traveler.tips.dodge.active and g.traveler.tips.dodge.opacity > 0 and g.tutorialPauses());
-    try std.testing.expect(!hud.stepTutorialTip(&g, .{}, .zero(), size, 0.15));
+    try std.testing.expect(!hud_tips.stepTutorialTip(&g, .{}, .zero(), size, 0.15));
     driver.run(&g, &phase, tick, .{}, false, &map, area);
     try std.testing.expect(g.time > paused and !g.tutorialPauses());
 }
@@ -656,8 +658,9 @@ test "the first damage popup waits through the hit reaction, then pauses once" {
     try std.testing.expect(!g.traveler.tips.damage.active and !g.tutorialPauses());
 
     const hud = @import("hud.zig");
+    const hud_tips = @import("hud_tips.zig");
     const size = hud.View.reference;
-    try std.testing.expect(!hud.stepTutorialTip(&g, .{ .confirm = true }, .zero(), size, 0.15));
+    try std.testing.expect(!hud_tips.stepTutorialTip(&g, .{ .confirm = true }, .zero(), size, 0.15));
     for (0..damage_tip_delay - 1) |i| {
         if (i == damage_tip_delay / 2) game_harm.loseHealth(&g, 1);
         driver.run(&g, &phase, tick, .{}, false, null, area);
@@ -667,7 +670,7 @@ test "the first damage popup waits through the hit reaction, then pauses once" {
     try std.testing.expectApproxEqAbs((damage_tip_delay - 1) * tick, g.time, 0.0001);
     driver.run(&g, &phase, tick, .{}, false, null, area);
     try std.testing.expect(g.traveler.tips.damage.active and g.traveler.tips.damage.seen and g.tutorialPauses());
-    try std.testing.expect(hud.stepTutorialTip(&g, .{}, .zero(), size, 0.15));
+    try std.testing.expect(hud_tips.stepTutorialTip(&g, .{}, .zero(), size, 0.15));
     const time = g.time;
     const timer = g.current.timer;
     const paused_phase = phase;
@@ -675,9 +678,9 @@ test "the first damage popup waits through the hit reaction, then pauses once" {
     try std.testing.expectEqual(time, g.time);
     try std.testing.expectEqual(timer, g.current.timer);
     try std.testing.expectEqual(paused_phase, phase);
-    try std.testing.expect(hud.stepTutorialTip(&g, .{ .confirm = true }, .zero(), size, 0.075));
+    try std.testing.expect(hud_tips.stepTutorialTip(&g, .{ .confirm = true }, .zero(), size, 0.075));
     try std.testing.expect(!g.traveler.tips.damage.active and g.traveler.tips.damage.opacity > 0 and g.tutorialPauses());
-    try std.testing.expect(!hud.stepTutorialTip(&g, .{}, .zero(), size, 0.15));
+    try std.testing.expect(!hud_tips.stepTutorialTip(&g, .{}, .zero(), size, 0.15));
     game_harm.loseHealth(&g, 1);
     advance(&g, damage_tip_delay + 1, .{}, area);
     try std.testing.expect(!g.traveler.tips.damage.active and !g.tutorialPauses());

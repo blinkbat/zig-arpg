@@ -32,7 +32,7 @@ pub const Map = struct {
     }
 
     pub fn noise(m: Map, i: usize) f32 {
-        return scatter(i + 131 * m.seed);
+        return seededNoise(m.seed, i);
     }
 
     pub fn grain(m: Map, i: usize) f32 {
@@ -45,6 +45,10 @@ pub const Map = struct {
 };
 pub const Figure = paper.Figure(Map);
 
+pub fn seededNoise(seed: usize, i: usize) f32 {
+    return scatter(i + 131 * seed);
+}
+
 pub fn framed(p: Figure, frame: paper.Frame) Figure {
     var q = p;
     q.map.frame = p.map.frame.nested(frame);
@@ -54,12 +58,30 @@ pub fn framed(p: Figure, frame: paper.Frame) Figure {
 pub const Slice = struct { at: V, w: f32, h: f32, shade: f32 = 1 };
 
 pub fn loft(p: Figure, slices: []const Slice, up: V, comptime sides: usize, color: u24, salt: usize, rough: f32) void {
+    loftRings(p, slices, up, sides, color, salt, rough, false);
+}
+
+pub fn limb(p: Figure, slices: []const Slice, up: V, comptime sides: usize, color: u24, salt: usize, rough: f32) void {
+    loftRings(p, slices, up, sides, color, salt, rough, true);
+}
+
+fn loftRings(p: Figure, slices: []const Slice, up: V, comptime sides: usize, color: u24, salt: usize, rough: f32, comptime follow: bool) void {
     var previous: [sides]V = undefined;
+    var tangent: V = undefined;
+    var axis = up;
     for (slices, 0..) |slice, j| {
         const ahead = slices[@min(j + 1, slices.len - 1)].at;
         const behind = slices[j -| 1].at;
         const z = normalize(ahead.subtract(behind));
-        const y = paper.orthogonal(up, z);
+        if (follow and j > 0) {
+            const turn = tangent.add(z);
+            axis = axis.subtract(turn.scale(axis.dotProduct(z) / @max(0.0001, 1 + tangent.dotProduct(z))));
+        }
+        const y = paper.orthogonal(axis, z);
+        if (follow) {
+            tangent = z;
+            axis = y;
+        }
         const x = cross(y, z);
         var ring = paper.section(sides, slice.at, x, y, slice.w, slice.h);
         for (&ring, 0..) |*at, i| at.* = slice.at.lerp(at.*, p.map.worn(salt + 13 * j + i, rough));

@@ -18,6 +18,12 @@ const driver = @import("driver.zig");
 const play_view = @import("play_view.zig");
 const shot_ground = @import("shot_ground.zig");
 const hero_action = @import("hero_action.zig");
+const calc = @import("calc.zig");
+const bird_model = @import("bird.zig");
+const rat_model = @import("rat.zig");
+
+const V = rl.Vector3;
+const v = V.init;
 
 const Viewer = @import("hero_view.zig").Viewer;
 const screenHash = shot_scene.screenHash;
@@ -40,7 +46,7 @@ const SceneDraw = play_view.SceneDraw;
 const min_dyed_pixels = 50;
 
 pub fn checkBridgeMemory(renderer: *lighting.Renderer, g: *sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena) !void {
-    g.pos = sim.v(10, 0, -8);
+    g.pos = v(10, 0, -8);
     g.vision.everything = false;
     g.vision.setPhase(vision.midnight, null);
     var dyed = looks;
@@ -62,8 +68,8 @@ const capturePoint = shot_scene.capturePoint;
 const colorAt = shot_scene.colorAt;
 
 pub fn checkCrystalLight(renderer: *lighting.Renderer, g: *sim.Game, area: *arena.Arena) !void {
-    const camera = play_camera.at(sim.zero, 10);
-    const ground = sim.v(2.25, arena.floor_y, 0.5);
+    const camera = play_camera.at(calc.zero, 10);
+    const ground = v(2.25, arena.floor_y, 0.5);
     const pixel = capturePoint(ground, camera);
     const count = g.crystals.len;
     const crystal = &g.crystals.slice()[0];
@@ -133,9 +139,9 @@ pub fn expectPartsRespond(probe: anytype, model: wardrobe.Model, baseline: u64, 
     for (model.parts()) |part| {
         const looks = edit.apply(part) orelse continue;
         var selected = probe;
-        const normal = if (part.fogDoor()) door: {
-            selected.showDoor(part);
-            break :door try selected.hash(.{});
+        const normal = if (part.fogDoor() or part.stool()) shown: {
+            selected.show(part);
+            break :shown try selected.hash(.{});
         } else baseline;
         if (normal == try selected.hash(looks)) {
             std.log.err(what ++ " had no effect on {s}/{s}", .{ @tagName(model), @tagName(part) });
@@ -150,7 +156,7 @@ pub const PreviewProbe = struct {
     orbit: @import("hero_view.zig").Orbit,
     part: wardrobe.Part = .moss,
 
-    fn showDoor(p: *PreviewProbe, part: wardrobe.Part) void {
+    fn show(p: *PreviewProbe, part: wardrobe.Part) void {
         p.part = part;
     }
 
@@ -168,7 +174,7 @@ pub const SceneProbe = struct {
     g: *const sim.Game,
     camera: ?rl.Camera3D = null,
 
-    fn showDoor(p: *SceneProbe, part: wardrobe.Part) void {
+    fn show(p: *SceneProbe, part: wardrobe.Part) void {
         for (p.area.loaded_layout.gates.slice()) |*gate| {
             const mist = gate.mist() orelse continue;
             mist.warmth = if (part == .fog_sealed) 1 else 0;
@@ -208,19 +214,20 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
                 break :blk infront(bowl.pos.x, bowl.pos.z);
             },
             .hero, .grass, .floor, .bird, .fish, .rat => area.heroStart(),
-            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => {
+            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .fungal_snag, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .crystals, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => {
                 try checkSceneryParts(renderer, area, model);
                 continue;
             },
             inline else => |kind| if (comptime kind.foeKind() != null) area.heroStart() else @compileError("missing material fixture for " ++ @tagName(kind)),
         };
-        const solo: ?sim.V = if (model.foeKind()) |kind| switch (kind) {
+        const solo: ?V = if (model.foeKind()) |kind| switch (kind) {
             .slime, .pib, .bloat, .great_twinned_toad => null,
-            .corruptor, .golem => sim.v(2, 0, -1),
-            .twinned_centipede => sim.v(2.3, 0, -1.2),
-            .mother_lantern => sim.v(3.2, 0, -2),
-            .larva => sim.v(1.4, 0, -0.8),
-            .skeleton_warrior, .regal_slime, .spine_spitter, .sporeling, .fire_imp, .mimic => sim.v(1.75, 0, -1),
+            .corruptor, .golem => v(2, 0, -1),
+            .fungal_warden => v(2.4, 0, -1.6),
+            .twinned_centipede => v(2.3, 0, -1.2),
+            .mother_lantern => v(3.2, 0, -2),
+            .larva => v(1.4, 0, -0.8),
+            .skeleton_warrior, .regal_slime, .spine_spitter, .sporeling, .fire_imp, .mimic, .fungal_brawler => v(1.75, 0, -1),
             .slime_half, .slime_quarter => unreachable,
         } else null;
         if (solo) |offset| {
@@ -228,28 +235,28 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             g.foes[0] = .spawn(model.foeKind().?, g.pos.add(offset));
             if (model == .spine_spitter) g.foes[0].state = .chase;
         } else {
-            g.foes[try fixtureSpawn(.slime, area)].pos = sim.v(g.pos.x + 1.5, 0, g.pos.z - 1);
-            g.foes[try fixtureSpawn(.pib, area)].pos = sim.v(g.pos.x - 1.5, 0, g.pos.z - 1);
+            g.foes[try fixtureSpawn(.slime, area)].pos = v(g.pos.x + 1.5, 0, g.pos.z - 1);
+            g.foes[try fixtureSpawn(.pib, area)].pos = v(g.pos.x - 1.5, 0, g.pos.z - 1);
         }
         if (model == .bird) {
             g.birds = .{};
-            try g.birds.append(sim.Bird.spawn(.{ .kind = .bird, .x = g.pos.x + 1, .z = g.pos.z + 1 }, .{}));
+            try g.birds.append(bird_model.Bird.spawn(.{ .kind = .bird, .x = g.pos.x + 1, .z = g.pos.z + 1 }, .{}));
         }
         if (model == .rat) {
             g.rats = .{};
-            try g.rats.append(sim.Rat.spawn(.{ .kind = .rat, .x = g.pos.x + 1, .z = g.pos.z + 1, .scale = 2 }, .{}));
+            try g.rats.append(rat_model.Rat.spawn(.{ .kind = .rat, .x = g.pos.x + 1, .z = g.pos.z + 1, .scale = 2 }, .{}));
         }
         if (model == .bloat) {
             const b = &g.foes[try fixtureSpawn(.bloat, area)];
-            b.pos = sim.v(g.pos.x + 2.2, 0, g.pos.z + 1);
-            b.face = sim.v(0, 0, 1);
+            b.pos = v(g.pos.x + 2.2, 0, g.pos.z + 1);
+            b.face = v(0, 0, 1);
             b.state = .chase;
         }
         g.vision.reveal(g.pos, area);
         var scene = SceneProbe{ .area = area, .renderer = renderer, .g = &g };
         if (model == .sporeling) {
-            const focus = g.foes[0].pos.add(sim.v(0, 0.54, 0));
-            scene.camera = lookFrom(focus.add(sim.v(0, -0.3, 6)), focus, 1.9);
+            const focus = g.foes[0].pos.add(v(0, 0.54, 0));
+            scene.camera = lookFrom(focus.add(v(0, -0.3, 6)), focus, 1.9);
         }
         if (model == .floor) {
             try checkFloorPatterns(scene);
@@ -273,20 +280,20 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
     defer g.deinit();
     defer reloadFixture(renderer, area);
     g.time = 3;
-    g.traveler.bud = .{ .pos = sim.v(0, 0, 2.5), .fragments = 40 };
+    g.traveler.bud = .{ .pos = v(0, 0, 2.5), .fragments = 40 };
     if (area.groundMap().ladders.len == 0) return error.FixtureMissingLadder;
-    const samples = [_]struct { model: wardrobe.Model, target: sim.V, size: f32 }{
-        .{ .model = .chest, .target = sim.v(-6, 0.4, 4), .size = 2.3 },
-        .{ .model = .cracked_fragment, .target = sim.v(-2, 0.6, 4), .size = 2.3 },
-        .{ .model = .crystal, .target = sim.v(2, 1.8, 4), .size = 5 },
-        .{ .model = .iron_gate, .target = sim.v(6, 1.2, 4), .size = 4.3 },
-        .{ .model = .fog_door, .target = sim.v(-6, 1.2, 8), .size = 4.3 },
-        .{ .model = .cave, .target = sim.v(0, 1, 0.25), .size = 3.5 },
-        .{ .model = .ladder, .target = sim.v(2.25, 0.7, 0.25), .size = 2.3 },
-        .{ .model = .crystalline_bud, .target = sim.v(0, 0.96, 2.5), .size = 2.65 },
+    const samples = [_]struct { model: wardrobe.Model, target: V, size: f32 }{
+        .{ .model = .chest, .target = v(-6, 0.4, 4), .size = 2.3 },
+        .{ .model = .cracked_fragment, .target = v(-2, 0.6, 4), .size = 2.3 },
+        .{ .model = .crystal, .target = v(2, 1.8, 4), .size = 5 },
+        .{ .model = .iron_gate, .target = v(6, 1.2, 4), .size = 4.3 },
+        .{ .model = .fog_door, .target = v(-6, 1.2, 8), .size = 4.3 },
+        .{ .model = .cave, .target = v(0, 1, 0.25), .size = 3.5 },
+        .{ .model = .ladder, .target = v(2.25, 0.7, 0.25), .size = 2.3 },
+        .{ .model = .crystalline_bud, .target = v(0, 0.96, 2.5), .size = 2.65 },
     };
     for (samples) |sample| {
-        const camera = lookFrom(sample.target.add(sim.v(-1, 1.25, 5)), sample.target, sample.size);
+        const camera = lookFrom(sample.target.add(v(-1, 1.25, 5)), sample.target, sample.size);
         const probe = SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = camera };
         try probe.checkParts(sample.model);
     }
@@ -294,15 +301,17 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
 
 fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wardrobe.Model) !void {
     const name = switch (model) {
-        .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => map_bundle.lava_fixture,
+        .stalagmite, .rock_shelf, .crystal_growth, .floor_crystals, .wall_crystals => map_bundle.lava_fixture,
+        .basalt_columns, .crystals => map_bundle.formation_fixture,
+        .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => map_bundle.camp_fixture,
         .shipwreck, .debris => map_bundle.wreck_fixture,
-        .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => map_bundle.mushroom_fixture,
+        .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .fungal_snag => map_bundle.mushroom_fixture,
         else => map_bundle.fixture_map,
     };
     var fixture = try map_bundle.loadBundled(name);
     defer fixture.deinit();
     var p = if (model == .great_twinned_toad) placement.Placement{ .kind = .great_twinned_toad, .x = 0, .z = 0, .style = .{ .great_twinned_toad = .{ .pose = .lash } } } else for (fixture.placements.items) |p| {
-        if (p.kind.scenery() and wardrobe.Model.of(p.kind) == model) break p;
+        if ((p.kind.scenery() or p.kind.trunked()) and wardrobe.Model.of(p.kind) == model) break p;
     } else return error.FixtureMissingScenery;
     p.x = 0;
     p.z = 0;
@@ -317,7 +326,13 @@ fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wa
         g.foes[0].windUp(@import("foe.zig").toadIndex(.lash));
         g.foes[0].setWindupProgress(1);
     }
-    const scene = SceneProbe{ .area = area, .renderer = renderer, .g = &g };
+    if (model == .luido) g.campers.slice()[0].life.luido.fetched = @import("luido.zig").Stool.clears;
+    var scene = SceneProbe{ .area = area, .renderer = renderer, .g = &g };
+    // From above, her hat hides her eyes.
+    if (model == .wunda) {
+        const focus = v(0, 1.2, 0);
+        scene.camera = lookFrom(focus.add(v(-0.6, 2.4, 8)), focus, 2.8);
+    }
     try scene.checkParts(model);
 }
 
@@ -347,7 +362,7 @@ pub fn checkCanopyFog(renderer: *lighting.Renderer, area: *arena.Arena) !void {
         const level: u8 = if (z < edge_z) 255 else 0;
         g.vision.fillRows(row, row + 1, rl.Color.init(level, level, 0, 0));
     }
-    const edge = capturePoint(sim.v(tree.x, arena.floor_y, edge_z), camera).y;
+    const edge = capturePoint(v(tree.x, arena.floor_y, edge_z), camera).y;
     const feather = 8 * @as(f32, @floatFromInt(rl.getRenderHeight())) / render_target.windowPixels().y;
     var frames: [2]rl.Image = undefined;
     var count: usize = 0;
@@ -406,7 +421,7 @@ pub fn reflectionPond(kind: arena.terrain.WaterKind, basin: Basin) !world.World 
 }
 
 pub fn reflectionCamera() rl.Camera3D {
-    return lookFrom(sim.v(0, 5, 8), sim.v(0, 0, -1), 9);
+    return lookFrom(v(0, 5, 8), v(0, 0, -1), 9);
 }
 
 pub fn checkGroundUpload(renderer: *lighting.Renderer, area: *arena.Arena) !void {
@@ -501,7 +516,7 @@ pub fn checkCanopyReflection(renderer: *lighting.Renderer, area: *arena.Arena) !
     try checkReflectionWarp(renderer, &g, camera, area);
     try checkMirrorCrop(renderer, &g, looks, area);
     g.weather = shot_scene.storm;
-    try shot_scene.saveScene(renderer, &g, shot_scene.rainCloseUp(sim.v(0.5, 0, -2.8)), .{}, area, "weather-rain-splash.png");
+    try shot_scene.saveScene(renderer, &g, shot_scene.rainCloseUp(v(0.5, 0, -2.8)), .{}, area, "weather-rain-splash.png");
     try shot_ground.captureGroundFog(renderer, &g, camera, .{}, area);
 }
 
@@ -510,8 +525,8 @@ fn checkReflectionWarp(renderer: *lighting.Renderer, g: *const sim.Game, camera:
     const width = rl.getRenderWidth();
     const height = rl.getRenderHeight();
     const stride: usize = @intCast(width);
-    const far = capturePoint(sim.v(-3.5, water_y, -2.5), camera);
-    const near = capturePoint(sim.v(3.5, water_y, 2.5), camera);
+    const far = capturePoint(v(-3.5, water_y, -2.5), camera);
+    const near = capturePoint(v(3.5, water_y, 2.5), camera);
     const left: usize = @intFromFloat(@max(0, @ceil(far.x)));
     const right: usize = @intFromFloat(@max(0, @min(@as(f32, @floatFromInt(width)), @floor(near.x))));
     const top: usize = @intFromFloat(@max(0, @ceil(far.y)));
@@ -548,7 +563,7 @@ fn checkReflectionWarp(renderer: *lighting.Renderer, g: *const sim.Game, camera:
 }
 
 fn checkMirrorCrop(renderer: *lighting.Renderer, g: *const sim.Game, looks: Looks, area: *arena.Arena) !void {
-    const camera = lookFrom(sim.v(6, 5, 9), sim.v(6, 0, 0), 8);
+    const camera = lookFrom(v(6, 5, 9), v(6, 0, 0), 8);
     const scene = renderer.scene;
     defer renderer.scene = scene;
     renderer.scene = .{ .props = @import("stone_art.zig").Props.loaded(area) };
@@ -588,8 +603,8 @@ pub fn checkCanopyOverRuin(renderer: *lighting.Renderer, area: *arena.Arena) !vo
     defer g.deinit();
     const camera = cameraFor(&g);
     const ruin = try shot_scene.firstRuin(.pier, false, area);
-    const top = capturePoint(sim.v(ruin.x - ruin.w, ruin.top, ruin.z - ruin.d), camera);
-    const bottom = capturePoint(sim.v(ruin.x + ruin.w, arena.floor_y, ruin.z + ruin.d), camera);
+    const top = capturePoint(v(ruin.x - ruin.w, ruin.top, ruin.z - ruin.d), camera);
+    const bottom = capturePoint(v(ruin.x + ruin.w, arena.floor_y, ruin.z + ruin.d), camera);
     const x0: i32 = @intFromFloat(@ceil(top.x) + 2);
     const y0: i32 = @intFromFloat(@ceil(top.y) + 2);
     const x1: i32 = @intFromFloat(@floor(bottom.x) - 2);
@@ -620,11 +635,11 @@ pub fn checkCanopyOverRuin(renderer: *lighting.Renderer, area: *arena.Arena) !vo
 }
 
 pub fn checkExploration(renderer: *lighting.Renderer, area: *arena.Arena) !void {
-    var g = sim.Game.with(.{ .pos = sim.v(-1, 0, 2) }, area);
+    var g = sim.Game.with(.{ .pos = v(-1, 0, 2) }, area);
     defer g.deinit();
     g.clearFoes();
     const camera = cameraFor(&g);
-    const pixel = capturePoint(sim.v(0, arena.floor_y, 0), camera);
+    const pixel = capturePoint(v(0, arena.floor_y, 0), camera);
     var levels: [3]f32 = undefined;
     const away = g.vision.reach * vision.murk_reach + vision.cell_size;
     for ([_]f32{ away, 2, away }, &levels) |z, *level| {
@@ -638,7 +653,7 @@ pub fn checkExploration(renderer: *lighting.Renderer, area: *arena.Arena) !void 
 }
 
 pub fn checkCoverVeil(renderer: *lighting.Renderer, area: *arena.Arena) !void {
-    var g = sim.Game.with(.{ .pos = sim.v(area.gates()[0].x + arena.pillar_x, 0, area.gates()[0].z - arena.pillar_depth / 2 - 0.5) }, area);
+    var g = sim.Game.with(.{ .pos = v(area.gates()[0].x + arena.pillar_x, 0, area.gates()[0].z - arena.pillar_depth / 2 - 0.5) }, area);
     defer g.deinit();
     g.clearFoes();
     const camera = cameraFor(&g);
@@ -695,7 +710,7 @@ pub fn checkSlashExposure(renderer: *lighting.Renderer, font: rl.Font, area: *ar
         var swung = false;
         while (frame_index < 2 or g.current.action == .swing) : (frame_index += 1) {
             if (frame_index >= shot_scene.harness_ticks) return error.SwingDidNotFinish;
-            g.update(.{ .attack = frame_index == 1, .aim = sim.v(0, 0, -1) }, area);
+            g.update(.{ .attack = frame_index == 1, .aim = v(0, 0, -1) }, area);
             swung = swung or g.current.action == .swing;
             rl.beginDrawing();
             defer rl.endDrawing();
@@ -729,7 +744,7 @@ pub fn smokeMovingShadows(renderer: *lighting.Renderer, looks: Looks, area: *are
     var d = driver.Driver{};
     for (0..6 * driver.frames_per_second) |frame| {
         const t = @as(f32, @floatFromInt(frame)) * frame_dt;
-        const input = hero_action.Input{ .move = sim.v(@cos(t), 0, @sin(t)), .run = true, .roll = frame % (2 * driver.frames_per_second) == 0 };
+        const input = hero_action.Input{ .move = v(@cos(t), 0, @sin(t)), .run = true, .roll = frame % (2 * driver.frames_per_second) == 0 };
         const phase = 0.2 + t * 0.1;
         g.vision.setPhase(phase, frame_dt);
         d.advance(&g, frame_dt, input, null, area);
@@ -745,18 +760,18 @@ pub fn checkLensEffects() !void {
     var settings = retro.Settings{};
     settings.set(.depth_blur, 1);
     try screen.prepare(&settings);
-    const camera = rl.Camera3D{ .position = sim.v(0, 0, 10), .target = sim.zero, .up = sim.v(0, 1, 0), .fovy = 4, .projection = .orthographic };
-    screen.setFocus(camera, sim.zero);
+    const camera = rl.Camera3D{ .position = v(0, 0, 10), .target = calc.zero, .up = v(0, 1, 0), .fovy = 4, .projection = .orthographic };
+    screen.setFocus(camera, calc.zero);
     var samples = render_target.SceneSamples{};
     defer samples.deinit();
     const scene = struct {
-        const near = sim.v(-1, 0, 0);
-        const far = sim.v(2.2, 0, -8);
+        const near = v(-1, 0, 0);
+        const far = v(2.2, 0, -8);
         fn draw(target: rl.RenderTexture2D, buffer: *render_target.SceneSamples, view: rl.Camera3D, multisample: bool) void {
             buffer.begin(target, lens_background, multisample);
             rl.drawRectangleRec(.init(12.5, 16, 24, 12), .white);
             rl.beginMode3D(view);
-            for ([_]sim.V{ near, far, sim.v(0, 0, -8) }) |p| rl.drawCube(p, 0.04, 0.55, 0.02, .white);
+            for ([_]V{ near, far, v(0, 0, -8) }) |p| rl.drawCube(p, 0.04, 0.55, 0.02, .white);
             rl.endMode3D();
             buffer.end(target);
         }

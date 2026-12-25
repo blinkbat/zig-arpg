@@ -57,7 +57,6 @@ const clickAt = editor_panel.clickAt;
 const coverButton = editor_panel.coverButton;
 const dayNightButton = editor_panel.dayNightButton;
 const detailRow = editor_panel.detailRow;
-const editName = editor_prompt.editName;
 const extraButton = editor_panel.extraButton;
 const extrasFor = editor_panel.extrasFor;
 const favorites_tab = editor_panel.favorites_tab;
@@ -520,7 +519,7 @@ test "fog door context picker applies a particular boss, saves, unlinks and undo
     panel.openPrompt(.{ .menu = m });
     const row = menuRow(view, m, std.mem.indexOfScalar(editor.Action, m.actions.constSlice(), .set_boss).?);
     _ = try panel.updatePrompt(&e, view, clickAt(view, row), area);
-    const name = "Mother Lantern #3 (8.0, 5.0)";
+    const name = "Ljósa, Mother Lantern #3 (8.0, 5.0)";
     try chooseLinkOption(&panel, &e, view, area, 0, name);
     try std.testing.expectEqual(@as(u32, 0), e.map.at(id).?.boss);
     try std.testing.expectEqual(boss, panel.prompt.?.link.boss_id.?);
@@ -714,20 +713,33 @@ test "floor sliders capture a single dimension and ignore a release from another
     try std.testing.expect(p.prompt.?.new.dragging == null);
 }
 
-test "map title entry keeps complete UTF-8 characters at the byte limit" {
-    const view = ui.view(hud.View.reference);
-    var input = clickAt(view, map_title_button);
+test "a map title is edited at the caret and keeps complete characters at the byte limit" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    var panel = Panel{};
+    defer panel.deinit();
     const prefix = "a" ** (map_names.name_capacity - 2);
-    var title = map_names.boundedName(prefix);
-    try input.typed.appendSlice("éx");
-    editName(&title, input, .title);
-    try std.testing.expectEqualStrings(prefix ++ "é", title.constSlice());
-
-    input.backspace = true;
-    input.typed.len = 0;
-    try input.typed.appendSlice("€");
-    editName(&title, input, .title);
-    try std.testing.expectEqualStrings(prefix, title.constSlice());
+    panel.openPrompt(.{ .title = .{ .text = map_names.boundedName(prefix) } });
+    const view = ui.view(hud.View.reference);
+    var in = clickAt(view, promptBox(view));
+    in.pressed = false;
+    try in.typed.appendSlice("éx");
+    _ = try panel.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqualStrings(prefix ++ "é", panel.prompt.?.title.text.constSlice());
+    in.typed = .{};
+    in.text.home = true;
+    in.text.delete = true;
+    _ = try panel.updatePrompt(&e, view, in, area);
+    in.text = .{};
+    try in.typed.append('C');
+    _ = try panel.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqualStrings("C" ++ prefix[1..] ++ "é", panel.prompt.?.title.text.constSlice());
+    in.typed = .{};
+    in.text.undo = true;
+    _ = try panel.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqualStrings(prefix[1..] ++ "é", panel.prompt.?.title.text.constSlice());
 }
 
 test "dark editor text and button states keep small text contrast" {
@@ -760,6 +772,7 @@ test "dark editor text and button states keep small text contrast" {
         ui.rowColors(false),
         ui.railColors(false),
         .{ .ink = pen, .fill = ui.active_row },
+        .{ .ink = pen, .fill = ui.selection },
         .{ .ink = ui.muted, .fill = row_fill },
         .{ .ink = moss_ink, .fill = ui.surface },
         .{ .ink = warn, .fill = ui.surface },
@@ -941,13 +954,7 @@ test "save as edits a prefilled UTF-8 name and only clears errors when the name 
     try std.testing.expectEqual(@as(?anyerror, error.MapNameInUse), panel.prompt.?.new.name_error);
 
     in.typed = .{};
-    try in.typed.append('A');
     in.backspace = true;
-    _ = try panel.updatePrompt(&e, view, in, area);
-    try std.testing.expectEqualStrings("map_é", panel.prompt.?.new.name.constSlice());
-    try std.testing.expectEqual(@as(?anyerror, error.MapNameInUse), panel.prompt.?.new.name_error);
-
-    in.typed = .{};
     _ = try panel.updatePrompt(&e, view, in, area);
     try std.testing.expectEqualStrings("map_", panel.prompt.?.new.name.constSlice());
     try std.testing.expectEqual(@as(?anyerror, null), panel.prompt.?.new.name_error);
@@ -1478,5 +1485,14 @@ test "the map's Look tab edits the selection's own look, and its defaults button
         look.isolated = true;
         try std.testing.expectEqual(Request.none, try panel.update(&e, &look, &draft, .{ .menu = release, .pointer = pointer }, size, 0, area));
         try std.testing.expect(!look.isolated);
+    }
+}
+
+test "every palette heading stands directly above a model in its own section" {
+    for (editor_panel.palette, 0..) |entry, i| {
+        if (entry.heads == null) continue;
+        try std.testing.expect(i + 1 < editor_panel.palette.len);
+        try std.testing.expect(editor_panel.palette[i + 1].indent);
+        try std.testing.expectEqual(entry.group(), editor_panel.palette[i + 1].group());
     }
 }

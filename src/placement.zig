@@ -23,6 +23,7 @@ const spawn_kinds = foe_kinds.placementTable(Kind);
 pub const Kind = enum(u8) {
     tree,
     snag,
+    fungal_snag,
     grass,
     arch,
     pier,
@@ -89,16 +90,38 @@ pub const Kind = enum(u8) {
     stalagmite,
     rock_shelf,
     basalt_columns,
+    basalt_column,
+    basalt_row,
+    basalt_trio,
+    basalt_stubs,
+    crystal_spire,
+    crystal_crown,
+    crystal_cluster,
+    crystal_ridge,
     crystal_growth,
     floor_crystals,
     wall_crystals,
     corruptor,
+    fungal_warden,
+    fungal_brawler,
+    luido,
+    wunda,
+    wolf,
+    wagon,
+    tent,
+    campfire,
+    lantern_post,
+    log_seat,
+    sack,
+    weapon_rack,
+    goods_table,
+    bedroll,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
     pub fn group(k: Kind) Group {
         return switch (k) {
-            .tree, .bush, .snag => .trunk,
+            .tree, .bush, .snag, .fungal_snag => .trunk,
             .grass => .tuft,
             .bird, .fish, .rat, .fireflies => .wildlife,
             .cracked_fragment => .item,
@@ -109,8 +132,8 @@ pub const Kind = enum(u8) {
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
             .location => .location,
-            .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns => .prop,
-            .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals => .decor,
+            .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table => .prop,
+            .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll => .decor,
             .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge => .bridge,
             inline else => |kind| if (comptime kind.spawnKind() != null) .foe else @compileError("missing placement group for " ++ @tagName(kind)),
         };
@@ -200,8 +223,12 @@ pub const Kind = enum(u8) {
         return k.bridge() or k == .location;
     }
 
+    fn sizedFoe(k: Kind) bool {
+        return k == .great_twinned_toad or k == .fungal_warden;
+    }
+
     pub fn scaled(k: Kind) bool {
-        if (k == .great_twinned_toad) return true;
+        if (k.sizedFoe()) return true;
         return !k.foe() and !k.affectsTerrain() and !k.bridge() and k != .location and k.group() != .item and k.group() != .container and k.group() != .shrine;
     }
 
@@ -211,7 +238,7 @@ pub const Kind = enum(u8) {
 
     // Ruins and gates serialize scale but take their size from shape.
     pub fn resizable(k: Kind) bool {
-        return k == .great_twinned_toad or k.plant() or k.scenery() or k.base() == .brazier or k.group() == .wildlife;
+        return k.sizedFoe() or k.plant() or k.scenery() or k.base() == .brazier or k.group() == .wildlife;
     }
 
     pub fn scenery(k: Kind) bool {
@@ -528,7 +555,7 @@ pub const field_names = names: {
 pub fn fieldsOf(kind: Kind) []const Field {
     return switch (kind) {
         .standing_torch, .wall_torch, .wall_crystals, .floor_crystals => &.{ .lift, .seed },
-        .tree, .bush, .snag, .grass, .brazier, .stump, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth => &.{ .lean, .lean_dir, .lift, .seed },
+        .tree, .bush, .snag, .fungal_snag, .grass, .brazier, .stump, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => &.{ .lean, .lean_dir, .lift, .seed },
         .great_twinned_toad => &.{ .lean, .lean_dir, .lift, .seed, .spawn_time },
         .boulder => &.{ .lean, .lean_dir, .lift, .seed, .location_name, .roll_to, .brittle, .round },
         .rock, .small_rocks => &.{ .lean, .lean_dir, .lift, .seed, .round },
@@ -537,6 +564,8 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .gate, .iron_gate => &.{.seed},
         .fog_door => &.{ .w, .top, .seed, .boss },
         .mother_lantern => &.{ .spawn_time, .boss },
+        .fungal_warden => &.{ .seed, .spawn_time, .boss },
+        .fungal_brawler => &.{ .seed, .spawn_time, .ai },
         .twinned_centipede, .corruptor => &.{.spawn_time},
         .cracked_fragment, .chest => &.{.item},
         .bird, .fireflies => &.{ .lift, .seed, .spawn_time },

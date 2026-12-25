@@ -12,6 +12,66 @@ const V = @import("raylib").Vector3;
 const turn_rate = 2.35;
 const linger = 0.55;
 
+pub fn airborne(f: *const Foe) bool {
+    if (f.state != .windup) return false;
+    return switch (f.toadMove()) {
+        .slam, .second_slam => f.attackProgress() > toad.launch,
+        .topple => f.attackProgress() > toad.tip_back,
+        .lash, .slaps, .flies => false,
+    };
+}
+
+pub fn touchingDown(f: *const Foe) bool {
+    return switch (f.toadMove()) {
+        .slam, .second_slam, .topple => true,
+        .lash, .slaps, .flies => false,
+    };
+}
+
+pub fn gather(f: *Foe, blow: u8) void {
+    f.stride = 0;
+    f.lash_aim = null;
+    f.slam_target = null;
+    f.front_time = 0;
+    f.double_slam = blow == foes.toadIndex(.slam) and f.atHalfHealth();
+    f.long_lash = blow == foes.toadIndex(.lash) and f.atHalfHealth();
+}
+
+pub fn breakOff(f: *Foe) void {
+    if (f.state == .windup) {
+        f.cutShort(f.blow, f.attack().cooldown);
+        if (f.toadMove() == .flies) f.swarm_cut = .{ .t = f.attackProgress() };
+    }
+    if (f.state == .recover and f.toadMove() == .topple and toad.Action.attack(.topple, 1, f.recoverProgress()).rolling > 0.5 * std.math.pi) turnAround(f);
+    f.stride = 0;
+}
+
+// The fall leaves him drawn half a turn away from the way he faces.
+fn turnAround(f: *Foe) void {
+    f.face = f.face.negate();
+}
+
+pub fn followUp(f: *Foe) bool {
+    if (f.timer > 0) return false;
+    if (f.double_slam) {
+        f.windUp(foes.toadIndex(.second_slam));
+        return true;
+    }
+    if (f.toadMove() == .topple) turnAround(f);
+    return false;
+}
+
+pub fn bleed(f: *const Foe, hero: V, direction: V, wound: struct { spray: usize, power: f32, hard: bool }, effects: *fx.Effects) void {
+    const out = calc.faceToward(f.pos, hero, direction.negate());
+    const skin = calc.offsetXZ(f.pos, out, f.girth() * 1.12);
+    const at = skin.add(.init(0, 1.1 * f.marks().lock, 0));
+    effects.burstScaled(fx.fluidKind(f.tune().fluid), at.subtract(.init(0, 0.68, 0)), out, wound.spray, wound.power * 1.6, 2.8);
+    effects.spurtScaled(.toad_bleed, at, out.add(.init(0, 0.34, 0)), if (wound.hard) 1.45 else 1.15, 2.15);
+    if (!wound.hard) return;
+    const side = calc.leftXZ(out);
+    for ([_]f32{ -1.3, 1.3 }) |s| effects.spurtScaled(.toad_bleed, at, out.add(side.scale(s)), 1.12, 1.75);
+}
+
 pub fn updateScuttle(f: *Foe, previous: V) void {
     const grounded = (f.state == .chase or f.state == .returning) and f.stride == 0;
     const rate = if (grounded) calc.dotXZ(calc.rightXZ(previous), f.face) / tick else 0;

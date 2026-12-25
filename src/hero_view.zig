@@ -8,6 +8,7 @@ const hero_action = @import("hero_action.zig");
 const Wake = @import("hero_motion.zig").Wake;
 const driver = @import("driver.zig");
 const golem_model = @import("golem.zig");
+const brawler = @import("fungal_brawler.zig");
 const imp = @import("fire_imp.zig");
 const spitter_scale = @import("spine_spitter.zig").scale;
 const sim = @import("game.zig");
@@ -22,6 +23,9 @@ const paper = @import("paper.zig");
 const calc = @import("calc.zig");
 const capture_image = @import("capture.zig");
 const render_target = @import("render_target.zig");
+const sim_time = @import("sim_time.zig");
+const foe_model = @import("foe.zig");
+const combat = @import("combat.zig");
 const V = rl.Vector3.init;
 const crystal_model = @import("crystal.zig");
 const crystalline_bud = @import("crystalline_bud.zig");
@@ -30,15 +34,74 @@ const cave_model = @import("cave.zig");
 pub const Framing = struct { target_y: f32, height: f32, width: f32, pitch: f32 = 0.12 };
 
 const script = @import("map_script.zig");
-const Portrait = script.Portrait;
-const portrait_size = 256;
+const portraits = @import("portraits.zig");
+const retro = @import("retro.zig");
+const portrait_size = 512;
 
-pub fn portraitModel(portrait: Portrait) ?wardrobe.Model {
-    return switch (portrait) {
-        .none => null,
-        inline else => |kind| @field(wardrobe.Model, @tagName(kind)),
+// `pivot` is the point the portrait turns around.
+const CloseUp = struct { pivot: rl.Vector3, height: f32 };
+
+fn closeUp(figure: portraits.Figure) CloseUp {
+    return switch (figure) {
+        .none => unreachable,
+        .hero => .{ .pivot = V(0, 1.4, 0), .height = 0.73 },
+        .pib => .{ .pivot = V(0, 1.12, 0), .height = 0.92 },
+        .luido => .{ .pivot = V(0, 1.05, 0), .height = 1.0 },
+        .wunda => .{ .pivot = V(0, 1.55, 0), .height = 1.05 },
+        .wolf => .{ .pivot = V(0, 1.2, 0.7), .height = 1.15 },
+        .golem => .{ .pivot = V(-0.33, 1.96, 0).scale(golem_model.scale), .height = 1.52 * golem_model.scale },
+        .bloat => .{ .pivot = V(0, 1.55, 0), .height = 1.45 },
+        .spine_spitter => .{ .pivot = V(0, 1.05 * spitter_scale, 0), .height = 1.6 * spitter_scale },
+        .slime, .regal_slime, .bird, .rat => close: {
+            const frame = framing(portraits.modelOf(figure).?);
+            break :close .{ .pivot = V(0, frame.target_y, 0), .height = 0.8 * @max(frame.height, frame.width) };
+        },
     };
 }
+
+const Sitting = struct {
+    figure: portraits.Figure,
+    style: *const portraits.Style,
+    side: f32 = portrait_size,
+
+    fn orbit(s: Sitting) Orbit {
+        return .{ .yaw = 0.23 + radians(s.style.turn), .pitch = 0.06 + radians(s.style.tilt) };
+    }
+
+    fn camera(s: Sitting) rl.Camera3D {
+        const close = closeUp(s.figure);
+        const view = calc.frame(s.orbit().yaw, s.orbit().pitch);
+        const height = close.height * 100 / @as(f32, @floatFromInt(s.style.zoom));
+        var out = rl.Camera3D{ .position = close.pivot.add(view.forward.scale(5)), .target = close.pivot, .up = view.up, .projection = .orthographic, .fovy = height };
+        const basis = render_target.cameraBasis(out);
+        const slide = basis.right.scale(percent(s.style.across) * height).add(basis.up.scale(percent(s.style.up) * height));
+        out.position = out.position.subtract(slide);
+        out.target = out.target.subtract(slide);
+        return out;
+    }
+
+    fn keyLight(s: Sitting) rl.Vector3 {
+        const height = radians(s.style.key_height);
+        return calc.Rotation.of(s.orbit().yaw + radians(s.style.key_angle)).yaw(V(0, @sin(height), @cos(height)));
+    }
+
+    fn drawBackdrop(s: Sitting) void {
+        const top = wardrobe.hexColor(s.style.background_top, 255);
+        const bottom = wardrobe.hexColor(s.style.background_bottom, 255);
+        rl.clearBackground(bottom);
+        rl.drawRectangleGradientEx(.init(0, 0, s.side, s.side), top, bottom, bottom, rl.colorLerp(top, bottom, 0.55));
+        const glow = rl.Vector2.init(s.side * 13 / 32, s.side * 9 / 32);
+        rl.drawCircleGradient(@intFromFloat(glow.x), @intFromFloat(glow.y), s.side * 9 / 16, rl.colorLerp(top, rl.Color.white, 0.24).fade(0.5), top.fade(0));
+    }
+
+    fn radians(degrees: i16) f32 {
+        return std.math.degreesToRadians(@as(f32, @floatFromInt(degrees)));
+    }
+
+    fn percent(value: i16) f32 {
+        return 0.01 * @as(f32, @floatFromInt(value));
+    }
+};
 
 pub fn framing(model: wardrobe.Model) Framing {
     return switch (model) {
@@ -48,6 +111,8 @@ pub fn framing(model: wardrobe.Model) Framing {
         .pib => .{ .target_y = 0.78, .height = 1.95, .width = 2.7 },
         .cracked_fragment => .{ .target_y = 0.55, .height = 1.8, .width = 2.1 },
         .chest => .{ .target_y = 0.42, .height = 1.5, .width = 1.9, .pitch = 0.32 },
+        .fungal_warden => .{ .target_y = 5.1, .height = 11.8, .width = 7.4, .pitch = 0.16 },
+        .fungal_brawler => .{ .target_y = 1.35 * brawler.scale, .height = 3.4 * brawler.scale, .width = 3.0 * brawler.scale, .pitch = 0.2 },
         .corruptor => .{ .target_y = 1.62, .height = 4.3, .width = 4.5, .pitch = 0.38 },
         .mimic => .{ .target_y = 0.75, .height = 2.1, .width = 3.0, .pitch = 0.32 },
         .iron_gate => .{ .target_y = arena.Gate.iron_post_height / 2, .height = 5, .width = 3.6, .pitch = 0.19 },
@@ -71,7 +136,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .great_twinned_toad => .{ .target_y = 2, .height = 7.2, .width = 13.8, .pitch = 0.46 },
         .larva => .{ .target_y = 0.34, .height = 1.35, .width = 1.9, .pitch = 0.5 },
         .tree => .{ .target_y = 1.8, .height = 5.3, .width = 7.3 },
-        .snag => .{ .target_y = 1.8, .height = 4.8, .width = 5.8 },
+        .snag, .fungal_snag => .{ .target_y = 1.8, .height = 4.8, .width = 5.8 },
         .rope_bridge, .wood_bridge => .{ .target_y = 0.24, .height = 3.2, .width = 5.4, .pitch = 0.6 },
         .trunk_bridge, .snag_bridge => .{ .target_y = -0.14, .height = 1.9, .width = 4.6, .pitch = 0.56 },
         .grass => .{ .target_y = 0.23, .height = 1.0, .width = 1.9, .pitch = 0.32 },
@@ -80,7 +145,8 @@ pub fn framing(model: wardrobe.Model) Framing {
         .floor => .{ .target_y = 0, .height = 4.9, .width = 7.4, .pitch = 0.84 },
         .stalagmite => .{ .target_y = 1.07, .height = 2.95, .width = 2, .pitch = 0.28 },
         .rock_shelf => .{ .target_y = 0.47, .height = 1.85, .width = 2.7, .pitch = 0.38 },
-        .basalt_columns => .{ .target_y = 0.93, .height = 2.8, .width = 2.6, .pitch = 0.39 },
+        .basalt_columns => .{ .target_y = 0.6, .height = 5.2, .width = 8.8, .pitch = 0.45 },
+        .crystals => .{ .target_y = 0.95, .height = 6, .width = 7.6, .pitch = 0.45 },
         .crystal_growth => .{ .target_y = 0.46, .height = 1.45, .width = 1.75, .pitch = 0.33 },
         .floor_crystals => .{ .target_y = 0.07, .height = 0.95, .width = 1.85, .pitch = 0.79 },
         .wall_crystals => .{ .target_y = 0.95, .height = 1.3, .width = 1.85, .pitch = 0.18 },
@@ -97,6 +163,18 @@ pub fn framing(model: wardrobe.Model) Framing {
         .bellcap => .{ .target_y = 1.5, .height = 4.1, .width = 2.7, .pitch = 0.23 },
         .tablecap => .{ .target_y = 0.76, .height = 2.45, .width = 3.65, .pitch = 0.24 },
         .shipwreck => .{ .target_y = 1.1, .height = 4.6, .width = 7.2, .pitch = 0.29 },
+        .luido => .{ .target_y = 0.7, .height = 1.9, .width = 1.9, .pitch = 0.2 },
+        .wunda => .{ .target_y = 1.12, .height = 2.7, .width = 2, .pitch = 0.18 },
+        .wolf => .{ .target_y = 0.85, .height = 2.4, .width = 3.1, .pitch = 0.2 },
+        .wagon => .{ .target_y = 1.1, .height = 3.2, .width = 4.4, .pitch = 0.27 },
+        .tent => .{ .target_y = 0.85, .height = 3.1, .width = 4.6, .pitch = 0.32 },
+        .campfire => .{ .target_y = 0.65, .height = 2, .width = 1.9, .pitch = 0.32 },
+        .lantern_post => .{ .target_y = 0.92, .height = 2.2, .width = 1.5, .pitch = 0.18 },
+        .log_seat => .{ .target_y = 0.2, .height = 0.9, .width = 1.1, .pitch = 0.36 },
+        .sack => .{ .target_y = 0.3, .height = 1.05, .width = 1.5, .pitch = 0.3 },
+        .weapon_rack => .{ .target_y = 0.85, .height = 2.3, .width = 2.4, .pitch = 0.2 },
+        .goods_table => .{ .target_y = 0.55, .height = 1.8, .width = 2.3, .pitch = 0.32 },
+        .bedroll => .{ .target_y = 0.1, .height = 1.3, .width = 2.1, .pitch = 0.55 },
         .debris => .{ .target_y = 0.32, .height = 2.2, .width = 5.8, .pitch = 0.44 },
     };
 }
@@ -117,6 +195,10 @@ pub const Orbit = struct {
         return .{ .position = rl.math.vector3Add(target, rl.math.vector3Scale(view.forward, 5)), .target = target, .up = view.up, .projection = .orthographic, .fovy = @max(frame.height, frame.width / aspect) };
     }
 };
+
+fn fitsSpecimen(inspecting: bool, kind: gen.Kind, recipes: gen.Recipes) bool {
+    return inspecting or kind == .great_twinned_toad or !recipes.matches(.{}, kind);
+}
 
 const ClothUniform = enum { viewDir, lanternPos, lanternEnabled, heldFireScale, flamePass, keyLight, portraitMode, portraitLighting, time };
 // The paper is unit 0; the viewer shows the models' own looks, never a map's cuts.
@@ -184,7 +266,7 @@ fn previewArena() *arena.Arena {
     };
     if (Preview.floor.version() == 0) {
         Preview.floor.init();
-        Preview.floor.loadEditor(&.{}) catch unreachable;
+        Preview.floor.loadEditor(&.{}) catch |err| std.debug.panic("The preview floor did not load: {s}", .{@errorName(err)});
     }
     return &Preview.floor;
 }
@@ -206,9 +288,11 @@ pub const Viewer = struct {
     lag: f32 = 0,
     golem_time: f32 = 0,
     portrait_target: ?rl.RenderTexture2D = null,
-    portrait_model: ?wardrobe.Model = null,
+    portrait_film: retro.Screen = .{},
+    portrait_figure: ?portraits.Figure = null,
     portrait_looks: wardrobe.Looks = .{},
-    portrait_style: script.PortraitStyle = .{},
+    portrait_style: portraits.Style = .{},
+    library: *const portraits.Library = &portraits.plain,
 
     pub fn reset(viewer: *Viewer, clip: Clip) void {
         viewer.clip = clip;
@@ -233,13 +317,13 @@ pub const Viewer = struct {
         const area = previewArena();
         if (clip != viewer.clip) viewer.reset(clip);
         viewer.lag += dt;
-        while (viewer.lag >= sim.tick) {
-            viewer.lag -= sim.tick;
+        while (viewer.lag >= sim_time.tick) {
+            viewer.lag -= sim_time.tick;
             const g = &viewer.game;
             if (clip == .wake) {
-                const phase = viewer.ticks % sim.ticksOf(Wake.rise_time + 0.95);
+                const phase = viewer.ticks % sim_time.ticksOf(Wake.rise_time + 0.95);
                 if (phase == 0) g.script.wake = .{};
-                _ = driver.advanceWake(g, sim.tick, phase == sim.ticksOf(0.38));
+                _ = driver.advanceWake(g, sim_time.tick, phase == sim_time.ticksOf(0.38));
                 viewer.ticks += 1;
                 continue;
             }
@@ -264,7 +348,7 @@ pub const Viewer = struct {
                         g.foes[0] = .spawn(.pib, V(0, 0, 1.30));
                         g.foes[0].face = V(0, 0, -1);
                         g.foes[0].state = .windup;
-                        g.foes[0].timer = sim.tick;
+                        g.foes[0].timer = sim_time.tick;
                     }
                 },
                 .slash => input.attack = cue,
@@ -284,6 +368,7 @@ pub const Viewer = struct {
 
     pub fn deinit(viewer: *Viewer) void {
         if (viewer.portrait_target) |target| rl.unloadRenderTexture(target);
+        viewer.portrait_film.deinit();
         viewer.figure.deinit();
         viewer.shell.deinit();
         if (viewer.plant) |p| p.deinit();
@@ -301,63 +386,91 @@ pub const Viewer = struct {
     }
 
     pub fn drawAt(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool, clock: f64) !void {
-        try viewer.drawModel(model, part, orbit, looks, shoot_detail, null, .{}, clock);
+        try viewer.drawModel(model, part, orbit, looks, shoot_detail, null, clock);
     }
 
-    pub fn portrait(viewer: *Viewer, which: Portrait, looks: wardrobe.Looks, style: script.PortraitStyle) !?rl.Texture2D {
-        const model = portraitModel(which) orelse return null;
+    pub fn linePortrait(viewer: *Viewer, line: *const script.Line, looks: wardrobe.Looks) !?rl.Texture2D {
+        return viewer.savedPortrait(viewer.library.cast(line).portrait, looks);
+    }
+
+    pub fn savedPortrait(viewer: *Viewer, ref: portraits.Ref, looks: wardrobe.Looks) !?rl.Texture2D {
+        const style = viewer.library.style(ref);
+        return viewer.portrait(ref.figure, looks, &style);
+    }
+
+    pub fn portrait(viewer: *Viewer, figure: portraits.Figure, looks: wardrobe.Looks, style: *const portraits.Style) !?rl.Texture2D {
+        const model = portraits.modelOf(figure) orelse return null;
         if (viewer.portrait_target == null) viewer.portrait_target = try rl.loadRenderTexture(portrait_size, portrait_size);
-        const target = viewer.portrait_target.?;
-        if (viewer.portrait_model != model or !std.meta.eql(viewer.portrait_looks, looks) or !std.meta.eql(viewer.portrait_style, style)) {
-            viewer.portrait_model = null;
-            rl.beginTextureMode(target);
+        const target = &viewer.portrait_target.?;
+        if (viewer.portrait_figure == figure and std.meta.eql(viewer.portrait_looks, looks) and std.meta.eql(viewer.portrait_style, style.*)) return target.texture;
+        viewer.portrait_figure = null;
+        // The posed face must not linger in the mesh the model previews reuse.
+        viewer.figure_model = null;
+        defer viewer.figure_model = null;
+        const film = portraits.filmOf(style.filter);
+        const filtered = film.active();
+        var sitting = Sitting{ .figure = figure, .style = style };
+        if (filtered) {
+            sitting.side = try viewer.portrait_film.prepareSquare(&film, portrait_size);
+            viewer.portrait_film.begin(.white);
+        } else rl.beginTextureMode(target.*);
+        {
             defer rl.endTextureMode();
-            const close: Framing = switch (which) {
-                .none => unreachable,
-                .hero => .{ .target_y = 1.4, .height = 0.73, .width = 0.73 },
-                .pib => .{ .target_y = 1.12, .height = 0.92, .width = 0.92 },
-                .golem => .{ .target_y = 1.96 * golem_model.scale, .height = 1.52 * golem_model.scale, .width = 1.52 * golem_model.scale },
-                .bloat => .{ .target_y = 1.55, .height = 1.45, .width = 1.45 },
-                .spine_spitter => .{ .target_y = 1.05 * spitter_scale, .height = 1.6 * spitter_scale, .width = 1.6 * spitter_scale },
-                .slime, .regal_slime, .bird, .rat => close_up: {
-                    var frame = framing(model);
-                    frame.height *= 0.8;
-                    frame.width *= 0.8;
-                    break :close_up frame;
-                },
-            };
-            try viewer.drawModel(model, undefined, .{ .yaw = 0.23, .pitch = 0.06 }, looks, false, close, style, rl.getTime());
-            viewer.portrait_model = model;
-            viewer.portrait_looks = looks;
-            viewer.portrait_style = style;
+            try viewer.drawModel(model, undefined, sitting.orbit(), looks, false, sitting, rl.getTime());
         }
+        if (filtered) {
+            rl.beginTextureMode(target.*);
+            defer rl.endTextureMode();
+            rl.clearBackground(wardrobe.hexColor(style.background_bottom, 255));
+            viewer.portrait_film.presentGraphic(&film, 0, .init(0, 0, portrait_size, portrait_size), 1);
+        }
+        rl.genTextureMipmaps(&target.texture);
+        rl.setTextureFilter(target.texture, .trilinear);
+        viewer.portrait_figure = figure;
+        viewer.portrait_looks = looks;
+        viewer.portrait_style = style.*;
         return target.texture;
     }
 
-    fn drawModel(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool, close: ?Framing, style: script.PortraitStyle, clock: f64) !void {
+    fn drawTraveler(viewer: *Viewer, m: *const Material, looks: *const wardrobe.Looks, sitting: Sitting) !void {
+        const camp = @import("camp.zig");
+        const recipes = &looks.generators;
+        const mesh = &viewer.figure;
+        const mood = sitting.style.face();
+        switch (sitting.figure) {
+            inline .luido, .wunda => |kind| {
+                const recipe = @field(recipes, @tagName(kind));
+                const Pose = if (kind == .luido) @import("luido.zig").Pose else @import("wunda.zig").Pose;
+                var pose = Pose.of(recipe, camp.saltOf(grove.preview_seed, recipe));
+                pose.mood = mood;
+                pose.dress(mesh);
+            },
+            .wolf => @import("wolf.zig").Pose.of(recipes.wolf, camp.saltOf(grove.preview_seed, recipes.wolf)).dress(mesh),
+            else => unreachable,
+        }
+        try mesh.upload();
+        viewer.drawFigure(m, false);
+    }
+
+    fn drawModel(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool, sitting: ?Sitting, clock: f64) !void {
         const time: f32 = @floatCast(clock);
         if (viewer.material == null) viewer.material = try Material.init();
         const m = &viewer.material.?;
-        const window = if (close != null) rl.Vector2.init(portrait_size, portrait_size) else render_target.windowPixels();
+        const window = if (sitting) |s| rl.Vector2.init(s.side, s.side) else render_target.windowPixels();
         const width = window.x;
         const height = window.y;
-        var camera = orbit.camera(model, render_target.windowAspect());
-        if (close) |frame| {
-            const delta = V(if (model == .golem) -0.33 * golem_model.scale else 0, frame.target_y - camera.target.y, 0);
-            camera.position = rl.math.vector3Add(camera.position, delta);
-            camera.target = rl.math.vector3Add(camera.target, delta);
-            camera.fovy = @max(frame.height, frame.width);
-        }
+        var camera = if (sitting) |s| s.camera() else orbit.camera(model, render_target.windowAspect());
         const inspecting = shoot_detail and model == .tree;
-        if (model.generator()) |kind| if (gen.specimen(kind)) {
-            if (viewer.plant == null or viewer.plant.?.kind != kind or !viewer.plant.?.recipes.matches(looks.generators, kind)) {
-                var next = try grove.Specimen.init(kind, looks.generators);
+        if (sitting == null) if (model.generator()) |kind| if (gen.specimen(kind)) {
+            const stool_out = part.stool();
+            if (viewer.plant == null or viewer.plant.?.kind != kind or viewer.plant.?.stool_out != stool_out or !viewer.plant.?.recipes.matches(looks.generators, kind)) {
+                var next = try grove.Specimen.initShowing(kind, looks.generators, stool_out);
                 errdefer next.deinit();
                 try next.upload();
                 if (viewer.plant) |p| p.deinit();
                 viewer.plant = next;
             }
-            if (inspecting or kind == .great_twinned_toad or !looks.generators.matches(.{}, kind)) {
+            if (fitsSpecimen(inspecting, kind, looks.generators)) {
                 const plant = viewer.plant.?;
                 const bounds = if (inspecting) plant.shoot.? else plant.bounds;
                 const offset = rl.math.vector3Subtract(camera.position, camera.target);
@@ -373,18 +486,13 @@ pub const Viewer = struct {
             viewer.scenery = next;
             viewer.scenery_model = model;
         }
-        if (model == .hero and close == null) switch (viewer.clip) {
+        if (model == .hero and sitting == null) switch (viewer.clip) {
             .slash, .heavy, .roll => camera.fovy *= 1.39,
             else => {},
         };
         const canvas = rl.Rectangle.init(0, 0, width, height);
-        if (close != null) {
-            const top = @import("wardrobe.zig").hexColor(style.background_top, 255);
-            const bottom = @import("wardrobe.zig").hexColor(style.background_bottom, 255);
-            const middle = rl.colorLerp(top, bottom, 0.55);
-            rl.clearBackground(bottom);
-            rl.drawRectangleGradientEx(canvas, top, bottom, bottom, middle);
-            rl.drawCircleGradient(portrait_size * 13 / 32, portrait_size * 9 / 32, portrait_size * 9 / 16, rl.colorLerp(top, rl.Color.white, 0.24).fade(0.5), top.fade(0));
+        if (sitting) |s| {
+            s.drawBackdrop();
         } else {
             rl.clearBackground(rl.Color.init(225, 215, 193, 255));
             rl.drawTexturePro(m.texture, canvas, canvas, rl.Vector2.init(0, 0), 0, rl.Color.init(200, 187, 164, 100));
@@ -394,15 +502,12 @@ pub const Viewer = struct {
         defer rl.endMode3D();
         rl.gl.rlDisableBackfaceCulling();
         defer rl.gl.rlEnableBackfaceCulling();
-        const key = if (close != null)
-            calc.Rotation.of(orbit.yaw + std.math.degreesToRadians(@as(f32, @floatFromInt(style.key_angle)))).yaw(V(0, 0.56, 0.83))
-        else
-            calc.Rotation.of(orbit.yaw).yaw(V(-0.58, 0.67, 0.46));
+        const key = if (sitting) |s| s.keyLight() else calc.Rotation.of(orbit.yaw).yaw(V(-0.58, 0.67, 0.46));
         m.uniforms.put(m.cloth, .viewDir, rl.math.vector3Negate(render_target.cameraForward(camera)));
         m.uniforms.put(m.cloth, .keyLight, key);
         m.uniforms.put(m.cloth, .time, time);
-        m.uniforms.put(m.cloth, .portraitMode, close != null);
-        m.uniforms.put(m.cloth, .portraitLighting, V(@floatFromInt(style.key), @floatFromInt(style.fill), @floatFromInt(style.rim)).scale(0.01));
+        m.uniforms.put(m.cloth, .portraitMode, sitting != null);
+        if (sitting) |s| m.uniforms.put(m.cloth, .portraitLighting, V(@floatFromInt(s.style.key), @floatFromInt(s.style.fill), @floatFromInt(s.style.rim)).scale(0.01));
         {
             rl.beginShaderMode(m.cloth);
             defer rl.endShaderMode();
@@ -413,7 +518,8 @@ pub const Viewer = struct {
             switch (model) {
                 .hero => {
                     viewer.figure_model = null;
-                    const rig = figure_pose.heroRig(if (close != null) &portrait_pose else &viewer.game, previewArena());
+                    var rig = figure_pose.heroRig(if (sitting != null) &portrait_pose else &viewer.game, previewArena());
+                    if (sitting) |s| rig.mood = s.style.face();
                     m.uniforms.put(m.cloth, .lanternPos, rig.lampCenter());
                     m.uniforms.put(m.cloth, .lanternEnabled, rig.lantern);
                     try hero.build(&rig, false, &viewer.figure);
@@ -495,11 +601,14 @@ pub const Viewer = struct {
                     } else if (comptime kind.foeKind()) |foe| {
                         const family = comptime FoeFamily.of(foe);
                         var pose = if (family == .slime)
-                            figure_pose.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = foe == .regal_slime, .size = sim.tuning(foe).size } }
+                            figure_pose.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = foe == .regal_slime, .size = foe_model.tuning(foe).size } }
                         else
                             @unionInit(figure_pose.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing });
                         var animated = true;
                         switch (family) {
+                            .pib => if (sitting) |s| {
+                                pose.pib.mood = s.style.face();
+                            },
                             .golem => pose.golem.wave = viewer.golem_time * golem_model.wave_rate,
                             .mother_lantern => {
                                 pose.mother_lantern.look = .of(&looks, &.{}, .{});
@@ -515,15 +624,25 @@ pub const Viewer = struct {
                                 pose.corruptor.preview(time);
                                 pose.corruptor.bulbs = wardrobe.Cuts.dyed(&.{}, .{}, .corruptor_bulbs, &looks);
                             },
+                            .fungal_warden => {
+                                pose.fungal_warden.preview(time);
+                                pose.fungal_warden.wear(&.{}, &looks);
+                            },
+                            .fungal_brawler => {
+                                pose.fungal_brawler.preview(time);
+                                pose.fungal_brawler.wear(&looks);
+                            },
                             .skeleton_warrior => pose.skeleton_warrior.idle(time),
                             else => animated = false,
                         }
                         if (viewer.figure_model != model or animated) {
                             viewer.figure_model = null;
-                            try pose.build(false, false, &viewer.figure, &viewer.shell);
+                            try pose.build(.{}, &viewer.figure, &viewer.shell);
                             viewer.figure_model = model;
                         }
                         viewer.drawFigure(m, viewer.shell.uploaded != 0);
+                    } else if (comptime kind == .luido or kind == .wunda or kind == .wolf) {
+                        if (sitting) |s| try viewer.drawTraveler(m, &looks, s) else viewer.plant.?.draw(m.cloth, inspecting);
                     } else if (comptime kind.generator() != null) {
                         viewer.plant.?.draw(m.cloth, inspecting);
                     } else if (comptime kind.scenery()) {
@@ -536,7 +655,7 @@ pub const Viewer = struct {
         if (model == .cracked_fragment) paper.translucent(effects_art.drawCrackedFragment, .{ effects_art.crackedFragmentCenter(preview_origin), time, @as(f32, 1), wardrobe.ColorLook.of(.pickup_glow, looks.pickup_glow) });
         if (model == .crystalline_bud) paper.translucent(crystalline_bud.Pose.drawGlow, .{ preview_bud, camera, time, viewer.bud_look.? });
         if (model == .fireflies) paper.translucent(@import("firefly.zig").preview, .{time});
-        if (model == .hero and close == null) paper.translucent(effects_art.previewSwoosh, .{ &viewer.game, camera });
+        if (model == .hero and sitting == null) paper.translucent(effects_art.previewSwoosh, .{ &viewer.game, camera });
         if (model == .crystal) {
             const glow = 0.5 - 0.5 * @cos(time * 0.7);
             const pose = preview_crystal.pose(time);
@@ -606,7 +725,7 @@ pub const Viewer = struct {
                     .fallen, .wake => 16,
                     else => @divExact(preview_loop_ticks, frames),
                 };
-                for (0..ticks) |_| viewer.advance(clip, sim.tick);
+                for (0..ticks) |_| viewer.advance(clip, sim_time.tick);
                 rl.beginDrawing();
                 defer rl.endDrawing();
                 try viewer.draw(.hero, .coat, .{ .yaw = study.yaw }, looks, false);
@@ -675,16 +794,47 @@ fn captionSquare(font: rl.Font, text: [:0]const u8, square: rl.Rectangle, size: 
 test "viewer plays live game actions and advances cloth independently of render rate" {
     var a = Viewer{};
     var b = Viewer{};
-    a.advance(.run, 24 * sim.tick);
-    for (0..24) |_| b.advance(.run, sim.tick);
+    a.advance(.run, 24 * sim_time.tick);
+    for (0..24) |_| b.advance(.run, sim_time.tick);
     try std.testing.expectApproxEqAbs(a.game.motion.gait, b.game.motion.gait, 0.03);
     const folds = b.game.motion.folds();
     try std.testing.expect(folds[1][3].z < folds[0][3].z and folds[0][3].z < 0);
     try std.testing.expectEqual(preview_origin, b.game.pos);
-    for (0..35) |_| b.advance(.heavy, sim.tick);
+    for (0..35) |_| b.advance(.heavy, sim_time.tick);
     try std.testing.expectEqual(.heavy, b.game.current.action);
     b.reset(.idle);
     try std.testing.expectEqual(@as(f32, 0), b.game.motion.moving);
+}
+
+test "a portrait turns, zooms and slides around its figure without losing it" {
+    const styles = [_]portraits.Style{ .{}, .{ .turn = 140, .tilt = 50 }, .{ .turn = -90, .tilt = -40, .zoom = 250 } };
+    for (std.enums.values(portraits.Figure)) |figure| {
+        if (figure == .none) continue;
+        const pivot = closeUp(figure).pivot;
+        for (styles) |centered| {
+            const still = (Sitting{ .figure = figure, .style = &centered }).camera();
+            try std.testing.expectApproxEqAbs(@as(f32, 0), still.target.distance(pivot), 0.0001);
+            var moved = centered;
+            moved.across = 20;
+            moved.up = -10;
+            const camera = (Sitting{ .figure = figure, .style = &moved }).camera();
+            const basis = render_target.cameraBasis(camera);
+            const offset = pivot.subtract(camera.target);
+            try std.testing.expectApproxEqAbs(0.2 * camera.fovy, offset.dotProduct(basis.right), 0.001);
+            try std.testing.expectApproxEqAbs(-0.1 * camera.fovy, offset.dotProduct(basis.up), 0.001);
+            try std.testing.expectApproxEqAbs(closeUp(figure).height * 100 / @as(f32, @floatFromInt(centered.zoom)), camera.fovy, 0.001);
+        }
+    }
+}
+
+test "the portrait's key light stays put for the viewer while the figure turns" {
+    for ([_]i16{ -120, 0, 75 }) |turn| {
+        const style = portraits.Style{ .turn = turn };
+        const sitting = Sitting{ .figure = .pib, .style = &style };
+        const right = render_target.cameraBasis(sitting.camera()).right;
+        const still = Sitting{ .figure = .pib, .style = &.{} };
+        try std.testing.expectApproxEqAbs(still.keyLight().dotProduct(render_target.cameraBasis(still.camera()).right), sitting.keyLight().dotProduct(right), 0.0001);
+    }
 }
 
 test "camera remains upright and points at the hero at either orbital pole" {
@@ -710,8 +860,8 @@ test "shield studies receive the same hit as a held or timed gameplay guard" {
     const raised_ground = area.groundMap();
     for ([_]Clip{ .block, .parry }) |clip| {
         var viewer = Viewer{};
-        for (0..54) |_| viewer.advance(clip, sim.tick);
-        try std.testing.expectEqual(if (clip == .block) sim.Feedback.block else sim.Feedback.parry, viewer.game.feel.feedback);
+        for (0..54) |_| viewer.advance(clip, sim_time.tick);
+        try std.testing.expectEqual(if (clip == .block) combat.Feedback.block else combat.Feedback.parry, viewer.game.feel.feedback);
         try std.testing.expectEqual(clip == .block, viewer.game.guard);
         try std.testing.expectEqual(raised_ground, area.groundMap());
         try std.testing.expect(area.blocks().len > 0);
@@ -721,7 +871,7 @@ test "shield studies receive the same hit as a held or timed gameplay guard" {
 test "running keeps the gaze within six degrees of horizontal" {
     var viewer = Viewer{};
     for (0..180) |_| {
-        viewer.advance(.run, sim.tick);
+        viewer.advance(.run, sim_time.tick);
         const actors = art.Actors.init(&viewer.game, previewArena());
         const r = figure_pose.heroRig(&viewer.game, previewArena());
         try std.testing.expectEqualDeep(actors.rig, r);

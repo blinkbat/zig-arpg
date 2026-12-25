@@ -1,6 +1,7 @@
 const std = @import("std");
 const area_map = @import("areas.zig");
 const map_bundle = @import("map_bundle.zig");
+const camp = @import("camp.zig");
 const map_format = @import("map_format.zig");
 const map_names = @import("map_names.zig");
 const map_placement = @import("placement.zig");
@@ -1276,6 +1277,30 @@ test "mushroom shape and dye stay with the selected species through undo and sto
     try testing.expect(e.map.at(a).?.tailoring.empty());
 }
 
+test "every camp generator row and dye stays with its object through undo and map storage" {
+    for (std.enums.values(camp.Piece)) |piece| {
+        var e = Editor.init(null);
+        defer e.deinit();
+        const kind = std.meta.stringToEnum(map_placement.Kind, @tagName(piece)).?;
+        const id = try e.place(.{ .kind = kind, .x = 1, .z = 1, .seed = 4 });
+        e.select(id, false);
+        const rows = gen.Style.rows(std.meta.stringToEnum(gen.Style.Model, @tagName(piece)).?).len;
+        for (0..rows) |row| try e.stepStyle(row, true);
+        const part = std.meta.stringToEnum(wardrobe.Model, @tagName(piece)).?.parts()[0];
+        const own = wardrobe.materialOf(.{}, part);
+        try testing.expect(try e.tailor(part, own, .{ .slider = .{ .which = .red, .value = 13 } }));
+        try e.endGesture();
+        const changed = e.map.at(id).?;
+        const text = try map_format.placementText(testing.allocator, changed);
+        defer testing.allocator.free(text);
+        const loaded = try map_format.parsePlacementText(text, map_format.version);
+        try testing.expectEqual(changed.style, loaded.style);
+        try testing.expectEqual(@as(u8, 13), loaded.tailoring.of(part).over(own).red);
+        for (0..rows + 1) |_| _ = try e.undo();
+        try testing.expect(e.map.at(id).?.style == null and e.map.at(id).?.tailoring.empty());
+    }
+}
+
 test "the Great Twinned Toad keeps its static pose and shape through undo and map storage" {
     var e = Editor.init(null);
     defer e.deinit();
@@ -1828,6 +1853,9 @@ test "eraser respects the footprint and keeps height, deep water, structures and
     e.map.terrain.cover[pond] = .dirt;
     for ([_]Kind{ .shipwreck, .arch, .ladder, .slime, .gate, .cave, .crystal, .chest, .location, .fish, .trunk_bridge, .standing_torch }) |kind| {
         try testing.expect(!Editor.erasable(&.{ .kind = kind, .x = 0, .z = 0 }));
+    }
+    for (std.enums.values(Kind)) |kind| {
+        if (wardrobe.Model.of(kind).group() == .units) try testing.expect(!Editor.erasable(&.{ .kind = kind, .x = 0, .z = 0 }));
     }
     const brittle = try e.map.add(.{ .kind = .boulder, .x = 0.25, .z = 0.25, .brittle = 1 });
     const linked = try e.map.add(.{ .kind = .boulder, .x = 0.25, .z = 0.25, .location_name = map_names.boundedName("drop") });

@@ -1,0 +1,25 @@
+version: 8
+name: Basalt and crystals
+floor: 24 24
+start: 0 3 180
+at: basalt_columns -4.0000 -1.6000 0 1 seed=647892279
+at: basalt_columns -2.5375 -1.0934 0 1 seed=2795742288
+at: basalt_columns -3.7075 -0.0801 0 1 seed=2301595691
+at: basalt_columns -5.1700 -0.5868 0 1 seed=2179419893
+at: basalt_stubs -2.2450 0.4265 0 1 seed=161042648
+at: basalt_row -4.2925 -2.6132 0 1 seed=1862494042
+at: basalt_trio -2.2450 -1.9377 0 1 seed=300026767
+at: basalt_column -1.6600 -1.6000 0 1 seed=1823296038
+at: basalt_column -2.8300 1.4397 0 1 seed=4070378921
+at: basalt_stubs -1.0750 -0.5868 0 1 seed=1703729684
+at: crystal_crown 3.4 -3.4 113 1.15 seed=3687093963
+at: crystal_spire 1.7 -2.9 148 1 seed=1800188482
+at: crystal_spire 5.4 -2.6 276 0.8 seed=776213899
+at: crystal_ridge 3.6 -0.9 297 1 seed=806899909
+at: crystal_cluster 1.6 -0.9 49 1.1 seed=884585951
+at: crystal_cluster 5.9 -0.6 348 0.75 seed=2283721058
+at: crystal_crown 5.0 1.1 160 0.75 seed=3966150535
+at: crystal_cluster 2.4 0.8 185 0.85 seed=1287489453
+at: crystal_growth 3.5 0.9 92 0.8 seed=1048386555
+at: crystal_ridge 2.2 -5.2 294 1.25 seed=1927728186
+at: crystal_spire 5.0 -5.1 311 1.2 seed=4209818936

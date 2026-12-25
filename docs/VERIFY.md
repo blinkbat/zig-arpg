@@ -123,13 +123,13 @@ Follow the [review routine](UI_REVIEW.md#review-routine) with [`runUI`](../src/s
 
 ## Editor UI
 
-- **Fields.** Inspect pencils, chevrons, switches, focus, selection and errors at map and Script scale. Aim for [3 to 1 control boundary contrast](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html). In Script, filter, navigate, cancel, reopen, confirm and undo. Check the save footer. [Combobox guidance](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/#keyboardinteraction)
+- **Fields.** Inspect pencils, chevrons, switches, focus, selection and errors at map and Script scale. Aim for [3 to 1 control boundary contrast](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html). In Script, filter, navigate, cancel, reopen, confirm and undo. Check the save footer. In a text field, click, drag, double-click and triple-click, then type over the selection, paste past the limit and undo. Click another control while typing and confirm that both the text and the click take effect. [Combobox guidance](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/#keyboardinteraction)
 - **Readability.** Use the color pairs in [editor_ui.zig](../src/editor_ui.zig). Check neutral, selected, warning, muted and hover states in both sidebars, Script and dialogs. The editor tests use the [W3C small-text contrast threshold](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) of 4.5 to 1 for representative solid pairs. Check translucent hints over bright sand, water and shadow as well. Use a backing that follows the text and fades with it. [Xbox guidance on contrast](https://learn.microsoft.com/en-us/xbox/accessibility/xbox-accessibility-guidelines/102)
 - **Layout.** Share rectangles between drawing and hit testing. Check the most crowded palette with one object and with **Group transform** visible at the reference size and widescreen. Fit long UTF-8 names before adding the unsaved marker. Keep complete key chords on one line. Check both mouse and controller glyphs where supported.
 - **Input.** Start a right drag in a sidebar and cross into the map. Try a small movement before a context click. Drag a dimension slider across the other track and release outside. Only the control that accepted the press should act. Cancel nested prompts one level at a time and verify the draft survives.
 - **Lists.** Test empty, one-page and overflowing lists, including an existing choice on the last page. Check arrow repeat, both ends, typing, the wheel and scrollbar clicks. Focus must stay visible. Moving focus must leave the stored value alone. Verify confirmation, cancellation and undo separately. [W3C listbox keyboard guidance](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/#keyboardinteraction)
 
-Use the fixtures in [editor_panel_test.zig](../src/editor_panel_test.zig), [editor_tool.zig](../src/editor_tool.zig) and [editor_look.zig](../src/editor_look.zig) for behavior. For visual changes, compare the map, group, water, Favorites, Look and Script captures in [shot_ui.zig](../src/shot_ui.zig).
+Use the fixtures in [editor_panel_test.zig](../src/editor_panel_test.zig), [editor_tool.zig](../src/editor_tool.zig) and [editor_look.zig](../src/editor_look.zig) for behavior. For visual changes, compare the map, group, water, Favorites, Look and Script captures in [shot_ui.zig](../src/shot_ui.zig). For portraits, compare the figure, mood, filter and Portraits captures in [shot_portraits.zig](../src/shot_portraits.zig).
 
 ## Game captures and timing
 
@@ -148,15 +148,28 @@ Use one mode per run. Pass game arguments after `--` with `run.cmd` or `build.cm
 | `.\shot.cmd` | Game, model and editor captures in `shots/`. |
 | `.\build.cmd run -Doptimize=ReleaseFast -- --check-render` | [Rendered pixel checks](#render-checks-in-ci) without the full capture suite. |
 | `.\run.cmd -- --shot-ui` | Boss bars, combat effects, equipment, menus, crystal, warp, tip, dialogue and map editor fixtures. Check the names in `amphis-hud.png` and `ljosa-hud.png`, then compare `amphis-impact.png` and `ljosa-last-spit.png` at play zoom. Use the same software desktop precautions as for `--shot`. |
+| `.\run.cmd -- --film` | [Fungal Warden stills](#clips), or one clip with `--clip`. |
 | `.\run.cmd -- --ground-examples` | Terrain and brush scenes. |
 | `.\bench.cmd` | Default performance check on the fixture and bundled start map, plus editor dragging and sculpting. |
 | `.\build.cmd run -Doptimize=ReleaseFast -- --bench --map worlds/test/test_terrain.world` | Gameplay on one map. Skips the editor and the default map sequence. |
 
 For new visuals, the [full capture suite](../src/shot.zig) includes these comparisons.
 
+- In `warrior-walk.png`, follow one stride of the patrol and the pursuit from the side and front. Check the dragged foot and the hanging skull, then judge the limp in `warrior-walk-play.png`.
 - In `mimic-play.png`, compare the disguise, reveal, slap and bite from left to right. Use `mimic-close.png` to inspect where the tentacles meet the chest.
 - Compare `corruptor-play.png`, `corruptor-pulse.png`, `corruptor-ring.png` and `corruptor-spent.png` for the tell, moving hazard and defeated pose. Check the glow in `corruptor-night.png`.
 - In `lava-cave.png` and `lava-cave-close.png`, check the crust, shallows and spill against the nearby [cave formations](MAP_EDITOR.md#cave-formations).
+- In `formations.png` and its two close-ups, check that basalt pieces meet without gaps and that crystals differ in size, layout and color.
+
+### Clips
+
+`--film` saves the [Fungal Warden](FUNGAL_WARDEN.md) stills. Add `--clip <name>` to save one staged move as numbered 30 fps frames in `shots/`, named `clip-<name>-0000.qoi`. [Clip names and staging](../src/shot_fungal.zig)
+
+Encode the frames with FFmpeg.
+
+```
+ffmpeg -framerate 30 -i shots/clip-whip-%04d.qoi -c:v libx264 -crf 18 -pix_fmt yuv420p shots/whip.mp4
+```
 
 ### Reading the benchmark
 

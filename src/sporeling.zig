@@ -51,6 +51,14 @@ pub fn leaping(f: *const Foe) bool {
     return f.using(Move, .leap);
 }
 
+pub fn airborne(f: *const Foe) bool {
+    return f.state == .windup and leaping(f) and f.timer < flight;
+}
+
+pub fn touchingDown(f: *const Foe) bool {
+    return leaping(f) and f.timer > recovery - land;
+}
+
 pub fn leapHeight(remaining: f32) f32 {
     if (remaining <= 0 or remaining >= flight) return 0;
     return apex * calc.arch(remaining / flight);
@@ -301,6 +309,16 @@ fn cap(p: model.Figure) void {
     }
 }
 
+fn mustache(p: model.Figure) void {
+    for ([_]f32{ -1, 1 }) |side| model.loft(p, &.{
+        .{ .at = v(0, 0.252, 0.246), .w = 0.018, .h = 0.020 },
+        .{ .at = v(0.050 * side, 0.236, 0.242), .w = 0.025, .h = 0.041 },
+        .{ .at = v(0.108 * side, 0.219, 0.227), .w = 0.022, .h = 0.027 },
+        .{ .at = v(0.155 * side, 0.236, 0.205), .w = 0.016, .h = 0.016 },
+        .{ .at = v(0.176 * side, 0.276, 0.189), .w = 0.008, .h = 0.008 },
+    }, v(0, 1, 0), 5, 0x332050, 16, 0.08);
+}
+
 pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
     const breath = @sin(p.clock * 1.9);
     const sy = p.squash + p.calm * 0.03 * breath;
@@ -321,7 +339,7 @@ pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
         .{ .at = v(0, 0.36, p.thrust * 0.42), .w = 0.222, .h = 0.20 },
         .{ .at = v(0, 0.52, p.thrust), .w = 0.168, .h = 0.15 },
     }, v(0, 0, 1), 10, flesh, 21, 0.045);
-    model.blob(stem.plain(), .{ .center = v(0.01, 0.237, 0.238), .radii = v(0.105, 0.066, 0.033), .salt = 16 }, 0x332050);
+    mustache(stem.plain());
     const crown = model.framed(stem, pitchFrame(v(0, 0.515, 0.02 + p.thrust), p.lag - 0.14 * p.calm));
     cap(model.framed(crown, rollFrame(v(0, 0, 0), 0.042 * @sin(2.35 * p.clock))));
     for ([_]f32{ -1, 1 }) |side| {
@@ -412,7 +430,7 @@ test "sporeling mesh sits on its feet below a Pib and stays inside its bounds th
     defer mesh.deinit();
     var f = Foe.spawn(.sporeling, v(0, 0, 0));
     const pib = @import("pib.zig");
-    pib.dress(.{ .pos = f.pos, .face = f.face, .pace = 0 }, false, false, &mesh);
+    pib.dress(.{ .pos = f.pos, .face = f.face, .pace = 0 }, .{}, &mesh);
     var top: f32 = 0;
     for (mesh.vertices.items) |vertex| top = @max(top, vertex.p.y);
     for ([_]@import("foe.zig").FoeState{ .idle, .windup, .recover, .fallen, .stunned }) |state| {

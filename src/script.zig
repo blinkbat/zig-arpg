@@ -61,6 +61,9 @@ pub const Title = struct {
     }
 };
 
+const Offered = std.StaticBitSet(map_script.Choices.max);
+pub const Options = std.BoundedArray(*const map_script.Choice, map_script.Choices.max);
+
 const Run = struct {
     const Boundary = struct {
         inside: bool,
@@ -205,6 +208,9 @@ pub const Runtime = struct {
     started: bool = false,
     shown: Id = 0,
     standalone: ?*const Line = null,
+    shop: ?map_script.Shop = null,
+    offered: Offered = .initEmpty(),
+    line_entered: bool = false,
     active: bool = false,
     cursor: usize = 0,
     fade: f32 = 0,
@@ -229,7 +235,7 @@ pub const Runtime = struct {
     }
 
     fn showArea(rt: *Runtime, w: *const World, index: usize) void {
-        rt.title = .{ .text = Label.fromSlice(w.areas.faces.items[index].title.constSlice()) catch unreachable, .area = true };
+        rt.title = .{ .text = Label.holding(w.areas.faces.items[index].title), .area = true };
     }
 
     fn trackArea(rt: *Runtime, w: *const World, area: ?usize, dt: f32) void {
@@ -304,6 +310,7 @@ pub const Runtime = struct {
                 .actions = rule.actions,
                 .edge = rule.edge,
                 .settle_ms = rule.settle_ms,
+                .line = rule.line,
             }, map_records.record_options, Writer{ .context = &hash }) catch unreachable;
             return hash.final();
         }
@@ -383,6 +390,8 @@ pub const Runtime = struct {
     pub fn open(rt: *Runtime, id: Id) void {
         rt.shown = id;
         rt.standalone = null;
+        rt.shop = null;
+        rt.line_entered = true;
         rt.active = true;
         rt.cursor = 0;
         rt.scroll = 0;
@@ -391,6 +400,43 @@ pub const Runtime = struct {
     pub fn openStandalone(rt: *Runtime, comptime line: *const Line) void {
         rt.open(0);
         rt.standalone = line;
+    }
+
+    pub fn openShop(rt: *Runtime, shop: map_script.Shop) void {
+        rt.open(0);
+        rt.shop = shop;
+    }
+
+    pub fn options(rt: *const Runtime, s: *const Script) Options {
+        var offered = Options{};
+        const line = rt.currentLine(s) orelse return offered;
+        const shown = if (rt.active) rt.offers(s, line) else rt.offered;
+        for (line.choices.items(), 0..) |*choice, i| {
+            if (shown.isSet(i)) offered.appendAssumeCapacity(choice);
+        }
+        return offered;
+    }
+
+    fn offers(rt: *const Runtime, s: *const Script, line: *const Line) Offered {
+        var offered = Offered.initEmpty();
+        for (line.choices.items(), 0..) |*choice, i| {
+            offered.setValue(i, rt.meets(Schedule.Requirements.resolve(s, choice.conditions.items())));
+        }
+        return offered;
+    }
+
+    pub fn close(rt: *Runtime, s: *const Script) void {
+        if (rt.currentLine(s)) |line| rt.offered = rt.offers(s, line);
+        rt.active = false;
+    }
+
+    fn keepHighlight(rt: *Runtime, s: *const Script, highlighted: ?*const map_script.Choice) void {
+        const offered = rt.options(s);
+        for (offered.constSlice(), 0..) |choice, i| if (choice == highlighted) {
+            rt.cursor = i;
+            return;
+        };
+        rt.cursor = @min(rt.cursor, offered.len -| 1);
     }
 
     pub fn currentLine(rt: *const Runtime, s: *const Script) ?*const Line {
@@ -404,12 +450,15 @@ pub const Runtime = struct {
             return;
         }
         const line = s.line(rt.shown) orelse return;
-        const options = line.choices.items();
-        if (options.len > 0 and choice >= options.len) return;
-        const next = if (options.len > 0) options[choice].next else line.next;
-        if (options.len > 0) rt.set(s, options[choice].set_flag, true);
+        const offered = rt.options(s);
+        if (offered.len > 0 and choice >= offered.len) return;
+        const shown = rt.offers(s, line);
+        const picked: ?*const map_script.Choice = if (offered.len > 0) offered.buffer[choice] else null;
+        const next = if (picked) |response| response.next else line.next;
+        if (picked) |response| rt.set(s, response.set_flag, true);
         if (next != 0) return rt.open(next);
         rt.finished.set(Script.index(s.lines.items, line.root()).?);
+        rt.offered = shown;
         rt.active = false;
     }
 
@@ -422,7 +471,11 @@ pub const Runtime = struct {
     }
 
     fn holds(rt: *const Runtime, entry: *const Schedule.Entry) bool {
-        const needed = entry.conditions orelse return false;
+        return rt.meets(entry.conditions);
+    }
+
+    fn meets(rt: *const Runtime, conditions: ?Schedule.Requirements) bool {
+        const needed = conditions orelse return false;
         return needed.on.subsetOf(rt.flags) and needed.off.intersectWith(rt.flags).count() == 0 and
             needed.finished.subsetOf(rt.finished);
     }
@@ -516,6 +569,23 @@ pub const Runtime = struct {
         }
     }
 
+    pub fn tickDialogue(rt: *Runtime, w: *const World, dt: f32, scene: ?Scene) void {
+        const entered = rt.line_entered;
+        rt.line_entered = false;
+        const before = rt.options(&w.script);
+        const highlighted = if (rt.cursor < before.len) before.buffer[rt.cursor] else null;
+        defer rt.keepHighlight(&w.script, highlighted);
+        for (rt.scheduleFor(w)) |*entry| {
+            const rule = &w.script.triggers.items[entry.index];
+            if (rule.event != .line_shown) continue;
+            const run = &rt.runs[entry.index];
+            rt.advance(&w.script, run, rule, entry, dt, scene);
+            if (!entered or rule.line != rt.shown or !rt.startable(rule, entry, run)) continue;
+            run.start(null);
+            rt.advance(&w.script, run, rule, entry, 0, scene);
+        }
+    }
+
     pub fn chestOpened(rt: *Runtime, w: *const World, chest: usize, scene: Scene) void {
         rt.fire(w, .chest_opened, .{ .index = chest, .at = scene.hero.chests.constSlice()[chest].at }, scene);
     }
@@ -539,7 +609,7 @@ pub const Runtime = struct {
             const area_boundary = rule.event.hasLocationBoundary() and entry.location != null and entry.location.? == .area;
             const boundary = area_boundary or rule.tracksBoundary();
             const event = switch (rule.event) {
-                .new_game, .first_movement, .map_start, .chest_opened => false,
+                .new_game, .first_movement, .map_start, .chest_opened, .line_shown => false,
                 .enter_location, .exit_location => if (boundary) gate: {
                     const location = entry.location orelse break :gate false;
                     break :gate grounded and run.crossedBoundary(rule, location, w, area, previous, pos, dt);
@@ -559,7 +629,7 @@ pub const Runtime = struct {
     }
 
     fn advance(rt: *Runtime, s: *const Script, run: *Run, rule: *const Trigger, entry: *const Schedule.Entry, dt: f32, scene: ?Scene) void {
-        if (rt.engaged()) return;
+        if (rt.wake != null or (rt.active and rule.event != .line_shown)) return;
         var i = run.action orelse return;
         run.delay = @max(0, run.delay - dt);
         if (run.delay > 0) return;
@@ -568,6 +638,10 @@ pub const Runtime = struct {
             run.action = i + 1;
             if (!entry.actions.isSet(i)) continue;
             const action = &actions[i];
+            if (rt.active and !action.kind.runsInDialogue()) {
+                run.action = i;
+                return;
+            }
             switch (action.kind) {
                 .wake_hero => if (scene) |play| {
                     play.hero.holdForScript();
@@ -619,6 +693,10 @@ pub const Runtime = struct {
                 },
                 .open_dialog => {
                     rt.open(action.target);
+                    return;
+                },
+                .open_shop => {
+                    rt.openShop(action.shop.?);
                     return;
                 },
                 .wait => {

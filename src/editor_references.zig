@@ -1,4 +1,5 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const area_map = @import("areas.zig");
 const map_names = @import("map_names.zig");
 const map_placement = @import("placement.zig");
@@ -47,8 +48,9 @@ fn startingAreaName(e: *const Editor, new_title: []const u8) map_names.Name {
     if (!map_names.sameLabel(new_title, untitled_area) and e.map.namedLocation(untitled_area) == null) return map_names.boundedName(untitled_area);
     var number: usize = 2;
     while (true) : (number += 1) {
-        var buf: [map_names.name_capacity]u8 = undefined;
-        const candidate = std.fmt.bufPrint(&buf, "{s} {d}", .{ untitled_area, number }) catch unreachable;
+        const numbered_text = text_format.Format("{s} {d}", .{ untitled_area.len, usize });
+        var buf: numbered_text.Buffer = undefined;
+        const candidate = numbered_text.print(&buf, .{ untitled_area, number });
         if (!map_names.sameLabel(new_title, candidate) and e.map.namedLocation(candidate) == null) return map_names.boundedName(candidate);
     }
 }
@@ -90,7 +92,7 @@ pub fn editArea(e: *Editor, edit: AreaEdit, title: map_names.Name) !void {
     }
     try e.reserveEdit();
     commitAreas(e, next, script_before);
-    if (script_before != null) e.renameScriptLocation(old_title.constSlice(), scripting.LocationName.fromSlice(name) catch unreachable);
+    if (script_before != null) e.renameScriptLocation(old_title.constSlice(), scripting.LocationName.holding(map_names.boundedName(name)));
 }
 
 fn commitAreas(e: *Editor, next: area_map.Set, script_before: ?scripting.Script) void {
@@ -265,7 +267,7 @@ pub fn editLocationName(e: *Editor, id: u32, name: []const u8) !void {
     };
     try editRecords(e, affected.items, Rename{ .e = e, .relink = relink, .named = map_names.boundedName(name) }, Rename.change);
     if (relink) {
-        const location_name = scripting.LocationName.fromSlice(name) catch unreachable;
+        const location_name = scripting.LocationName.holding(map_names.boundedName(name));
         e.renameScriptLocation(old.location_name.constSlice(), location_name);
     }
 }

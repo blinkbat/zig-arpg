@@ -11,7 +11,7 @@ const time = @import("sim_time.zig");
 
 const V = @import("raylib").Vector3;
 const v = V.init;
-const zero = v(0, 0, 0);
+const zero = calc.zero;
 const Foe = foes.Foe;
 const Centipede = foes.Centipede;
 const tick = time.tick;
@@ -35,6 +35,18 @@ pub fn considerMending(f: *Foe) void {
     c.mends_left -= 1;
     c.dive(false);
     f.state = .chase;
+}
+
+pub fn rest(f: *Foe) void {
+    const c = &f.centipede_motion.?;
+    c.dive(false);
+    c.resting_dive = true;
+}
+
+pub fn settleBody(f: *Foe, area: *arena.Arena, effects: *fx.Effects) void {
+    f.ensureMotion(area);
+    if (f.slain) |age| writhe(f, age, area, effects);
+    f.centipede_motion.?.settle(f, area);
 }
 
 pub fn pursue(f: *Foe, goal: V, hero: V, area: *arena.Arena, random: std.Random) void {
@@ -403,7 +415,7 @@ pub fn strike(f: *Foe, prey: Prey, area: *arena.Arena, effects: *fx.Effects) ?Hi
     return hit;
 }
 
-pub fn writhe(f: *Foe, age: f32, area: *arena.Arena, effects: *fx.Effects) void {
+fn writhe(f: *Foe, age: f32, area: *arena.Arena, effects: *fx.Effects) void {
     const c = &f.centipede_motion.?;
     const strength = 1 - calc.ramp(age, 0, centipede.writhe_time);
     const breaks = [_]centipede.End{ .front, .back };

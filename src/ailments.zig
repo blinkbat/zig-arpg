@@ -14,7 +14,7 @@ const ticksOf = sim_time.ticksOf;
 const Poison = foe_model.Poison;
 const Bleed = foe_model.Bleed;
 
-const zero = V.init(0, 0, 0);
+const zero = calc.zero;
 
 pub const hit_buildup: f32 = 0.6;
 pub const environmental_poison = Poison{ .per_second = 6.25, .duration = 12 };

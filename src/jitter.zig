@@ -29,17 +29,26 @@ pub const Bounds = struct { yaw: Range, lean: Range, scale: Range };
 const still = Range{ .lo = 0, .hi = 0 };
 const unscaled = Range{ .lo = 1, .hi = 1 };
 
+fn interlocks(kind: Kind) bool {
+    return @import("formations.zig").basaltOf(kind) != null;
+}
+
 fn leanLimit(kind: Kind) f32 {
-    if (!kind.has(.lean)) return 0;
+    if (!kind.has(.lean) or interlocks(kind)) return 0;
     return switch (kind) {
         .tree, .bush => 4,
-        .snag => 8,
+        .snag, .fungal_snag => 8,
         .grass => 12,
         .arch, .pier, .wall => 2,
         .brazier => 3,
-        .boulder, .rock, .stump, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth => 3,
+        .boulder, .rock, .stump, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .crystal_growth => 3,
+        .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge => 5,
+        .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs => unreachable,
         .shipwreck => 2,
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => 3,
+        .luido, .wunda, .wolf, .wagon, .lantern_post, .log_seat, .weapon_rack, .goods_table => 2,
+        .tent, .campfire, .bedroll => 1,
+        .sack => 4,
         .small_rocks => 6,
         .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus => 10,
         inline else => |k| if (comptime k.has(.lean)) @compileError("Missing jitter lean limit for " ++ @tagName(k)) else 0,
@@ -49,10 +58,11 @@ fn leanLimit(kind: Kind) f32 {
 fn scaleRange(kind: Kind) Range {
     return switch (kind) {
         .tree, .bush => .{ .lo = 0.78, .hi = 1.28 },
-        .snag => .{ .lo = 0.85, .hi = 1.20 },
+        .snag, .fungal_snag => .{ .lo = 0.85, .hi = 1.20 },
         .grass => .{ .lo = 0.80, .hi = 1.25 },
         .brazier => .{ .lo = 0.95, .hi = 1.05 },
-        .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => .{ .lo = 0.8, .hi = 1.16 },
+        .stalagmite, .rock_shelf, .crystal_growth, .floor_crystals, .wall_crystals => .{ .lo = 0.8, .hi = 1.16 },
+        .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge => .{ .lo = 0.7, .hi = 1.35 },
         .boulder, .rock, .small_rocks => .{ .lo = 0.7, .hi = 1.3 },
         .stump => .{ .lo = 0.8, .hi = 1.2 },
         .tall_grass, .cattails, .flowers => .{ .lo = 0.8, .hi = 1.25 },
@@ -64,13 +74,14 @@ fn scaleRange(kind: Kind) Range {
         .fireflies => .{ .lo = 0.8, .hi = 1.2 },
         .shipwreck => .{ .lo = 0.9, .hi = 1.1 },
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .{ .lo = 0.75, .hi = 1.25 },
-        .standing_torch, .wall_torch, .great_twinned_toad => unscaled,
+        .log_seat, .sack => .{ .lo = 0.85, .hi = 1.15 },
+        .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .standing_torch, .wall_torch, .great_twinned_toad, .fungal_warden, .fungal_brawler, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .weapon_rack, .goods_table, .bedroll => unscaled,
         inline else => |k| if (comptime k.resizable()) @compileError("Missing jitter scale range for " ++ @tagName(k)) else unscaled,
     };
 }
 
 fn rollsYaw(kind: Kind) bool {
-    return kind.turns() and !kind.affectsTerrain() and !kind.bridge() and kind.base() != .gate;
+    return kind.turns() and !interlocks(kind) and !kind.affectsTerrain() and !kind.bridge() and kind.base() != .gate;
 }
 
 pub fn bounds(kind: Kind) Bounds {
@@ -126,9 +137,11 @@ pub fn reroll(p: Placement, random: std.Random) Placement {
     const fresh = roll(p.kind, random, p.x, p.z);
     var next = p;
     if (rollsYaw(p.kind) and !p.kind.sited()) next.yaw = fresh.yaw;
-    next.lean = fresh.lean;
-    next.lean_dir = fresh.lean_dir;
-    next.scale = fresh.scale;
+    if (leanLimit(p.kind) > 0) {
+        next.lean = fresh.lean;
+        next.lean_dir = fresh.lean_dir;
+    }
+    if (!std.meta.eql(scaleRange(p.kind), unscaled)) next.scale = fresh.scale;
     next.seed = fresh.seed;
     return next;
 }
@@ -195,7 +208,7 @@ pub const tuft_radius: f32 = 0.15;
 pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
     var f = Footprint{};
     switch (p.kind) {
-        .tree, .bush, .snag => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = arena.treeOf(p).footRadius() } }),
+        .tree, .bush, .snag, .fungal_snag => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = arena.treeOf(p).footRadius() } }),
         .cracked_fragment => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 } }),
         .chest => f.add(.{ .box = arena.chestOf(p).block() }),
         .crystal => f.add(.{ .box = arena.crystalOf(p).block() }),
@@ -235,7 +248,7 @@ pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
         inline else => |k| if (comptime k.prop()) {
             const prop = arena.propOf(p);
             f.add(.{ .box = prop.box });
-            if (prop.bow) |bow| for (bow) |box| f.add(.{ .box = box });
+            if (prop.wings) |wings| for (wings) |box| f.add(.{ .box = box });
         } else if (comptime k.decor()) {
             if (!k.debris()) f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = scenery.extents(k).reach * p.scale } });
         } else if (comptime k.landform() or k.bridge()) {} else if (comptime k.cliff()) {
@@ -257,6 +270,21 @@ pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
     return f;
 }
 
+test "basalt pieces place upright at one turn and size and a reroll keeps the pose they were locked in" {
+    var prng = std.Random.DefaultPrng.init(3);
+    for (std.enums.values(@import("formations.zig").Basalt)) |piece| {
+        const kind = map_placement.sameTag(Kind, piece).?;
+        for (0..16) |_| {
+            const p = roll(kind, prng.random(), 1, 2);
+            try std.testing.expectEqual([3]f32{ 0, 0, 1 }, [3]f32{ p.yaw, p.lean, p.scale });
+        }
+        const locked = Placement{ .kind = kind, .x = 1, .z = 2, .yaw = 60, .lean = 4, .lean_dir = 90, .scale = 1.3 };
+        const next = reroll(locked, prng.random());
+        try std.testing.expect(next.seed != locked.seed);
+        try std.testing.expectEqual([4]f32{ locked.yaw, locked.lean, locked.lean_dir, locked.scale }, [4]f32{ next.yaw, next.lean, next.lean_dir, next.scale });
+    }
+}
+
 test "scenery footprints retain solid boxes, bow sections and decorative reach" {
     for (std.enums.values(Kind)) |kind| {
         if (!kind.scenery() and !kind.bridge()) continue;
@@ -264,10 +292,9 @@ test "scenery footprints retain solid boxes, bow sections and decorative reach" 
         const foot = footprint(p, terrain_grid.largest_floor);
         if (scenery.block(p)) |box| {
             try std.testing.expectEqual(box, foot.shapes[0].box);
-            if (kind == .shipwreck) {
-                const bow = @import("wreck.zig").bowBlocks(p);
-                try std.testing.expectEqual(1 + bow.len, foot.len);
-                for (bow, foot.slice()[1..]) |part, shape| try std.testing.expectEqual(part, shape.box);
+            if (scenery.wings(p)) |wings| {
+                try std.testing.expectEqual(1 + wings.len, foot.len);
+                for (wings, foot.slice()[1..]) |part, shape| try std.testing.expectEqual(part, shape.box);
             } else try std.testing.expectEqual(1, foot.len);
         } else if (kind == .plank or kind.floating() or kind.bridge()) {
             try std.testing.expectEqual(0, foot.len);
@@ -356,6 +383,7 @@ const LiveCount = struct {
 };
 
 const Candidate = struct {
+    id: u32,
     foot: Footprint,
     reach: Rect,
 
@@ -363,11 +391,11 @@ const Candidate = struct {
         if (p.id == map_placement.unplaced_id and crowd.full(p.kind)) return .{ .done = .full };
         const foot = footprint(p, floor);
         if (foot.len == 0) return .{ .done = .ok };
-        return .{ .foot = .{ .foot = foot, .reach = foot.extent() } };
+        return .{ .foot = .{ .id = p.id, .foot = foot, .reach = foot.extent() } };
     }
 
-    fn sitsIn(c: *const Candidate, theirs: []const Shape) bool {
-        return coverage(theirs, c.foot.slice()) >= refusal;
+    fn sitsIn(c: *const Candidate, id: u32, reach: Rect, theirs: []const Shape) bool {
+        return id != c.id and c.reach.overlaps(reach) and coverage(theirs, c.foot.slice()) >= refusal;
     }
 };
 
@@ -378,12 +406,8 @@ pub fn check(map: *const world.World, candidate: Placement, ignore: []const u32)
         .foot => |c| c,
     };
     for (map.placements.items) |p| {
-        if (p.id == candidate.id) continue;
         const theirs = footprint(p, floor);
-        const reach = theirs.extent();
-        if (!mine.reach.overlaps(reach)) continue;
-        if (std.mem.indexOfScalar(u32, ignore, p.id) != null) continue;
-        if (mine.sitsIn(theirs.slice())) return .overlap;
+        if (mine.sitsIn(p.id, theirs.extent(), theirs.slice()) and std.mem.indexOfScalar(u32, ignore, p.id) == null) return .overlap;
     }
     return .ok;
 }
@@ -415,12 +439,10 @@ pub const Standing = struct {
     const Overlap = struct {
         standing: *const Standing,
         mine: *const Candidate,
-        id: u32,
 
         fn hit(q: Overlap, i: usize) bool {
             const entry = &q.standing.entries.items[i];
-            return entry.id != q.id and q.mine.reach.overlaps(entry.reach) and
-                q.mine.sitsIn(q.standing.shapes.items[entry.first..entry.end]);
+            return q.mine.sitsIn(entry.id, entry.reach, q.standing.shapes.items[entry.first..entry.end]);
         }
     };
 
@@ -486,7 +508,7 @@ pub const Standing = struct {
             .done => |r| return r,
             .foot => |c| c,
         };
-        const overlap = Overlap{ .standing = s, .mine = &mine, .id = candidate.id };
+        const overlap = Overlap{ .standing = s, .mine = &mine };
         if (s.grid) |grid| {
             return if (grid.anyNear(mine.reach, 0, s.entries.items.len, overlap, Overlap.hit)) .overlap else .ok;
         }
@@ -518,6 +540,14 @@ test "a ghost's jitter stays inside its kind's bounds and the map's load limits"
     }
 }
 
+test "a re-roll keeps the authored scale of every kind placement never sizes at random" {
+    var prng = std.Random.DefaultPrng.init(9);
+    for (std.enums.values(Kind)) |kind| {
+        if (!std.meta.eql(scaleRange(kind), unscaled)) continue;
+        try std.testing.expectEqual(@as(f32, 1.5), reroll(.{ .kind = kind, .x = 1, .z = 2, .scale = 1.5 }, prng.random()).scale);
+    }
+}
+
 test "a re-roll keeps the yaw of every kind placement never turns at random" {
     var prng = std.Random.DefaultPrng.init(9);
     for (std.enums.values(Kind)) |kind| {
@@ -527,10 +557,10 @@ test "a re-roll keeps the yaw of every kind placement never turns at random" {
     }
 }
 
-test "a kind leans or scales by jitter only when its record saves that field" {
+test "a kind leans or scales by jitter only when its record saves that field and it stands alone" {
     for (std.enums.values(Kind)) |kind| {
         const b = bounds(kind);
-        try std.testing.expectEqual(kind.has(.lean), b.lean.hi > 0);
+        try std.testing.expectEqual(kind.has(.lean) and !interlocks(kind), b.lean.hi > 0);
         if (!kind.resizable()) try std.testing.expectEqual(unscaled, b.scale);
     }
 }

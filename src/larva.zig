@@ -5,6 +5,8 @@ const mother = @import("mother_lantern.zig");
 const figure = @import("creature_figure.zig");
 const paper = @import("paper.zig");
 const wardrobe = @import("wardrobe.zig");
+const Foe = @import("foe.zig").Foe;
+const fx = @import("fx.zig");
 
 const V = rl.Vector3;
 const v = V.init;
@@ -19,14 +21,25 @@ pub const snap_start: f32 = 0.8;
 pub const settle_time: f32 = 1.1;
 pub const hatch_time: f32 = 2.1;
 pub const hatch_lag: f32 = 0.28;
-pub const flop_at: f32 = 0.76;
+const flop_at: f32 = 0.76;
 // Claw scuffs and slime release as fractions of hatch time.
-pub const scuffs_at = [_]f32{ 0.10, 0.19, 0.44, 0.54 };
-pub const shake_at: f32 = 0.86;
+const scuffs_at = [_]f32{ 0.10, 0.19, 0.44, 0.54 };
+const shake_at: f32 = 0.86;
 const rim_at: f32 = -0.44;
 pub const corpse_hold: f32 = settle_time + 0.5;
 const flip_time: f32 = 0.42;
 const size_spread: f32 = 0.16;
+
+pub fn shedHatching(f: *const Foe, before: f32, after: f32, effects: *fx.Effects) void {
+    const still = calc.zero;
+    const rim = calc.offsetXZ(f.pos, f.face, -0.45);
+    for (scuffs_at) |scuff| if (before < scuff and after >= scuff) effects.burst(.dust, rim, still, 4, 0.5);
+    if (before < flop_at and after >= flop_at) {
+        effects.burst(.landing_dust, f.pos, still, 6, 0.5);
+        effects.burst(.hemolymph, f.pos, still, 6, 0.6);
+    }
+    if (before < shake_at and after >= shake_at) effects.burstAt(.hemolymph, f.pos.add(v(0, 0.35, 0)), still, 14, 0.9);
+}
 
 const body_center = v(0, 0.27, 0);
 const haunch = v(0, 0.10, -0.35);
@@ -83,7 +96,6 @@ pub const Pose = struct {
         return p.head().point(throatPoint(head_length, p.motion().tilt));
     }
 
-    // Jaw corners anchor the bite trail.
     pub fn jaws(p: Pose) [2]V {
         const m = p.motion();
         const at = throatPoint(head_length, m.tilt);

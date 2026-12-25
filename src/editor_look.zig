@@ -1,6 +1,7 @@
 const placement = @import("placement.zig");
 const calc = @import("calc.zig");
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
 const controls = @import("controls.zig");
@@ -84,9 +85,22 @@ fn variationHeading(model: Model) ?[:0]const u8 {
             .puffballs => "Across puffballs",
             .shelf_fungus => "Across shelves",
             .broadcap => "Across broadcaps",
+            .luido => "Across Luido",
+            .wunda => "Across Wunda",
+            .wolf => "Across wolves",
+            .wagon => "Across wagons",
+            .tent => "Across tents",
+            .campfire => "Across campfires",
+            .lantern_post => "Across lantern posts",
+            .log_seat => "Across log seats",
+            .sack => "Across sacks",
+            .weapon_rack => "Across weapon racks",
+            .goods_table => "Across goods tables",
+            .bedroll => "Across bedrolls",
             .bellcap => "Across bellcaps",
             .tablecap => "Across tablecaps",
             .snag => "Across snags",
+            .fungal_snag => "Across fungal snags",
             .ruins => "Across ruins",
             .brazier => "Across braziers",
             .tree => "Across trees",
@@ -94,6 +108,7 @@ fn variationHeading(model: Model) ?[:0]const u8 {
             .stalagmite => "Across stalagmites",
             .rock_shelf => "Across shelves",
             .basalt_columns => "Across columns",
+            .crystals => "Across crystals",
             .crystal_growth => "Across growths",
             .floor_crystals => "Across floor crystals",
             .wall_crystals => "Across wall crystals",
@@ -155,6 +170,8 @@ const chip_width = 18;
 const chip_height = 10;
 const chips_bottom = chips_top + chip_height * chip_rows;
 const description_gap = 6;
+const description_lines = 2;
+const description_line = 22;
 const strata_group = SliderGroup{ .sliders = &wardrobe.strata_sliders, .first = variation_group.first, .pitch = variation_group.pitch };
 
 fn tabCount(model: Model, isolated: bool) usize {
@@ -233,9 +250,29 @@ pub fn panelButton(view: hud.View, p: Panel, part: Part) rl.Rectangle {
     return ui.tabStrip(view, 86 + top, ui.tab_height, panels.len, std.mem.indexOfScalar(Panel, panels, p).?);
 }
 
-pub fn generatorRow(view: hud.View, i: usize) rl.Rectangle {
-    return ui.choiceRect(view, 89 + top, i);
-}
+const Rows = struct {
+    view: hud.View,
+    count: usize,
+    layout: ui.ChoiceLayout,
+
+    fn of(view: hud.View, kind: gen.Kind) Rows {
+        const count = gen.rows(kind).len;
+        const full = Rows{ .view = view, .count = count, .layout = .full };
+        return if (full.fits()) full else .{ .view = view, .count = count, .layout = .compact };
+    }
+
+    fn fits(r: Rows) bool {
+        return r.descriptionY() + description_lines * description_line <= defaultsButton(r.view).y;
+    }
+
+    fn descriptionY(r: Rows) f32 {
+        return r.box(r.count).y + description_gap;
+    }
+
+    fn box(r: Rows, i: usize) rl.Rectangle {
+        return ui.choiceRect(r.view, 89 + top, i, r.layout);
+    }
+};
 
 fn swatchButton(view: hud.View, pattern: Pattern) rl.Rectangle {
     const i = @intFromEnum(pattern);
@@ -376,8 +413,7 @@ pub const Look = struct {
         l.cancelInteraction();
     }
 
-    fn clickedPart(l: *const Look, click: bool, mouse: rl.Vector2, view: hud.View, isolated: bool) ?Part {
-        if (!click) return null;
+    fn clickedPart(l: *const Look, mouse: rl.Vector2, view: hud.View, isolated: bool) ?Part {
         if (listed(l.model)) {
             const box = partButton(view, l.model, isolated, 0);
             if (!rl.checkCollisionPointRec(mouse, box)) return null;
@@ -403,7 +439,7 @@ pub const Look = struct {
                 l.selectSlot(calc.stepIn(Part, slots, l.slot, true));
             return;
         }
-        if (l.clickedPart(click, mouse, view, true)) |slot| return l.selectSlot(slot);
+        if (click) if (l.clickedPart(mouse, view, true)) |slot| return l.selectSlot(slot);
         if (l.previewActionOf()) |action| if (input.confirm or (click and rl.checkCollisionPointRec(mouse, previewAction(view)))) {
             switch (action) {
                 .clip => l.clip = calc.cycle(Clip, l.clip, true),
@@ -426,8 +462,8 @@ pub const Look = struct {
         var dx = keys.x;
         var dy = keys.y;
         if (!l.tuning) {
-            dx += @floatFromInt(controls.axisStep(input.right_held or input.right, input.left_held or input.left));
-            dy += @floatFromInt(controls.axisStep(input.up_held or input.up, input.down_held or input.down));
+            dx += @floatFromInt((controls.Axis{ .minus = input.left_held or input.left, .plus = input.right_held or input.right }).step());
+            dy += @floatFromInt((controls.Axis{ .minus = input.down_held or input.down, .plus = input.up_held or input.up }).step());
         }
         l.orbit.turn(std.math.clamp(dx, -1, 1) * dt * key_turn_speed, std.math.clamp(dy, -1, 1) * dt * key_tilt_speed);
         if (input.mouse_pressed and ui.inViewport(view, mouse)) l.orbit_pointer = mouse;
@@ -440,8 +476,9 @@ pub const Look = struct {
     fn editGenerator(l: *Look, draft: *Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) void {
         const kind = l.model.generator().?;
         const fields = gen.rows(kind);
+        const rows = Rows.of(view, kind);
         if (input.mouse_pressed) for (0..fields.len) |i| {
-            const box = generatorRow(view, i);
+            const box = rows.box(i);
             if (rl.checkCollisionPointRec(mouse, box)) {
                 l.generator_row = i;
                 draft.generators.step(kind, i, ui.choiceForward(box, mouse));
@@ -548,7 +585,7 @@ pub const Look = struct {
         l.toggleTuning(input);
         const click = input.mouse_pressed;
         if (input.part) return l.selectSlot(calc.stepIn(Part, l.model.parts(), l.slot, true));
-        if (l.clickedPart(click, mouse, view, false)) |slot| return l.selectSlot(slot);
+        if (click) if (l.clickedPart(mouse, view, false)) |slot| return l.selectSlot(slot);
         if (click and rl.checkCollisionPointRec(mouse, clearButton(view)) and l.selection(e).owns_slot) {
             l.cancelInteraction();
             return e.untailor(l.slot);
@@ -606,18 +643,23 @@ pub const Look = struct {
         return true;
     }
 
-    fn materialTitle(l: *const Look, buf: []u8) [:0]const u8 {
-        return std.fmt.bufPrintZ(buf, "{s} material", .{l.slot.name()}) catch unreachable;
+    const model_max = text_format.longest(Model, Model.fullName);
+    const part_max = text_format.longest(wardrobe.Part, wardrobe.Part.name);
+    const material_title = text_format.Format("{s} material", .{part_max});
+
+    fn materialTitle(l: *const Look, buf: *material_title.Buffer) [:0]const u8 {
+        return material_title.print(buf, .{l.slot.name()});
     }
 
     pub fn drawObject(l: *const Look, e: *const editor.Editor, defaults: Looks, font: rl.Font, view: hud.View, hover: *Hover) void {
         const ix = inspectorX(view);
         if (l.drawItem(font, view)) return;
         hover.offer(l.footerButton(view), "Preview this model alone and edit its shared appearance across all maps.");
-        var label_buf: [64]u8 = undefined;
-        l.drawFooter(font, view, if (l.opponent() != null) "Edit defaults" else std.fmt.bufPrintZ(&label_buf, "Edit {s} defaults", .{l.model.name()}) catch unreachable, hover);
+        const edit_text = text_format.Format("Edit {s} defaults", .{model_max});
+        var label_buf: edit_text.Buffer = undefined;
+        l.drawFooter(font, view, if (l.opponent() != null) "Edit defaults" else edit_text.print(&label_buf, .{l.model.fullName()}), hover);
         const p = l.wearer(e) orelse {
-            heading(font, ix, "Own look", l.model.name());
+            heading(font, ix, "Own look", l.model.fullName());
             const hint: [2][:0]const u8 = if (l.model.tailored())
                 .{ "Select an object to edit", "its own look." }
             else
@@ -627,19 +669,22 @@ pub const Look = struct {
         };
         const worn = p.tailoring.over(defaults, l.model);
         l.drawParts(worn, font, view, false, hover);
-        var caption_buf: [64]u8 = undefined;
+        const group_text = text_format.Format("Own look of {d} objects", .{usize});
+        const object_text = text_format.Format("Own look of this {s}", .{editor.kind_label_max});
+        var caption_buf: text_format.Shared(.{ group_text, object_text }) = undefined;
         const selected = l.selection(e);
         const caption = if (selected.wearers > 1)
-            std.fmt.bufPrintZ(&caption_buf, "Own look of {d} objects", .{selected.wearers}) catch unreachable
+            group_text.print(&caption_buf, .{selected.wearers})
         else
-            std.fmt.bufPrintZ(&caption_buf, "Own look of this {s}", .{editor.kindLabel(p.kind)}) catch unreachable;
-        var title_buf: [48]u8 = undefined;
+            object_text.print(&caption_buf, .{editor.kindLabel(p.kind)});
+        var title_buf: material_title.Buffer = undefined;
         heading(font, ix, caption, l.materialTitle(&title_buf));
         l.drawMaterial(worn, font, view, p.tailoring.of(l.slot), hover);
         if (selected.owns_slot) {
             hover.offer(clearButton(view), "Clear this part’s overrides on matching selected objects. Other parts keep their changes.");
-            var clear_buf: [48]u8 = undefined;
-            button(font, clearButton(view), std.fmt.bufPrintZ(&clear_buf, "Use the default {s}", .{l.slot.name()}) catch unreachable, ui.secondary, Size.small);
+            const clear_text = text_format.Format("Use the default {s}", .{part_max});
+            var clear_buf: clear_text.Buffer = undefined;
+            button(font, clearButton(view), clear_text.print(&clear_buf, .{l.slot.name()}), ui.secondary, Size.small);
         }
     }
 
@@ -647,35 +692,41 @@ pub const Look = struct {
         if (l.drawItem(font, view)) return l.drawFooter(font, view, "Back to the map", hover);
         l.drawParts(draft, font, view, true, hover);
         const ix = inspectorX(view);
-        var title_buf: [48]u8 = undefined;
+        var title_buf: material_title.Buffer = undefined;
         const title = if (l.generating) "Generator" else l.materialTitle(&title_buf);
-        var caption_buf: [48]u8 = undefined;
-        heading(font, ix, std.fmt.bufPrintZ(&caption_buf, "{s} defaults", .{l.model.name()}) catch unreachable, title);
+        const caption_text = text_format.Format("{s} defaults", .{model_max});
+        var caption_buf: caption_text.Buffer = undefined;
+        heading(font, ix, caption_text.print(&caption_buf, .{l.model.fullName()}), title);
         if (l.generating) l.drawGenerator(draft, font, view, hover) else l.drawMaterial(draft, font, view, .{}, hover);
         l.drawFooter(font, view, if (l.opponent() != null) "Back to map" else "Back to the map", hover);
         if (l.previewActionOf()) |action| {
             if (action == .clip) hover.offer(previewAction(view), "Cycle through the hero’s animations in this preview.");
-            var buf: [64]u8 = undefined;
+            const whole_tree = "View whole tree";
+            const leaf_spray = "Inspect leaf spray";
+            const action_text = text_format.Format("{s}  >", .{@max(text_format.longest(Clip, Clip.name), whole_tree.len, leaf_spray.len)});
+            var buf: action_text.Buffer = undefined;
             const name = switch (action) {
                 .clip => l.clip.name(),
-                .leaf_spray => if (l.shoot_detail) "View whole tree" else "Inspect leaf spray",
+                .leaf_spray => if (l.shoot_detail) whole_tree else leaf_spray,
             };
-            const label = std.fmt.bufPrintZ(&buf, "{s}  >", .{name}) catch unreachable;
+            const label = action_text.print(&buf, .{name});
             button(font, previewAction(view), label, ui.tileColors(true), Size.button);
         }
     }
 
     fn drawGenerator(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, hover: *Hover) void {
         const kind = l.model.generator().?;
+        const rows = Rows.of(view, kind);
         for (gen.rows(kind), 0..) |field, i| {
-            if (i != l.generator_row and hover.over(generatorRow(view, i))) hover.offer(generatorRow(view, i), draft.generators.description(kind, i));
+            const box = rows.box(i);
+            if (i != l.generator_row and hover.over(box)) hover.offer(box, draft.generators.description(kind, i));
             var label: gen.Label = undefined;
             var option: gen.Label = undefined;
-            ui.choiceRow(font, generatorRow(view, i), gen.display(field, &label), draft.generators.value(kind, i, &option), ui.rowColors(l.generator_row == i), .full);
+            ui.choiceRow(font, box, gen.display(field, &label), draft.generators.value(kind, i, &option), ui.rowColors(l.generator_row == i), rows.layout);
         }
-        const end = generatorRow(view, gen.rows(kind).len);
         const description = draft.generators.description(kind, l.generator_row);
-        text(font, description, end.x, end.y + description_gap, @import("dialog_view.zig").fit(font, description, Size.small, end.width), moss_ink);
+        const end = rows.box(rows.count);
+        text(font, description, end.x, rows.descriptionY(), @import("dialog_view.zig").fit(font, description, Size.small, end.width), moss_ink);
     }
 
     fn drawMaterial(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, own: wardrobe.Tailor, hover: *Hover) void {
@@ -729,7 +780,7 @@ pub const Look = struct {
             if (active) rl.drawRectangleRec(box, ui.active_row);
             if (own.owns(slider)) ownMark(box.x, box.y, box.height);
             const value = wardrobe.valueOf(draft, l.slot, slider);
-            var buf: [18]u8 = undefined;
+            var buf: wardrobe.Slider.ValueText.Buffer = undefined;
             ui.rowText(font, box, slider.name(), slider.valueText(value, &buf), slider_text);
             const t = wardrobe.unit(value);
             if (!slider.isGrade()) {
@@ -873,8 +924,7 @@ test "all Look panels and generators clear the footer at the minimum window size
     try testing.expect(resetButton(view).y + clear_height < limit);
     try testing.expect(chips_bottom < limit);
     for (std.enums.values(gen.Kind)) |kind| {
-        const end = generatorRow(view, gen.rows(kind).len);
-        try testing.expect(end.y + description_gap + 2 * 22 <= defaultsButton(view).y);
+        try testing.expect(Rows.of(view, kind).fits());
     }
 }
 

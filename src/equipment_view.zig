@@ -1,7 +1,8 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
-const rules = game.progression;
+const rules = @import("progression.zig");
 const combat = @import("hero_action.zig");
 const controls = @import("controls.zig");
 const hud = @import("hud.zig");
@@ -54,18 +55,15 @@ const hand_numbers = blk: {
     break :blk result;
 };
 
-fn slotName(index: usize) [:0]const u8 {
-    const names = comptime names: {
-        var result: [slot_count][:0]const u8 = undefined;
-        for (hands, hand_numbers, 0..) |entry, number, i| {
-            result[i] = std.fmt.comptimePrint("{s} {s}", .{ if (entry[0] == .right) "Right" else "Left", number });
-        }
-        for (armor, hands.len..) |piece, i| result[i] = piece.name;
-        for (rings, first_ring..) |name, i| result[i] = name;
-        break :names result;
-    };
-    return names[index];
-}
+const slot_names = names: {
+    var result: [slot_count][:0]const u8 = undefined;
+    for (hands, hand_numbers, 0..) |entry, number, i| {
+        result[i] = std.fmt.comptimePrint("{s} {s}", .{ if (entry[0] == .right) "Right" else "Left", number });
+    }
+    for (armor, hands.len..) |piece, i| result[i] = piece.name;
+    for (rings, first_ring..) |name, i| result[i] = name;
+    break :names result;
+};
 
 fn gridIndex(index: usize, picking: bool) usize {
     if (picking or index < first_ring) return index;
@@ -93,8 +91,8 @@ const Grid = struct {
 };
 
 fn move(index: usize, count: usize, picking: bool, input: controls.MenuInput) usize {
-    const dx = controls.axisStep(input.right, input.left);
-    const dy = controls.axisStep(input.down, input.up);
+    const dx = (controls.Axis{ .minus = input.left, .plus = input.right }).step();
+    const dy = (controls.Axis{ .minus = input.up, .plus = input.down }).step();
     const here = gridIndex(index, picking);
     const x: i32 = @intCast(here % columns);
     const y: i32 = @intCast(here / columns);
@@ -187,7 +185,7 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, item: rules.Item, x: f3
     const l = g.configuredLoadout();
     const gold = art.faded(hud.gild, alpha);
     const dim = art.faded(hud.dim, alpha);
-    hud.label(font, slotName(s.slot), x, y, 23, 0, gold);
+    hud.label(font, slot_names[s.slot], x, y, 23, 0, gold);
     if (s.pick != null) hud.right(art.data, "Preview", x + details_width, y, 19, 0, dim);
     hud.label(font, item.name(), x, y + 38, 36, 0, art.faded(hud.ivory, alpha));
     if (s.slot >= hands.len or g.traveler.gear_access == .unarmed) {
@@ -199,20 +197,24 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, item: rules.Item, x: f3
     var preview = l;
     preview.equip(hand, id, g.traveler.gear_access, item);
     const wielding = s.withWeapon(preview);
-    var buf: [80]u8 = undefined;
     if (item != .empty) {
         detail(x, y + 87, "Grip", if (item.twoHanded()) "Two-handed" else "One-handed", alpha);
         if (item.attack()) |attack| {
             detail(x, y + 122, "Scaling", attack.scaling.name(), alpha);
             if (attack.kind == .spell) detail(x, y + 157, "Spell", if (g.traveler.memorized) |spell| spell.name() else "None", alpha);
-            if (attack.kind == .bow) detail(x, y + 157, "Arrows", std.fmt.bufPrintZ(&buf, "{d}", .{g.traveler.arrows}) catch unreachable, alpha);
+            const arrows_text = text_format.Format("{d}", .{u8});
+            var arrows: arrows_text.Buffer = undefined;
+            if (attack.kind == .bow) detail(x, y + 157, "Arrows", arrows_text.print(&arrows, .{g.traveler.arrows}), alpha);
             for ([_]bool{ false, true }, 0..) |heavy, i| {
                 const hit = displayDamage(s.damage(g, preview, heavy) orelse break);
                 const old = if (s.damage(g, l, heavy)) |prior| displayDamage(prior) else null;
+                const change_text = text_format.Format("{d} to {d}", .{ f64, f64 });
+                const damage_text = text_format.Format("{d}", .{f64});
+                var damage_buf: text_format.Shared(.{ change_text, damage_text }) = undefined;
                 const value = if (old != null and old.? != hit)
-                    std.fmt.bufPrintZ(&buf, "{d} to {d}", .{ old.?, hit }) catch unreachable
+                    change_text.print(&damage_buf, .{ old.?, hit })
                 else
-                    std.fmt.bufPrintZ(&buf, "{d}", .{hit}) catch unreachable;
+                    damage_text.print(&damage_buf, .{hit});
                 const label = if (attack.kind == .melee) (if (heavy) "Heavy damage" else "Light damage") else if (heavy) "Charged damage" else "Quick damage";
                 detail(x, y + (if (attack.kind == .melee) @as(f32, 157) else 192) + 35 * @as(f32, @floatFromInt(i)), label, value, alpha);
             }
@@ -224,13 +226,17 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, item: rules.Item, x: f3
         }
     }
     if (s.pick != null) {
-        const change = std.fmt.bufPrintZ(&buf, "Current   {s}", .{current.name()}) catch unreachable;
+        const current_text = text_format.Format("Current   {s}", .{text_format.longest(rules.Item, rules.Item.name)});
+        var buf: current_text.Buffer = undefined;
+        const change = current_text.print(&buf, .{current.name()});
         hud.label(art.data, change, x, y + 264, 19, 0, dim);
     }
     if (item == .empty or item == current) return;
     for (hands, 0..) |entry, i| {
         if (i == s.slot or l.item(entry[0], entry[1]) != item or preview.item(entry[0], entry[1]) == item) continue;
-        const note = std.fmt.bufPrintZ(&buf, "Moves from {s}", .{slotName(i)}) catch unreachable;
+        const move_text = text_format.Format("Moves from {s}", .{text_format.longestOf(slot_names)});
+        var buf: move_text.Buffer = undefined;
+        const note = move_text.print(&buf, .{slot_names[i]});
         hud.label(art.data, note, x, y + 291, 19, 0, gold);
         break;
     }
@@ -271,7 +277,7 @@ pub fn draw(s: State, font: rl.Font, g: *const game.Game, origin: V, right: f32,
         } else if (picking) {
             hud.rect(center - 11, b.y + 28, 22, 2, dim);
         } else emptyMark(i, center, b.y + 28, if (focus) gold else line);
-        const label = if (picking) (if (item == .empty and l.item(hands[s.slot][0], hands[s.slot][1]) != .empty) "Remove" else item.name()) else if (i < hands.len) item.name() else slotName(i);
+        const label = if (picking) (if (item == .empty and l.item(hands[s.slot][0], hands[s.slot][1]) != .empty) "Remove" else item.name()) else if (i < hands.len) item.name() else slot_names[i];
         hud.center(art.data, label, center, b.y + 53, 18, 0, if (focus) art.faded(hud.ivory, alpha) else dim);
         const equipped = picking and l.item(hands[s.slot][0], hands[s.slot][1]) == item;
         if (equipped) rl.drawPoly(.init(b.x + 12, b.y + 12), 4, 4, 0, gold);
@@ -333,8 +339,8 @@ test "hand pairs have a wider gap and headings clear the previous row" {
         const previous = grid.at(i - 1);
         try std.testing.expect(grid.at(i).y - heading_space - previous.y - previous.height >= 20);
     }
-    try std.testing.expectEqualStrings("Ring I", slotName(first_ring));
-    try std.testing.expectEqualStrings("Ring IV", slotName(slot_count - 1));
+    try std.testing.expectEqualStrings("Ring I", slot_names[first_ring]);
+    try std.testing.expectEqualStrings("Ring IV", slot_names[slot_count - 1]);
 }
 
 test "choosing a slot edits that weapon without switching hands" {

@@ -131,7 +131,6 @@ pub const Arc = struct {
 
     const aspect: f32 = 1.42;
     pub const min_short: f32 = 0.82;
-    pub const minimum_radius = min_short / aspect;
 
     fn tangent(arc: Arc, angle: f32) V {
         return arc.face.scale(aspect * @cos(angle)).add(calc.leftXZ(arc.face).scale(arc.turn * @sin(angle)));
@@ -466,7 +465,7 @@ pub fn eyes(pose: Pose) [4]V {
     return points;
 }
 
-pub fn dress(pose: Pose, flash: bool, tell: bool, mesh: *paper.Mesh) void {
+pub fn dress(pose: Pose, look: paper.FoeLook, mesh: *paper.Mesh) void {
     _ = mesh.start();
     const body = pose.joints();
     const joints = pose.collapse();
@@ -484,7 +483,7 @@ pub fn dress(pose: Pose, flash: bool, tell: bool, mesh: *paper.Mesh) void {
         map.pos = if (i == pose.lead.index(1)) pos.add(neck_shift) else pos;
         map.roll = if (i <= middle) pose.roll(.front, 1) else pose.roll(.back, -1);
         map.lay = width;
-        const p = Figure{ .map = map, .mesh = mesh, .flash = flash, .fitting = pose.fitting };
+        const p = Figure{ .map = map, .mesh = mesh, .flash = look.flash, .fitting = pose.fitting };
         const phase = pose.stride - n * 1.34;
         const lift = 0.035 * pace * @sin(phase) - 0.09 * joints - 0.07 * scrunch;
         plate(p.painted(.centipede_shell), lift, width, 0.295, 0.36, paper.tintHex(shell, 0.91 + 0.07 * @cos(n * 2.6)));
@@ -508,8 +507,8 @@ pub fn dress(pose: Pose, flash: bool, tell: bool, mesh: *paper.Mesh) void {
         }
     }
     for ([_]End{ .front, .back }) |end| {
-        const p = Figure{ .map = pose.headFrame(&body, end), .mesh = mesh, .flash = flash, .fitting = pose.fitting };
-        appendHead(p, pose, end, tell);
+        const p = Figure{ .map = pose.headFrame(&body, end), .mesh = mesh, .flash = look.flash, .fitting = pose.fitting };
+        appendHead(p, pose, end, look.tell);
     }
 }
 
@@ -581,13 +580,14 @@ test "twinned centipede ellipse has a bounded radius and joins its reverse curve
     const start = v(2, 0, -3);
     const face = v(0, 0, 1);
     var arc = Arc{ .origin = start, .face = face, .turn = 1, .short = Arc.min_short, .end = 2.1 };
+    const minimum_radius = Arc.min_short / Arc.aspect;
     var previous_face = face;
     var previous_pos = start;
     while (arc.angle < arc.end) {
         const pos = arc.advance(0.025);
         const heading = arc.heading();
         const angle = @abs(calc.angleXZ(previous_face, heading));
-        try std.testing.expect(angle <= calc.distXZ(previous_pos, pos) / Arc.minimum_radius + 0.0001);
+        try std.testing.expect(angle <= calc.distXZ(previous_pos, pos) / minimum_radius + 0.0001);
         try std.testing.expect(calc.dotXZ(calc.dirXZ(previous_pos, pos), previous_face) > 0.998);
         previous_pos = pos;
         previous_face = heading;
@@ -616,7 +616,7 @@ test "twinned centipede erupts folded with both heads up, then unfolds flat" {
     defer mesh.deinit();
     for ([_]f32{ 0.2, emerge_split, 0.7 }) |r| {
         pose.emerge = r;
-        dress(pose, false, false, &mesh);
+        dress(pose, .{}, &mesh);
         for (mesh.vertices.items) |vertex| try std.testing.expect(pose.bounds().contains(vertex.p));
     }
 }
@@ -629,7 +629,7 @@ test "slain twinned centipede iris emission and color fade together" {
     var previous_red: u16 = 256;
     for ([_]f32{ 0, 0.49, 0.51, 1 }) |fraction| {
         pose.slain = fraction * writhe_time;
-        dress(pose, false, false, &mesh);
+        dress(pose, .{}, &mesh);
         const expected = pose.eyeGlow();
         for (mesh.vertices.items) |vertex| {
             if (wardrobe.bandAt(vertex.uv.x) != wardrobe.eye_glow_band) continue;
@@ -689,7 +689,7 @@ test "digging feet rake outward in alternating waves and lift on the return" {
             rakes += 1;
         }
         const pose = Pose{ .pos = body[middle], .face = v(0, 0, 1), .dig_time = age, .sink = sink };
-        dress(pose, false, false, &mesh);
+        dress(pose, .{}, &mesh);
         const bounds = pose.bounds();
         for (mesh.vertices.items) |vertex| try std.testing.expect(bounds.contains(vertex.p));
     }
@@ -714,7 +714,7 @@ test "twinned centipede bounds cover both sets of pincers, legs and the settled 
             pose.slain = age;
             pose.split = age > 0;
             pose.fate = @as(u32, @intFromEnum(end)) * 13;
-            dress(pose, false, true, &mesh);
+            dress(pose, .{ .tell = true }, &mesh);
             try std.testing.expect(mesh.vertices.items.len > 0);
             for (mesh.vertices.items) |vertex| {
                 try std.testing.expect(pose.bounds().contains(vertex.p));

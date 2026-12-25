@@ -13,13 +13,14 @@ const game = @import("game.zig");
 const world = @import("world.zig");
 const progression = @import("progression.zig");
 const cave_travel = @import("cave_travel.zig");
+const calc = @import("calc.zig");
 
 const V = rl.Vector3;
 const v = V.init;
 const tick = sim_time.tick;
 const FoeKind = foe_model.FoeKind;
 const Foe = foe_model.Foe;
-const zero = game.zero;
+const zero = calc.zero;
 const Game = game.Game;
 
 pub const fog_door = "version: 8\nat: fog_door 0 0 w=1.7 top=2.4\n";

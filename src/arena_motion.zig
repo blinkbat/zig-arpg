@@ -389,10 +389,6 @@ pub fn segmentNearBox(a: V, b: V, box: Block, pad: f32) bool {
     return segmentNear(a, b, box.x, box.z, box.extentX() + pad, box.extentZ() + pad);
 }
 
-pub const clear_sight: f32 = 1;
-
-pub const blocked_sight: f32 = 0;
-
 pub fn bridgeContact(a: V, b: V, pose: bridge.Pose, radius: f32) ?Interval {
     var t = Interval{};
     if (pose.span.planks != null) {

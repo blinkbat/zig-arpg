@@ -13,6 +13,9 @@ const scenery = @import("scenery.zig");
 const foes = @import("foe_kind.zig");
 const wardrobe = @import("wardrobe.zig");
 const wreck = @import("wreck.zig");
+const camp = @import("camp.zig");
+const wagon = @import("wagon.zig");
+const wunda = @import("wunda.zig");
 const Placing = @import("grove.zig").Placing;
 
 const V = rl.Vector3;
@@ -55,6 +58,8 @@ pub const Spawn = struct {
     time: placement.SpawnTime = .always,
     ai: ?foes.AI = null,
     toad: @import("great_twinned_toad.zig").Build = .{},
+    fungal: @import("fungal_warden.zig").Build = .{},
+    brawler: @import("fungal_brawler.zig").Build = .{},
     mimic_seed: u64 = 0,
 };
 
@@ -193,13 +198,12 @@ pub const Gate = struct {
         return blocks;
     }
 
-    // An iron grille stops bodies but not sight.
     pub fn sightBlocks(g: Gate) Solids {
         return if (g.iron) g.frame() else g.solids();
     }
 };
 
-pub const FireKind = enum { brazier, standing_torch, wall_torch };
+pub const FireKind = enum { brazier, standing_torch, wall_torch, campfire, lantern_post, wagon, wunda };
 
 pub const Brazier = struct {
     kind: FireKind = .brazier,
@@ -219,20 +223,46 @@ pub const Brazier = struct {
     pub const Fire = struct { light: f32, smoke: f32, flame_width: f32, flame_rise: f32 };
     const bowl_fire = Fire{ .light = 1, .smoke = 1, .flame_width = 0.83, .flame_rise = 0.59 };
     const torch_fire = Fire{ .light = 0.42, .smoke = 0.48, .flame_width = 0.235, .flame_rise = 0.38 };
+    const lantern_fire = Fire{ .light = 0.42, .smoke = 0, .flame_width = 0.105, .flame_rise = 0.15 };
+    const lantern_glow = v(0, 0.05, 0);
     pub const torch_strike_half: f32 = 0.065;
     const torch_radius: f32 = 0.09;
 
     pub fn fire(b: Brazier) Fire {
         return switch (b.kind) {
             .brazier => bowl_fire,
-            .standing_torch, .wall_torch => torch_fire,
+            .standing_torch, .wall_torch, .wunda => torch_fire,
+            .campfire => bowl_fire,
+            .lantern_post, .wagon => lantern_fire,
         };
+    }
+
+    // Scenery carries these fires, so its own mesh and box stand for the fixture.
+    pub fn carried(b: Brazier) bool {
+        return switch (b.kind) {
+            .brazier, .standing_torch, .wall_torch => false,
+            .campfire, .lantern_post, .wagon, .wunda => true,
+        };
+    }
+
+    pub fn flameBase(b: Brazier) V {
+        return b.world(switch (b.kind) {
+            .brazier => v(0, brazier_lip_y - 0.048, 0),
+            .standing_torch, .wall_torch, .wunda => b.torchHead(),
+            .campfire => v(0, camp.hearth_y, 0),
+            .lantern_post => camp.flameIn(camp.post_hook),
+            .wagon => camp.flameIn(wagon.lantern_hook),
+        });
     }
 
     pub fn torchHead(b: Brazier) V {
         return switch (b.kind) {
             .wall_torch => v(0, 1.28, 0.31),
             .brazier, .standing_torch => v(0, 1.19, 0),
+            .campfire => v(0, camp.hearth_y + 0.3, 0),
+            .lantern_post => camp.flameIn(camp.post_hook).add(lantern_glow),
+            .wagon => camp.flameIn(wagon.lantern_hook).add(lantern_glow),
+            .wunda => wunda.flame(),
         };
     }
 
@@ -251,7 +281,7 @@ pub const Brazier = struct {
 
     pub fn grounded(b: Brazier) bool {
         return switch (b.kind) {
-            .wall_torch => false,
+            .wall_torch, .campfire, .lantern_post, .wagon, .wunda => false,
             .brazier, .standing_torch => true,
         };
     }
@@ -275,7 +305,6 @@ pub const Brazier = struct {
     }
 };
 
-// Support surface for deciding which solids pass below the feet.
 pub const Stance = struct {
     deck: ?f32 = null,
     on: ?struct { ground: *const terrain.Ground, at: V } = null,
@@ -400,7 +429,7 @@ pub fn crystalOf(p: placement.Placement) Crystal {
 pub const Prop = struct {
     box: Block,
     hides: bool,
-    bow: ?[wreck.bow_blocks]Block = null,
+    wings: ?[wreck.bow_blocks]Block = null,
     prism: ?masonry.Prism = null,
 
     pub fn atEye(prop: *const Prop, eye: f32) ?Block {
@@ -643,7 +672,7 @@ pub const DropBoulder = struct {
 
 pub fn propOf(p: placement.Placement) Prop {
     const shape = scenery.collision(p).?;
-    return .{ .box = shape.box, .prism = shape.prism, .hides = scenery.hidesSight(p.kind), .bow = if (p.kind == .shipwreck) wreck.bowBlocks(p) else null };
+    return .{ .box = shape.box, .prism = shape.prism, .hides = scenery.hidesSight(p.kind), .wings = scenery.wings(p) };
 }
 
 pub fn chestOf(p: placement.Placement) Chest {
@@ -673,7 +702,8 @@ pub fn treeOf(p: placement.Placement) Tree {
         .scale = if (p.kind == .bush) p.scale * wood.bush_scale else p.scale,
         .bush = p.kind == .bush,
         .seed = p.seed,
-        .snag = p.kind == .snag,
+        .snag = p.kind == .snag or p.kind == .fungal_snag,
+        .fungal = p.kind == .fungal_snag,
         .turn = .of(p.yaw),
         .lean = .degrees(p.lean, p.lean_dir),
         .lift = p.lift,
@@ -705,14 +735,19 @@ pub fn footOf(p: placement.Placement) V {
 
 pub fn spawnOf(p: placement.Placement) Spawn {
     var spawn = Spawn{ .kind = foeKind(p.kind).?, .pos = standing(p), .yaw = p.yaw, .time = p.spawnTime(), .ai = p.ai };
-    if (p.kind == .mimic) spawn.mimic_seed = p.seed;
-    if (p.kind == .great_twinned_toad) spawn.toad = .{
-        .size = p.scale,
-        .seed = p.seed,
-        .style = p.style,
-        .lean = p.lean,
-        .direction = p.lean_dir,
-    };
+    switch (foes.Behavior.of(spawn.kind)) {
+        .mimic => spawn.mimic_seed = p.seed,
+        .great_twinned_toad => spawn.toad = .{
+            .size = p.scale,
+            .seed = p.seed,
+            .style = p.style,
+            .lean = p.lean,
+            .direction = p.lean_dir,
+        },
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .corruptor => {},
+        .fungal_brawler => spawn.brawler = .{ .seed = p.seed, .style = p.style },
+        .fungal_warden => spawn.fungal = .{ .size = p.scale, .seed = p.seed, .style = p.style },
+    }
     return spawn;
 }
 
@@ -736,6 +771,10 @@ pub fn gateOf(p: placement.Placement) Gate {
     };
 }
 
+pub fn litKind(kind: placement.Kind) bool {
+    return placement.sameTag(FireKind, kind) != null;
+}
+
 pub fn brazierOf(p: placement.Placement) Brazier {
     const turn = masonry.Turn.of(p.yaw);
     const axes = wood.Lean.degrees(p.lean, p.lean_dir).axes(turn, 1);
@@ -756,6 +795,13 @@ pub fn brazierOf(p: placement.Placement) Brazier {
     if (p.kind != .brazier) {
         const head = b.torchHead();
         b.pos = b.world(head);
+        if (b.carried()) {
+            b.radius = 0;
+            b.contact = b.pos;
+            b.strike_top = b.pos.y;
+            b.strike_bounds = .around(b.pos.x, b.pos.z, 0, 0);
+            return b;
+        }
         b.radius = Brazier.torch_radius * p.scale;
         b.contact = b.pos;
         const bottom = b.world(b.torchFoot());
@@ -795,7 +841,7 @@ pub fn belowGround(box: Block, ground: *const terrain.Ground) bool {
 }
 
 test "a sunk trunk stays inside its foot through the whole walking band above the ground" {
-    for ([_]placement.Kind{ .tree, .bush, .snag }) |kind| for (0..24) |seed| {
+    for ([_]placement.Kind{ .tree, .bush, .snag, .fungal_snag }) |kind| for (0..24) |seed| {
         const t = treeOf(.{ .kind = kind, .x = 1, .z = 2, .seed = seed, .lean = 6, .lean_dir = 30, .lift = -placement.max_lift });
         const trunk = wood.grow(t, .{}).trunk;
         for (trunk.nodes[1..trunk.len], trunk.nodes[0 .. trunk.len - 1]) |node, prior| {

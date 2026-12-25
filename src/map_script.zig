@@ -29,6 +29,13 @@ pub fn List(comptime T: type, comptime capacity: usize) type {
             return Script.sameRows(a.items(), b.items());
         }
 
+        pub fn holding(source: anytype) Self {
+            comptime if (@typeInfo(@FieldType(@TypeOf(source), "buffer")).array.len > capacity) @compileError("the list is shorter than its source");
+            var list = Self{};
+            list.values.appendSliceAssumeCapacity(source.constSlice());
+            return list;
+        }
+
         pub fn fromSlice(data: Wire) !Self {
             var list = Self{};
             list.values.appendSlice(data) catch return error.LengthMismatch;
@@ -60,25 +67,13 @@ comptime {
 pub const Prose = List(u8, 512);
 pub const Caption = List(u8, 112);
 pub const max_text = @max(Label.max, Prose.max, Caption.max);
-pub const Portrait = enum { none, hero, pib, golem, bloat, slime, regal_slime, spine_spitter, bird, rat };
-
-pub const PortraitStyle = struct {
-    background_top: u24 = 0x647971,
-    background_bottom: u24 = 0x131822,
-    key_angle: i16 = -40,
-    key: u8 = 105,
-    fill: u8 = 42,
-    rim: u8 = 95,
-
-    pub const min_key_angle = -180;
-    pub const max_key_angle = 180;
-    pub const max_intensity = 150;
-};
+pub const Portrait = enum { none, hero, pib, golem, bloat, slime, regal_slime, spine_spitter, bird, rat, luido, wunda, wolf };
 
 pub const Choice = struct {
     text: Caption = .{},
     next: Id = 0,
     set_flag: Id = 0,
+    conditions: Conditions = .{},
 };
 pub const Choices = List(Choice, 4);
 
@@ -88,7 +83,9 @@ pub const Line = struct {
     name: Label = .{},
     speaker: Label = .{},
     portrait: Portrait = .none,
-    portrait_style: ?PortraitStyle = null,
+    portrait_version: ?Id = null,
+    // The line's own speaker and portrait stay as a fallback for a speaker missing from the library.
+    saved_speaker: ?struct { id: Id, portrait: enum { speaker, line } = .speaker } = null,
     text: Prose = .{},
     next: Id = 0,
     choices: Choices = .{},
@@ -101,17 +98,17 @@ pub const Line = struct {
         return if (line.opens()) line.id else line.dialog;
     }
 
-    pub fn style(line: *const Line) PortraitStyle {
-        return line.portrait_style orelse .{};
-    }
-
-    pub fn setStyle(line: *Line, settings: PortraitStyle) void {
-        line.portrait_style = if (std.meta.eql(settings, PortraitStyle{})) null else settings;
+    pub fn canRunOut(line: *const Line) bool {
+        for (line.choices.items()) |*choice| if (choice.conditions.items().len == 0) return false;
+        return true;
     }
 };
 
-fn thought(text: []const u8) Line {
-    return .{ .speaker = label("Wanderer"), .portrait = .hero, .text = Prose.fromSlice(text) catch unreachable };
+// The Wanderer's speaker in assets/portraits.json. Speaker ids are never reused.
+pub const wanderer: Id = 1;
+
+fn thought(comptime text: []const u8) Line {
+    return .{ .speaker = label("Wanderer"), .portrait = .hero, .saved_speaker = .{ .id = wanderer }, .text = comptime Prose.fromSlice(text) catch unreachable };
 }
 
 pub const bridge_thought = thought("I bet I could fell this tree with a weapon...");
@@ -128,6 +125,7 @@ pub const Event = enum {
     boulders_landed,
     chest_opened,
     exit_location,
+    line_shown,
 
     pub const LocationKind = enum { none, placement, named };
 
@@ -135,7 +133,7 @@ pub const Event = enum {
         return switch (event) {
             .enter_location, .exit_location, .interact, .chest_opened => .named,
             .boulders_landed => .placement,
-            .new_game, .first_movement, .map_start, .conditions_match => .none,
+            .new_game, .first_movement, .map_start, .conditions_match, .line_shown => .none,
         };
     }
 
@@ -146,7 +144,7 @@ pub const Event = enum {
     pub fn oneShot(event: Event) bool {
         return switch (event) {
             .new_game, .first_movement, .map_start => true,
-            .enter_location, .exit_location, .interact, .conditions_match, .boulders_landed, .chest_opened => false,
+            .enter_location, .exit_location, .interact, .conditions_match, .boulders_landed, .chest_opened, .line_shown => false,
         };
     }
 
@@ -158,7 +156,7 @@ pub const Event = enum {
 const areas = @import("areas.zig");
 pub const LocationEdge = areas.Direction;
 
-pub const TargetKind = enum { flag, dialog, none };
+pub const TargetKind = enum { flag, dialog, line, none };
 pub const ConditionKind = enum {
     flag_on,
     flag_off,
@@ -171,7 +169,18 @@ pub const ConditionKind = enum {
         };
     }
 };
-pub const Condition = struct { kind: ConditionKind = .flag_on, target: Id = 0 };
+pub const Condition = struct {
+    kind: ConditionKind = .flag_on,
+    target: Id = 0,
+
+    pub fn setKind(condition: *Condition, kind: ConditionKind) void {
+        if (condition.kind != kind) condition.* = .{ .kind = kind };
+    }
+};
+pub const Conditions = List(Condition, 6);
+
+pub const Shop = enum { luido };
+
 pub const ActionKind = enum {
     open_dialog,
     set_flag,
@@ -183,30 +192,39 @@ pub const ActionKind = enum {
     collect_chest_item,
     wake_hero,
     show_title,
+    open_shop,
 
-    pub const Parameter = enum { dialog, flag, delay, boulder_location, title, none };
+    pub const Parameter = enum { line, flag, delay, boulder_location, title, shop, none };
 
     pub fn parameter(kind: ActionKind) Parameter {
         return switch (kind) {
-            .open_dialog => .dialog,
+            .open_dialog => .line,
             .set_flag, .clear_flag => .flag,
             .wait => .delay,
             .collapse_boulders, .face_boulders => .boulder_location,
             .show_title => .title,
+            .open_shop => .shop,
             .clear_equipment, .collect_chest_item, .wake_hero => .none,
         };
     }
 
     pub fn targetKind(kind: ActionKind) TargetKind {
         return switch (kind.parameter()) {
-            .dialog => .dialog,
+            .line => .line,
             .flag => .flag,
-            .delay, .boulder_location, .title, .none => .none,
+            .delay, .boulder_location, .title, .shop, .none => .none,
         };
     }
 
     pub fn usesBoulders(kind: ActionKind) bool {
         return kind.parameter() == .boulder_location;
+    }
+
+    pub fn runsInDialogue(kind: ActionKind) bool {
+        return switch (kind) {
+            .set_flag, .clear_flag, .wait => true,
+            .open_dialog, .clear_equipment, .collapse_boulders, .face_boulders, .collect_chest_item, .wake_hero, .show_title, .open_shop => false,
+        };
     }
 };
 pub const Action = struct {
@@ -216,12 +234,14 @@ pub const Action = struct {
     text: Label = .{},
     location: LocationName = .{},
     use_trigger_location: ?bool = null,
+    shop: ?Shop = null,
 
     pub fn isConfigured(action: *const Action, s: *const Script, event: Event, boulder_location: ?u32) bool {
         return switch (action.kind.parameter()) {
             .delay => action.seconds > 0,
-            .dialog, .flag => action.target != 0 and s.validTarget(action.kind.targetKind(), action.target),
+            .line, .flag => action.target != 0 and s.validTarget(action.kind.targetKind(), action.target),
             .boulder_location => boulder_location != null,
+            .shop => action.shop != null,
             .title => action.text.items().len != 0,
             .none => action.kind != .collect_chest_item or event == .chest_opened,
         };
@@ -241,11 +261,12 @@ pub const Trigger = struct {
     location: LocationName = .{},
     edge: ?LocationEdge = null,
     settle_ms: ?u16 = null,
+    line: ?Id = null,
     enabled: bool = true,
     repeat: bool = false,
     priority: i8 = 0,
     hold_for_boulders: bool = false,
-    conditions: List(Condition, 6) = .{},
+    conditions: Conditions = .{},
     actions: List(Action, action_limit) = .{},
 
     pub fn locationName(rule: *const Trigger) []const u8 {
@@ -254,7 +275,8 @@ pub const Trigger = struct {
 
     pub fn canSchedule(rule: *const Trigger, has_location: bool) bool {
         return rule.enabled and (!rule.event.usesLocation() or has_location) and
-            (rule.event != .conditions_match or rule.conditions.items().len != 0);
+            (rule.event != .conditions_match or rule.conditions.items().len != 0) and
+            (rule.event != .line_shown or rule.line != null);
     }
 
     pub fn tracksBoundary(rule: *const Trigger) bool {
@@ -404,15 +426,15 @@ pub const Script = struct {
     }
 
     pub fn addLine(s: *Script, dialog: Id) !Id {
-        return s.issue(.dialog_line, Line{ .dialog = dialog, .name = label(if (dialog == 0) "New conversation" else "New line") });
+        return s.issue(.dialog_line, Line{ .dialog = dialog });
     }
 
     pub fn addTrigger(s: *Script) !Id {
-        return s.issue(.trigger, Trigger{ .name = label("New trigger") });
+        return s.issue(.trigger, Trigger{});
     }
 
     pub fn addFlag(s: *Script) !Id {
-        return s.issue(.script_flag, Flag{ .name = label("New flag") });
+        return s.issue(.script_flag, Flag{});
     }
 
     fn issue(s: *Script, comptime kind: Record, record: anytype) !Id {
@@ -484,6 +506,7 @@ pub const Script = struct {
             i -= 1;
             const row = &s.lines.items[i];
             if (row.id == id or (whole and row.dialog == id)) {
+                s.clearTarget(.line, row.id);
                 _ = s.lines.orderedRemove(i);
                 continue;
             }
@@ -497,39 +520,47 @@ pub const Script = struct {
 
     pub fn removeFlag(s: *Script, id: Id) void {
         _ = s.flags.orderedRemove(index(s.flags.items, id) orelse return);
-        for (s.lines.items) |*row| for (row.choices.values.slice()) |*choice| if (choice.set_flag == id) {
-            choice.set_flag = 0;
-        };
         s.clearTarget(.flag, id);
     }
 
     fn clearTarget(s: *Script, kind: TargetKind, id: Id) void {
+        for (s.lines.items) |*row| for (row.choices.values.slice()) |*choice| {
+            if (kind == .flag and choice.set_flag == id) choice.set_flag = 0;
+            clearConditions(&choice.conditions, kind, id);
+        };
         for (s.triggers.items) |*rule| {
+            if (kind == .line and rule.line == id) rule.line = null;
             for (rule.actions.values.slice()) |*a| if (a.kind.targetKind() == kind and a.target == id) {
                 a.target = 0;
             };
-            for (rule.conditions.values.slice()) |*c| if (c.kind.targetKind() == kind and c.target == id) {
-                c.target = 0;
-            };
+            clearConditions(&rule.conditions, kind, id);
+        }
+    }
+
+    fn clearConditions(conditions: *Conditions, kind: TargetKind, id: Id) void {
+        for (conditions.values.slice()) |*c| if (c.kind.targetKind() == kind and c.target == id) {
+            c.target = 0;
+        };
+    }
+
+    fn validateConditions(s: *const Script, conditions: *const Conditions) !void {
+        for (conditions.items()) |c| {
+            if (!s.validTarget(c.kind.targetKind(), c.target)) return error.InvalidScript;
         }
     }
 
     pub fn validate(s: *const Script) !void {
         for (s.lines.items) |*row| {
-            if (row.portrait_style) |settings| {
-                if (settings.key_angle < PortraitStyle.min_key_angle or settings.key_angle > PortraitStyle.max_key_angle or
-                    @max(settings.key, settings.fill, settings.rim) > PortraitStyle.max_intensity) return error.InvalidScript;
-            }
             if (row.dialog != 0 and !s.isDialog(row.dialog)) return error.InvalidScript;
             if (!s.canGo(row.root(), row.next)) return error.InvalidScript;
             for (row.choices.items()) |*choice| {
                 if (!s.canGo(row.root(), choice.next) or !s.validTarget(.flag, choice.set_flag)) return error.InvalidScript;
+                try s.validateConditions(&choice.conditions);
             }
         }
         for (s.triggers.items) |*rule| {
-            for (rule.conditions.items()) |c| {
-                if (!s.validTarget(c.kind.targetKind(), c.target)) return error.InvalidScript;
-            }
+            if (rule.line) |id| if (s.line(id) == null) return error.InvalidScript;
+            try s.validateConditions(&rule.conditions);
             for (rule.actions.items()) |a| {
                 if (!s.validTarget(a.kind.targetKind(), a.target)) return error.InvalidScript;
             }
@@ -540,6 +571,7 @@ pub const Script = struct {
         if (id == 0) return true;
         return switch (kind) {
             .dialog => s.isDialog(id),
+            .line => s.line(id) != null,
             .flag => index(s.flags.items, id) != null,
             .none => false,
         };

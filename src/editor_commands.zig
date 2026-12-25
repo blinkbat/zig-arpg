@@ -127,13 +127,15 @@ pub fn firstOfKind(placements: []const Placement, kind: Kind) ?usize {
     return null;
 }
 
+pub const kind_label_max = @import("text_format.zig").longest(Kind, kindLabel);
+
 pub fn kindLabel(kind: Kind) [:0]const u8 {
     return switch (kind) {
         .cracked_fragment => "Pickup",
         .cave, .vine_cave, .cave_exit => "Cave door",
         .cliff_vines => "Cliff vines",
         .location => "Location",
-        else => if (map_placement.sameTag(wardrobe.Model, kind)) |model| model.name() else ui.tagTitle(kind),
+        else => if (map_placement.sameTag(wardrobe.Model, kind)) |model| model.fullName() else ui.tagTitle(kind),
     };
 }
 

@@ -16,6 +16,8 @@ const buckets = @import("arena_buckets.zig");
 const calc = @import("calc.zig");
 const nav = @import("arena_navigation.zig");
 const masonry = @import("masonry.zig");
+const grove = @import("grove.zig");
+const scenery = @import("scenery.zig");
 const wardrobe = @import("wardrobe.zig");
 const world = @import("world.zig");
 const wreck = @import("wreck.zig");
@@ -29,7 +31,7 @@ const Tree = wood.Tree;
 const V = rl.Vector3;
 const actor_radius = terrain.actor_radius;
 const avoidProps = arena_motion.avoidProps;
-const blocked_sight = arena_motion.blocked_sight;
+const blocked_sight: f32 = 0;
 const body_clearance = terrain.body_clearance;
 const brazier_lip_y = arena_props.brazier_lip_y;
 const brazier_radius = arena_props.brazier_radius;
@@ -37,7 +39,7 @@ const brazier_sides = arena_props.brazier_sides;
 const brazier_y = arena_props.brazier_y;
 const clearOfProps = arena_motion.clearOfProps;
 const clearWalkIn = nav.clearWalkIn;
-const clear_sight = arena_motion.clear_sight;
+const clear_sight: f32 = 1;
 const distSquaredXZ = calc.distSquaredXZ;
 const distXZ = calc.distXZ;
 const floor_y = arena_props.floor_y;
@@ -1051,7 +1053,7 @@ test "a leaned shipwreck blocks movement through its lower bow and leaves room b
     defer scene.destroy();
     try scene.load(&map);
     const prop = propOf(p);
-    const bow = prop.bow.?[wreck.bow_blocks - 1];
+    const bow = prop.wings.?[wreck.bow_blocks - 1];
     const center = v(bow.x, 0, bow.z);
     const front = bow.world(0, bow.d + actor_radius + 0.5);
     const from = v(front.x, 0, front.y);
@@ -1270,6 +1272,87 @@ test "a seated brazier carries its light, strikes and walking footprint through 
     }
     const contact = scene.move(v(bowl.contact.x, 0, 5), bowl.contact);
     try std.testing.expectApproxEqAbs(actor_radius + bowl.radius, distXZ(contact, bowl.contact), 0.0001);
+}
+
+const lit_scenery = [_]struct { kind: map_placement.Kind, holder: wardrobe.Part }{
+    .{ .kind = .campfire, .holder = .campfire_logs },
+    .{ .kind = .lantern_post, .holder = .lantern_post_iron },
+    .{ .kind = .wagon, .holder = .wagon_brass },
+    .{ .kind = .wunda, .holder = .wunda_staff },
+};
+
+test "scenery fires burn inside the part that holds them, however the prop is posed" {
+    const scene = try testArena();
+    defer scene.destroy();
+    for (lit_scenery) |lit| for ([_]f32{ 0, 40 }) |yaw| for ([_]f32{ 0, 15 }) |lean| {
+        const p = map_placement.Placement{ .kind = lit.kind, .x = 3, .z = -2, .yaw = yaw, .lean = lean, .lean_dir = 70, .scale = 1.3, .lift = 0.4, .seed = 5 };
+        var w = world.World{};
+        defer w.deinit();
+        _ = try w.add(p);
+        try scene.load(&w);
+        try std.testing.expectEqual(@as(usize, 1), scene.braziers().len);
+        const fire = scene.braziers()[0];
+        const flame = fire.flameBase();
+        const Holder = struct {
+            part: wardrobe.Part,
+            placing: grove.Placing,
+            flame: V,
+            sides: [4]bool = @splat(false),
+
+            pub fn face(h: *@This(), part: wardrobe.Part, a: V, b: V, c: V, _: rl.Color) void {
+                if (part != h.part) return;
+                for ([_]V{ a, b, c }) |corner| {
+                    const d = h.placing.apply(corner).subtract(h.flame);
+                    if (rl.math.vector3Length(d) > 0.55) continue;
+                    h.sides[@as(usize, @intFromBool(d.x > 0)) + 2 * @as(usize, @intFromBool(d.z > 0))] = true;
+                }
+            }
+        };
+        var holder = Holder{ .part = lit.holder, .placing = .of(p), .flame = flame };
+        scenery.build(lit.kind, p.seed, true, .{}, &holder);
+        try std.testing.expectEqual(@as([4]bool, @splat(true)), holder.sides);
+        try std.testing.expect(rl.math.vector3Distance(fire.pos, flame) < 0.5);
+        try std.testing.expect(fire.fire().light > 0);
+    };
+}
+
+test "a wagon and a tent hide what stands behind them while their lamps light the open side" {
+    const scene = try testArena();
+    defer scene.destroy();
+    for ([_]struct { kind: map_placement.Kind, sight: f32 }{
+        .{ .kind = .wagon, .sight = blocked_sight },
+        .{ .kind = .tent, .sight = blocked_sight },
+        .{ .kind = .campfire, .sight = clear_sight },
+        .{ .kind = .lantern_post, .sight = clear_sight },
+        .{ .kind = .luido, .sight = clear_sight },
+        .{ .kind = .wunda, .sight = clear_sight },
+        .{ .kind = .wolf, .sight = clear_sight },
+    }) |case| {
+        var w = world.World{};
+        defer w.deinit();
+        _ = try w.add(.{ .kind = case.kind, .x = 0, .z = 0 });
+        try scene.load(&w);
+        try std.testing.expectEqual(case.sight, scene.sight().sightTransmission(v(-4, 0, 0.2), v(4, 0, 0.2)).object);
+        for (scene.braziers()) |fire| {
+            const ahead = v(fire.pos.x, 0, fire.pos.z + 4);
+            try std.testing.expectEqual(clear_sight, scene.sight().sightTransmission(v(fire.pos.x, 0, fire.pos.z), ahead).object);
+            try std.testing.expect(scene.clearStrike(fire.pos.add(v(0, 0, 0.1)), fire.pos.add(v(0, 0, 2))));
+        }
+    }
+}
+
+test "lit scenery counts toward the fires a map can hold" {
+    var census = arena.PlacementCensus{};
+    for (0..arena.max_braziers) |i| census.add(lit_scenery[i % lit_scenery.len].kind);
+    try std.testing.expectEqual(arena.max_braziers, census.counts.get(.braziers));
+    try std.testing.expect(census.full(.wunda) and census.full(.brazier) and !census.full(.tent));
+}
+
+test "campers count toward the props a map can hold" {
+    var census = arena.PlacementCensus{};
+    census.add(.wolf);
+    for (1..arena.max_props) |_| census.add(.tent);
+    try std.testing.expect(census.full(.tent) and census.full(.wolf) and !census.full(.brazier));
 }
 
 test "a wall at yaw 30 blocks a segment through its centre and admits one just past its rotated end" {

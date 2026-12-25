@@ -7,6 +7,7 @@ const game_harm = @import("game_harm.zig");
 const game_hero = @import("game_hero.zig");
 const game_projectiles = @import("game_projectiles.zig");
 const hero_action = @import("hero_action.zig");
+const toad_ai = @import("toad_ai.zig");
 const foe_model = @import("foe.zig");
 const combat = @import("combat.zig");
 const arc = @import("arc.zig");
@@ -20,9 +21,11 @@ const melee = @import("melee.zig");
 const warrior = @import("skeleton_warrior.zig");
 
 const Game = game.Game;
+const Traveler = game.Traveler;
 const Action = hero_action.Action;
 const Charge = hero_action.Charge;
 const Contact = foe_model.Contact;
+const Foe = foe_model.Foe;
 const CurrentAction = game.CurrentAction;
 const Feedback = combat.Feedback;
 const HitEffect = combat.HitEffect;
@@ -45,20 +48,20 @@ const torsoStrike = combat.torsoStrike;
 const trail_ticks = game.trail_ticks;
 const turnToward = calc.turnToward;
 const v = V.init;
-const zero = game.zero;
+const zero = calc.zero;
 
-pub fn cost(g: *const Game, action: Action, item: Weapon) f32 {
+pub fn cost(hero: *const Traveler, action: Action, item: Weapon) f32 {
     if (action.weight(item)) |w| return w.cost;
     return switch (action) {
-        .roll => hero_action.roll_cost * g.traveler.stats.factor(.dodge_cost),
+        .roll => hero_action.roll_cost * hero.stats.factor(.dodge_cost),
         .cast => hero_action.cast_stamina,
         .idle, .swing, .heavy, .quick_shot, .charged_shot, .parry, .drink, .stagger => 0,
     };
 }
 
-pub fn castManaCost(g: *const Game, charged: bool) f32 {
-    const spell = g.traveler.memorized orelse return 0;
-    return hero_action.spellTuning(spell, charged).mana * g.traveler.stats.factor(.mana_cost);
+pub fn castManaCost(hero: *const Traveler, charged: bool) f32 {
+    const spell = hero.memorized orelse return 0;
+    return hero_action.spellTuning(spell, charged).mana * hero.stats.factor(.mana_cost);
 }
 
 pub fn castsCharged(charge: ?Charge) bool {
@@ -69,9 +72,9 @@ pub fn castsCharged(charge: ?Charge) bool {
 pub fn payOffHandCharge(g: *Game) bool {
     const charge = g.current.charge orelse return false;
     if (charge.source != .off_hand or charge.phase != .held) return false;
-    const extra = castManaCost(g, true) - castManaCost(g, false);
+    const extra = castManaCost(&g.traveler, true) - castManaCost(&g.traveler, false);
     if (g.traveler.mana < extra) {
-        game_hero.refuse(g, &g.feel.mana_flash, refused_kick);
+        game_hero.refuse(&g.feel, &g.feel.mana_flash, refused_kick);
         return false;
     }
     g.traveler.mana -= extra;
@@ -85,8 +88,8 @@ pub fn start(g: *Game, action: Action) void {
 
 pub fn startWith(g: *Game, action: Action, item: Weapon, left: bool, charge: ?Charge) void {
     beginAction(g, action, item, left, charge);
-    g.traveler.stamina -= cost(g, action, item);
-    if (action == .cast) g.traveler.mana -= castManaCost(g, castsCharged(charge));
+    g.traveler.stamina -= cost(&g.traveler, action, item);
+    if (action == .cast) g.traveler.mana -= castManaCost(&g.traveler, castsCharged(charge));
     g.traveler.rest = g.current.duration + action_recovery_delay;
     if (action == .roll) {
         g.compact_body = true;
@@ -135,7 +138,10 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
     switch (g.current.action) {
         .roll => {
             const exit = calc.ease(progress, 0.27, roll_exit_end);
-            const stride = input.moveVelocity(g.canGuard() and input.guardActive(), !g.traveler.sprint_exhausted and g.traveler.stamina > 0).scale(g.traveler.stats.factor(.move_speed));
+            const stride = input.moveVelocity(.{
+                .guarding = g.canGuard() and input.guardActive(),
+                .can_run = !g.traveler.sprint_exhausted and g.traveler.stamina > 0,
+            }).scale(g.traveler.stats.factor(.move_speed));
             const forward = rl.math.vector3Scale(g.current.roll_heading, 11.8);
             if (progress >= roll_turn_start) {
                 const desired = g.lockedFacing(g.current.roll_heading) orelse input.facingDirection();
@@ -157,17 +163,17 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
             if (push > 0) g.pos = game_bodies.moveHero(g, g.pos, offset(g.pos, g.face, w.advance * push), area);
             const crossing = before < w.contact and progress >= w.contact;
             if (crossing) {
-                game_harm.jolt(g, .{ .high = w.rumble });
+                game_harm.jolt(&g.feel, .{ .high = w.rumble });
                 if (g.current.bridge_chop orelse interaction.nearbyBridge(g.pos, g.face, area, swing_arc)) |i| {
                     area.fellBridge(i);
-                    game_harm.jolt(g, .{ .low = 0.45, .high = 0.55 });
+                    game_harm.jolt(&g.feel, .{ .low = 0.45, .high = 0.55 });
                 }
             }
             const spear = g.current.weapon == .spear;
             const active = if (heavy and !spear) progress >= melee.heavy_active_start and before < melee.heavy_end else crossing;
             if (active and g.current.bridge_chop == null) {
                 const breath = g.motion.breathLift();
-                const blade = melee.CuttingEdge.forAttack(g.pos, g.face, g.current.weapon, progress, heavy, g.current.left, breath);
+                const blade = melee.CuttingEdge.forAttack(g.pos, g.face, g.current.weapon, progress, .{ .strong = heavy, .left = g.current.left }, breath);
                 const reach = hero_action.strikeReach(g.current.weapon);
                 for (&g.foes, 0..) |*f, i| {
                     if (f.hp == 0 or g.current.struck.isSet(i)) continue;
@@ -240,7 +246,7 @@ pub fn cutVines(g: *Game, heavy: bool, area: *arena.Arena) void {
         g.current.struck_vines.set(i);
         c.hp = if (heavy) 0 else c.hp - 1;
         c.hit = g.time;
-        game_harm.impact(g, if (heavy) .heavy_hit else .hit);
+        game_harm.impact(&g.feel, if (heavy) .heavy_hit else .hit);
     }
 }
 
@@ -259,66 +265,72 @@ pub fn landWeaponHit(g: *Game, index: usize, effect: HitEffect, damage: f64, con
     // One strike of an Arc can fell a foe the next was aimed at.
     if (f.hp == 0 or f.disguised()) return;
     const t = f.tune();
-    if (t.gait == .float) {
-        game_foes.defeat(g, f, area);
-        game_harm.impact(g, landed);
-        return;
-    }
-    if (f.kind == .skeleton_warrior and warrior.block(f, direction, damage, g.time, area, &g.fx)) {
-        if (f.shield_hp == 0) {
-            game_harm.jolt(g, guard_break_jolt);
-        } else {
-            game_harm.impact(g, .block);
-            game_harm.jolt(g, .{ .low = 0.48, .high = 0.83 });
-        }
-        return;
-    }
+    if (deflects(g, f, direction, damage, landed, area)) return;
     const weakness = if (contact.part == .weak) f.weakness() else 1;
     const before = f.hp;
     f.wound(damage * weakness);
-    if (f.hp > 0 and f.lantern_motion == null) {
-        if (f.state == .idle or f.state == .returning) {
-            f.restartPursuit(.chase);
-            if (f.centipede_motion) |*c| {
-                if (c.resting_dive) c.surface();
-            }
-        } else if (f.return_left > 0) f.restartPursuit(f.state);
-    }
+    if (f.hp > 0 and f.lantern_motion == null) f.provoke();
     if (f.lantern_motion) |*m| m.flinch(weakness > 1);
     f.velocity = offset(f.velocity, direction, effect.knockback * t.knockback_scale);
     if (f.hp != 0) {
-        game_foes.dazeFoe(g, f, effect.stun);
+        game_foes.dazeFoe(&g.traveler.passives, f, effect.stun);
         f.staggerFromHit(before - f.hp);
     }
     _ = game_foes.resolveWound(g, index, direction, area);
-    if (f.kind == .skeleton_warrior) {
-        g.fx.burst(.stone_chip, f.pos, direction, 6, 0.7);
-        game_harm.impact(g, landed);
-        return;
-    }
     const spray: usize = @intFromFloat(@round(@as(f32, @floatFromInt(effect.spray)) * t.wound_scale));
-    if (f.kind == .great_twinned_toad) {
-        const out = calc.faceToward(f.pos, g.pos, direction.negate());
-        const skin = offset(f.pos, out, f.girth() * 1.12);
-        const wound = skin.add(v(0, 1.1 * f.marks().lock, 0));
-        const hard = landed == .heavy_hit or f.state == .stunned or f.hp == 0;
-        g.fx.burstScaled(fx.fluidKind(t.fluid), wound.subtract(v(0, 0.68, 0)), out, spray, effect.spray_power * 1.6, 2.8);
-        g.fx.spurtScaled(.toad_bleed, wound, out.add(v(0, 0.34, 0)), if (hard) 1.45 else 1.15, 2.15);
-        if (hard) {
-            const side = calc.leftXZ(out);
-            for ([_]f32{ -1.3, 1.3 }) |s| g.fx.spurtScaled(.toad_bleed, wound, out.add(side.scale(s)), 1.12, 1.75);
-        }
-        game_harm.jolt(g, if (hard) .{ .shake = 0.78, .low = 0.89 } else .{ .shake = 0.4, .low = 0.49 });
-    } else if (contact.mark) |mark| {
-        g.fx.burstAt(fx.fluidKind(t.fluid), mark, direction.negate(), @intFromFloat(@round(@as(f32, @floatFromInt(spray)) * weakness)), effect.spray_power);
-    } else g.fx.burst(fx.fluidKind(t.fluid), f.pos.add(v(0, f.hop_height, 0)), direction, spray, effect.spray_power);
-    if (f.centipede_motion != null or f.lantern_motion != null) {
-        for (0..4) |_| g.fx.drip(contact.pos, 0.3, t.fluid);
+    const bitten = offset(contact.pos, calc.dirXZ(contact.pos, g.pos), contact.radius);
+    var spill = if (contact.mark == null) f.pos else bitten;
+    switch (f.behavior()) {
+        .skeleton_warrior => {
+            g.fx.burst(.stone_chip, f.pos, direction, 6, 0.7);
+            game_harm.impact(&g.feel, landed);
+            return;
+        },
+        .great_twinned_toad => {
+            const hard = landed == .heavy_hit or f.state == .stunned or f.hp == 0;
+            toad_ai.bleed(f, g.pos, direction, .{ .spray = spray, .power = effect.spray_power, .hard = hard }, &g.fx);
+            game_harm.jolt(&g.feel, if (hard) .{ .shake = 0.78, .low = 0.89 } else .{ .shake = 0.4, .low = 0.49 });
+            spill = bitten;
+        },
+        .twinned_centipede, .mother_lantern => {
+            spatter(&g.fx, f, contact, direction, weakness, spray, effect.spray_power);
+            for (0..4) |_| g.fx.drip(contact.pos, 0.3, t.fluid);
+        },
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .larva, .sporeling, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => {
+            spatter(&g.fx, f, contact, direction, weakness, spray, effect.spray_power);
+        },
     }
     if (t.spores) g.fx.burst(.spore, f.pos, zero, 5, 0.4);
-    const spill = if (contact.mark == null and f.kind != .great_twinned_toad) f.pos else offset(contact.pos, calc.dirXZ(contact.pos, g.pos), contact.radius);
     g.fx.stain(spill, direction, effect.stain * t.wound_scale, t.fluid, area);
-    game_harm.impact(g, if (weakness > 1) .heavy_hit else landed);
+    game_harm.impact(&g.feel, if (weakness > 1) .heavy_hit else landed);
+}
+
+fn deflects(g: *Game, f: *Foe, direction: V, damage: f64, landed: Feedback, area: *arena.Arena) bool {
+    switch (f.behavior()) {
+        .bloat => {
+            game_foes.defeat(g, f, area);
+            game_harm.impact(&g.feel, landed);
+            return true;
+        },
+        .skeleton_warrior => {
+            if (!warrior.block(f, direction, damage, g.time, area, &g.fx)) return false;
+            if (f.shield_hp == 0) {
+                game_harm.jolt(&g.feel, guard_break_jolt);
+            } else {
+                game_harm.impact(&g.feel, .block);
+                game_harm.jolt(&g.feel, .{ .low = 0.48, .high = 0.83 });
+            }
+            return true;
+        },
+        .pib, .slime, .regal_slime, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => return false,
+    }
+}
+
+fn spatter(effects: *fx.Effects, f: *const Foe, contact: Contact, direction: V, weakness: f32, spray: usize, power: f32) void {
+    const kind = fx.fluidKind(f.tune().fluid);
+    if (contact.mark) |mark| {
+        effects.burstAt(kind, mark, direction.negate(), @intFromFloat(@round(@as(f32, @floatFromInt(spray)) * weakness)), power);
+    } else effects.burst(kind, f.pos.add(v(0, f.hop_height, 0)), direction, spray, power);
 }
 
 pub fn castSpell(g: *Game, charged: bool, area: *arena.Arena) void {

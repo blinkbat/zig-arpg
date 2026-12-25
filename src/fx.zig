@@ -6,9 +6,9 @@ const calc = @import("calc.zig");
 const foes = @import("foe.zig");
 const V = rl.Vector3;
 const v = V.init;
-const zero = v(0, 0, 0);
+const zero = calc.zero;
 
-pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, shock, violet_spore, cinder, splinter, lava_splash };
+pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, soup_splash, soup_gas, shock, violet_spore, cinder, splinter, lava_splash, scorch, crystal_mote, crystal_chip, crystal_smoke };
 
 pub fn splashAt(effects: *Effects, at: V, area: *const arena.Arena, count: usize, power: f32) bool {
     const ground = area.groundMap();
@@ -48,6 +48,7 @@ const Style = struct {
 
 const Drip = struct { base: f32, swell: f32, cubed: bool };
 const air_drag: f32 = 3.5;
+const belch_style = Style{ .life = .{ 1.35, 1.75 }, .height = .{ 0.05, 0.14 }, .size = .{ 0.14, 0.29 }, .gravity = -0.12, .drag = 1.35, .rise_cap = 0.55 };
 const splash_style = Style{ .height = .{ 0.01, 0.025 }, .size = .{ 0.038, 0.069 }, .gravity = 13 };
 
 fn bloodStyle(fluid: Stain.Fluid, streak: bool) Style {
@@ -66,6 +67,10 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .landing_dust = .{ .life = .{ 0.24, 0.48 }, .height = .{ 0.04, 0.12 }, .size = .{ 0.09, 0.19 }, .gravity = 4, .drag = air_drag },
     .cave_smoke = .{ .life = .{ 1.25, 2.35 }, .height = .{ 0.08, 0.28 }, .size = .{ 0.36, 0.68 }, .gravity = -0.40, .drag = air_drag, .rise_cap = 0.9 },
     .stone_chip = .{ .life = .{ 0.48, 0.95 }, .height = .{ 0.06, 0.30 }, .size = .{ 0.06, 0.13 }, .gravity = 15, .bounce = .{ .up = 0.32, .keep = 0.55 } },
+    .scorch = .{ .life = .{ 1.0, 2.1 }, .height = .{ 0.02, 0.14 }, .size = .{ 0.20, 0.40 }, .gravity = -0.7, .drag = 2.6, .rise_cap = 0.95 },
+    .crystal_mote = .{ .life = .{ 0.6, 1.6 }, .height = .{ 0.2, 0.75 }, .size = .{ 0.03, 0.07 }, .gravity = -0.35, .drag = 4.5, .rise_cap = 0.7 },
+    .crystal_chip = .{ .life = .{ 0.5, 1.05 }, .height = .{ 0.15, 0.6 }, .size = .{ 0.05, 0.12 }, .gravity = 14, .bounce = .{ .up = 0.36, .keep = 0.55 } },
+    .crystal_smoke = .{ .life = .{ 0.7, 1.5 }, .height = .{ 0.2, 0.7 }, .size = .{ 0.30, 0.58 }, .gravity = -0.35, .drag = 4.5, .rise_cap = 0.6 },
     .splinter = .{ .life = .{ 0.35, 0.81 }, .size = .{ 0.026, 0.054 }, .gravity = 13, .bounce = .{ .up = 0.28, .keep = 0.57 } },
     .ember = .{ .gravity = 2 },
     .cinder = .{ .life = .{ 0.42, 0.92 }, .size = .{ 0.017, 0.039 }, .gravity = -0.55, .drag = 2.4, .rise_cap = 2.45 },
@@ -81,7 +86,9 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .splash = splash_style,
     .murk_splash = splash_style,
     .lava_splash = splash_style,
-    .murk_gas = .{ .life = .{ 1.35, 1.75 }, .height = .{ 0.05, 0.14 }, .size = .{ 0.14, 0.29 }, .gravity = -0.12, .drag = 1.35, .rise_cap = 0.55 },
+    .soup_splash = splash_style,
+    .murk_gas = belch_style,
+    .soup_gas = belch_style,
 });
 
 pub fn fluidKind(fluid: Stain.Fluid) Kind {
@@ -140,7 +147,7 @@ pub const MucusPoint = struct { pos: V, side: V, time: f32 };
 pub const Stain = struct {
     pub const lifetime: f32 = 15;
     pub const Fluid = enum { blood, toad_blood, goo, ichor, mud, hemolymph, luminous };
-    pub const Mark = enum { splash, mucus, slam };
+    pub const Mark = enum { splash, mucus, slam, dent };
     fluid: Fluid = .blood,
     life: f32 = 0,
     pos: V = zero,
@@ -158,7 +165,12 @@ pub const Stain = struct {
     pub fn opacityAt(s: Stain, life: f32) f32 {
         const appear = calc.ease(lifetime - life, 0, 0.19);
         const fade = calc.ease(life / lifetime, 0, 1);
-        return (if (s.mark == .mucus) @as(f32, 0.46) else 0.72) * appear * fade;
+        const full: f32 = switch (s.mark) {
+            .mucus => 0.46,
+            .splash, .slam => 0.72,
+            .dent => 0.94,
+        };
+        return full * appear * fade;
     }
 };
 
@@ -193,6 +205,28 @@ pub const Belch = struct {
     pub const swell_time = [2]f32{ 1.6, 2.6 };
     const ring_reach: f32 = 2.4;
     const puffs = 6;
+
+    pub const Liquid = enum {
+        murkwater,
+        fungal_soup,
+
+        pub fn of(water: arena.terrain.WaterKind) ?Liquid {
+            return switch (water) {
+                .murkwater => .murkwater,
+                .fungal_soup => .fungal_soup,
+                .clear, .lava => null,
+            };
+        }
+
+        fn gas(liquid: Liquid) Kind {
+            return switch (liquid) {
+                .murkwater => .murk_gas,
+                .fungal_soup => .soup_gas,
+            };
+        }
+    };
+
+    liquid: Liquid = .murkwater,
     pos: V = zero,
     size: f32 = 0,
     life: f32 = 0,
@@ -209,7 +243,7 @@ pub const stain_lift: f32 = 0.004;
 const drip_life: f32 = 1.3;
 
 pub const Effects = struct {
-    pub const particle_capacity = 160;
+    pub const particle_capacity = 384;
     pub const ripple_capacity = 24;
     pub const belch_capacity = 4;
     const splash_stains = 96;
@@ -271,9 +305,10 @@ pub const Effects = struct {
         };
     }
 
-    pub fn belch(e: *Effects, surface: V) void {
+    pub fn belch(e: *Effects, surface: V, liquid: Belch.Liquid) void {
         const span = e.pick(Belch.swell_time);
         e.belches[claim(&e.belches, &e.next_belch)] = .{
+            .liquid = liquid,
             .pos = surface,
             .size = e.pick(Belch.sizes),
             .life = span,
@@ -283,7 +318,8 @@ pub const Effects = struct {
 
     fn pop(e: *Effects, b: Belch) void {
         e.ripple(b.pos, b.size * Belch.ring_reach, .bubble);
-        const style = styles.getPtrConst(.murk_gas);
+        const gas = b.liquid.gas();
+        const style = styles.getPtrConst(gas);
         const phase = e.between(0, std.math.tau);
         const breeze = v(@cos(phase + 0.8), 0, @sin(phase + 0.8)).scale(0.14);
         for (0..Belch.puffs) |i| {
@@ -292,7 +328,7 @@ pub const Effects = struct {
             const spread = if (i == 0) 0 else e.between(0.45, 0.75);
             const life = e.pick(style.life);
             e.push(.{
-                .kind = .murk_gas,
+                .kind = gas,
                 .pos = v(b.pos.x + out * @cos(angle), b.pos.y + e.pick(style.height), b.pos.z + out * @sin(angle)),
                 .velocity = breeze.add(v(spread * @cos(angle), e.between(0.28, 0.53), spread * @sin(angle))),
                 .size = if (i == 0) style.size[1] else e.pick(style.size),
@@ -381,6 +417,7 @@ pub const Effects = struct {
             .clear => .splash,
             .murkwater => .murk_splash,
             .lava => .lava_splash,
+            .fungal_soup => .soup_splash,
         };
     }
 
@@ -491,10 +528,15 @@ pub const Effects = struct {
         e.leaveStain(pos, direction, size, fluid, .slam, area);
     }
 
+    // Ground pressed in under a heavy foot.
+    pub fn dent(e: *Effects, pos: V, direction: V, size: f32, area: *arena.Arena) void {
+        e.leaveStain(pos, direction, size, .mud, .dent, area);
+    }
+
     fn leaveStain(e: *Effects, pos: V, direction: V, size: f32, fluid: Stain.Fluid, mark: Stain.Mark, area: *arena.Arena) void {
         const clearance = area.floorClearance(pos);
         if (clearance <= 0) return;
-        const stretch = e.between(1.1, 2.0);
+        const stretch = if (mark == .dent) e.between(1.0, 1.15) else e.between(1.1, 2.0);
         const fitted = @min(size, clearance / stretch);
         const level = area.rise(pos.x, pos.z);
         if (area.floorBelow(pos) > arena.floor_y + level) return;
@@ -733,12 +775,16 @@ test "shallows throw low droplets and only water makes footstep rings" {
     }
 }
 
-test "a popped murkwater bubble releases gas that rises and spreads before it dissipates" {
+test "a popped bubble releases its liquid's gas, which rises and spreads before it dissipates" {
+    for (std.enums.values(Belch.Liquid)) |liquid| try checkBelch(liquid);
+}
+
+fn checkBelch(liquid: Belch.Liquid) !void {
     const area = try arena.testArena();
     defer area.destroy();
     const dt = @import("sim_time.zig").tick;
     var e = Effects{};
-    e.belch(zero);
+    e.belch(zero, liquid);
     const swelling = e.belches[0].progress();
     e.update(dt, area);
     try std.testing.expect(e.belches[0].progress() > swelling and e.ripples[0].life == 0);
@@ -747,7 +793,7 @@ test "a popped murkwater bubble releases gas that rises and spreads before it di
     var puffs: usize = 0;
     var initial_height: f32 = 0;
     var initial_reach: f32 = 0;
-    for (&e.particles) |*p| if (p.life > 0 and p.kind == .murk_gas) {
+    for (&e.particles) |*p| if (p.life > 0 and p.kind == liquid.gas()) {
         puffs += 1;
         initial_height = @max(initial_height, p.pos.y);
         initial_reach = @max(initial_reach, calc.lengthXZ(p.pos));
@@ -755,13 +801,13 @@ test "a popped murkwater bubble releases gas that rises and spreads before it di
     try std.testing.expectEqual(@as(usize, Belch.puffs), puffs);
     for (0..72) |_| e.update(dt, area);
     var reach: f32 = 0;
-    for (&e.particles) |*p| if (p.kind == .murk_gas) {
+    for (&e.particles) |*p| if (p.kind == liquid.gas()) {
         try std.testing.expect(p.life / p.max_life > 0.5 and p.pos.y > initial_height);
         reach = @max(reach, calc.lengthXZ(p.pos));
     };
     try std.testing.expect(reach > initial_reach + 0.12);
     for (0..144) |_| e.update(dt, area);
-    for (&e.particles) |*p| if (p.kind == .murk_gas) try std.testing.expectEqual(@as(f32, 0), p.life);
+    for (&e.particles) |*p| if (p.kind == liquid.gas()) try std.testing.expectEqual(@as(f32, 0), p.life);
 }
 
 test "every stain starts transparent and grows during its first frames" {

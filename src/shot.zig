@@ -11,6 +11,9 @@ const shot_ground = @import("shot_ground.zig");
 const play_view = @import("play_view.zig");
 const shot_bosses = @import("shot_bosses.zig");
 const shot_foes = @import("shot_foes.zig");
+const shot_fungal = @import("shot_fungal.zig");
+const shot_npcs = @import("shot_npcs.zig");
+const shot_portraits = @import("shot_portraits.zig");
 const shot_ui = @import("shot_ui.zig");
 const shot_world = @import("shot_world.zig");
 
@@ -32,6 +35,7 @@ pub fn checkRender(renderer: *lighting.Renderer, area: *arena.Arena) !void {
 
 pub fn runUI(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(shot_portraits.capture, .{ renderer, viewer, font, looks, area });
     try step(shot_bosses.captureBosses, .{ renderer, font, looks, area, false });
     try step(shot_ui.captureProgression, .{ renderer, font, looks, area });
     try step(shot_ui.captureMenus, .{ renderer, font, looks, area });
@@ -43,6 +47,10 @@ pub fn runUI(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks
 
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(shot_npcs.captureNpcs, .{ renderer, viewer, font, looks, area });
+    try step(shot_fungal.captureBrawlers, .{ renderer, looks, area });
+    try step(shot_fungal.capture, .{ renderer, looks, area });
+    try step(shot_fungal.captureEditor, .{ renderer, viewer, font, looks, area });
     try step(shot_world.captureLavaCave, .{ renderer, looks, area });
     try step(shot_foes.captureCorruptor, .{ renderer, looks, area });
     try step(shot_foes.captureSporelings, .{ renderer, font, looks, area });
@@ -63,8 +71,10 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_bosses.captureTwinnedToad, .{ renderer, looks, area });
     try step(shot_bosses.captureBosses, .{ renderer, font, looks, area, true });
     try step(shot_world.captureRockShapes, .{ renderer, looks, area });
+    try step(shot_world.captureFormations, .{ renderer, looks, area });
     try step(shot_bosses.captureLanternFight, .{ renderer, font, looks, area });
     try step(shot_foes.captureFoeIdles, .{ renderer, looks, area });
+    try step(shot_foes.captureWarriorWalk, .{ renderer, looks, area });
     try step(shot_world.captureCrystallineBud, .{ renderer, font, looks, area });
     try step(shot_check.checkInteractableLooks, .{ renderer, area });
     try step(shot_check.checkGroundUpload, .{ renderer, area });
@@ -75,6 +85,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_ui.captureWarp, .{font});
     try step(shot_foes.captureCentipede, .{ renderer, looks, area });
     try step(shot_ground.captureSnagShadows, .{ renderer, looks, area });
+    try step(shot_ground.captureFungalSnags, .{ renderer, looks, area });
     try step(shot_ground.captureFoliage, .{ renderer, looks, area });
     try step(shot_ground.captureWeather, .{ renderer, font, looks, area });
     try step(shot_ui.capturePlayerDeath, .{ renderer, font, looks, area });

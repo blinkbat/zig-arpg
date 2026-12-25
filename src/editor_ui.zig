@@ -1,4 +1,5 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const map_names = @import("map_names.zig");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
@@ -123,6 +124,7 @@ pub const pen = col(246, 240, 223, 255);
 pub const rule = col(90, 107, 105, 255);
 pub const row_fill = col(49, 64, 64, 255);
 pub const active_row = col(63, 82, 79, 255);
+pub const selection = col(70, 104, 99, 255);
 pub const soft_fill = col(57, 72, 71, 255);
 pub const confirm = col(167, 209, 161, 255);
 pub const chosen = col(240, 206, 120, 255);
@@ -316,12 +318,15 @@ pub fn keyHint(comptime k: Key) [:0]const u8 {
     }
 }
 
-pub fn choiceRect(v: hud.View, top: f32, i: usize) rl.Rectangle {
-    return stack(inspectorRow(v, top, choice_height), choice_pitch, i);
+pub fn choiceRect(v: hud.View, top: f32, i: usize, layout: ChoiceLayout) rl.Rectangle {
+    const height: f32 = switch (layout) {
+        .full => 50,
+        .compact => 38,
+    };
+    return stack(inspectorRow(v, top, height), height + choice_gap, i);
 }
 
-const choice_pitch = 55;
-const choice_height = 50;
+const choice_gap = 5;
 
 pub const ChoiceLayout = enum { full, compact };
 
@@ -384,8 +389,17 @@ pub fn valueAt(range: Range, track: rl.Rectangle, x: f32) f32 {
     return @round(std.math.lerp(range.lo, range.hi, hud.trackFraction(track, x)) / range.step) * range.step;
 }
 
-pub fn valueText(buf: []u8, step: f32, value: f32) [:0]const u8 {
-    return (if (step >= 1) std.fmt.bufPrintZ(buf, "{d:.0}", .{value}) else std.fmt.bufPrintZ(buf, "{d:.2}", .{value})) catch unreachable;
+const whole_text = text_format.Format("{d:.0}", .{f32});
+const decimal_text = text_format.Format("{d:.2}", .{f32});
+const percent_text = text_format.Format("{d:.0}%", .{f32});
+pub const ValueBuffer = text_format.Shared(.{ whole_text, decimal_text, percent_text });
+
+pub fn valueText(buf: *ValueBuffer, step: f32, value: f32) [:0]const u8 {
+    return if (step >= 1) whole_text.print(buf, .{value}) else decimal_text.print(buf, .{value});
+}
+
+pub fn percentText(buf: *ValueBuffer, value: f32) [:0]const u8 {
+    return percent_text.print(buf, .{value});
 }
 
 pub fn knob(track: rl.Rectangle, t: f32) void {
@@ -440,8 +454,10 @@ pub fn currentMark(row: rl.Rectangle, x: f32, y: f32, focused: bool) void {
     hud.rect(row.x + x, row.y + y, 4, row.height - 2 * y, if (focused) forest else chosen);
 }
 
-pub fn listCount(buf: []u8, focus: ListFocus, count: usize) [:0]const u8 {
-    return std.fmt.bufPrintZ(buf, "{d} / {d}", .{ focus.index + 1, count }) catch unreachable;
+pub const ListCount = text_format.Format("{d} / {d}", .{ usize, usize });
+
+pub fn listCount(buf: *ListCount.Buffer, focus: ListFocus, count: usize) [:0]const u8 {
+    return ListCount.print(buf, .{ focus.index + 1, count });
 }
 
 pub const Scrollbar = struct {

@@ -68,7 +68,7 @@ const V = rl.Vector3;
 const v = V.init;
 const windrunner_cost_scale = game_hero.windrunner_cost_scale;
 const withNodes = game_fixture.withNodes;
-const zero = game.zero;
+const zero = calc.zero;
 
 test "a missed parry opens for one short interval and commits through recovery" {
     const area = try arena.testArena();
@@ -433,7 +433,7 @@ test "Earthshaker capstone extends a stun caused by the traveler" {
     try withNodes(&g, &.{.earthshaker});
     g.foes[0] = .spawn(.golem, v(0, 0, 4));
     const foe = &g.foes[0];
-    game_foes.dazeFoe(&g, foe, foe.stunThreshold());
+    game_foes.dazeFoe(&g.traveler.passives, foe, foe.stunThreshold());
     for (0..ticksOf(stun_time) + 1) |_| foe.settleStun();
     try std.testing.expectEqual(FoeState.stunned, foe.state);
     for (0..ticksOf(stun_time / 2)) |_| foe.settleStun();
@@ -529,7 +529,7 @@ test "Wellspring capstone recovers mana through the Firebolt windup and held cha
     defer g.deinit();
     g.clearFoes();
     try withNodes(&g, &.{.wellspring});
-    g.traveler.mana = game_attack.castManaCost(&g, true);
+    g.traveler.mana = game_attack.castManaCost(&g.traveler, true);
     g.update(.{ .heavy = true, .heavy_held = true }, area);
     try std.testing.expectEqual(Action.cast, g.current.action);
     try std.testing.expectApproxEqAbs(g.traveler.stats.manaRegen() * tick, g.traveler.mana, 0.0001);

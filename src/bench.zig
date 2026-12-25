@@ -15,6 +15,13 @@ const editor = @import("editor.zig");
 const Looks = @import("wardrobe.zig").Looks;
 const EditorSession = @import("editor_session.zig").Session;
 const driver = @import("driver.zig");
+const calc = @import("calc.zig");
+const foe_model = @import("foe.zig");
+const sim_time = @import("sim_time.zig");
+const foe_kind = @import("foe_kind.zig");
+
+const V = rl.Vector3;
+const v = V.init;
 const Driver = driver.Driver;
 const frame_dt = driver.frame_dt;
 const play_view = @import("play_view.zig");
@@ -51,11 +58,11 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
 fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena, name: []const u8, on_fixture: bool) !bool {
     std.debug.print("{s}\n", .{name});
     var over = false;
-    const Scenario = struct { name: []const u8, phase: f32, walk: bool, start: ?sim.V, crowd: bool = false, hunted: bool = false, trailed: bool = false };
+    const Scenario = struct { name: []const u8, phase: f32, walk: bool, start: ?V, crowd: bool = false, hunted: bool = false, trailed: bool = false };
     const start_at = area.playtestStart(area.heroStart());
     const crowd_spot = if (on_fixture) try fixtureSpot(shot_scene.crowd_spot, area) else start_at;
     const grove = if (on_fixture) try fixtureSpot(grove_spot, area) else start_at;
-    const far_field = area.playtestStart(sim.v(area.halfX() * 0.75, 0, area.halfZ() * 0.75));
+    const far_field = area.playtestStart(v(area.halfX() * 0.75, 0, area.halfZ() * 0.75));
     const scenarios = [_]Scenario{
         .{ .name = "day, circling a golem", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .golem) },
         .{ .name = "day, slimes giving chase", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .slime), .hunted = true },
@@ -98,8 +105,8 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         if (s.trailed) {
             var k: f32 = 0;
             for (&g.foes) |*f| if (f.hp > 0) {
-                const angle = k * @import("calc.zig").golden_angle;
-                const pos = area.grounded(sim.v(start.x + trail_ring * @cos(angle), 0, start.z + trail_ring * @sin(angle)));
+                const angle = k * calc.golden_angle;
+                const pos = area.grounded(v(start.x + trail_ring * @cos(angle), 0, start.z + trail_ring * @sin(angle)));
                 if (area.fitsAt(pos, f.tune().girth)) placePursuer(f, pos, area);
                 k += 1;
             };
@@ -107,12 +114,12 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         measured = true;
         var stepper = Driver{};
         var phase = s.phase;
-        var sim_time = Tally{};
+        var sim_cost = Tally{};
         var draw_time = Tally{};
         var frame_time = Tally{};
         for (0..bench_frames + bench_warmup) |i| {
             const angle = @as(f32, @floatFromInt(i)) * 0.012;
-            const input = hero_action.Input{ .move = if (s.walk) sim.v(@cos(angle), 0, @sin(angle)) else sim.zero, .run = s.trailed };
+            const input = hero_action.Input{ .move = if (s.walk) v(@cos(angle), 0, @sin(angle)) else calc.zero, .run = s.trailed };
             g.traveler.hp = g.traveler.stats.maxHp();
             g.traveler.stamina = g.traveler.stats.maxStamina();
             var timer = try std.time.Timer.start();
@@ -122,19 +129,19 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             defer rl.endDrawing();
             _ = try draw(renderer, font, &g, phase, false, &ui, g.time, .live, area);
             const draw_lap = benchDrawTime(&timer);
-            sim_time.add(i, sim_lap);
+            sim_cost.add(i, sim_lap);
             draw_time.add(i, draw_lap);
             frame_time.add(i, sim_lap + draw_lap);
         }
         const late = overBudget(frame_time.mean());
         over = over or late;
-        std.debug.print(label ++ " sim {d:>6.3} ms   draw {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), frame_watch.nanosToMs(frame_time.worst), budgetNote(late) });
+        std.debug.print(label ++ " sim {d:>6.3} ms   draw {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ s.name, sim_cost.mean(), draw_time.mean(), frame_watch.nanosToMs(frame_time.worst), budgetNote(late) });
     }
     if (!measured) return error.NoBenchmarkScenarios;
     return over;
 }
 
-fn benchmarkGame(start: sim.V, area: *arena.Arena) sim.Game {
+fn benchmarkGame(start: V, area: *arena.Arena) sim.Game {
     var g = sim.Game.with(.{ .pos = start }, area);
     g.traveler.tips.skipPausing();
     g.weather = if (area.hasShowers()) full_shower else .clearSkies(shot_scene.weather_seed);
@@ -146,11 +153,11 @@ fn startCrowd(g: *sim.Game, area: *arena.Arena) bool {
     var chasing = false;
     for (&g.foes) |*f| {
         if (f.hp == 0 or f.kind != .pib) continue;
-        const pos = area.grounded(sim.v(x, 0, g.pos.z - 2.5));
+        const pos = area.grounded(v(x, 0, g.pos.z - 2.5));
         x += 2;
         if (!area.fitsAt(pos, f.tune().girth)) continue;
         placePursuer(f, pos, area);
-        if (@import("foe_ai.zig").acquireTarget(f, g.pos, @import("calc.zig").distXZ(pos, g.pos), false, false, area)) chasing = true;
+        if (@import("foe_ai.zig").acquireTarget(f, g.pos, calc.distXZ(pos, g.pos), .{}, area)) chasing = true;
     }
     return chasing;
 }
@@ -160,17 +167,17 @@ test "a benchmark crowd requires a pib in pursuit" {
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    var g = benchmarkGame(sim.zero, area);
+    var g = benchmarkGame(calc.zero, area);
     defer g.deinit();
     try std.testing.expect(!startCrowd(&g, area));
-    g.foes[0] = .spawn(.pib, sim.v(20, 0, 0));
+    g.foes[0] = .spawn(.pib, v(20, 0, 0));
     try std.testing.expect(startCrowd(&g, area));
     try std.testing.expect(g.foes[0].state == .chase);
     try std.testing.expectEqual(g.foes[0].pos, g.foes[0].home);
 }
 
-fn placePursuer(foe: *sim.Foe, pos: sim.V, area: *const arena.Arena) void {
-    foe.pos = pos.add(sim.v(0, foe.pos.y - foe.home.y, 0));
+fn placePursuer(foe: *foe_model.Foe, pos: V, area: *const arena.Arena) void {
+    foe.pos = pos.add(v(0, foe.pos.y - foe.home.y, 0));
     foe.home = pos;
     foe.initMotion(area);
 }
@@ -181,10 +188,10 @@ test "relocating a centipede for the benchmark moves its settled body" {
     _ = try map.add(.{ .kind = .twinned_centipede, .x = -5, .z = 0 });
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    var g = benchmarkGame(sim.zero, area);
+    var g = benchmarkGame(calc.zero, area);
     defer g.deinit();
     const foe = &g.foes[0];
-    const pos = sim.v(5, 0, 0);
+    const pos = v(5, 0, 0);
     placePursuer(foe, pos, area);
     foe.centipede_motion.?.settle(foe, area);
     try std.testing.expectEqual(pos, foe.pos);
@@ -193,25 +200,25 @@ test "relocating a centipede for the benchmark moves its settled body" {
 test "a benchmark keeps simulating after the first hit" {
     const area = try arena.testArena();
     defer area.destroy();
-    var g = benchmarkGame(sim.zero, area);
+    var g = benchmarkGame(calc.zero, area);
     defer g.deinit();
     g.clearFoes();
-    g.foes[0] = .spawn(.pib, sim.v(0, 0, -0.9));
+    g.foes[0] = .spawn(.pib, v(0, 0, -0.9));
     var stepper = Driver{};
     var phase = vision.noon;
     const hp = g.traveler.hp;
-    for (0..sim.ticksOf(1)) |_| {
+    for (0..sim_time.ticksOf(1)) |_| {
         if (g.traveler.hp < hp) break;
-        stepper.run(&g, &phase, sim.tick, .{}, false, null, area);
+        stepper.run(&g, &phase, sim_time.tick, .{}, false, null, area);
     }
     try std.testing.expect(g.traveler.hp < hp);
     const struck = g.time;
-    stepper.run(&g, &phase, sim.tick, .{}, false, null, area);
+    stepper.run(&g, &phase, sim_time.tick, .{}, false, null, area);
     try std.testing.expect(g.time > struck and !g.tutorialPauses());
 }
 
-fn besideSpawn(area: *arena.Arena, kind: sim.FoeKind) ?sim.V {
-    const offsets = [_]sim.V{ sim.v(spawn_gap, 0, 0), sim.v(-spawn_gap, 0, 0), sim.v(0, 0, spawn_gap), sim.v(0, 0, -spawn_gap) };
+fn besideSpawn(area: *arena.Arena, kind: foe_kind.Kind) ?V {
+    const offsets = [_]V{ v(spawn_gap, 0, 0), v(-spawn_gap, 0, 0), v(0, 0, spawn_gap), v(0, 0, -spawn_gap) };
     for (area.spawns()) |spawn| {
         if (spawn.kind != kind or spawn.time != .always) continue;
         for (offsets) |offset| {
@@ -231,19 +238,19 @@ test "a close benchmark starts beside a present foe, skipping timed spawns" {
     try std.testing.expect(besideSpawn(area, .golem) == null);
     _ = try map.add(.{ .kind = .golem, .x = 8, .z = 0 });
     try area.loadEditor(&map);
-    try std.testing.expectEqual(sim.v(8 + spawn_gap, 0, 0), besideSpawn(area, .golem).?);
+    try std.testing.expectEqual(v(8 + spawn_gap, 0, 0), besideSpawn(area, .golem).?);
 }
 
 test "a benchmark spawn with a flooded east approach uses open ground to the west" {
     var map = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer map.deinit();
-    const spawn = sim.v(-6.5, 0, -7);
+    const spawn = v(-6.5, 0, -7);
     _ = try map.add(.{ .kind = .spine_spitter, .x = spawn.x, .z = spawn.z });
     const area = try arena.Arena.create();
     defer area.destroy();
     try area.loadEditor(&map);
-    try std.testing.expect(area.playtestStart(spawn.add(sim.v(spawn_gap, 0, 0))) == null);
-    try std.testing.expectEqual(spawn.add(sim.v(-spawn_gap, 0, 0)), besideSpawn(area, .spine_spitter).?);
+    try std.testing.expect(area.playtestStart(spawn.add(v(spawn_gap, 0, 0))) == null);
+    try std.testing.expectEqual(spawn.add(v(-spawn_gap, 0, 0)), besideSpawn(area, .spine_spitter).?);
 }
 
 const bench_frames = 360;

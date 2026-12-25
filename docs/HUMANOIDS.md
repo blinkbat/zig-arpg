@@ -21,7 +21,7 @@ Use `stride` for leg flexion, `Motion.bob` for height and `Motion.stepSway` for 
 
 Measure the thigh and shin from joint to joint on the standing model. Move the hip socket with the pelvis. Solve the knee with [`paper.twoBone`](../src/paper.zig) and a forward pole. Use its `middle` for the knee and `end` for the ankle. Drawing to an unreachable target stretches the shin. Adjust the pelvis, stride or foot target until the sole reaches the ground. A permanent deep squat often means the chain is too long for the hip height.
 
-For a worked example, trace the [Skeleton Warrior](../src/skeleton_warrior.zig) from `Gait.of` through `Gait.foot` and `Leg.of`. During stance, the foot moves backward by the distance traveled. During recovery, it moves forward by one cycle length with easing at both ends. Keep lengths in the same units. The rig converts metres to model units before solving the joints.
+For a worked example, trace the [Skeleton Warrior](../src/skeleton_warrior.zig) from `Gait.of` through `Gait.foot` and `Leg.of`. During stance, the foot moves backward by the distance traveled. During recovery, it moves forward by one cycle length with easing at both ends. His legs keep separate landing times and stance lengths for the limp. Keep lengths in the same units. The rig converts metres to model units before solving the joints.
 
 Use `Sidestep` for lateral motion, reverse the forward phase for backing up and target ladder rungs during a climb. Blend back to the stance when movement stops. Keep both feet planted during a stationary look around.
 

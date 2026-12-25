@@ -17,7 +17,7 @@ const height = canvas.height;
 const pen = canvas.pen;
 const texCoord = canvas.texCoord;
 const tint = paper.tint;
-const f = @import("masonry.zig").number;
+const f = calc.number;
 const terrain = arena.terrain;
 
 const tau: f32 = std.math.tau;
@@ -133,6 +133,7 @@ fn gate(face: ?LampFace, at: arena.Gate) void {
 }
 
 fn brazierIn(face: ?LampFace, bowl: arena.Brazier, sample: [2]u8) void {
+    if (bowl.carried()) return;
     if (bowl.kind != .brazier) {
         torchIn(face, bowl, sample);
         return;

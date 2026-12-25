@@ -1,4 +1,5 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 
 pub const Attribute = enum {
     strength,
@@ -324,6 +325,13 @@ fn mod(effect: Modifier, gain: u8) Bonus {
 fn stub(effect: Planned, gain: u8) Bonus {
     return .{ .effect = .{ .planned = effect }, .gain = gain };
 }
+
+pub const bonus_label_max = @max(text_format.longest(Attribute, Attribute.name), text_format.longest(Modifier, Modifier.label), text_format.longest(Planned, Planned.label));
+pub const label_max = text_format.longest(NodeId, struct {
+    fn name(id: NodeId) []const u8 {
+        return nodes.get(id).label;
+    }
+}.name);
 
 pub const nodes = std.EnumArray(NodeId, Node).init(.{
     .root = node("Root", .root, sector(.root, 0, 0), &.{}, null, true),

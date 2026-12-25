@@ -17,7 +17,7 @@ const tau = std.math.tau;
 pub const cluster_spread: f32 = 0.49;
 pub const puffball_spread: f32 = 0.42;
 
-const Cap = struct {
+pub const Cap = struct {
     stalk: f32,
     radius: f32,
     dome: f32,
@@ -67,7 +67,7 @@ pub fn extents(kind: Kind) scenery.Extents {
     };
 }
 
-const Parts = struct {
+pub const Parts = struct {
     cap: Part,
     gills: ?Part,
     stalk: ?Part,
@@ -158,7 +158,7 @@ fn around(angle: f32, distance: f32) V {
     return paper.circlePoint(v(0, 0, 0), distance, angle);
 }
 
-fn stalked(sink: anytype, r: std.Random, parts: Parts, style: gen.Mushroom, root: V, yaw: f32, spec: Cap, scale: f32) void {
+pub fn stalked(sink: anytype, r: std.Random, parts: Parts, style: gen.Mushroom, root: V, yaw: f32, spec: Cap, scale: f32) void {
     stand(sink, root);
     const head = root.add(around(yaw, spec.sweep * scale)).add(v(0, spec.stalk * scale, 0));
     const dome = spec.dome * scale * between(r, 0.88, 1.08);

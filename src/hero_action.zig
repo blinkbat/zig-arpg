@@ -14,7 +14,7 @@ const HitEffect = combat.HitEffect;
 const BowShot = projectiles.BowShot;
 const lengthXZ = calc.lengthXZ;
 
-const zero = V.init(0, 0, 0);
+const zero = calc.zero;
 
 pub const attack_time: f32 = 0.36;
 pub const heavy_time: f32 = 0.66;
@@ -166,8 +166,8 @@ pub const Input = struct {
         return input.guard or input.guard_pressed;
     }
 
-    pub fn moveVelocity(input: Input, guarding: bool, can_run: bool) V {
-        const speed: f32 = if (guarding) hero_motion.guard_speed else if (input.run and can_run) hero_motion.sprint_speed else hero_motion.walk_speed;
+    pub fn moveVelocity(input: Input, stance: struct { guarding: bool, can_run: bool }) V {
+        const speed: f32 = if (stance.guarding) hero_motion.guard_speed else if (input.run and stance.can_run) hero_motion.sprint_speed else hero_motion.walk_speed;
         return input.velocityAt(speed);
     }
 
@@ -381,7 +381,7 @@ pub const roll_recovery_start: f32 = 0.68;
 pub const starting_life_flasks = progression.default_life_flasks;
 pub const starting_mana_flasks = progression.flask_pool - starting_life_flasks;
 pub const Flask = enum { life, mana };
-pub const drink_time: f32 = 0.8;
+pub const drink_time: f32 = 1.5;
 pub const roll_cost: f32 = 20;
 pub const block_cost: f32 = 20;
 pub const parry_refund: f32 = 12;

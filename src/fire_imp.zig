@@ -59,9 +59,8 @@ pub fn available(f: *const Foe, move: Move, distance: f32, area: *arena.Arena) b
     const escape = pressured and calc.distXZ(f.pos, area.moveAlong(f.pos, f.face.negate(), 1.4)) > 1.2;
     return switch (move) {
         .retreat => escape,
-        .claw => true,
-        .breath => !escape and distance > close,
-        .throw => distance > medium,
+        .claw, .throw => true,
+        .breath => !escape,
     };
 }
 
@@ -173,6 +172,27 @@ pub const Jet = struct {
     }
 };
 
+const Exhaled = struct { elapsed: f32, age: f32 = 0 };
+
+pub const Quench = struct {
+    exhaled: ?Exhaled,
+    flame: f32,
+    charge: f32,
+    age: f32 = 0,
+
+    pub const vanish = disperse;
+
+    fn left(q: Quench) f32 {
+        return 1 - calc.ease(q.age, 0, vanish);
+    }
+};
+
+pub fn breakOff(f: *Foe) void {
+    if (f.state != .windup and f.state != .recover) return;
+    const p = Pose.withoutJet(f, 0);
+    f.quench = .{ .exhaled = p.exhaled, .flame = p.flame(), .charge = p.charge() };
+}
+
 pub const Pose = struct {
     pos: V,
     face: V,
@@ -184,9 +204,17 @@ pub const Pose = struct {
     move: ?Move = null,
     elapsed: f32 = 0,
     fall: f32 = 0,
+    exhaled: ?Exhaled = null,
+    quench: ?Quench = null,
     jet: ?Jet = null,
 
     pub fn of(f: *const Foe, time: f32, area: *arena.Arena) Pose {
+        var p = withoutJet(f, time);
+        p.jet = p.stream(area);
+        return p;
+    }
+
+    fn withoutJet(f: *const Foe, time: f32) Pose {
         const age = f.slain orelse 0;
         var p = Pose{
             .pos = f.pos.add(up.scale(f.hop_height)),
@@ -197,25 +225,37 @@ pub const Pose = struct {
             .pace = calc.ease(f.pace, 0, 1),
             .idle = calc.ease(f.idleBlend(), 0, 1),
             .fall = calc.ease(age, 0, settle_time),
+            .quench = f.quench,
         };
-        if (f.hp == 0 or (f.state != .windup and f.state != .recover)) return p;
+        if (f.quench) |quench| if (quench.exhaled) |exhaled| {
+            p.exhaled = .{ .elapsed = exhaled.elapsed, .age = exhaled.age + quench.age };
+        };
+        if (f.state != .windup and f.state != .recover) return p;
         p.move = f.currentMove(Move);
         p.elapsed = f.attackElapsed();
-        if (p.move == .breath and p.elapsed > inhale and p.elapsed < inhale + exhale + disperse) {
-            const age_out = @max(0, p.elapsed - (inhale + exhale));
-            const spent = age_out / disperse;
-            var source = p;
-            source.clock -= age_out;
-            source.elapsed -= age_out;
-            const start = source.bodyFrame().nested(source.head()).point(lip);
-            const extension = calc.ease(p.elapsed, inhale, inhale + 0.24);
-            var jet = Jet{ .start = start, .dir = p.face.add(v(0, -0.034 + 0.12 * spent * spent, 0)), .length = (reach - calc.dotXZ(start.subtract(p.pos), p.face)) * extension, .spent = spent };
-            const end = jet.at(jet.length);
-            if (!area.clearStrike(combat.torso(p.pos), start)) return p;
-            if (!area.clearStrike(start, end)) jet.length = calc.distXZ(start, @import("projectile.zig").Flight.coveredTip(start, end, area));
-            if (jet.length > 0.01) p.jet = jet;
+        if (p.move == .breath and p.elapsed > inhale) {
+            const elapsed = @min(p.elapsed, inhale + exhale);
+            p.exhaled = .{ .elapsed = elapsed, .age = p.elapsed - elapsed + age };
         }
         return p;
+    }
+
+    fn stream(p: Pose, area: *arena.Arena) ?Jet {
+        const exhaled = p.exhaled orelse return null;
+        if (exhaled.age >= disperse) return null;
+        const spent = exhaled.age / disperse;
+        var source = p;
+        source.move = .breath;
+        source.clock -= exhaled.age;
+        source.elapsed = exhaled.elapsed;
+        source.fall = 0;
+        const start = source.bodyFrame().nested(source.head()).point(lip);
+        const extension = calc.ease(exhaled.elapsed, inhale, inhale + 0.24);
+        var jet = Jet{ .start = start, .dir = p.face.add(v(0, -0.034 + 0.12 * spent * spent, 0)), .length = (reach - calc.dotXZ(start.subtract(p.pos), p.face)) * extension, .spent = spent };
+        const end = jet.at(jet.length);
+        if (!area.clearStrike(combat.torso(p.pos), start)) return null;
+        if (!area.clearStrike(start, end)) jet.length = calc.distXZ(start, @import("projectile.zig").Flight.coveredTip(start, end, area));
+        return if (jet.length > 0.01) jet else null;
     }
 
     fn cycle(p: Pose) f32 {
@@ -243,7 +283,9 @@ pub const Pose = struct {
     }
 
     pub fn charge(p: Pose) f32 {
-        return if (p.move == .throw) calc.window(p.elapsed, 0.18, cast_time - 0.22, cast_time, cast_time + 0.09) else 0;
+        const held = if (p.move == .throw) calc.window(p.elapsed, 0.18, cast_time - 0.22, cast_time, cast_time + 0.09) else 0;
+        const quenched = if (p.quench) |quench| quench.charge * quench.left() else 0;
+        return @max(held, quenched) * (1 - p.fall);
     }
 
     fn drawIn(p: Pose) f32 {
@@ -341,8 +383,14 @@ pub const Pose = struct {
     }
 
     pub fn fireScale(p: Pose) f32 {
+        return scale * (1 - p.fall) * p.flame();
+    }
+
+    fn flame(p: Pose) f32 {
         const refill = if (p.move == .throw) 1 - calc.window(p.elapsed, cast_time, cast_time + 0.09, cast_time + 0.27, cast_time + 0.69) else 1;
-        return scale * (1 - p.fall) * refill * (1 - p.spreadArms() + 0.23 * p.charge());
+        const held = refill * (1 - p.spreadArms() + 0.23 * p.charge());
+        const quench = p.quench orelse return held;
+        return std.math.lerp(held, quench.flame, quench.left());
     }
 
     fn frame(p: Pose) paper.Frame {

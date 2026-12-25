@@ -1125,20 +1125,19 @@ fn emit(p: Paper, glare: bool) void {
 
 const rest_pose = Pose{ .pos = v(0, 0, 0) };
 
-pub fn dress(pose: Pose, flash: bool, glare: bool, mesh: *paper.Mesh) void {
+pub fn dress(pose: Pose, look: paper.FoeLook, mesh: *paper.Mesh) void {
     const Dress = struct {
         pose: *const Pose,
-        flash: bool,
-        glare: bool,
+        look: paper.FoeLook,
         fn on(d: @This(), out: *paper.Mesh, rest: bool) void {
-            emit(.{ .map = .init(if (rest) &rest_pose else d.pose), .flash = d.flash, .mesh = out, .fitting = d.pose.fitting }, d.glare);
+            emit(.{ .map = .init(if (rest) &rest_pose else d.pose), .flash = d.look.flash, .mesh = out, .fitting = d.pose.fitting }, d.look.tell);
         }
     };
-    mesh.dress(.{ .shape = .golem, .flash = flash, .fitting = pose.fitting }, Dress{ .pose = &pose, .flash = flash, .glare = glare }, Dress.on);
+    mesh.dress(.{ .shape = .golem, .flash = look.flash, .fitting = pose.fitting }, Dress{ .pose = &pose, .look = look }, Dress.on);
 }
 
 fn vertices(pose: Pose, mesh: *paper.Mesh) []const paper.Vertex {
-    dress(pose, false, false, mesh);
+    dress(pose, .{}, mesh);
     return mesh.vertices.items;
 }
 
@@ -1149,13 +1148,12 @@ test "rest UV reuse matches fresh emission across motion, cuts and flash" {
     for (0..6) |i| {
         pose.wave += 0.4;
         if (i == 2) pose.fitting.cuts[0] = 3;
-        const flash = i == 3;
-        const glare = i % 2 == 1;
+        const look = paper.FoeLook{ .flash = i == 3, .tell = i % 2 == 1 };
         var fresh = paper.Mesh{};
         defer fresh.deinit();
-        dress(pose, flash, glare, &fresh);
+        dress(pose, look, &fresh);
         const scratch = paper.restLayout();
-        dress(pose, flash, glare, &reused);
+        dress(pose, look, &reused);
         try std.testing.expectEqual(i == 1 or i == 5, scratch.vertices.items.len == 0);
         try std.testing.expectEqualSlices(paper.Vertex, fresh.vertices.items, reused.vertices.items);
     }

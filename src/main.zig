@@ -6,6 +6,8 @@ const dialogue = @import("dialog_view.zig");
 const rl = @import("raylib");
 const controls = @import("controls.zig");
 const hud = @import("hud.zig");
+const hud_title = @import("hud_title.zig");
+const save_notice = @import("save_notice.zig");
 const lighting = @import("lighting.zig");
 const menu = @import("menu.zig");
 const shot_ground = @import("shot_ground.zig");
@@ -19,6 +21,9 @@ const looks_store = @import("looks_store.zig");
 const render_target = @import("render_target.zig");
 const EditorSession = @import("editor_session.zig").Session;
 const step = @import("driver.zig");
+const progression = @import("progression.zig");
+
+const v = rl.Vector3.init;
 const Driver = step.Driver;
 const freshGame = step.freshGame;
 const play_view = @import("play_view.zig");
@@ -39,7 +44,7 @@ const Travel = @import("cave_travel.zig").Travel;
 const Adventure = struct {
     name: map_names.Name = .{},
     path: ?[]const u8 = null,
-    character: sim.progression.Character = .{},
+    character: progression.Character = .{},
 
     fn load(a: Adventure, maps: world_store.Store) !world.World {
         if (a.path) |file| return world_store.readFile(std.fs.cwd(), file);
@@ -70,7 +75,7 @@ test "an explicit adventure can start again after its editor file is renamed" {
     var reopened = try adventure.load(e.store);
     defer reopened.deinit();
     try std.testing.expectEqualStrings(after, reopened.name.constSlice());
-    try std.testing.expectEqual(sim.progression.Character.new_game, adventure.character);
+    try std.testing.expectEqual(progression.Character.new_game, adventure.character);
     try std.testing.expectError(error.FileNotFound, world_store.readFile(std.fs.cwd(), path));
 }
 
@@ -95,7 +100,7 @@ test "continue finds clear ground when restored map progress blocks the checkpoi
     var map = world.World{};
     defer map.deinit();
     const edge = map.floor().hx - arena.actor_radius - 0.15;
-    const seat = sim.v(edge, 0, 9);
+    const seat = v(edge, 0, 9);
     const group = map_names.boundedName("collapse");
     const trigger = try map.add(.{ .kind = .location, .x = 5, .z = 5, .shape = .{ .w = 2, .d = 2 }, .location_name = group });
     _ = try map.add(.{ .kind = .boulder, .x = edge - 0.35, .z = seat.z, .location_name = group });
@@ -124,10 +129,11 @@ test "continue finds clear ground when restored map progress blocks the checkpoi
 }
 
 const Options = struct {
-    const Mode = enum { play, shot, shot_ui, check_render, bench, ground_examples };
+    const Mode = enum { play, shot, shot_ui, film, check_render, bench, ground_examples };
 
     mode: Mode = .play,
     map_path: ?[]const u8 = null,
+    clip: ?[]const u8 = null,
 
     fn parse(args: *std.process.ArgIterator) !Options {
         var options = Options{};
@@ -150,8 +156,11 @@ const Options = struct {
                 const path = args.next() orelse return error.MissingMapPath;
                 if (path.len == 0 or std.mem.startsWith(u8, path, "--")) return error.MissingMapPath;
                 options.map_path = path;
+            } else if (std.mem.eql(u8, a, "--clip")) {
+                options.clip = args.next() orelse return error.MissingClipName;
             } else return error.UnknownArgument;
         }
+        if (options.clip != null and options.mode != .film) return error.ClipRequiresFilm;
         if (options.mode != .play and options.mode != .bench and options.map_path != null) return error.MapRequiresPlayOrBench;
         return options;
     }
@@ -205,6 +214,7 @@ pub fn main() !void {
         .bench => return bench.run(&renderer, &viewer, font, looks, area, map_path),
         .ground_examples => return shot_ground.captureGroundExamples(&renderer, &viewer, font, looks, area),
         .shot => return shot.run(&renderer, &viewer, font, looks, area),
+        .film => return @import("shot_fungal.zig").film(&renderer, &viewer, font, looks, area, options.clip),
         .check_render => return shot.checkRender(&renderer, area),
         .shot_ui => return shot.runUI(&renderer, &viewer, font, looks, area),
     }
@@ -228,6 +238,8 @@ pub fn main() !void {
     };
     defer app.deinit();
     app.session.editor.favorites = .open(store.root);
+    app.session.shelf = .open(store.root);
+    viewer.library = &app.session.shelf.library;
     if (repair_start) try app.repairStart();
     app.was_focused = rl.isWindowFocused();
     while (try app.update()) try app.drawFrame();
@@ -245,7 +257,7 @@ const App = struct {
     active_name: map_names.Name,
     active_slot: ?save_slots.ActiveSlot = null,
     play_time_ns: u64 = 0,
-    save_notice: hud.SaveNotice = .{},
+    save_notice: save_notice.SaveNotice = .{},
     pending_save: ?save_slots.Checkpoint = null,
     phase: f32 = step.new_game_phase,
     g: sim.Game,
@@ -317,7 +329,7 @@ const App = struct {
             app.session.character == null and app.session.panel.prompt == null and !app.session.travel.busy()
         else
             app.ui.screen == .playing and !app.travel.busy();
-        var frame = app.pad.read(app.dt, app.padGame(), cameraFor(app.padGame()), filmFor(app.padGame(), &app.ui.filter), size, in_game and focused, app.ui.screen == .map and !app.playtesting());
+        var frame = app.pad.read(app.dt, app.padGame(), cameraFor(app.padGame()), filmFor(app.padGame(), &app.ui.filter), size, .{ .in_game = in_game and focused, .editing = app.ui.screen == .map and !app.playtesting() });
         if (toggle_fullscreen) frame.menu.confirm = false;
         if (app.ui.screen == .map and !toggle_fullscreen and focused) {
             const leave = app.session.update(app.renderer, app.store, &app.ui.looks, app.viewer, size, app.dt, frame, &app.ui.filter, app.area) catch |err| app.session.survive(err);
@@ -408,7 +420,7 @@ const App = struct {
 
     fn heldByModal(app: *App, frame: controls.Frame, size: rl.Vector2, allow_wake_press: bool) bool {
         return app.travel.step(&app.g, app.dt, app.phase, app.map, app.rootName(), app.maps, app.renderer, app.area) or
-            (app.ui.screen == .playing and play_view.advanceModal(&app.g, app.activeMap(), frame, size, app.dt, allow_wake_press, true, app.area));
+            (app.ui.screen == .playing and play_view.advanceModal(&app.g, app.activeMap(), &app.session.shelf.library, frame, size, app.dt, .{ .wake_press = allow_wake_press }, app.area));
     }
 
     fn updateScreen(app: *App, frame: controls.Frame, size: rl.Vector2) !bool {
@@ -460,9 +472,9 @@ const App = struct {
     }
 
     fn updateCharacter(app: *App, frame: controls.Frame, size: rl.Vector2) void {
-        const before = tomeCheckpoint(&app.g);
+        const before = app.g.character();
         app.ui.updateCharacter(&app.g, frame, size, app.dt);
-        if (app.g.atCrystal() and !std.meta.eql(before, tomeCheckpoint(&app.g))) app.saveCheckpoint();
+        if (app.g.atCrystal() and !std.meta.eql(before, app.g.character())) app.saveCheckpoint();
     }
 
     fn startRun(app: *App, launch: menu.Launch) void {
@@ -563,6 +575,7 @@ const App = struct {
             view.favorites = s.panel.favorites;
             view.script = s.script.open;
             if (s.script.open) view.modal = s.script.modal();
+            if (s.portraits.open) view.portraits = .{ .modal = s.portraits.modal() };
             view.playtest = s.playtest != null;
             if (s.character) |*state| view.picker = state.picking();
         }
@@ -592,7 +605,7 @@ const App = struct {
 
     fn drawEditor(app: *App) void {
         const s = &app.session;
-        s.draw(app.renderer, app.viewer, app.font, &app.ui.filter, app.pad.using_pad, app.ui.debug_options.contains(.performance), app.area) catch |err| {
+        s.draw(app.renderer, app.viewer, app.font, &app.ui.filter, .{ .pad = app.pad.using_pad, .performance = app.ui.debug_options.contains(.performance) }, app.area) catch |err| {
             _ = s.survive(err);
         };
         if (app.coordinate_alpha > 0) {
@@ -600,7 +613,7 @@ const App = struct {
                 if (s.character == null) {
                     _ = debug_view.draw(app.font, .playtest, s.travel.name(if (s.fight != null) "Fight" else s.editor.name.constSlice()), s.travel.map(s.playtestRoot()).placements.items, play_game.pos, cameraFor(play_game), filmFor(play_game, &app.ui.filter), app.area.groundMap(), rl.getMousePosition(), app.coordinate_alpha);
                 }
-            } else if (!s.look.isolated and !s.script.open) {
+            } else if (!s.look.isolated and !s.covered()) {
                 debug_view.drawEditor(app.font, &s.editor, s.view.filter(&app.ui.filter), rl.getMousePosition(), app.coordinate_alpha);
             }
         }
@@ -632,25 +645,13 @@ const App = struct {
             try dialogue.drawPlay(g, app.activeMap(), app.viewer, app.ui.looks, app.font, app.pad.using_pad, &app.renderer.menu_title);
             app.travel.draw(app.font);
         } else if (screen == .paused) {
-            if (g.script.title) |title| try hud.drawAreaTitle(app.font, title, &app.renderer.menu_title, menu.pause_panel_right);
+            if (g.script.title) |title| try hud_title.drawAreaTitle(app.font, title, &app.renderer.menu_title, menu.pause_panel_right);
         }
         if (screen == .playing or screen == .character) {
             app.save_notice.draw(app.font, g, &app.ui);
         }
     }
 };
-
-fn tomeCheckpoint(g: *const sim.Game) struct { @import("progression.zig").Character, bool } {
-    return .{ g.character(), g.traveler.tips.sword.waiting_for_equip };
-}
-
-test "closing the Tome after equipping a sword updates the seated checkpoint" {
-    var g = sim.Game{ .traveler = .{ .tips = .{ .sword = .{ .waiting_for_equip = true } } } };
-    const before = tomeCheckpoint(&g);
-    g.finishTome();
-    try std.testing.expect(g.traveler.tips.sword.active);
-    try std.testing.expect(!std.meta.eql(before, tomeCheckpoint(&g)));
-}
 
 fn displayName(root_name: []const u8, map_path: ?[]const u8) []const u8 {
     return if (root_name.len == 0 and map_path != null) std.fs.path.stem(map_path.?) else root_name;
@@ -677,6 +678,7 @@ test "fixed storage stays within the memory budgets" {
 test {
     _ = map_files;
     _ = @import("targeting.zig");
+    _ = @import("text_format.zig");
     _ = @import("interaction.zig");
     _ = @import("hero_action.zig");
     _ = @import("arc.zig");
@@ -688,6 +690,13 @@ test {
     _ = @import("play_camera.zig");
     _ = @import("rest.zig");
     _ = @import("stone_art.zig");
+    _ = @import("wolf.zig");
+    _ = @import("wagon.zig");
+    _ = @import("camp.zig");
+    _ = @import("camper.zig");
+    _ = @import("luido.zig");
+    _ = @import("shop_view.zig");
+    _ = @import("wunda.zig");
     _ = @import("figure_pose.zig");
     _ = @import("effects_art.zig");
     _ = @import("foe_layers.zig");
@@ -700,6 +709,13 @@ test {
     _ = @import("script.zig");
     _ = @import("script_test.zig");
     _ = @import("editor_script.zig");
+    _ = @import("editor_script_text.zig");
+    _ = @import("text_edit.zig");
+    _ = @import("editor_script_view.zig");
+    _ = @import("editor_board.zig");
+    _ = @import("editor_portraits.zig");
+    _ = @import("portraits.zig");
+    _ = @import("expression.zig");
     _ = @import("art.zig");
     _ = @import("progression.zig");
     _ = @import("passive_nodes.zig");
@@ -745,6 +761,10 @@ test {
     _ = @import("golem.zig");
     _ = @import("spine_spitter.zig");
     _ = @import("corruptor.zig");
+    _ = @import("fungal_warden_test.zig");
+    _ = @import("fungal_brawler_test.zig");
+    _ = @import("fungal_hazards.zig");
+    _ = @import("laser_barrage.zig");
     _ = @import("twinned_centipede.zig");
     _ = @import("great_twinned_toad.zig");
     _ = @import("toad_test.zig");
@@ -757,6 +777,7 @@ test {
     _ = @import("centipede_ai.zig");
     _ = @import("slime.zig");
     _ = @import("trunks.zig");
+    _ = @import("fungal_snag.zig");
     _ = @import("vision.zig");
     _ = @import("wardrobe.zig");
     _ = @import("looks_store.zig");
@@ -777,6 +798,11 @@ test {
     _ = @import("effects_art_test.zig");
     _ = @import("grove_test.zig");
     _ = @import("editor_tool.zig");
+    _ = @import("editor_pick.zig");
+    _ = @import("editor_wheel.zig");
+    _ = @import("editor_box.zig");
+    _ = @import("editor_location_tool.zig");
+    _ = @import("editor_border_tool.zig");
     _ = @import("pick.zig");
     _ = @import("editor_look.zig");
     _ = @import("editor_view.zig");
@@ -797,6 +823,8 @@ test {
     _ = @import("play_view.zig");
     _ = @import("editor_session.zig");
     _ = @import("lighting.zig");
+    _ = @import("lighting_model.zig");
+    _ = @import("lighting_upload.zig");
     _ = @import("lighting_lights.zig");
     _ = @import("menu.zig");
     _ = warp_view;

@@ -42,6 +42,11 @@ pub const heal_mote_count = 12;
 const crystal_glow_center = v(0.14, 0.30, 0.14);
 const crown_roll = calc.Rotation.of(-0.19);
 
+pub fn spitsBetween(before: f32, now: f32) bool {
+    if (before >= shudder_time) return false;
+    return @floor(@min(now, shudder_time) / spit_interval) > @floor(before / spit_interval);
+}
+
 pub const Regal = struct {
     const spacing = 3.5;
     const heal_radius = 4.5;
@@ -502,12 +507,12 @@ fn crownGem(p: Paper, glow: f32) void {
     }
 }
 
-pub fn dress(pose: Pose, flash: bool, tell: bool, body: *paper.Mesh, shell: *paper.Mesh) void {
-    const p = Paper{ .map = .{ .pose = &pose }, .flash = flash, .mesh = body.start(), .fitting = pose.fitting };
+pub fn dress(pose: Pose, look: paper.FoeLook, body: *paper.Mesh, shell: *paper.Mesh) void {
+    const p = Paper{ .map = .{ .pose = &pose }, .flash = look.flash, .mesh = body.start(), .fitting = pose.fitting };
     veins(p);
-    eye(p, tell);
+    eye(p, look.tell);
     if (pose.regal) crown(p);
-    membrane(.{ .map = .{ .pose = &pose }, .flash = flash, .alpha = membrane_alpha, .mesh = shell.start(), .fitting = pose.fitting });
+    membrane(.{ .map = .{ .pose = &pose }, .flash = look.flash, .alpha = membrane_alpha, .mesh = shell.start(), .fitting = pose.fitting });
 }
 
 pub fn marks(size: f32, regal: bool) paper.Marks {

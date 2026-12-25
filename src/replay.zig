@@ -9,9 +9,15 @@ const sim = @import("game.zig");
 const sim_time = @import("sim_time.zig");
 const vision = @import("vision.zig");
 const world = @import("world.zig");
+const progression = @import("progression.zig");
+const foe_model = @import("foe.zig");
+const foe_kind = @import("foe_kind.zig");
+
+const V = @import("raylib").Vector3;
+const v = V.init;
 
 const Input = hero_action.Input;
-const Item = sim.progression.Item;
+const Item = progression.Item;
 const visit_ticks = sim_time.ticksOf(4);
 const intent_ticks = sim_time.ticksOf(0.3);
 
@@ -46,12 +52,12 @@ fn matchesEmpty(value: anytype, comptime empty: @TypeOf(value.*)) bool {
 }
 
 test "empty foe replay digest retains signed zero, stale state and pending pursuit" {
-    var foe = sim.empty_slot;
-    const empty = hashLeaves(&sim.empty_slot);
-    try std.testing.expect(matchesEmpty(&foe, sim.empty_slot));
+    var foe = foe_model.empty_slot;
+    const empty = hashLeaves(&foe_model.empty_slot);
+    try std.testing.expect(matchesEmpty(&foe, foe_model.empty_slot));
     try std.testing.expectEqual(hashLeaves(&foe), empty);
     for (0..4) |i| {
-        foe = sim.empty_slot;
+        foe = foe_model.empty_slot;
         switch (i) {
             0 => foe.timer = -0.0,
             1 => foe.slain = 0,
@@ -59,9 +65,9 @@ test "empty foe replay digest retains signed zero, stale state and pending pursu
             3 => foe.pursuit.points.appendAssumeCapacity(.{ 0, 0 }),
             else => unreachable,
         }
-        try std.testing.expect(!matchesEmpty(&foe, sim.empty_slot));
+        try std.testing.expect(!matchesEmpty(&foe, foe_model.empty_slot));
         try std.testing.expect(leaves(&foe) != empty);
-        const pair = [_]sim.Foe{ sim.empty_slot, foe };
+        const pair = [_]foe_model.Foe{ foe_model.empty_slot, foe };
         var full = std.hash.Wyhash.init(pair.len);
         for (&pair) |*item| full.update(std.mem.asBytes(&hashLeaves(item)));
         try std.testing.expectEqual(full.final(), elements(&pair));
@@ -122,15 +128,15 @@ fn elements(items: anytype) u64 {
     }
     if (@typeInfo(@TypeOf(items)).pointer.size == .one) {
         const T = @TypeOf(items.*);
-        if (T == @FieldType(sim.Foe, "recharge") or
+        if (T == @FieldType(foe_model.Foe, "recharge") or
             T == @FieldType(@FieldType(sim.Traveler, "evergreen"), "ends") or
-            T == @FieldType(@FieldType(sim.Foe, "poise"), "ends"))
+            T == @FieldType(@FieldType(foe_model.Foe, "poise"), "ends"))
         {
             if (std.mem.allEqual(u8, std.mem.asBytes(items), 0)) return comptime blk: {
                 @setEvalBranchQuota(100000);
                 break :blk digestItems(&@as(T, @splat(0)));
             };
-        } else if (T == @FieldType(@FieldType(sim.Foe, "fitting"), "cuts")) {
+        } else if (T == @FieldType(@FieldType(foe_model.Foe, "fitting"), "cuts")) {
             if (std.mem.allEqual(?u8, items, null)) return comptime digestItems(&@as(T, @splat(null)));
         }
     }
@@ -145,9 +151,9 @@ fn digestItems(items: anytype) u64 {
     const effects = comptime for (cached_effects) |Effect| {
         if (T == Effect) break true;
     } else false;
-    const empty = if (T == sim.Foe) hashLeaves(&sim.empty_slot) else if (effects) hashLeaves(&T{}) else 0;
+    const empty = if (T == foe_model.Foe) hashLeaves(&foe_model.empty_slot) else if (effects) hashLeaves(&T{}) else 0;
     for (items) |*item| {
-        const unused = if (T == sim.Foe) item.hp == 0 and matchesEmpty(item, sim.empty_slot) else effects and matchesEmpty(item, T{});
+        const unused = if (T == foe_model.Foe) item.hp == 0 and matchesEmpty(item, foe_model.empty_slot) else effects and matchesEmpty(item, T{});
         const digest = if (unused) empty else leaves(item);
         hash.update(std.mem.asBytes(&digest));
     }
@@ -165,7 +171,7 @@ pub fn fingerprint(g: *const sim.Game, area: *arena.Arena) u64 {
 test "cached empty trails, cooldowns and fittings retain the full replay digest" {
     var trail = sim.FoeTrail{ .next = 1 };
     try std.testing.expectEqual(hashLeaves(&trail), leaves(&trail));
-    var foe = sim.Foe.spawn(.pib, sim.v(0, 0, 0));
+    var foe = foe_model.Foe.spawn(.pib, v(0, 0, 0));
     const empty = elements(&foe.recharge);
     try std.testing.expectEqual(digestItems(&foe.recharge), empty);
     try std.testing.expectEqual(digestItems(&foe.fitting.cuts), elements(&foe.fitting.cuts));
@@ -214,15 +220,15 @@ test "replay fingerprints track a ladder dropping without moving the player" {
 }
 
 test "replay fingerprints distinguish swapped fields and preserve grouping in traversal order" {
-    const flat = sim.v(1, 2, 3);
+    const flat = v(1, 2, 3);
     const grouped: struct { x: f32, rest: struct { y: f32, z: f32 } } = .{ .x = flat.x, .rest = .{ .y = flat.y, .z = flat.z } };
-    const swapped = sim.v(flat.z, flat.y, flat.x);
+    const swapped = v(flat.z, flat.y, flat.x);
     try std.testing.expectEqual(leaves(&flat), leaves(&grouped));
     try std.testing.expect(leaves(&flat) != leaves(&swapped));
 }
 
 test "replay fingerprints include bow settings and sight independently of fog pixels" {
-    var arrow = @import("projectile.zig").Arrow{ .shot = &hero_action.quick_shot, .flight = .{ .tip = sim.zero, .dir = sim.facingOf(0) } };
+    var arrow = @import("projectile.zig").Arrow{ .shot = &hero_action.quick_shot, .flight = .{ .tip = calc.zero, .dir = arena.facingOf(0) } };
     const quick = leaves(&arrow);
     var copy = hero_action.quick_shot;
     arrow.shot = &copy;
@@ -279,8 +285,8 @@ const Player = struct {
         return in;
     }
 
-    fn direction(p: *Player, idle: f32) sim.V {
-        if (p.random.float(f32) < idle) return sim.zero;
+    fn direction(p: *Player, idle: f32) V {
+        if (p.random.float(f32) < idle) return calc.zero;
         return calc.randomHeading(p.random);
     }
 };
@@ -328,12 +334,12 @@ pub fn record(map: *const world.World, seed: u64, trace: []u64) !void {
                 item.* = player.random.enumValue(Item);
             };
             g.editLoadout(loadout);
-            g.traveler.memorized = player.random.enumValue(sim.progression.Spell);
+            g.traveler.memorized = player.random.enumValue(progression.Spell);
             g.traveler.arrows = hero_action.starting_arrows;
         }
         g.cave_request = null;
         inline for (std.meta.fields(@TypeOf(g.traveler.tips))) |tip| @field(g.traveler.tips, tip.name).active = false;
-        d.run(&g, &phase, sim.tick, player.input(tick), false, null, area);
+        d.run(&g, &phase, sim_time.tick, player.input(tick), false, null, area);
         mark.* = fingerprint(&g, area);
     }
 }
@@ -371,7 +377,7 @@ test "the same inputs replay to the same state on every tick" {
     }
 }
 
-fn foeEncounter(kind: sim.FoeKind, distance: f32, combat_seed: ?u64, area: *arena.Arena) sim.Game {
+fn foeEncounter(kind: foe_kind.Kind, distance: f32, combat_seed: ?u64, area: *arena.Arena) sim.Game {
     var g = @import("game_fixture.zig").loneFoe(kind, distance, area);
     seedGame(&g, area, 1);
     if (combat_seed) |seed| g.luck = std.Random.DefaultPrng.init(seed);
@@ -384,7 +390,7 @@ test "foe attacks replay to the same state on every tick" {
     const SporelingResult = enum { bonk, trip, landing };
     const Duel = struct {
         name: []const u8,
-        kind: sim.FoeKind,
+        kind: foe_kind.Kind,
         distance: f32,
         seed: ?u64 = null,
         expected: ?SporelingResult = null,
@@ -438,7 +444,7 @@ test "regal slime retreat and healing replay to the same state on every tick" {
         defer g.deinit();
         const caster = &g.foes[0];
         const ally = &g.foes[1];
-        ally.* = .spawn(.slime, caster.pos.add(sim.v(1.6, 0, 0)));
+        ally.* = .spawn(.slime, caster.pos.add(v(1.6, 0, 0)));
         ally.ai = .idle_neutral;
         ally.hp -= 1;
         const approach = sim_time.ticksOf(0.4);

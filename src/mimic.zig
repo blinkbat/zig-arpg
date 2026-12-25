@@ -10,7 +10,8 @@ const ai = @import("foe_ai.zig");
 const fx = @import("fx.zig");
 const Foe = @import("foe.zig").Foe;
 const combat = @import("combat.zig");
-const tick = @import("sim_time.zig").tick;
+const sim_time = @import("sim_time.zig");
+const tick = sim_time.tick;
 const ease = calc.ease;
 const lerp = std.math.lerp;
 const model = @import("creature_figure.zig");
@@ -71,20 +72,77 @@ pub const Squeeze = struct {
     }
 };
 
+pub fn revealing(f: *const Foe) bool {
+    return f.state == .windup and f.using(Move, .reveal);
+}
+
+pub fn gripping(f: *const Foe) bool {
+    return f.state == .recover and f.using(Move, .grab) and f.landed;
+}
+
+pub fn loosen(f: *Foe) void {
+    if (f.using(Move, .grab)) f.landed = false;
+}
+
+pub fn followUp(f: *Foe) bool {
+    if (f.timer > 0 or !f.using(Move, .lash)) return false;
+    f.windUpMove(Move, .backhand);
+    return true;
+}
+
 pub fn close(f: *Foe) void {
     f.stride = 0;
-    @import("sim_time.zig").countDownBy(&f.hop_height, 4);
+    sim_time.countDownBy(&f.hop_height, 4);
     f.velocity = v(0, 0, 0);
-    f.return_left = @min(close_time, f.return_left) - tick;
+    const left = @min(close_time, f.return_left);
+    const closed = arena.facingOf(f.latch_yaw);
+    f.face = calc.turnToward(f.face, closed, @abs(calc.angleXZ(f.face, closed)) * @min(1, tick / @max(tick, left)));
+    f.return_left = left - tick;
     if (f.return_left > 0) return;
     f.home = f.pos;
     f.restartPursuit(.idle);
 }
 
-fn opening(f: *const Foe) f32 {
-    if (f.disguised()) return 0;
-    if (f.state == .returning) return ease(f.return_left, 0, close_time);
-    return if (f.state == .windup and f.using(Move, .reveal)) f.attackProgress() else 1;
+const Shape = struct {
+    size: f32 = grown,
+    reveal: f32 = 1,
+    unfurl: f32 = 1,
+
+    fn of(f: *const Foe) Shape {
+        if (f.disguised()) return .{ .size = 1, .reveal = 0, .unfurl = 0 };
+        if (f.state == .returning) {
+            const t = ease(f.return_left, 0, close_time);
+            return .{ .size = std.math.lerp(1, grown, t), .reveal = t, .unfurl = t };
+        }
+        if (revealing(f)) {
+            const t = f.attackProgress();
+            const pulse = 0.074 * calc.window(t, 0, 0.16, 0.16, 0.32) + 0.085 * calc.window(t, 0.32, 0.5, 0.5, burst_start);
+            const burst = 0.1 * calc.window(t, burst_start, burst_peak, burst_peak, 1);
+            return .{
+                .size = 1 + pulse + burst + (grown - 1) * ease(t, 0.23, burst_peak),
+                .reveal = lidLift(t),
+                .unfurl = ease(t, 0.14, 0.86),
+            };
+        }
+        const from = f.reopening orelse return .{};
+        const t = ease(from.age, 0, Reopening.time);
+        return .{
+            .size = std.math.lerp(from.shape.size, grown, t),
+            .reveal = std.math.lerp(from.shape.reveal, 1, t),
+            .unfurl = std.math.lerp(from.shape.unfurl, 1, t),
+        };
+    }
+};
+
+pub const Reopening = struct {
+    shape: Shape,
+    age: f32 = 0,
+
+    pub const time = 0.5 * close_time;
+};
+
+pub fn reopen(f: *Foe) void {
+    if (f.state == .returning or revealing(f)) f.reopening = .{ .shape = .of(f) };
 }
 
 fn lidLift(t: f32) f32 {
@@ -97,18 +155,12 @@ fn life(age: f32) f32 {
 }
 
 pub fn size(f: *const Foe) f32 {
-    const t = opening(f);
-    if (t == 0) return 1;
-    if (t == 1 and f.slain == null) return grown;
-    if (f.state == .returning) return 1 + (grown - 1) * t * life(f.slain orelse 0);
-    const pulse = 0.074 * calc.window(t, 0, 0.16, 0.16, 0.32) + 0.085 * calc.window(t, 0.32, 0.5, 0.5, burst_start);
-    const burst = 0.1 * calc.window(t, burst_start, burst_peak, burst_peak, 1);
-    return 1 + (pulse + burst + (grown - 1) * ease(t, 0.23, burst_peak)) * life(f.slain orelse 0);
+    return std.math.lerp(1, Shape.of(f).size, life(f.slain orelse 0));
 }
 
 pub fn marks(f: *const Foe) paper.Marks {
     const scale = size(f);
-    const lift = lidLift(opening(f)) * life(f.slain orelse 0);
+    const lift = Shape.of(f).reveal * life(f.slain orelse 0);
     return .{ .bar = f.hop_height + scale * (0.83 + 0.64 * lift), .lock = f.hop_height + scale * (0.36 + 0.38 * lift) };
 }
 
@@ -236,20 +288,16 @@ pub const Pose = struct {
             p.warp = 0;
             return p;
         }
-        if (f.state == .returning) {
-            p.reveal = opening(f);
-            p.unfurl = p.reveal;
-        } else if (f.state == .windup or f.state == .recover) {
+        const shape = Shape.of(f);
+        p.reveal = shape.reveal;
+        p.unfurl = shape.unfurl;
+        if (f.state == .windup or f.state == .recover) {
             const t = f.attackProgress();
             const back = if (f.state == .recover) f.recoverProgress() else 0;
             const load = calc.window(t, 0, commit, commit, 1);
             const drive = ease(t, commit, 1) * (1 - ease(back, 0.10, 0.82));
             switch (f.currentMove(Move)) {
-                .reveal => {
-                    p.unfurl = ease(t, 0.14, 0.86);
-                    p.reveal = lidLift(t);
-                    p.gape += 0.23 * calc.window(t, burst_start, burst_peak, burst_peak, 1);
-                },
+                .reveal => p.gape += 0.23 * calc.window(t, burst_start, burst_peak, burst_peak, 1),
                 .bite => {
                     p.gape += 0.32 * load;
                     p.snap = drive;
@@ -803,6 +851,45 @@ test "mimic pulses, slips its seeded tentacles out first, then bursts open and s
     try std.testing.expect(counts.isSet(2) and counts.isSet(3) and counts.isSet(4));
 }
 
+test "a mimic disturbed while opening or folding shut swells back open without a jump" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const Break = enum { stagger, stun, provoke };
+    for ([_]Break{ .stagger, .stun, .provoke, .stun }, [_]@import("foe.zig").FoeState{ .windup, .windup, .returning, .returning }) |by, from| {
+        var g = @import("game_fixture.zig").loneFoe(.mimic, 6, area);
+        defer g.deinit();
+        const f = &g.foes[0];
+        if (from == .windup) {
+            f.windUpMove(Move, .reveal);
+            f.setWindupProgress(0.4);
+        } else {
+            f.headHome();
+            f.return_left = 0.4 * close_time;
+        }
+        var last = Pose.of(f, 0);
+        try std.testing.expect(last.scale < grown and last.reveal < 0.5);
+        switch (by) {
+            .stagger => f.staggerFromHit(f.max_hp),
+            .stun => f.daze(f.stunThreshold()),
+            .provoke => f.provoke(),
+        }
+        try std.testing.expect(f.state != from);
+        const start = Pose.of(f, 0);
+        try std.testing.expectApproxEqAbs(last.scale, start.scale, 0.0001);
+        try std.testing.expectApproxEqAbs(last.reveal, start.reveal, 0.0001);
+        try std.testing.expectApproxEqAbs(last.unfurl, start.unfurl, 0.0001);
+        for (0..sim_time.ticksOf(Reopening.time) + 1) |_| {
+            g.update(.{}, area);
+            const now = Pose.of(f, 0);
+            try std.testing.expect(@abs(now.scale - last.scale) < 0.03);
+            try std.testing.expect(@abs(now.reveal - last.reveal) < 0.05 and @abs(now.unfurl - last.unfurl) < 0.05);
+            last = now;
+        }
+        try std.testing.expect(f.reopening == null and last.reveal == 1 and last.unfurl == 1);
+        try std.testing.expectApproxEqAbs(grown, last.scale, 0.0001);
+    }
+}
+
 test "mimic rocks on its back edge then drives forward and lands flat" {
     var f = Foe.spawn(.mimic, v(2, 0, -3));
     f.state = .chase;
@@ -820,7 +907,7 @@ test "mimic rocks on its back edge then drives forward and lands flat" {
     try std.testing.expect(thrust.point(rear).y > thrust.point(front).y);
     var body = paper.Mesh{};
     defer body.deinit();
-    for (0..@import("sim_time.zig").ticksOf(hop.duration) + 1) |i| {
+    for (0..sim_time.ticksOf(hop.duration) + 1) |i| {
         f.stride = @as(f32, @floatFromInt(i)) * tick;
         f.hop_height = hop.apex * calc.arch(calc.ramp(f.stride - hop.coil, 0, hop.flight));
         const pose = Pose.of(&f, f.stride);
@@ -888,7 +975,7 @@ test "mimic grabs outside bite range and catches the hero after bite knockback" 
         const close_range = distance <= f.blowFor(Move, .bite).trigger;
         try std.testing.expect(f.using(Move, if (close_range) .bite else .grab));
         const hp = g.traveler.hp;
-        for (0..@import("sim_time.zig").ticksOf(if (close_range) 1.5 else 0.75)) |_| {
+        for (0..sim_time.ticksOf(if (close_range) 1.5 else 0.75)) |_| {
             g.update(.{}, area);
             if (g.grabber() != null) break;
         }
@@ -907,7 +994,7 @@ test "mimic hops into slap range and each committed swing hits at most once" {
     f.state = .chase;
     var high: f32 = 0;
     var landed = false;
-    for (0..@import("sim_time.zig").ticksOf(hop.duration) + 2) |_| {
+    for (0..sim_time.ticksOf(hop.duration) + 2) |_| {
         const air = f.hop_height > 0;
         const particles = g.fx.next_particle;
         g.advanceFoe(f, area);

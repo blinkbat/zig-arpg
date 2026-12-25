@@ -75,10 +75,12 @@ Use **Interact** at the Crystalline Bud where you died to recover your Fragments
 | Fire Imp | Slashes three times and can leap back. Lifts its orb to breathe fire or draws it back to throw a bouncing fireball. Both build burning. |
 | Skeleton Warrior | Swings twice in quick succession. His shield can block or shove. Once it breaks, watch for a two-handed leaping chop. |
 | Mud Golem | Give its sweep room and watch for a dash followed by a punch. Dodge the leaping slam, which breaks guard and parry. |
+| Fungal Brawler | Slow and sturdy. A hook leads into a cross. Step away when both fists go up, because the pound breaks a guard. |
 | Murkwater Corruptor | Its bulbs swell and brighten before a ring of gas rolls out. The ring hurts and builds up poison. |
 | Spine Spitter | Sleeps inside its shell at night. Gapes before firing a spine and leaves a mucus trail. |
 | Twinned Centipede | Watch for raised, open pincers before a bite and a crouch before a charge. Bites can cause bleeding. A dust ring signals where it will erupt. |
 | [Amphis, Great Twinned Toad](docs/GREAT_TWINNED_TOAD.md) | Stays calm until struck. He lashes with both tongues, slaps and throws his weight around. At half health he can leap twice and spit a stream of flies. |
+| [Neruj, Fungal Warden](docs/FUNGAL_WARDEN.md) | Every footfall hurts. One arm coils back before it whips around. Keep away from his swelling blue shrooms and out of the gas from his blue spore balls. When both arms cock back, get clear of the slaps and the slam that ends them. At half health he hauls brawlers out of the ground and hangs back behind them. |
 | Larva | Flares its glowing shell and gapes before lunging to bite. |
 | [Ljósa, Mother Lantern](docs/MOTHER_LANTERN.md) | The glowing weapon strikes next. When she curls up and shuts her eyes, hide behind a rock to avoid the blinding flash. The fallen lantern is vulnerable as larvae emerge. Switch lock between body and tail tip at any time. Watch for spit when webbed. At half health she heaves, calls more larvae, drops threads and breaks cracked rocks with flashes. |
 
@@ -111,7 +113,8 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | Save | Ctrl+S. Use **Save As** for a new file. |
 | Browse **Open map** or a destination list | In **Open map**, choose `test/` for test maps. Type the start of a name, use the wheel, press Up / Down or jump with Home / End. Enter chooses the row and Esc backs out. On a controller, use the left stick, A and B. |
 | Choose a **Script** value | Click a chevron field. Type part of a name where **Filter** appears. Use Up / Down and Enter or the left stick and A. Esc or B cancels. |
-| Edit **Script** text | Click a pencil field. Enter applies a single line. In dialogue text, Enter adds a line and Ctrl+Enter applies. |
+| Edit **Script** text | Click a pencil field and type. Enter, Tab or a click elsewhere stores it. In dialogue text, Enter adds a line and Ctrl+Enter applies. Esc cancels. |
+| Edit any text field | Drag or Shift+arrows to select. Double-click selects a word and triple-click a paragraph. Ctrl moves or deletes by word. Ctrl+A, X, C, V, Z and Y work as usual. |
 | Playtest | F5 or sidebar **Play from here** starts at the camera target. The ground menu starts at the clicked point. Esc returns to the editor. |
 | Toggle the editor's retro filters | P |
 
@@ -121,16 +124,18 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | --- | --- |
 | [Favorites](docs/MAP_EDITOR.md#favorites) | Right-click an object to **Add to Favorites**. Right-click its row to rename or remove it. Placed copies survive removal. |
 | [Terrain](docs/MAP_EDITOR.md#editor-interaction) and [ponds](docs/WATER.md#editing) | In **Ground**, choose **Sculpt height** or **Paint terrain**. Shift restores level ground or moss. **Eraser** clears textures, borders, shallows and scenery. Use **Stroke border**, **Preview & edit tile** and **Floor dimensions** for edges, materials and size. |
-| [Placement](docs/MAP_EDITOR.md#placement) | Place **Fish** in clear water or murkwater and mount a **Wall torch** on a wall or pier. Use **Fell from this end** for trunk bridges. |
-| [Cave formations](docs/MAP_EDITOR.md#cave-formations) | Find stalagmites, rock shelves and basalt columns in **Props** and crystals in **Decor**. Use **Ground** for lava pools and shallows. |
+| [Placement](docs/MAP_EDITOR.md#placement) | Place **Fish** in any liquid except lava and mount a **Wall torch** on a wall or pier. Use **Fell from this end** for trunk bridges. |
+| [Cave formations](docs/MAP_EDITOR.md#cave-formations) | Find stalagmites, rock shelves, interlocking basalt and solid crystals in **Props** and walk-through crystals in **Decor**. Use **Ground** for lava pools and shallows. |
 | [Plank bridges](docs/MAP_EDITOR.md#plank-bridges) | In **Props**, choose **Rope bridge** or **Wood bridge**. Set **Yaw**, **Length** and **Width** in **Object**. **Ricketiness** controls plank spacing and sway. |
 | [Foe behavior](docs/MAP_EDITOR.md#foe-ai) | Place a foe from **Units**. Where available, use **Object → AI** to set how it waits. Choose **Fight** to face it in a practice arena. |
 | [Spawn times](docs/MAP_EDITOR.md#spawn-times) | **Units → Fireflies** places a group. **Object → Spawn time** also applies to foes, birds, rats and fish. |
 | [Ladders, gates and loot](docs/MAP_EDITOR.md#other-props-and-fixtures) | **Raise ladder** or **Lower ladder** in **Object**. Right-click an **Iron gate**, **Pickup** or **Chest** to set the opening side or contents. |
-| [Fog doors](docs/MAP_EDITOR.md#fog-doors) | Place a **Fog door** under **Interactables**. Right-click and choose **Set boss** to link Mother Lantern. |
-| [Materials and recipes](docs/MAP_EDITOR.md#materials-and-undo) | **Look** edits instances. **Object → Generator** changes individual trees, bushes, snags, flowers, mushrooms and the Great Twinned Toad. **Edit &lt;Model&gt; defaults** or I opens shared settings. |
+| [Travelers and camp](docs/MAP_EDITOR.md#travelers-and-camp) | Place Luido, Wunda and the wolf from **Units → Travelers** and their camp from **Props → Camp**. |
+| [Fog doors](docs/MAP_EDITOR.md#fog-doors) | Place a **Fog door** under **Interactables**. Right-click and choose **Set boss** to link Mother Lantern or the Fungal Warden. |
+| [Materials and recipes](docs/MAP_EDITOR.md#materials-and-undo) | **Look** edits instances. **Object → Generator** changes individual plants, mushrooms, travelers, camp props, the Great Twinned Toad, the Fungal Warden and his brawlers. **Edit &lt;Model&gt; defaults** or I opens shared settings. |
 | [Locations and weather](docs/MAP_EDITOR.md#locations-and-weather) · [Lighting](docs/MAP_EDITOR.md#location-lighting) | In **Ground → Location**, drag a rectangle or click polygon corners. Set light and day/night weather in **Object**. |
 | [Areas](docs/MAP_EDITOR.md#area-borders) · [Caves](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers) | In **Ground → Area borders**, click three corners to name an area. Click a side to add a point. Place cave doors and vines in **Ground**. Set conversations and triggers in **Script**. |
+| [Speakers and portraits](docs/MAP_EDITOR.md#speakers-and-portraits) | Use **Portraits** to pose, light and filter portraits and save versions for different moods. Pair a name with a portrait in **Script → Speakers**. |
 
 ## Development
 
@@ -145,4 +150,5 @@ Start with the [contributor instructions](AGENTS.md) and [build and verification
 | World building | [Map editor and file format](docs/MAP_EDITOR.md) · [Water](docs/WATER.md) |
 | Creatures | [Model, rig and animation review](docs/CREATURES.md) · [Adding a foe](docs/FOES.md) · [Boss design](docs/BOSSES.md) |
 | Amphis, Great Twinned Toad | [Encounter and model](docs/GREAT_TWINNED_TOAD.md) · [Leap study](docs/TOAD_MOTION.md) · [What makes the fight work](docs/BOSSES.md#what-the-toad-teaches) |
+| Neruj, Fungal Warden | [Fight and model](docs/FUNGAL_WARDEN.md) |
 | Ljósa, Mother Lantern | [Encounter and model](docs/MOTHER_LANTERN.md) · [HUD checks](docs/LANTERN_HUD_PLAN.md) |

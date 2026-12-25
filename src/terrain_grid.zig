@@ -158,6 +158,7 @@ pub const WaterKind = enum {
     clear,
     murkwater,
     lava,
+    fungal_soup,
 
     pub fn store(kind: WaterKind, level: i8) i8 {
         return level + @as(i8, @intFromEnum(kind)) * level_count;

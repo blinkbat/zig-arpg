@@ -1,4 +1,5 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const map_items = @import("map_items.zig");
 const placement = @import("placement.zig");
 const rl = @import("raylib");
@@ -90,6 +91,7 @@ pub const Model = enum {
     golem,
     tree,
     snag,
+    fungal_snag,
     grass,
     ruins,
     brazier,
@@ -137,15 +139,31 @@ pub const Model = enum {
     stalagmite,
     rock_shelf,
     basalt_columns,
+    crystals,
     crystal_growth,
     floor_crystals,
     wall_crystals,
     corruptor,
+    fungal_warden,
+    fungal_brawler,
+    luido,
+    wunda,
+    wolf,
+    wagon,
+    tent,
+    campfire,
+    lantern_post,
+    log_seat,
+    sack,
+    weapon_rack,
+    goods_table,
+    bedroll,
 
     pub fn fullName(m: Model) [:0]const u8 {
         return switch (m) {
             .mother_lantern => comptime "Ljósa, " ++ Model.mother_lantern.name(),
             .great_twinned_toad => comptime "Amphis, " ++ Model.great_twinned_toad.name(),
+            .fungal_warden => comptime "Neruj, " ++ Model.fungal_warden.name(),
             else => m.name(),
         };
     }
@@ -165,6 +183,8 @@ pub const Model = enum {
             .fire_imp => "Fire Imp",
             .mimic => "Mimic",
             .corruptor => "Murkwater Corruptor",
+            .fungal_warden => "Fungal Warden",
+            .fungal_brawler => "Fungal Brawler",
             .golem => "Mud Golem",
             .spine_spitter => "Spine Spitter",
             .twinned_centipede => "Twinned Centipede",
@@ -173,10 +193,23 @@ pub const Model = enum {
             .larva => "Larva",
             .regal_slime => "Regal Slime",
             .hero => "Hero",
+            .luido => "Luido",
+            .wunda => "Wunda",
+            .wolf => "Wolf",
+            .wagon => "Wagon",
+            .tent => "Tent",
+            .campfire => "Campfire",
+            .lantern_post => "Lantern post",
+            .log_seat => "Log seat",
+            .sack => "Sack",
+            .weapon_rack => "Weapon rack",
+            .goods_table => "Goods table",
+            .bedroll => "Bedroll",
             .pib => "Pib",
             .slime => "Mold Slime",
             .tree => "Tree",
             .snag => "Snag",
+            .fungal_snag => "Fungal snag",
             .grass => "Grass",
             .ruins => "Ruins",
             .brazier => "Brazier",
@@ -184,6 +217,7 @@ pub const Model = enum {
             .stalagmite => "Stalagmite",
             .rock_shelf => "Rock shelf",
             .basalt_columns => "Basalt columns",
+            .crystals => "Crystals",
             .crystal_growth => "Crystal growth",
             .floor_crystals => "Floor crystals",
             .wall_crystals => "Wall crystals",
@@ -222,6 +256,8 @@ pub const Model = enum {
             .ladder => .ladder,
             .location => .floor,
             .boulder, .rock => .rocks,
+            .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs => .basalt_columns,
+            .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge => .crystals,
             inline else => |k| comptime if (k.affectsTerrain()) .floor else if (k.debris()) .debris else placement.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
         };
     }
@@ -236,9 +272,9 @@ pub const Model = enum {
 
     pub fn group(m: Model) Group {
         return switch (m) {
-            .hero, .bird, .fish, .rat, .fireflies, .great_twinned_toad => .units,
-            .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns => .props,
-            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals => .decor,
+            .hero, .bird, .fish, .rat, .fireflies, .great_twinned_toad, .luido, .wunda, .wolf => .units,
+            .tree, .snag, .fungal_snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .crystals, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table => .props,
+            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll => .decor,
             .floor, .cave, .ladder => .ground,
             .chest, .cracked_fragment, .crystal, .iron_gate, .fog_door, .crystalline_bud => .interactables,
             inline else => |model| if (comptime model.foeKind() != null) .units else @compileError("missing model group for " ++ @tagName(model)),
@@ -279,6 +315,8 @@ pub const Model = enum {
             .bird => &.{.plumage},
             .rat => &.{.fur},
             .corruptor => &.{ .corruptor_skin, .corruptor_bulbs },
+            .fungal_warden => &.{ .neruj_cap, .neruj_spots, .neruj_gills, .neruj_flesh, .neruj_fringe, .neruj_crystal, .neruj_eyes, .neruj_spores },
+            .fungal_brawler => &.{ .brawler_oyster, .brawler_chanterelle, .brawler_gills, .brawler_flesh },
             .bloat => &.{ .sac, .tendrils, .bloat_eye },
             .sporeling => &.{ .sporeling_cap, .sporeling_spots, .sporeling_gills, .sporeling_stem },
             .skeleton_warrior => &.{ .warrior_bone, .warrior_iron, .warrior_shield },
@@ -295,6 +333,7 @@ pub const Model = enum {
             .regal_slime => &.{ .regal_gel, .regal_veins, .crown_gold, .crown_crystal },
             .tree => &.{ .bark, .leaves },
             .snag => &.{.wood},
+            .fungal_snag => &.{ .fungal_snag_wood, .fungal_snag_mold, .fungal_snag_shelves, .fungal_snag_caps, .fungal_snag_gills, .fungal_snag_stems },
             .trunk_bridge => &.{ .bark, .heartwood },
             .snag_bridge => &.{ .wood, .heartwood },
             .rope_bridge => &.{ .rope_planks, .bridge_rope },
@@ -306,6 +345,7 @@ pub const Model = enum {
             .stalagmite => &.{.calcite},
             .rock_shelf => &.{.ledge_stone},
             .basalt_columns => &.{.basalt},
+            .crystals => &.{.spar},
             .crystal_growth => &.{.prism},
             .floor_crystals => &.{.floor_shard},
             .wall_crystals => &.{.wall_shard},
@@ -323,6 +363,18 @@ pub const Model = enum {
             .tablecap => &.{ .tablecap_cap, .tablecap_gills, .tablecap_stalk },
             .shipwreck => &.{.wreck_wood},
             .debris => &.{.debris_wood},
+            .luido => &.{ .luido_hide, .luido_coat, .luido_trousers, .luido_linen, .luido_scarf, .luido_hat, .luido_trim, .luido_feather, .luido_leather, .luido_brass, .luido_brows, .luido_mustache, .luido_eyes, .luido_bottle, .luido_stool_bark, .luido_stool_seat },
+            .wunda => &.{ .wunda_skin, .wunda_hair, .wunda_eyes, .wunda_robe, .wunda_shawl, .wunda_hat, .wunda_trim, .wunda_leather, .wunda_shoes, .wunda_brass, .wunda_cover, .wunda_pages, .wunda_staff },
+            .wolf => &.{ .wolf_fur, .wolf_mantle, .wolf_underfur, .wolf_eyes, .wolf_claws, .wolf_blanket, .wolf_harness, .wolf_brass },
+            .wagon => &.{ .wagon_timber, .wagon_paint, .wagon_wheels, .wagon_iron, .wagon_canvas, .wagon_cloth, .wagon_goods, .wagon_brass },
+            .tent => &.{ .tent_canvas, .tent_hem, .tent_poles, .tent_rope, .tent_bedding },
+            .campfire => &.{ .campfire_stones, .campfire_logs, .campfire_poles, .campfire_iron },
+            .lantern_post => &.{ .lantern_post_wood, .lantern_post_iron, .lantern_post_cord },
+            .log_seat => &.{ .log_seat_bark, .log_seat_wood, .log_seat_cloth },
+            .sack => &.{ .sack_cloth, .sack_cord },
+            .weapon_rack => &.{ .weapon_rack_wood, .weapon_rack_steel, .weapon_rack_brass, .weapon_rack_grips, .weapon_rack_paint },
+            .goods_table => &.{ .goods_table_wood, .goods_table_cloth, .goods_table_steel, .goods_table_brass, .goods_table_glass, .goods_table_paint },
+            .bedroll => &.{ .bedroll_blanket, .bedroll_lining, .bedroll_strap },
         };
     }
 };
@@ -476,11 +528,106 @@ pub const Part = enum {
     calcite,
     ledge_stone,
     basalt,
+    spar,
     prism,
     floor_shard,
     wall_shard,
     corruptor_skin,
     corruptor_bulbs,
+    neruj_cap,
+    neruj_spots,
+    neruj_gills,
+    neruj_flesh,
+    neruj_fringe,
+    neruj_crystal,
+    neruj_eyes,
+    neruj_spores,
+    brawler_oyster,
+    brawler_chanterelle,
+    brawler_gills,
+    brawler_flesh,
+    luido_hide,
+    luido_coat,
+    luido_trousers,
+    luido_linen,
+    luido_scarf,
+    luido_hat,
+    luido_trim,
+    luido_feather,
+    luido_leather,
+    luido_brass,
+    luido_brows,
+    luido_mustache,
+    luido_eyes,
+    luido_bottle,
+    luido_stool_bark,
+    luido_stool_seat,
+    wunda_skin,
+    wunda_hair,
+    wunda_eyes,
+    wunda_robe,
+    wunda_shawl,
+    wunda_hat,
+    wunda_trim,
+    wunda_leather,
+    wunda_shoes,
+    wunda_brass,
+    wunda_cover,
+    wunda_pages,
+    wunda_staff,
+    wolf_fur,
+    wolf_mantle,
+    wolf_underfur,
+    wolf_eyes,
+    wolf_claws,
+    wolf_blanket,
+    wolf_harness,
+    wolf_brass,
+    wagon_timber,
+    wagon_paint,
+    wagon_wheels,
+    wagon_iron,
+    wagon_canvas,
+    wagon_cloth,
+    wagon_goods,
+    wagon_brass,
+    tent_canvas,
+    tent_hem,
+    tent_poles,
+    tent_rope,
+    tent_bedding,
+    campfire_stones,
+    campfire_logs,
+    campfire_poles,
+    campfire_iron,
+    lantern_post_wood,
+    lantern_post_iron,
+    lantern_post_cord,
+    log_seat_bark,
+    log_seat_wood,
+    log_seat_cloth,
+    sack_cloth,
+    sack_cord,
+    weapon_rack_wood,
+    weapon_rack_steel,
+    weapon_rack_brass,
+    weapon_rack_grips,
+    weapon_rack_paint,
+    goods_table_wood,
+    goods_table_cloth,
+    goods_table_steel,
+    goods_table_brass,
+    goods_table_glass,
+    goods_table_paint,
+    bedroll_blanket,
+    bedroll_lining,
+    bedroll_strap,
+    fungal_snag_wood,
+    fungal_snag_mold,
+    fungal_snag_shelves,
+    fungal_snag_caps,
+    fungal_snag_gills,
+    fungal_snag_stems,
 
     pub fn savedPart(p: Part) Part {
         return switch (p) {
@@ -507,6 +654,88 @@ pub const Part = enum {
             .imp_horns => "Horns",
             .imp_wings => "Wings",
             .plumage => "Plumage",
+            .luido_hide => "Hide",
+            .luido_coat => "Greatcoat",
+            .luido_trousers => "Trousers",
+            .luido_linen => "Shirt",
+            .luido_scarf => "Scarf",
+            .luido_hat => "Hat",
+            .luido_trim => "Trim",
+            .luido_feather => "Feather",
+            .luido_leather => "Leather",
+            .luido_brass => "Brass",
+            .luido_brows => "Brows",
+            .luido_mustache => "Mustache",
+            .luido_eyes => "Eyes",
+            .luido_bottle => "Bottle",
+            .luido_stool_bark => "Stool bark",
+            .luido_stool_seat => "Stool seat",
+            .wunda_skin => "Skin",
+            .wunda_hair => "Hair",
+            .wunda_eyes => "Eyes",
+            .wunda_robe => "Robe",
+            .wunda_shawl => "Shawl",
+            .wunda_hat => "Hat",
+            .wunda_trim => "Trim",
+            .wunda_leather => "Leather",
+            .wunda_shoes => "Shoes",
+            .wunda_brass => "Brass",
+            .wunda_cover => "Tome",
+            .wunda_pages => "Pages",
+            .wunda_staff => "Staff",
+            .wolf_fur => "Fur",
+            .wolf_mantle => "Mantle",
+            .wolf_underfur => "Underfur",
+            .wolf_eyes => "Eyes",
+            .wolf_claws => "Nose and claws",
+            .wolf_blanket => "Blanket",
+            .wolf_harness => "Harness",
+            .wolf_brass => "Fittings",
+            .wagon_timber => "Timber",
+            .wagon_paint => "Side boards",
+            .wagon_wheels => "Wheels",
+            .wagon_iron => "Iron",
+            .wagon_canvas => "Canvas",
+            .wagon_cloth => "Rugs and sacks",
+            .wagon_goods => "Goods",
+            .wagon_brass => "Fittings",
+            .tent_canvas => "Canvas",
+            .tent_hem => "Hem and patches",
+            .tent_poles => "Poles and pegs",
+            .tent_rope => "Ropes",
+            .tent_bedding => "Bedding",
+            .campfire_stones => "Stones",
+            .campfire_logs => "Logs",
+            .campfire_poles => "Tripod",
+            .campfire_iron => "Kettle",
+            .lantern_post_wood => "Post",
+            .lantern_post_iron => "Lantern",
+            .lantern_post_cord => "Cord and stones",
+            .log_seat_bark => "Bark",
+            .log_seat_wood => "Seat",
+            .log_seat_cloth => "Cushion",
+            .sack_cloth => "Cloth",
+            .sack_cord => "Cord",
+            .weapon_rack_wood => "Frame",
+            .weapon_rack_steel => "Steel",
+            .weapon_rack_brass => "Brass",
+            .weapon_rack_grips => "Grips",
+            .weapon_rack_paint => "Shield",
+            .goods_table_wood => "Timber",
+            .goods_table_cloth => "Cloth",
+            .goods_table_steel => "Steel",
+            .goods_table_brass => "Brass",
+            .goods_table_glass => "Bottles",
+            .goods_table_paint => "Paint",
+            .bedroll_blanket => "Blanket",
+            .bedroll_lining => "Lining",
+            .bedroll_strap => "Straps",
+            .fungal_snag_wood => "Wood",
+            .fungal_snag_mold => "Mold",
+            .fungal_snag_shelves => "Shelves",
+            .fungal_snag_caps => "Caps",
+            .fungal_snag_gills => "Gills",
+            .fungal_snag_stems => "Stems",
             .toad_skin => "Skin",
             .toad_heads => "Heads",
             .toad_belly => "Belly",
@@ -534,6 +763,18 @@ pub const Part = enum {
             .lantern_claws => "Claws",
             .lantern_tail => "Tail",
             .corruptor_skin => "Skin",
+            .neruj_cap => "Cap",
+            .neruj_spots => "Bumps",
+            .neruj_gills => "Gills",
+            .neruj_flesh => "Flesh",
+            .neruj_fringe => "Fringe",
+            .neruj_crystal => "Crystal",
+            .neruj_eyes => "Eyes",
+            .neruj_spores => "Spores",
+            .brawler_oyster => "Oyster cap",
+            .brawler_chanterelle => "Chanterelle cap",
+            .brawler_gills => "Gills",
+            .brawler_flesh => "Flesh",
             .corruptor_bulbs, .lantern_bulbs => "Bulbs",
             .lantern_hole => "Hole",
             .larva_shell => "Shell",
@@ -581,7 +822,7 @@ pub const Part = enum {
             .calcite => "Calcite",
             .ledge_stone => "Layers",
             .basalt => "Basalt",
-            .prism, .floor_shard, .wall_shard => "Crystals",
+            .spar, .prism, .floor_shard, .wall_shard => "Crystals",
             .rock => "Rock",
             .pebble => "Pebbles",
             .stump_bark => "Bark",
@@ -611,7 +852,7 @@ pub const Part = enum {
 
     pub fn procedural(p: Part) bool {
         return switch (part_models.get(p)) {
-            .tree, .snag, .grass => true,
+            .tree, .snag, .fungal_snag, .grass => true,
             else => false,
         };
     }
@@ -628,9 +869,14 @@ pub const Part = enum {
         return part_models.get(p) == .fog_door;
     }
 
+    // Luido keeps his stool out of sight until he uses it, so previews of its parts draw it in his hand.
+    pub fn stool(p: Part) bool {
+        return p == .luido_stool_bark or p == .luido_stool_seat;
+    }
+
     pub fn colorOnly(p: Part) bool {
         return switch (p) {
-            .pickup_glow, .rest_crystal, .rest_glow, .bud_crystal, .bud_stem, .bud_motes, .lantern_eyes, .lantern_bulbs, .larva_eyes, .corruptor_bulbs => true,
+            .pickup_glow, .rest_crystal, .rest_glow, .bud_crystal, .bud_stem, .bud_motes, .lantern_eyes, .lantern_bulbs, .larva_eyes, .corruptor_bulbs, .neruj_crystal, .neruj_eyes, .neruj_spores => true,
             else => false,
         };
     }
@@ -650,6 +896,12 @@ pub const Part = enum {
     pub fn pigment(p: Part) u24 {
         return switch (p) {
             .rope_planks => 0xa87749,
+            .fungal_snag_wood => 0x655850,
+            .fungal_snag_mold => 0x8f8387,
+            .fungal_snag_shelves => 0xa9683f,
+            .fungal_snag_caps => 0x7c4a5c,
+            .fungal_snag_gills => 0xcbb28c,
+            .fungal_snag_stems => 0xb8a58c,
             .bridge_rope => 0xd5ab67,
             .wood_planks => 0xad8054,
             .bridge_frame => 0x674532,
@@ -664,6 +916,82 @@ pub const Part = enum {
             .imp_horns => 0xad7857,
             .imp_wings => 0xa04731,
             .plumage => 0xf6f3e9,
+            .luido_hide => 0xa67062,
+            .luido_coat => 0x37585c,
+            .luido_trousers => 0x56565d,
+            .luido_linen => 0x9a8d73,
+            .luido_scarf => 0x7c423c,
+            .luido_hat => 0x574258,
+            .luido_trim => 0x957543,
+            .luido_feather => 0x5f7a50,
+            .luido_leather => 0x574034,
+            .luido_brass => 0xa98343,
+            .luido_brows => 0x60463a,
+            .luido_mustache => 0x32211f,
+            .luido_eyes => 0x91744a,
+            .luido_bottle => 0x445244,
+            .luido_stool_bark => 0x503d38,
+            .luido_stool_seat => 0x836f56,
+            .wunda_skin => 0x9d7863,
+            .wunda_hair => 0x6e4436,
+            .wunda_eyes => 0x768c7c,
+            .wunda_robe => 0x513b46,
+            .wunda_shawl => 0x423f4b,
+            .wunda_hat => 0x484150,
+            .wunda_trim => 0x756043,
+            .wunda_leather => 0x523c33,
+            .wunda_shoes => 0x6b4a34,
+            .wunda_brass => 0xa98343,
+            .wunda_cover => 0x344242,
+            .wunda_pages => 0xb4a687,
+            .wunda_staff => 0x614e43,
+            .wolf_fur => 0x6e6760,
+            .wolf_mantle => 0x4a474a,
+            .wolf_underfur => 0x908374,
+            .wolf_eyes => 0xc39749,
+            .wolf_claws => 0x312b34,
+            .wolf_blanket => 0x655648,
+            .wolf_harness => 0x563c32,
+            .wolf_brass => 0x8e7241,
+            .wagon_timber => 0x6b5240,
+            .wagon_paint => 0x445250,
+            .wagon_wheels => 0x654f3c,
+            .wagon_iron => 0x43434e,
+            .wagon_canvas => 0x8f836a,
+            .wagon_cloth => 0x634f49,
+            .wagon_goods => 0x7d573f,
+            .wagon_brass => 0x8a6f42,
+            .tent_canvas => 0x91856c,
+            .tent_hem => 0x5e4f46,
+            .tent_poles => 0x564238,
+            .tent_rope => 0x8e7d5d,
+            .tent_bedding => 0x4b575d,
+            .campfire_stones => 0x6a6766,
+            .campfire_logs => 0x523f37,
+            .campfire_poles => 0x564238,
+            .campfire_iron => 0x43434e,
+            .lantern_post_wood => 0x594439,
+            .lantern_post_iron => 0x46434a,
+            .lantern_post_cord => 0x776f5c,
+            .log_seat_bark => 0x503d38,
+            .log_seat_wood => 0x836f56,
+            .log_seat_cloth => 0x59494d,
+            .sack_cloth => 0x7e6e54,
+            .sack_cord => 0x655543,
+            .weapon_rack_wood => 0x71563f,
+            .weapon_rack_steel => 0x97a3a6,
+            .weapon_rack_brass => 0xa98343,
+            .weapon_rack_grips => 0x5a3b31,
+            .weapon_rack_paint => 0x6d3a3a,
+            .goods_table_wood => 0x7a5e44,
+            .goods_table_cloth => 0x5d4a63,
+            .goods_table_steel => 0x97a3a6,
+            .goods_table_brass => 0xa98343,
+            .goods_table_glass => 0x4e6f69,
+            .goods_table_paint => 0x6d3a3a,
+            .bedroll_blanket => 0x4b575d,
+            .bedroll_lining => 0x877b64,
+            .bedroll_strap => 0x574034,
             .fur => 0x7b6d62,
             .snail_flesh => 0x777e61,
             .snail_shell => 0x907357,
@@ -681,6 +1009,18 @@ pub const Part = enum {
             .lantern_tail => 0x5c6a71,
             .lantern_bulbs => 0x9dffd2,
             .corruptor_skin => 0x554862,
+            .neruj_cap => 0x5c2529,
+            .neruj_spots => 0xb2362c,
+            .neruj_gills => 0x6b3d4a,
+            .neruj_flesh => 0xb3a184,
+            .neruj_fringe => 0x8a4a3c,
+            .neruj_crystal => 0x58cfe0,
+            .neruj_eyes => 0xffd45a,
+            .neruj_spores => 0x4f86ff,
+            .brawler_oyster => 0x6d6a78,
+            .brawler_chanterelle => 0xa06d34,
+            .brawler_gills => 0xc2b08f,
+            .brawler_flesh => 0xa3927a,
             .corruptor_bulbs => 0xe9f58c,
             .lantern_hole => 0x4b3c30,
             .larva_shell => 0x71838a,
@@ -739,7 +1079,7 @@ pub const Part = enum {
             .calcite => 0xb59d80,
             .ledge_stone => 0x947966,
             .basalt => 0x696479,
-            .prism, .floor_shard, .wall_shard => 0x69b7b0,
+            .spar, .prism, .floor_shard, .wall_shard => 0x69b7b0,
             .rock, .pebble => 0x8a867c,
             .stump_bark => 0x5b4434,
             .heartwood => 0xb49470,
@@ -793,14 +1133,23 @@ pub const Part = enum {
         return if (p.cover() != null) 9 else 11;
     }
 
+    fn polished(p: Part) bool {
+        return switch (p) {
+            .luido_brass, .wunda_brass, .wolf_brass, .wagon_iron, .wagon_brass, .campfire_iron, .lantern_post_iron, .weapon_rack_steel, .weapon_rack_brass, .goods_table_steel, .goods_table_brass => true,
+            else => false,
+        };
+    }
+
     fn defaults(p: Part) Material {
         var m = Material.fromPigment(p.pigment());
         m.shininess = switch (p) {
             .sac, .snail_shell, .snail_spines => neutral,
             .sporeling_cap => 86,
+            .neruj_cap => 96,
+            .brawler_oyster, .brawler_chanterelle => 72,
             .corruptor_skin => 148,
             .imp_horns => 56,
-            .prism, .floor_shard, .wall_shard => 123,
+            .spar, .prism, .floor_shard, .wall_shard => 123,
             .warrior_iron => 212,
             .toad_skin => 154,
             .toad_heads => 164,
@@ -813,8 +1162,24 @@ pub const Part = enum {
             .toad_tongue => 194,
             .toad_web => 121,
             .toad_pads => 167,
+            .luido_leather => 60,
+            .luido_eyes => 150,
+            .luido_bottle => 190,
+            .wunda_eyes => 140,
+            .wunda_leather, .wunda_shoes => 60,
+            .wunda_cover => 50,
+            .wolf_eyes => 190,
+            .wolf_claws => 150,
+            .wolf_harness => 70,
+            .wagon_goods => 70,
+            .goods_table_glass => 190,
+            .bedroll_strap => 40,
             else => 0,
         };
+        if (p.polished()) {
+            m.shininess = 245;
+            m.metalness = 210;
+        }
         if (p == .warrior_iron) m.metalness = 52;
         if (p.cover()) |c| {
             const look = cover_looks.get(c);
@@ -828,7 +1193,7 @@ pub const Part = enum {
             .hat => m.pattern = .ash,
             .coat => m.pattern = .peat,
             .cape => m.pattern = .moss,
-            .corruptor_skin, .toad_skin, .toad_heads, .toad_warts => {
+            .corruptor_skin, .neruj_cap, .brawler_oyster, .brawler_chanterelle, .toad_skin, .toad_heads, .toad_warts => {
                 m.pattern = .mottled;
                 m.variance = 43;
             },
@@ -840,13 +1205,19 @@ pub const Part = enum {
                 m.pattern = .pebbles;
                 m.variance = 24;
             },
-            .snail_flesh, .snail_shell, .snail_spines, .centipede_shell, .centipede_legs, .centipede_pincers, .lantern_head, .lantern_antennae, .lantern_thorax, .lantern_body, .lantern_legs, .lantern_claws, .lantern_tail, .lantern_hole, .larva_shell, .larva_head, .larva_lip, .larva_teeth, .larva_legs => {
+            .snail_flesh, .snail_shell, .snail_spines, .centipede_shell, .centipede_legs, .centipede_pincers, .lantern_head, .lantern_antennae, .lantern_thorax, .lantern_body, .lantern_legs, .lantern_claws, .lantern_tail, .lantern_hole, .larva_shell, .larva_head, .larva_lip, .larva_teeth, .larva_legs, .neruj_gills, .neruj_flesh, .neruj_fringe, .brawler_gills, .brawler_flesh => {
                 m.pattern = .ash;
                 m.variance = 32;
             },
-            .prism, .floor_shard, .wall_shard => {
+            .spar, .prism, .floor_shard, .wall_shard => {
                 m.variance = 6;
                 m.smoothness = 87;
+                if (p == .spar) {
+                    m.hue_low = 104;
+                    m.hue_high = 176;
+                    m.value_low = 112;
+                    m.value_high = 142;
+                }
             },
             .calcite, .ledge_stone, .basalt, .rock, .pebble => {
                 m.pattern = .pebbles;
@@ -857,7 +1228,15 @@ pub const Part = enum {
                 m.variance = 78;
                 m.size = 63;
             },
-            .fungus_cap, .fungus_gills, .fungus_stalk, .sporeling_cap, .sporeling_spots, .sporeling_gills, .sporeling_stem => {
+            .fungal_snag_wood => {
+                m.pattern = .wood_grain;
+                m.variance = 40;
+            },
+            .fungal_snag_mold => {
+                m.pattern = .mottled;
+                m.variance = 46;
+            },
+            .fungal_snag_shelves, .fungal_snag_caps, .fungal_snag_gills, .fungal_snag_stems, .fungus_cap, .fungus_gills, .fungus_stalk, .sporeling_cap, .sporeling_spots, .sporeling_gills, .sporeling_stem => {
                 m.pattern = .ash;
                 m.variance = 15;
             },
@@ -868,6 +1247,127 @@ pub const Part = enum {
             .rope_planks, .wood_planks, .bridge_frame, .stump_bark, .heartwood, .wreck_wood, .debris_wood => {
                 m.pattern = .wood_grain;
                 m.variance = 36;
+            },
+            .luido_hide, .wolf_harness => {
+                m.pattern = .mottled;
+                m.variance = 26;
+            },
+            .luido_coat, .wunda_robe => {
+                m.pattern = .twill;
+                m.variance = 30;
+            },
+            .luido_trousers => {
+                m.pattern = .twill;
+                m.variance = 24;
+            },
+            .luido_linen => {
+                m.pattern = .crosshatch;
+                m.variance = 18;
+            },
+            .luido_scarf, .wagon_cloth, .goods_table_cloth => {
+                m.pattern = .herringbone;
+                m.variance = 34;
+            },
+            .luido_hat => {
+                m.pattern = .ash;
+                m.variance = 30;
+            },
+            .luido_leather, .wunda_leather, .wunda_shoes, .weapon_rack_grips => {
+                m.pattern = .mottled;
+                m.variance = 30;
+            },
+            .luido_brows, .luido_mustache, .luido_feather, .wolf_claws => m.variance = 10,
+            .luido_bottle, .wunda_skin => m.variance = 8,
+            .wunda_hair => {
+                m.pattern = .wood_grain;
+                m.variance = 24;
+            },
+            .wunda_shawl => {
+                m.pattern = .crosshatch;
+                m.variance = 36;
+            },
+            .wunda_hat => {
+                m.pattern = .ash;
+                m.variance = 32;
+            },
+            .luido_trim, .wunda_trim, .wunda_pages => m.variance = 14,
+            .wunda_cover => {
+                m.pattern = .mottled;
+                m.variance = 28;
+            },
+            .wunda_staff, .campfire_logs, .lantern_post_wood, .weapon_rack_wood, .goods_table_wood => {
+                m.pattern = .wood_grain;
+                m.variance = 40;
+            },
+            .wolf_fur, .wolf_mantle => {
+                m.pattern = .rough_grass;
+                m.variance = 34;
+            },
+            .wolf_underfur => {
+                m.pattern = .rough_grass;
+                m.variance = 26;
+            },
+            .wolf_blanket => {
+                m.pattern = .twill;
+                m.variance = 34;
+            },
+            .wolf_brass, .wagon_brass => m.variance = 12,
+            .wagon_timber, .wagon_wheels, .tent_poles, .campfire_poles => {
+                m.pattern = .wood_grain;
+                m.variance = 38;
+            },
+            .wagon_paint => {
+                m.pattern = .wood_grain;
+                m.variance = 30;
+            },
+            .wagon_canvas, .tent_canvas => {
+                m.pattern = .twill;
+                m.variance = 26;
+            },
+            .wagon_goods, .weapon_rack_paint, .goods_table_paint => m.variance = 18,
+            .tent_hem => {
+                m.pattern = .twill;
+                m.variance = 28;
+            },
+            .tent_rope => {
+                m.pattern = .herringbone;
+                m.variance = 26;
+            },
+            .tent_bedding, .log_seat_cloth, .bedroll_blanket => {
+                m.pattern = .crosshatch;
+                m.variance = 28;
+            },
+            .campfire_stones => {
+                m.pattern = .pebbles;
+                m.variance = 34;
+            },
+            .lantern_post_cord => {
+                m.pattern = .pebbles;
+                m.variance = 26;
+            },
+            .luido_stool_bark, .log_seat_bark => {
+                m.pattern = .wood_grain;
+                m.variance = 44;
+            },
+            .luido_stool_seat, .log_seat_wood => {
+                m.pattern = .wood_grain;
+                m.variance = 34;
+            },
+            .sack_cloth => {
+                m.pattern = .crosshatch;
+                m.variance = 30;
+            },
+            .sack_cord => {
+                m.pattern = .herringbone;
+                m.variance = 24;
+            },
+            .bedroll_lining => {
+                m.pattern = .twill;
+                m.variance = 22;
+            },
+            .bedroll_strap => {
+                m.pattern = .mottled;
+                m.variance = 24;
             },
             else => m.variance = 0,
         }
@@ -895,7 +1395,7 @@ const cover_looks = std.EnumArray(terrain.Cover, CoverLook).init(.{
 });
 
 const part_models = blk: {
-    @setEvalBranchQuota(3_000);
+    @setEvalBranchQuota(10_000);
     var owners = std.EnumArray(Part, Model).initUndefined();
     var assigned = std.EnumSet(Part).initEmpty();
     for (std.enums.values(Model)) |model| {
@@ -1049,8 +1549,8 @@ pub const shader_material_data = blk: {
             .rope_bridge, .wood_bridge => .local,
             .ladder => .world,
             .hero, .pib, .golem => .paper,
-            .corruptor, .skeleton_warrior, .bird, .rat, .bloat, .sporeling, .fire_imp, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
-            .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => .world,
+            .corruptor, .fungal_warden, .fungal_brawler, .skeleton_warrior, .bird, .rat, .bloat, .sporeling, .fire_imp, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
+            .tree, .snag, .fungal_snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .crystals, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => .world,
             .trunk_bridge, .snag_bridge => unreachable,
         };
         const cover_slot: u32 = if (part.cover()) |painted| @as(u32, @intFromEnum(painted)) + 1 else 0;
@@ -1088,7 +1588,16 @@ pub const shader_material_data = blk: {
     const ink_list = inks;
     const mean_list = means;
     const dye_list = dyes;
-    const trait_list = traits;
+    // NVIDIA gives every array element its own register, so four parts share an ivec4.
+    var packed_traits: [std.math.divCeil(usize, part_count, 4) catch unreachable][]const u8 = undefined;
+    for (&packed_traits, 0..) |*group, i| {
+        var lanes: [4][]const u8 = @splat("0");
+        for (&lanes, 0..) |*lane, k| if (4 * i + k < part_count) {
+            lane.* = traits[4 * i + k];
+        };
+        group.* = fmt("ivec4({s},{s},{s},{s})", .{ lanes[0], lanes[1], lanes[2], lanes[3] });
+    }
+    const trait_list = packed_traits;
     var solid_ids: [solid_parts.len][]const u8 = undefined;
     for (solid_parts, &solid_ids) |part, *id| id.* = fmt("{d}", .{@intFromEnum(part)});
     const solid_part_list = solid_ids;
@@ -1108,12 +1617,13 @@ pub const shader_material_data = blk: {
         array("int", "coverParts", "coverCount", &cover_part_list) ++
         array("vec2", "coverEdgeScale", "coverCount", &edge_scale_list) ++
         array("float", "coverTufts", "coverCount", &cover_tuft_list) ++
-        array("int", "partTraits", "partCount", &trait_list) ++
-        fmt("bool partPlant(int p) {{ return (partTraits[p] & {d}) != 0; }}\n" ++
-            "bool partLocalUV(int p) {{ return (partTraits[p] & {d}) != 0; }}\n" ++
-            "bool partPaper(int p) {{ return (partTraits[p] & {d}) != 0; }}\n" ++
-            "bool partVaried(int p) {{ return (partTraits[p] & {d}) != 0; }}\n" ++
-            "int partCover(int p) {{ return (partTraits[p] >> {d}) - 1; }}\n", .{
+        array("ivec4", "partTraits", fmt("{d}", .{trait_list.len}), &trait_list) ++
+        "int partTrait(int p) { return partTraits[p >> 2][p & 3]; }\n" ++
+        fmt("bool partPlant(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
+            "bool partLocalUV(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
+            "bool partPaper(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
+            "bool partVaried(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
+            "int partCover(int p) {{ return (partTrait(p) >> {d}) - 1; }}\n", .{
             PartFlags.mask("plant"), PartFlags.mask("local_uv"), PartFlags.mask("paper"), PartFlags.mask("varied"), @bitSizeOf(PartFlags),
         }) ++
         array("int", "clothRows", fmt("{d}", .{rows.len}), &row_list);
@@ -1187,19 +1697,21 @@ pub const Slider = enum {
         return std.mem.indexOfScalar(Slider, &strata_sliders, s) != null;
     }
 
-    pub fn valueText(s: Slider, value: u8, buf: []u8) [:0]const u8 {
-        if (s.isRgb()) return std.fmt.bufPrintZ(buf, "{d}", .{value}) catch unreachable;
-        if (s.isStrata()) return std.fmt.bufPrintZ(buf, "{d}%", .{@as(i32, @intFromFloat(@round(Strata.factor(s, value) * 100)))}) catch unreachable;
+    const degrees = " deg";
+    pub const ValueText = text_format.Format("{d}{s}", .{ i32, degrees.len });
+
+    pub fn valueText(s: Slider, value: u8, buf: *ValueText.Buffer) [:0]const u8 {
+        if (s.isRgb()) return ValueText.print(buf, .{ value, "" });
+        if (s.isStrata()) return ValueText.print(buf, .{ @intFromFloat(@round(Strata.factor(s, value) * 100)), "%" });
         const amount = signedUnit(value);
         const shown: struct { f32, []const u8 } = switch (s) {
-            .hue, .hue_low, .hue_high => .{ amount * 180, " deg" },
+            .hue, .hue_low, .hue_high => .{ amount * 180, degrees },
             .saturation, .contrast => .{ (1 + amount) * 100, "%" },
             .brightness, .value_low, .value_high => .{ amount * 100, "%" },
             .smoothness, .variance, .size, .metalness, .shininess => .{ unit(value) * 100, "%" },
             .red, .green, .blue, .spacing, .banding, .waviness, .grit => unreachable,
         };
-        const n: i32 = @intFromFloat(@round(shown[0]));
-        return std.fmt.bufPrintZ(buf, "{d}{s}", .{ n, shown[1] }) catch unreachable;
+        return ValueText.print(buf, .{ @intFromFloat(@round(shown[0])), shown[1] });
     }
 };
 
@@ -1438,7 +1950,23 @@ pub const WaterLook = struct {
             };
         }
 
-        pub fn valueFormat(comptime c: Control) []const u8 {
+        pub const ValueBuffer = text_format.Shared(blk: {
+            var formats: [std.enums.values(Control).len]type = undefined;
+            for (std.enums.values(Control), &formats) |c, *T| T.* = ValueText(c);
+            break :blk formats;
+        });
+
+        fn ValueText(comptime c: Control) type {
+            return text_format.Format(c.valueFormat(), .{f32});
+        }
+
+        pub fn valueText(control: Control, buf: *ValueBuffer, value: f32) [:0]const u8 {
+            return switch (control) {
+                inline else => |c| ValueText(c).print(buf, .{value}),
+            };
+        }
+
+        fn valueFormat(comptime c: Control) []const u8 {
             return switch (c) {
                 .reflection, .transparency, .refraction, .ripples => "{d:.0}%",
                 .fade_height => "{d:.1} m",
@@ -1606,6 +2134,7 @@ pub fn tailoredParts(kind: placement.Kind) []const Part {
 }
 
 pub const max_tailored_parts = blk: {
+    @setEvalBranchQuota(10_000);
     var most = 0;
     for (std.enums.values(placement.Kind)) |kind| most = @max(most, tailoredParts(kind).len);
     break :blk most;
@@ -1671,7 +2200,7 @@ pub const Fitting = struct {
 pub const Cut = struct { part: Part, tailor: Tailor };
 
 pub const uncut_alpha: u8 = std.math.maxInt(u8);
-pub const solid_parts = [_]Part{ .stone, .rock, .calcite, .ledge_stone, .basalt };
+pub const solid_parts = [_]Part{ .stone, .rock, .calcite, .ledge_stone, .basalt, .spar, .wagon_timber, .wagon_paint, .wagon_wheels, .wagon_iron, .wagon_canvas, .wagon_cloth, .wagon_goods, .wagon_brass, .tent_canvas, .tent_hem, .tent_poles, .tent_rope, .tent_bedding };
 
 fn uncutAlphaOf(part: Part) u8 {
     return uncut_alpha - @as(u8, @intCast(std.mem.indexOfScalar(Part, &solid_parts, part).?));

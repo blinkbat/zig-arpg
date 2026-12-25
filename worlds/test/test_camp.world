@@ -1,0 +1,19 @@
+version: 8
+name: Luido's camp
+floor: 24 24
+start: 1.9 3.6 200
+at: luido 0.65 0.6 0 1 seed=13
+at: goods_table 0.7 1.5 0 1 seed=2
+at: weapon_rack 2.75 -0.5 -10 1 seed=4
+at: wolf -0.3 -1.8 70 1 seed=3
+at: wagon -2.405 -2.566 70 1 seed=5
+at: tent -3.8 1.6 42 1 seed=8
+at: campfire -0.9 2.4 0 1 seed=1
+at: log_seat -0.15 3.55 0 1 seed=2
+at: log_seat -1.95 3.4 40 1 seed=5
+at: barrel -2 0.15 0 1 seed=3
+at: crate -1.25 0 17 1 seed=4
+at: sack -0.55 0.35 57 1 seed=6
+at: lantern_post 1.7 0.9 12 1 seed=7
+at: bedroll 1.9 2.3 100 1 seed=9
+at: wunda 3.3 1.5 0 1 seed=11

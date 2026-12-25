@@ -37,7 +37,6 @@ const V = rl.Vector3;
 const v = V.init;
 const gpa = std.heap.page_allocator;
 
-// Reserved for the draggable start marker.
 pub const start_id: u32 = std.math.maxInt(u32);
 pub const start_marker = struct {
     pub const pick_radius: f32 = 0.7;
@@ -86,7 +85,7 @@ pub const ActorOwner = enum { view, game };
 pub fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
     return switch (cap) {
         .gates, .braziers, .spawns, .bridges, .fireflies, .locations => .view,
-        .items, .chests, .crystals, .birds, .rats, .schools, .caves => .game,
+        .items, .chests, .crystals, .birds, .rats, .campers, .schools, .caves => .game,
         .ramps, .ladders, .trees, .ruins, .props => null,
     };
 }
@@ -430,7 +429,7 @@ pub const Editor = struct {
     fn recordChange(e: *Editor, id: u32, kind: map_placement.Kind, material_only: bool) void {
         e.placement_serial +%= 1;
         if (arena.PlacementCap.of(kind)) |cap| {
-            if (actorOwner(cap) != null) e.actor_serial +%= 1;
+            if (actorOwner(cap) != null or arena.litKind(kind)) e.actor_serial +%= 1;
         }
         if (e.changes.getOrPut(gpa, id)) |entry| {
             const only_color = material_only and (!entry.found_existing or entry.value_ptr.material_only);
@@ -678,7 +677,6 @@ pub const Editor = struct {
         return v(x, arena.floor_y + 0.02 + e.topAt(x, z), z);
     }
 
-    // Only position and yaw transfer back to the hero start.
     pub const startStandIn = editor_placement.startStandIn;
     pub const placementOf = editor_placement.placementOf;
     pub const setField = editor_placement.setField;
@@ -716,6 +714,7 @@ pub const DetailRows = editor_commands.DetailRows;
 pub const Action = editor_commands.Action;
 pub const bossCandidate = editor_commands.bossCandidate;
 pub const firstOfKind = editor_commands.firstOfKind;
+pub const kind_label_max = editor_commands.kind_label_max;
 pub const kindLabel = editor_commands.kindLabel;
 pub const extras = editor_commands.extras;
 pub const Menu = editor_commands.Menu;

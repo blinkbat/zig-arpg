@@ -10,6 +10,7 @@ const game_harm = @import("game_harm.zig");
 const game_projectiles = @import("game_projectiles.zig");
 const game_rest = @import("game_rest.zig");
 const foe_model = @import("foe.zig");
+const fungal = @import("fungal_warden.zig");
 const projectiles = @import("projectile.zig");
 const ailment_model = @import("ailments.zig");
 const game_fixture = @import("game_fixture.zig");
@@ -69,7 +70,7 @@ const torso_y = combat.torso_y;
 const trail_fraction = game.trail_fraction;
 const tuning = foe_model.tuning;
 const v = V.init;
-const zero = game.zero;
+const zero = calc.zero;
 
 test "foe trails retain the full slam after wraparound without reserving history for flies" {
     var foe = Foe.spawn(.golem, zero);
@@ -335,7 +336,7 @@ test "Mother Lantern extends a cached peer range when her brood fills a later sl
     var peers = foe_ai.Peers{ .slots = &g.foes };
     try std.testing.expectEqual(@as(usize, 1), peers.occupied().len);
     game_foes.stepFoe(&g, mother, area, &peers);
-    try std.testing.expect(g.foes[foe_slots - 1].brood);
+    try std.testing.expect(g.foes[foe_slots - 1].summoner != null);
     try std.testing.expectEqual(@as(usize, foe_slots), peers.occupied().len);
 }
 
@@ -354,7 +355,7 @@ test "a brood born beyond a healer's cached peers takes its turn in the same tic
     for (2..foe_slots - 1) |i| g.pending_foes.set(i);
     game_foes.advanceFoes(&g, area);
     const child = &g.foes[foe_slots - 1];
-    try std.testing.expect(child.brood and child.idle_weight != null);
+    try std.testing.expect(child.summoner != null and child.idle_weight != null);
 }
 
 test "the first cave Pib stays hidden until aggro and a neutral Pib waits for a hit" {
@@ -489,7 +490,6 @@ test "a hit interrupts a centipede diving to rest outside ambush range" {
     const c = &f.centipede_motion.?;
     c.enter(.surface);
     f.headHome();
-    f.return_left = foe_ai.return_timeout;
     game_foes.advanceFoe(&g, f, area);
     for (0..ticksOf(centipede.dive_time / 4)) |_| game_foes.advanceFoe(&g, f, area);
     try std.testing.expect(c.resting_dive and !f.buried());
@@ -515,7 +515,6 @@ test "a returning centipede burrows to rest without healing or using a charge" {
     f.hp = @max(f.max_hp / 2, 1);
     const life = f.hp;
     f.headHome();
-    f.return_left = foe_ai.return_timeout;
     game_foes.advanceFoe(&g, &f, area);
     try std.testing.expect(f.state == .idle and c.burrow == .diving);
     for (0..ticksOf(centipede.dive_time / 2)) |_| game_foes.advanceFoe(&g, &f, area);
@@ -891,6 +890,32 @@ test "attack-moving home acquires beyond melee range, pursues, fights and resume
     try std.testing.expectEqual(FoeState.chase, foe.state);
 }
 
+test "a foe that loses the hero again on the way home gets the full time to return" {
+    var map = world_file.World{ .floor_w = 96, .floor_d = 96 };
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    var foe = Foe.spawn(.pib, zero);
+    foe.pos.x = leash_radius;
+    foe.headHome();
+    foe.return_left = 2 * tick;
+    g.pos = foe.pos.add(v(aggro_range / 2, 0, 0));
+    game_foes.advanceFoe(&g, &foe, area);
+    try std.testing.expectEqual(FoeState.chase, foe.state);
+    g.pos = v(-leash_radius * 2, 0, 0);
+    game_foes.advanceFoe(&g, &foe, area);
+    try std.testing.expectEqual(FoeState.returning, foe.state);
+    try std.testing.expectApproxEqAbs(return_timeout, foe.return_left, 2 * tick);
+    for (0..ticksOf(return_timeout)) |_| {
+        game_foes.advanceFoe(&g, &foe, area);
+        if (foe.state == .idle) break;
+    }
+    try std.testing.expectEqual(zero, foe.home);
+    try std.testing.expect(foe.state == .idle and distXZ(foe.pos, zero) < 0.6);
+}
+
 test "a foe that gives up on getting home still spots the hero where it stopped" {
     var map = world_file.World{ .floor_w = 96, .floor_d = 96 };
     defer map.deinit();
@@ -1012,12 +1037,45 @@ test "bodies and gas on different steps do not reach each other" {
     defer area.destroy();
     var upper = v(0, terrain.step, 0);
     var lower = zero;
-    separate(&upper, &lower, foe_ai.foe_spacing, 0.5, false, false, area, null);
+    separate(&upper, &lower, foe_ai.foe_spacing, 0.5, .walk, .walk, area, null);
     try std.testing.expectEqual(v(0, terrain.step, 0), upper);
     try std.testing.expectEqual(zero, lower);
     const cloud = GasCloud{ .pos = lower, .remaining = GasCloud.lifetime / 2 };
     try std.testing.expect(cloud.covers(lower, area));
     try std.testing.expect(!cloud.covers(upper, area));
+}
+
+test "a hit late in a recovery draws it out without rewinding the pose" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var f = foe_model.Foe.spawn(.mimic, zero);
+    f.windUpMove(@import("mimic.zig").Move, .lash);
+    f.finishWindup();
+    f.setRecoverProgress(0.9);
+    f.staggerFromHit(f.max_hp);
+    try std.testing.expect(f.state == .recover and f.timer > (1 - 0.9) * f.attack().recover);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.9), f.recoverProgress(), 0.001);
+    f.timer = 0;
+    try std.testing.expectEqual(1, f.recoverProgress());
+}
+
+test "a neutral foe staggered on its way home by another foe still goes home" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.clearFoes();
+    g.pos = v(-8, 0, 0);
+    const f = &g.foes[0];
+    f.* = .spawn(.great_twinned_toad, zero);
+    f.initMotion(area);
+    f.ai = .idle_neutral;
+    f.pos = v(4, 0, 0);
+    f.headHome();
+    f.staggerFromHit(f.max_hp);
+    try std.testing.expectEqual(.stagger, f.state);
+    for (0..ticksOf(1)) |_| g.advanceFoe(f, area);
+    try std.testing.expectEqual(.returning, f.state);
 }
 
 test "dying bosses lose their marks, settle, keep their slot and fade after a long hold" {
@@ -1026,19 +1084,21 @@ test "dying bosses lose their marks, settle, keep their slot and fade after a lo
     var g = Game.fresh(area);
     defer g.deinit();
     g.clearFoes();
-    for ([_]FoeKind{ .great_twinned_toad, .mother_lantern }) |kind| {
+    for ([_]FoeKind{ .great_twinned_toad, .mother_lantern, .fungal_warden }) |kind| {
         const f = &g.foes[0];
         f.* = .spawn(kind, v(3, 0, 3));
         f.initMotion(area);
         game_foes.defeat(&g, f, area);
         try std.testing.expectEqual(@as(?usize, 1), game_foes.openSlot(&g, &g.foes[2], false, area));
-        for (0..ticksOf(7)) |_| game_foes.settleFoes(&g, area);
+        for (0..ticksOf(@min(7, f.corpseHold() - 0.2))) |_| game_foes.settleFoes(&g, area);
         try std.testing.expect(f.bodyShown() == 1 and f.marksShown() == 0 and f.swipe() == null);
         const before = f.*;
         f.slain = f.corpseHold() - tick;
         game_foes.settleFoes(&g, area);
         try std.testing.expectApproxEqAbs(@as(f32, 1), f.bodyShown(), 0.001);
-        if (kind == .mother_lantern) {
+        if (kind == .fungal_warden) {
+            try std.testing.expectEqual(fungal.Pose.of(&before, false, 0), fungal.Pose.of(f, false, 0));
+        } else if (kind == .mother_lantern) {
             try std.testing.expectEqual(before.lanternPose(), f.lanternPose());
             try std.testing.expectEqual(f.pos, game_bodies.moveHero(&g, f.pos, f.pos, area));
         } else try std.testing.expectEqual(before.toadPose(false), f.toadPose(false));

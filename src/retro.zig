@@ -458,6 +458,18 @@ pub const Screen = struct {
         try s.prepareTarget(.{ .width = width, .height = height }, strength == 0);
     }
 
+    // An inset picture fills about a quarter of the screen, so it gets a quarter of the raster lines.
+    const inset_share = 4;
+
+    pub fn prepareSquare(s: *Screen, settings: *const Settings, side: i32) !f32 {
+        try s.prepareFilm(settings, 0);
+        const strength = settings.value(.pixelate);
+        const lines = @divTrunc((Size{ .width = side * inset_share, .height = side * inset_share }).raster(strength).height, inset_share);
+        const size = Size{ .width = lines, .height = lines };
+        try s.prepareTarget(size, strength == 0);
+        return @floatFromInt(size.height);
+    }
+
     fn needsFilm(s: *const Screen, settings: *const Settings, desaturation: f32) bool {
         return s.title or desaturation > 0 or settings.needsShader();
     }

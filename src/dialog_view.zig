@@ -1,33 +1,51 @@
 const std = @import("std");
+const portraits = @import("portraits.zig");
+const text_format = @import("text_format.zig");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
+const hud_title = @import("hud_title.zig");
 const art = @import("hud_art.zig");
 const controls = @import("controls.zig");
 const script = @import("map_script.zig");
 const sim = @import("game.zig");
 const world = @import("world.zig");
 const render_target = @import("render_target.zig");
+const shop_view = @import("shop_view.zig");
 const Viewer = @import("hero_view.zig").Viewer;
 const Looks = @import("wardrobe.zig").Looks;
 const R = rl.Rectangle.init;
 const C = rl.Color.init;
 const V = rl.Vector2.init;
 
-const gold = C(233, 199, 130, 255);
-const backing = C(29, 33, 30, 247);
+pub const gold = C(233, 199, 130, 255);
+pub const backing = C(29, 33, 30, 247);
 const body_size = 22;
 const row_height = 33;
 const visible_rows = 5;
 const line_height = 25;
 const fade_time: f32 = 0.17;
+const screen_margin = 72;
 
 const choice_keys = blk: {
     var glyphs: [script.Choices.max][:0]const u8 = undefined;
     for (controls.DialogueInput.choice_keys, &glyphs) |key, *glyph| glyph.* = controls.keyGlyph(key);
     break :blk glyphs;
 };
+const choice_key_max = text_format.longestOf(choice_keys);
 pub const TextBuffer = [@max(script.max_text, script.Caption.max) + 1]u8;
 pub const WrappedRows = [script.Prose.max + 1][]const u8;
+
+pub fn plateWidth(view: hud.View, widest: f32) f32 {
+    return @min(view.w - screen_margin, widest);
+}
+
+pub fn rise(fade: f32) f32 {
+    return 18 * (1 - fade);
+}
+
+pub fn drawScrim(view: hud.View, fade: f32) void {
+    rl.drawRectangleRec(R(0, 0, view.w, view.h), rl.Color.black.fade(0.4 * fade));
+}
 
 pub fn fit(font: rl.Font, s: [:0]const u8, size: f32, width: f32) f32 {
     return @min(size, size * width / @max(1, hud.width(font, s, size, 0)));
@@ -63,6 +81,7 @@ pub fn wrap(font: rl.Font, value: []const u8, size: f32, width: f32, out: [][]co
         pos = @max(pos + 1, end);
         if (end < value.len and value[end] == '\n') pos = end + 1 else {
             while (pos < value.len and value[pos] == ' ') pos += 1;
+            if (pos > end and pos < value.len and value[pos] == '\n') pos += 1;
         }
     }
     return out[0..count];
@@ -75,22 +94,22 @@ const Layout = struct {
     body_y: f32,
     options_y: f32,
 
-    fn init(view: hud.View, line: *const script.Line, fade: f32, preview: bool, rows: [][]const u8) struct { Layout, [][]const u8 } {
-        const width = @min(view.w - 72, 880);
-        const picture = line.portrait != .none;
+    fn init(view: hud.View, line: *const script.Line, cast: portraits.Cast, choices: usize, fade: f32, preview: bool, rows: [][]const u8) struct { Layout, [][]const u8 } {
+        const width = plateWidth(view, 880);
+        const picture = cast.portrait.figure != .none;
         const portrait_size = 136;
         const portrait_x = 24;
         const portrait_y = 26;
         const edge: f32 = if (picture) portrait_x + portrait_size + 16 else 28;
         const copy_width = width - edge - 28;
         const prose = wrap(art.data, line.text.items(), body_size, copy_width, rows);
-        const body: f32 = if (line.speaker.items().len == 0) 24 else 52;
+        const body: f32 = if (cast.name.len == 0) 24 else 52;
         const prose_lines: f32 = @floatFromInt(@min(prose.len, visible_rows));
-        const options: f32 = @floatFromInt(@max(1, line.choices.items().len));
+        const options: f32 = @floatFromInt(@max(1, choices));
         const choices_y = body + prose_lines * line_height + 10;
         const footer: f32 = if (preview or prose.len > visible_rows) 46 else 40;
         const height = @max(choices_y + options * row_height + footer, if (picture) @as(f32, portrait_y + portrait_size + 24) else 0);
-        const plate = R((view.w - width) * 0.5, view.h - height - 32 + 18 * (1 - fade), width, height);
+        const plate = R((view.w - width) * 0.5, view.h - height - 32 + rise(fade), width, height);
         return .{
             .{
                 .plate = plate,
@@ -108,16 +127,15 @@ const Layout = struct {
     }
 };
 
-pub fn update(rt: *@import("script.zig").Runtime, s: *const script.Script, frame: controls.Frame, size: rl.Vector2, dt: f32, preview: bool) void {
+pub fn update(rt: *@import("script.zig").Runtime, s: *const script.Script, library: *const portraits.Library, frame: controls.Frame, size: rl.Vector2, dt: f32, preview: bool) void {
     rt.fade = hud.fadeToward(rt.fade, rt.active, dt / fade_time);
     if (!rt.active) return;
+    if (rt.shop != null) return shop_view.update(rt, frame.menu);
     const line = rt.currentLine(s) orelse return;
-    const count = @max(line.choices.items().len, 1);
+    const choices = rt.options(s).len;
+    const count = @max(choices, 1);
     const input = frame.menu;
-    if (input.backRequested()) {
-        rt.active = false;
-        return;
-    }
+    if (input.backRequested()) return rt.close(s);
     if (input.up) rt.cursor -|= 1;
     if (input.down) rt.cursor = @min(rt.cursor + 1, count - 1);
     const wheel = frame.wheel;
@@ -127,7 +145,7 @@ pub fn update(rt: *@import("script.zig").Runtime, s: *const script.Script, frame
     if (wheel != 0 or page_down or pointer_moved) {
         const view = hud.View.fromPixels(size);
         var rows: WrappedRows = undefined;
-        const l, const prose = Layout.init(view, line, rt.fade, preview, &rows);
+        const l, const prose = Layout.init(view, line, library.cast(line), choices, rt.fade, preview, &rows);
         const mouse = view.toView(frame.pointer);
         const scroll = if (rl.checkCollisionPointRec(mouse, l.plate)) wheel else 0;
         if (scroll > 0 or page_up) rt.scroll -|= 1;
@@ -143,33 +161,40 @@ pub fn update(rt: *@import("script.zig").Runtime, s: *const script.Script, frame
     if (input.confirm or frame.input.interact) rt.choose(s, rt.cursor);
 }
 
-pub fn step(g: *sim.Game, w: *const world.World, frame: controls.Frame, size: rl.Vector2, dt: f32, area: *@import("arena.zig").Arena) bool {
+pub fn step(g: *sim.Game, w: *const world.World, library: *const portraits.Library, frame: controls.Frame, size: rl.Vector2, dt: f32, area: *@import("arena.zig").Arena) bool {
     const rt = &g.script;
     if (!rt.active and rt.fade == 0) return false;
     g.advanceReactionEffects(dt, area);
-    update(rt, &w.script, frame, size, dt, false);
+    if (rt.active) rt.tickDialogue(w, dt, .{ .hero = g, .area = area });
+    update(rt, &w.script, library, frame, size, dt, false);
     return true;
 }
 
 pub fn drawPlay(g: *sim.Game, w: *const world.World, viewer: *Viewer, looks: Looks, font: rl.Font, pad: bool, title: *@import("retro.zig").Screen) !void {
-    draw(&g.script, &w.script, viewer, looks, font, pad, false);
-    try hud.drawScriptOverlay(font, g, title);
+    draw(&g.script, &w.script, viewer, looks, font, .{ .pad = pad });
+    try hud_title.drawScriptOverlay(font, g, title);
 }
 
-pub fn draw(rt: *@import("script.zig").Runtime, s: *const script.Script, viewer: *Viewer, looks: Looks, font: rl.Font, pad: bool, preview: bool) void {
+pub fn draw(rt: *@import("script.zig").Runtime, s: *const script.Script, viewer: *Viewer, looks: Looks, font: rl.Font, mode: struct { pad: bool = false, preview: bool = false }) void {
+    const pad = mode.pad;
+    const preview = mode.preview;
     if (!rt.active and rt.fade == 0) return;
+    if (rt.shop) |shop| return shop_view.draw(shop, font, pad, rt.fade);
     const line = rt.currentLine(s) orelse return;
-    const portrait = viewer.portrait(line.portrait, looks, line.style()) catch null;
+    const cast = viewer.library.cast(line);
+    const portrait = viewer.savedPortrait(cast.portrait, looks) catch null;
     const view = hud.View.begin();
     defer rl.endMode2D();
     const alpha = rt.fade;
+    const offered = rt.options(s);
+    const options = offered.constSlice();
     var rows: WrappedRows = undefined;
-    const l, const lines = Layout.init(view, line, alpha, preview, &rows);
-    rl.drawRectangleRec(R(0, 0, view.w, view.h), rl.Color.black.fade(0.4 * alpha));
+    const l, const lines = Layout.init(view, line, cast, options.len, alpha, preview, &rows);
+    drawScrim(view, alpha);
     hud.borderedPanel(l.plate, art.faded(backing, alpha));
     if (portrait) |image| drawPortrait(image, l.picture, alpha);
     var buf: TextBuffer = undefined;
-    const speaker = hud.copyText(&buf, line.speaker.items());
+    const speaker = hud.copyText(&buf, cast.name);
     hud.label(font, speaker, l.copy.x, l.copy.y, fit(font, speaker, 24, l.copy.width), 0, gold.fade(alpha));
     const prose_font = art.data;
     const max_scroll = lines.len -| visible_rows;
@@ -177,7 +202,6 @@ pub fn draw(rt: *@import("script.zig").Runtime, s: *const script.Script, viewer:
     for (lines[rt.scroll..][0..@min(lines.len - rt.scroll, visible_rows)], 0..) |row, i| {
         hud.label(prose_font, hud.copyText(&buf, row), l.copy.x, l.body_y + @as(f32, @floatFromInt(i)) * line_height, body_size, 0, hud.ivory.fade(alpha));
     }
-    const options = line.choices.items();
     for (0..@max(options.len, 1)) |i| {
         const hit = i == rt.cursor;
         const box = l.option(i);
@@ -192,9 +216,10 @@ pub fn draw(rt: *@import("script.zig").Runtime, s: *const script.Script, viewer:
     commands.bind(controls.bindings.confirm, if (options.len > 0) "Choose" else if (line.next == 0) "End" else "Continue");
     commands.bind(controls.bindings.back, if (preview) "Return to editor" else "Leave");
     if (max_scroll > 0) commands.add(controls.bindings.read_more.hint(pad));
-    var keys: [48]u8 = undefined;
+    const range_text = text_format.Format("{s} - {s}", .{ choice_key_max, choice_key_max });
+    var keys: range_text.Buffer = undefined;
     if (!pad and options.len > 1) {
-        const range = std.fmt.bufPrintZ(&keys, "{s} - {s}", .{ choice_keys[0], choice_keys[options.len - 1] }) catch unreachable;
+        const range = range_text.print(&keys, .{ choice_keys[0], choice_keys[options.len - 1] });
         commands.action(range, "Choose by number");
     }
     commands.draw(R(l.copy.x, l.plate.y + l.plate.height - 38, l.copy.width, 30), gold.fade(alpha));
@@ -234,6 +259,9 @@ test "dialogue wrap matches Raylib prefix width at a line break" {
     try std.testing.expectEqual(@as(usize, 2), space_break.len);
     try std.testing.expectEqualStrings("a \xc3\xa9", space_break[0]);
     try std.testing.expectEqualStrings("a", space_break[1]);
+    const spaced = wrap(font, "a \xc3\xa9  \na", size, width, &rows);
+    try std.testing.expectEqual(@as(usize, 2), spaced.len);
+    try std.testing.expectEqualStrings("a", spaced[1]);
     const just_narrower: f32 = @bitCast(@as(u32, @bitCast(width)) - 1);
     var clipped: TextBuffer = undefined;
     try std.testing.expectEqualStrings(value, hud.fitText(font, hud.copyText(&clipped, value), width, size));

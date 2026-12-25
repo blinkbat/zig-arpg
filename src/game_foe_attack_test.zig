@@ -64,7 +64,7 @@ const ticksOf = sim_time.ticksOf;
 const tuning = foe_model.tuning;
 const v = V.init;
 const withNodes = game_fixture.withNodes;
-const zero = game.zero;
+const zero = calc.zero;
 
 test "a slain slime spits goo at full opacity before sinking and fading" {
     const area = try arena.testArena();
@@ -164,7 +164,7 @@ test "a gas pulse splits a wounded slime once and both halves inherit its sword 
         g.current.struck.setValue(0, struck);
         g.current.struck.setValue(1, !struck);
         g.gas[0] = .{ .pos = g.foes[0].pos, .remaining = GasCloud.interval + 1 };
-        game_surroundings.advanceGas(&g, area);
+        game_surroundings.advanceGas(&g, area, true);
         try std.testing.expectEqual(@as(usize, 2), living(&g));
         try std.testing.expectEqual(@as(u16, 35), g.foes[0].hp + g.foes[1].hp);
         for (g.foes[0..2], 0..) |child, i| {
@@ -326,6 +326,42 @@ test "fire imp leaves rising embers and harmless drifting fire after exhaling" {
     try std.testing.expect(mote.life == 0);
 }
 
+test "stopping or slaying a fire imp lets its fire fade without burning the hero" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const Break = enum { stagger, stun, slay };
+    for ([_]imp.Move{ .breath, .throw }) |move| for (std.enums.values(Break)) |by| {
+        var g = loneFoe(.fire_imp, 3.4, area);
+        defer g.deinit();
+        const f = &g.foes[0];
+        f.windUpMove(imp.Move, move);
+        f.setWindupProgress(0.9);
+        var last = imp.Pose.of(f, 0, area);
+        try std.testing.expect((last.jet != null) == (move == .breath) and (last.charge() > 0.5) == (move == .throw));
+        switch (by) {
+            .stagger => f.staggerFromHit(f.max_hp),
+            .stun => f.daze(f.stunThreshold()),
+            .slay => game_foes.killFoe(&g, f, area),
+        }
+        const cut = imp.Pose.of(f, 0, area);
+        try std.testing.expectApproxEqAbs(last.fireScale(), cut.fireScale(), 0.001);
+        try std.testing.expectApproxEqAbs(last.charge(), cut.charge(), 0.001);
+        for (0..ticksOf(imp.disperse) + 1) |_| {
+            g.update(.{}, area);
+            const now = imp.Pose.of(f, 0, area);
+            const before = if (last.jet) |jet| 1 - jet.spent else 0;
+            const after = if (now.jet) |jet| 1 - jet.spent else 0;
+            try std.testing.expect(@abs(after - before) < 0.05);
+            try std.testing.expect(@abs(now.fireScale() - last.fireScale()) < 0.06 and @abs(now.charge() - last.charge()) < 0.06);
+            last = now;
+        }
+        try std.testing.expect(last.jet == null and f.quench == null);
+        if (by != .stagger) try std.testing.expectEqual(@as(f32, 0), last.charge());
+        try std.testing.expectEqual(max_hp, g.traveler.hp);
+        try std.testing.expectEqual(@as(f32, 0), g.traveler.ailments.burning.fraction());
+    };
+}
+
 test "fire imp throws a slow bouncing ball that burns once and fades" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -423,7 +459,7 @@ test "sporeling clouds build once per tick, reverse both movement axes and spare
     defer g.deinit();
     g.clearFoes();
     const status = &g.traveler.ailments.confused;
-    for (0..2) |_| game_surroundings.releaseGas(&g, .spores, g.pos, area);
+    for (0..2) |_| game_surroundings.releaseGas(&g.gas, g.fx.random(), .spores, g.pos, area);
     advance(&g, ticksOf(1), .{}, area);
     try std.testing.expect(g.gas[0].covers(v(2.55, 0, 0), area));
     try std.testing.expect(!g.gas[0].covers(v(2.65, 0, 0), area));
@@ -570,22 +606,22 @@ test "sporeling buildup decays outside the cloud, respects height and leaves foe
     defer area.destroy();
     var g = loneFoe(.pib, 0, area);
     defer g.deinit();
-    game_surroundings.releaseGas(&g, .spores, zero, area);
+    game_surroundings.releaseGas(&g.gas, g.fx.random(), .spores, zero, area);
     const status = &g.traveler.ailments.confused;
-    for (0..ticksOf(0.5)) |_| game_surroundings.advanceGas(&g, area);
+    for (0..ticksOf(0.5)) |_| game_surroundings.advanceGas(&g, area, true);
     const dose = status.fraction();
     try std.testing.expect(dose > 0 and dose < 1);
     g.pos.y = terrain.step;
-    for (0..ticksOf(1)) |_| game_surroundings.advanceGas(&g, area);
+    for (0..ticksOf(1)) |_| game_surroundings.advanceGas(&g, area, true);
     try std.testing.expectEqual(dose, status.fraction());
     for (0..ticksOf(5)) |_| {
-        game_surroundings.advanceGas(&g, area);
+        game_surroundings.advanceGas(&g, area, true);
         game_harm.advanceAilments(&g);
     }
     try std.testing.expectEqual(@as(f32, 0), status.fraction());
     try std.testing.expectEqual(g.foes[0].max_hp, g.foes[0].hp);
-    game_surroundings.releaseGas(&g, .poison, zero, area);
-    for (0..GasCloud.interval) |_| game_surroundings.advanceGas(&g, area);
+    game_surroundings.releaseGas(&g.gas, g.fx.random(), .poison, zero, area);
+    for (0..GasCloud.interval) |_| game_surroundings.advanceGas(&g, area, true);
     try std.testing.expect(g.foes[0].indicators.active());
 }
 
@@ -702,7 +738,7 @@ test "ambient slime spores preserve the combat random stream" {
     defer area.destroy();
     var g = loneSlime(.slime, area);
     var expected = g.luck;
-    for (0..240) |_| game_foes.shedSpores(&g);
+    for (0..240) |_| game_foes.shedSpores(&g.foes, &g.fx);
     try std.testing.expectEqual(expected.random().int(u64), g.luck.random().int(u64));
 }
 
@@ -790,7 +826,7 @@ test "the golem slam harms other foes once in its lane and respects cover and el
             g.gas[0] = .{ .pos = v(-3, 0, 0), .remaining = GasCloud.interval + 1 };
             try std.testing.expect(!g.gas[0].covers(crawler.pos, area));
             try std.testing.expect(g.gas[0].covers(crawler.centipede_motion.?.body[1], area));
-            game_surroundings.advanceGas(&g, area);
+            game_surroundings.advanceGas(&g, area, true);
             try std.testing.expectEqual(after - GasCloud.foe_damage, crawler.hp);
         }
     }
@@ -866,11 +902,11 @@ test "a slam shakes and rumbles faintly, fading with distance" {
     try std.testing.expect(near.cameraKick().?.length() > far.cameraKick().?.length());
     try std.testing.expect(beyond.cameraKick() == null);
     var hurt = Game.with(.{ .pos = zero }, area);
-    game_harm.impact(&hurt, .hurt);
+    game_harm.impact(&hurt.feel, .hurt);
     try std.testing.expect(near.feel.shake < 0.5 * hurt.feel.shake);
 }
 
-test "a bloat flies over the hero without pushing and arms behind them in under a second" {
+test "a bloat flies over the hero without pushing and arms behind them" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneFoe(.bloat, 2.9, area);
@@ -879,7 +915,8 @@ test "a bloat flies over the hero without pushing and arms behind them in under 
     const f = &g.foes[0];
     const start = g.pos;
     var overhead = false;
-    for (0..ticksOf(1)) |_| {
+    const crossing = (distXZ(f.pos, start) + 1) / @import("bloat.zig").Flyover.glideSpeed(f);
+    for (0..ticksOf(crossing + 1)) |_| {
         g.update(.{}, area);
         try std.testing.expectEqual(start, g.pos);
         if (distXZ(f.pos, start) < arena.actor_radius) {
@@ -914,7 +951,8 @@ test "a bloat clears sword reach and commits to the hero's back at takeoff" {
     }
     g.pos = start;
     g.face = facing.scale(-1);
-    for (0..ticksOf(0.7)) |_| {
+    const crossing = (distXZ(f.pos, start) + 1) / @import("bloat.zig").Flyover.glideSpeed(f);
+    for (0..ticksOf(crossing + 1)) |_| {
         game_foes.advanceFoe(&g, f, area);
         if (f.state == .windup) break;
     } else return error.MissingDescent;

@@ -3,6 +3,10 @@ const rl = @import("raylib");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const wardrobe = @import("wardrobe.zig");
+const Foe = @import("foe.zig").Foe;
+const arena = @import("arena.zig");
+const combat = @import("combat.zig");
+const fx = @import("fx.zig");
 const Part = wardrobe.Part;
 const Fitting = wardrobe.Fitting;
 
@@ -25,6 +29,17 @@ const eye = 0x25251a;
 pub const scale: f32 = 0.54;
 pub const trail_spacing: f32 = 0.24 * scale;
 pub const trail_offset: f32 = 0.70 * scale;
+
+pub fn leaveTrail(f: *Foe, moved: ?f32, time: f32, area: *arena.Arena, effects: *fx.Effects) void {
+    if (f.fall != 0) {
+        f.mucus_tail = null;
+    } else if (moved) |distance| if (f.dripDue(distance)) {
+        const trail = calc.offsetXZ(f.pos, f.face, -trail_offset);
+        f.mucus_tail = if (combat.sameLevel(f.pos, area.grounded(trail))) effects.mucus(f.mucus_tail, trail, f.face, scale, f.tune().fluid, time, area) else null;
+        f.drip_distance = trail_spacing;
+    };
+}
+
 pub const marks = paper.Marks{ .bar = 2.48 * scale, .lock = 1.03 * scale };
 pub const crumble_hold: f32 = 1.48;
 pub const settle_time: f32 = crumble_hold - 0.12;

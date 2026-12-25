@@ -1,0 +1,166 @@
+{
+  "next_id": 5,
+  "portraits": [
+    {
+      "figure": "hero",
+      "id": 0,
+      "name": "",
+      "style": {
+        "turn": 13,
+        "tilt": 7,
+        "zoom": 86,
+        "across": 0,
+        "up": 3,
+        "key_angle": -70,
+        "key_height": 0,
+        "key": 91,
+        "fill": 0,
+        "rim": 150,
+        "brow_angle": 0,
+        "brow_height": 0,
+        "eyes": 0,
+        "mouth": 0,
+        "mouth_open": 0,
+        "background_top": 5675434,
+        "background_bottom": 1251362,
+        "filter": {
+          "pixelate": 20,
+          "chroma": 20,
+          "posterize": 0,
+          "dither": 15,
+          "gameboy": 2,
+          "cga": 5,
+          "palette": 5,
+          "sepia": 3,
+          "mono": 0,
+          "amber": 5,
+          "edges": 15,
+          "scanlines": 30,
+          "curve": 5,
+          "vhs": 0,
+          "grain": 0,
+          "bloom": 50,
+          "vignette": 30,
+          "deep_shadows": 25,
+          "bright_highlights": 30
+        }
+      }
+    },
+    {
+      "figure": "luido",
+      "id": 0,
+      "name": "",
+      "style": {
+        "turn": 5,
+        "tilt": 8,
+        "zoom": 109,
+        "across": 0,
+        "up": 0,
+        "key_angle": -61,
+        "key_height": 28,
+        "key": 110,
+        "fill": 50,
+        "rim": 150,
+        "brow_angle": 0,
+        "brow_height": 0,
+        "eyes": 0,
+        "mouth": 0,
+        "mouth_open": 0,
+        "background_top": 6790761,
+        "background_bottom": 1251362,
+        "filter": {
+          "pixelate": 20,
+          "chroma": 20,
+          "posterize": 0,
+          "dither": 15,
+          "gameboy": 2,
+          "cga": 5,
+          "palette": 5,
+          "sepia": 3,
+          "mono": 0,
+          "amber": 5,
+          "edges": 15,
+          "scanlines": 30,
+          "curve": 5,
+          "vhs": 0,
+          "grain": 0,
+          "bloom": 50,
+          "vignette": 30,
+          "deep_shadows": 25,
+          "bright_highlights": 30
+        }
+      }
+    },
+    {
+      "figure": "wunda",
+      "id": 0,
+      "name": "",
+      "style": {
+        "turn": -1,
+        "tilt": -9,
+        "zoom": 115,
+        "across": 10,
+        "up": 7,
+        "key_angle": -54,
+        "key_height": 46,
+        "key": 130,
+        "fill": 49,
+        "rim": 150,
+        "brow_angle": 0,
+        "brow_height": 0,
+        "eyes": 0,
+        "mouth": 0,
+        "mouth_open": 0,
+        "background_top": 4157563,
+        "background_bottom": 1251362,
+        "filter": {
+          "pixelate": 20,
+          "chroma": 20,
+          "posterize": 0,
+          "dither": 15,
+          "gameboy": 2,
+          "cga": 5,
+          "palette": 5,
+          "sepia": 3,
+          "mono": 0,
+          "amber": 5,
+          "edges": 15,
+          "scanlines": 30,
+          "curve": 5,
+          "vhs": 0,
+          "grain": 0,
+          "bloom": 50,
+          "vignette": 30,
+          "deep_shadows": 25,
+          "bright_highlights": 30
+        }
+      }
+    }
+  ],
+  "speakers": [
+    {
+      "id": 1,
+      "name": "Wanderer",
+      "figure": "hero",
+      "version": 0
+    },
+    {
+      "id": 2,
+      "name": "Luido",
+      "figure": "luido",
+      "version": 0
+    },
+    {
+      "id": 3,
+      "name": "Wunda",
+      "figure": "wunda",
+      "version": 0
+    },
+    {
+      "id": 4,
+      "name": "Eron",
+      "figure": "wolf",
+      "version": 0
+    }
+  ]
+}

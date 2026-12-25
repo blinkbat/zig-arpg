@@ -1,4 +1,5 @@
 const std = @import("std");
+const text_format = @import("text_format.zig");
 const map_names = @import("map_names.zig");
 const placement = @import("placement.zig");
 const rl = @import("raylib");
@@ -17,8 +18,6 @@ const PromptPaint = editor_prompt.PromptPaint;
 const Request = editor_panel.Request;
 const Size = ui.Size;
 const clickAt = editor_panel.clickAt;
-const drawName = editor_prompt.drawName;
-const editName = editor_prompt.editName;
 const fitName = ui.fitName;
 const forest = ui.forest;
 const gpa = std.heap.page_allocator;
@@ -36,18 +35,18 @@ const text = ui.text;
 const warn = ui.warn;
 
 pub fn placementLabel(at: *const placement.Placement, index: usize) map_names.Name {
-    var name = map_names.Name{};
-    name.writer().print("{s} #{d}", .{ editor.kindLabel(at.kind), index + 1 }) catch unreachable;
-    return name;
+    const label_text = text_format.Format("{s} #{d}", .{ editor.kind_label_max, usize });
+    var buf: label_text.Buffer = undefined;
+    return map_names.boundedName(label_text.print(&buf, .{ editor.kindLabel(at.kind), index + 1 }));
 }
 
 pub const LinkFields = struct {
     pub const Mode = enum { name_crystal, name_door, link_door, name_location, drop_on_location, set_boss };
 
     pub fn bossLabel(at: *const placement.Placement, index: usize) map_names.Name {
-        var name = placementLabel(at, index);
-        name.writer().print(" ({d:.1}, {d:.1})", .{ at.x, at.z }) catch unreachable;
-        return name;
+        const boss_text = text_format.Format("{s} ({d:.1}, {d:.1})", .{ map_names.name_capacity, f32, f32 });
+        var buf: boss_text.Buffer = undefined;
+        return map_names.boundedName(boss_text.print(&buf, .{ placementLabel(at, index).constSlice(), at.x, at.z }));
     }
 
     id: u32,
@@ -68,7 +67,7 @@ pub const LinkFields = struct {
         };
     }
 
-    fn selecting(d: *const LinkFields) bool {
+    pub fn selecting(d: *const LinkFields) bool {
         return d.mode == .link_door or d.mode == .drop_on_location or d.mode == .set_boss;
     }
 
@@ -182,10 +181,7 @@ pub const LinkFields = struct {
                 }
                 return .none;
             };
-        } else if (c.in.typed.len != 0 or c.in.backspace) {
-            editName(&d.values[0], c.in, if (d.mode == .name_crystal) .title else .identifier);
-            d.message = null;
-        }
+        } else if (c.edited) d.message = null;
         if (c.answer == .create) {
             const value = d.values[0].constSlice();
             const edited = switch (d.mode) {
@@ -221,7 +217,7 @@ pub const LinkFields = struct {
                 const expanded = d.picker != null and d.picker.?.field == i;
                 ui.fieldTile(c.font, row, shown, if (expanded) .expanded else .pick, Size.value);
             } else {
-                drawName(c.font, row, d.values[i].constSlice(), &buf, d.message != null);
+                c.drawName(row, d.values[i], d.message != null);
                 if (d.mode != .name_crystal) text(c.font, identifier_hint, row.x, row.y + row.height + 10, Size.small, ui.muted);
             }
         }

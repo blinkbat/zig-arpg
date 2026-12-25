@@ -323,5 +323,5 @@ at: small_rocks -8.56667 7.70424 138 0.8095268 lean=3.7773328 leanDir=347 seed=1
 at: small_rocks -9.995254 4.58261 337 0.8609512 lean=0.03998455 leanDir=55 seed=3349353243
 at: small_rocks 9.24024 1.735796 116 0.77027196 lean=1.299742 leanDir=355 seed=3046484819
 at: wall_torch -11.945724 10.839547 51 1 seed=2555381916
-dialog_line: {"id":1,"dialog":0,"name":"Cave-in","speaker":"Wanderer","portrait":"hero","text":"...!","next":0,"choices":[]}
+dialog_line: {"id":1,"dialog":0,"name":"Cave-in","speaker":"Wanderer","portrait":"hero","portrait_version":null,"saved_speaker":{"id":1,"portrait":"speaker"},"text":"...!","next":0,"choices":[]}
 trigger: {"id":1,"name":"Cave-in","event":"enter_location","location":"sword_approach","enabled":true,"repeat":false,"priority":0,"hold_for_boulders":true,"conditions":[],"actions":[{"kind":"collapse_boulders","target":0,"seconds":1,"text":"","location":"cave_in"},{"kind":"face_boulders","target":0,"seconds":1,"text":"","location":"cave_in"},{"kind":"open_dialog","target":1,"seconds":1,"text":"","location":""}]}
