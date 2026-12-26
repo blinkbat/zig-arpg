@@ -121,7 +121,7 @@ pub const Field = enum {
 
     fn forSaved(f: placement.Field) ?Field {
         return switch (f) {
-            .mirror, .round, .raised, .boss, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .path => null,
+            .mirror, .round, .raised, .unlit, .boss, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .path => null,
             inline else => |tag| @field(Field, @tagName(tag)),
         };
     }
@@ -190,7 +190,7 @@ pub const FieldShift = struct {
 pub fn kindFields(kind: Kind) []const Field {
     return switch (kind) {
         inline else => |k| comptime ordered: {
-            @setEvalBranchQuota(20_000);
+            @setEvalBranchQuota(40_000);
             var shown = std.EnumSet(Field).initEmpty();
             if (k.turns()) shown.insert(.yaw);
             if (k.resizable()) shown.insert(.scale);

@@ -125,13 +125,13 @@ pub const Fungi = struct {
         hazards.pushEvicting(&h.balls, .{ .from = from, .to = to, .seed = seed, .source = source });
     }
 
-    pub fn sprout(h: *Fungi, origin: V, hero: V, count: usize, source: Source, area: *arena.Arena, random: std.Random) void {
+    pub fn sprout(h: *Fungi, origin: V, reach: f32, hero: V, count: usize, source: Source, area: *arena.Arena, random: std.Random) void {
         for (0..count) |_| {
             const chance = random.float(f32);
             const size = std.math.lerp(Shroom.sizes[0], Shroom.sizes[1], chance * @sqrt(chance));
             var tries: usize = 24;
             while (tries > 0) : (tries -= 1) {
-                const out = field * @sqrt(calc.between(random, 0.03, 1));
+                const out = reach * @sqrt(calc.between(random, 0.03, 1));
                 const at = area.walkingPoint(calc.offsetXZ(origin, calc.randomHeading(random), out));
                 if (!h.open(at, size, origin, hero, area)) continue;
                 hazards.pushEvicting(&h.shrooms, .{ .pos = at, .seed = calc.between(random, 0, std.math.tau), .fuse = calc.pick(random, Shroom.fuses), .size = size, .source = source });

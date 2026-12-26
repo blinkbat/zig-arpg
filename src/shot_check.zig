@@ -139,7 +139,7 @@ pub fn expectPartsRespond(probe: anytype, model: wardrobe.Model, baseline: u64, 
     for (model.parts()) |part| {
         const looks = edit.apply(part) orelse continue;
         var selected = probe;
-        const normal = if (part.fogDoor() or part.stool()) shown: {
+        const normal = if (part.staged()) shown: {
             selected.show(part);
             break :shown try selected.hash(.{});
         } else baseline;
@@ -163,6 +163,7 @@ pub const PreviewProbe = struct {
     pub fn hash(p: PreviewProbe, looks: Looks) !u64 {
         var draft = looks;
         if (p.model == .great_twinned_toad) draft.generators.great_twinned_toad.pose = .lash;
+        if (p.part == .brawler_chanterelle) draft.generators.fungal_brawler.head = .chanterelle;
         try p.viewer.drawAt(p.model, p.part, p.orbit, draft, false, 1.5);
         return screenHash();
     }
@@ -173,8 +174,10 @@ pub const SceneProbe = struct {
     renderer: *lighting.Renderer,
     g: *const sim.Game,
     camera: ?rl.Camera3D = null,
+    part: wardrobe.Part = .moss,
 
     fn show(p: *SceneProbe, part: wardrobe.Part) void {
+        p.part = part;
         for (p.area.loaded_layout.gates.slice()) |*gate| {
             const mist = gate.mist() orelse continue;
             mist.warmth = if (part == .fog_sealed) 1 else 0;
@@ -182,7 +185,9 @@ pub const SceneProbe = struct {
     }
 
     fn hash(p: SceneProbe, looks: Looks) !u64 {
-        const frame = try captureScene(p.renderer, p.g, p.camera orelse cameraFor(p.g), looks, p.area);
+        var draft = looks;
+        if (p.part == .brawler_chanterelle) draft.generators.fungal_brawler.head = .chanterelle;
+        const frame = try captureScene(p.renderer, p.g, p.camera orelse cameraFor(p.g), draft, p.area);
         defer rl.unloadImage(frame);
         return imageHash(frame);
     }
@@ -199,22 +204,17 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
         var g = sim.Game.fresh(area);
         defer g.deinit();
         g.pos = switch (model) {
-            .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .fireflies, .iron_gate, .fog_door, .chest, .cracked_fragment, .crystal, .cave, .ladder, .crystalline_bud => continue,
+            .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .fireflies, .iron_gate, .fog_door, .chest, .cracked_fragment, .crystal, .cave, .cliff_vines, .wall_torch, .ladder, .crystalline_bud => continue,
             .tree, .snag => blk: {
                 const t = try shot_scene.firstTree(model == .snag, area);
                 break :blk infront(t.x, t.z);
-            },
-            .ruins => blk: {
-                if (area.ruins().len == 0) return error.FixtureMissingRuin;
-                const site = area.ruins()[0].site;
-                break :blk infront(site.x, site.z);
             },
             .brazier => blk: {
                 const bowl = try shot_scene.firstBrazier(area);
                 break :blk infront(bowl.pos.x, bowl.pos.z);
             },
             .hero, .grass, .floor, .bird, .fish, .rat => area.heroStart(),
-            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .fungal_snag, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .crystals, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => {
+            .bush, .arch, .pier, .wall, .gate, .standing_torch, .frost_bowl, .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .crate, .barrel, .plank, .floating_crate, .floating_barrel, .floating_plank, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .fungal_snag, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole => {
                 try checkSceneryParts(renderer, area, model);
                 continue;
             },
@@ -252,6 +252,9 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             b.face = v(0, 0, 1);
             b.state = .chase;
         }
+        if (model == .fungal_warden) {
+            g.fungi.balls.appendAssumeCapacity(.hanging(@import("combat.zig").torso(g.pos.add(v(-1.5, 0, 0)))));
+        }
         g.vision.reveal(g.pos, area);
         var scene = SceneProbe{ .area = area, .renderer = renderer, .g = &g };
         if (model == .sporeling) {
@@ -276,6 +279,8 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
     _ = try map.add(.{ .kind = .crystal, .x = 2, .z = 4 });
     _ = try map.add(.{ .kind = .iron_gate, .x = 6, .z = 4 });
     _ = try map.add(.{ .kind = .fog_door, .x = -6, .z = 8, .shape = @import("jitter.zig").defaultShape(.fog_door) });
+    _ = try map.add(.{ .kind = .wall, .x = -10, .z = 4, .shape = @import("jitter.zig").defaultShape(.wall) });
+    _ = try map.add(.{ .kind = .wall_torch, .x = -10, .z = 4.25 });
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
@@ -289,6 +294,8 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
         .{ .model = .iron_gate, .target = v(6, 1.2, 4), .size = 4.3 },
         .{ .model = .fog_door, .target = v(-6, 1.2, 8), .size = 4.3 },
         .{ .model = .cave, .target = v(0, 1, 0.25), .size = 3.5 },
+        .{ .model = .cliff_vines, .target = v(3.15, 1.1, 0.25), .size = 3 },
+        .{ .model = .wall_torch, .target = v(-10, 1.2, 4.3), .size = 2.3 },
         .{ .model = .ladder, .target = v(2.25, 0.7, 0.25), .size = 2.3 },
         .{ .model = .crystalline_bud, .target = v(0, 0.96, 2.5), .size = 2.65 },
     };
@@ -302,17 +309,23 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
 fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wardrobe.Model) !void {
     const name = switch (model) {
         .stalagmite, .rock_shelf, .crystal_growth, .floor_crystals, .wall_crystals => map_bundle.lava_fixture,
-        .basalt_columns, .crystals => map_bundle.formation_fixture,
+        .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge => map_bundle.formation_fixture,
         .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => map_bundle.camp_fixture,
-        .shipwreck, .debris => map_bundle.wreck_fixture,
+        .hook_pole => map_bundle.hookshot_fixture,
+        .shipwreck, .crate, .barrel, .plank, .floating_crate, .floating_barrel, .floating_plank => map_bundle.wreck_fixture,
+        .ricochet_stone => map_bundle.arrow_fixture,
         .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .fungal_snag => map_bundle.mushroom_fixture,
         else => map_bundle.fixture_map,
     };
     var fixture = try map_bundle.loadBundled(name);
     defer fixture.deinit();
-    var p = if (model == .great_twinned_toad) placement.Placement{ .kind = .great_twinned_toad, .x = 0, .z = 0, .style = .{ .great_twinned_toad = .{ .pose = .lash } } } else for (fixture.placements.items) |p| {
-        if ((p.kind.scenery() or p.kind.trunked()) and wardrobe.Model.of(p.kind) == model) break p;
-    } else return error.FixtureMissingScenery;
+    var p = switch (model) {
+        .great_twinned_toad => placement.Placement{ .kind = .great_twinned_toad, .x = 0, .z = 0, .style = .{ .great_twinned_toad = .{ .pose = .lash } } },
+        inline .bush, .arch, .pier, .wall, .gate, .standing_torch, .frost_bowl => |m| placement.Placement{ .kind = @field(placement.Kind, @tagName(m)), .x = 0, .z = 0, .seed = 7, .shape = @import("jitter.zig").defaultShape(@field(placement.Kind, @tagName(m))) },
+        else => for (fixture.placements.items) |p| {
+            if ((p.kind.scenery() or p.kind.trunked()) and wardrobe.Model.of(p.kind) == model) break p;
+        } else return error.FixtureMissingScenery,
+    };
     p.x = 0;
     p.z = 0;
     var map = world.World{ .start = .{ .x = -2, .z = 1 } };

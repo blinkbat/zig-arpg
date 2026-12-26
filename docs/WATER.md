@@ -1,6 +1,6 @@
 # Water
 
-A pond connects edge to edge at one height. Diagonal contact keeps ponds separate. A gap below the waterline or an edge at the floor boundary drains the entire pond. `Ground.buildSurface` enforces containment even on legacy loads. [Ground](../src/terrain.zig) · [Pond fill and drainage](../src/terrain_ponds.zig)
+A pond connects edge to edge at one height. Diagonal contact keeps ponds separate. A level rim holds deep water where lower water sits against it, at or below the upper bed, and the pond pours over as a waterfall. Any other gap below the waterline or an edge at the floor boundary drains the entire pond. Draining the lower pond drains those above it too. `Ground.buildSurface` enforces containment even on legacy loads. [Ground](../src/terrain.zig) · [Pond fill and drainage](../src/terrain_ponds.zig)
 
 ## Editing
 
@@ -10,7 +10,9 @@ The tools sample ramp height at the cursor. Dry portions support walking. Fish a
 
 Brush **Water shallows**, **Murkwater shallows**, **Fungal soup shallows** or **Lava shallows** onto level ground. Switch brushes to change kind or Shift-drag to erase. The walkable bed sits just below the waterline and needs no rim. Ramps take precedence. The ground menu hides pond commands here. Deep water still needs its own rim.
 
-Paint to a drop for a waterfall. It takes the upper shallows’ color and stops at the lower waterline or ground without changing either. [Murkwater and poison](SYSTEMS.md#ailments)
+For a deep waterfall, fill the lowest basin first, then click each dry terrace above it. The terrace fills as its own pond and pours into the water below. To cover both with one pond, drain the lower water and fill again from the terrace. Any liquid can pour into any other.
+
+Paint shallows to a drop for a thin spill. It takes the upper shallows’ color and stops at the lower waterline or ground without changing either. [Murkwater and poison](SYSTEMS.md#ailments)
 
 ## Lava
 
@@ -18,13 +20,15 @@ Deep lava blocks walking. Shallow lava drains health on contact and builds up Bu
 
 ## Fungal soup
 
-A thick, pale orange broth made to sit against fungal dirt. Deep soup blocks walking like other deep water. Wading in the shallows does no harm. Pale cream folds slowly through the broth, drops of golden fat drift on top and a paler skin gathers along the shore. It bubbles like murkwater, with paler gas.
+A thick, tawny orange broth made to sit quietly against fungal dirt. Deep soup blocks walking like other deep water. Wading in the shallows does no harm. Cream folds slowly through the broth, drops of golden fat drift on top and a paler skin gathers along the shore. The bed shows through the shallows. It bubbles like murkwater, with paler gas.
 
 ## Rendering
 
 Pond, bed, banks, foam and movement share a faceted shoreline. Diagonal facets meet across cells and fit the available corner widths. [Ground mesh](../src/ground_art.zig)
 
 Draw flowing water on the exposed cliff face with the ground. Keep the submerged face as cliff and reserve mirror planes for horizontal sheets.
+
+Deep water leaves its lip as a separate mesh that arcs clear of the cliff, miters around corners and closes against the banks. `Vertex.anchor` carries the lip and receiving waterline to the shader. Strands stretch as they fall, foam builds toward the foot, and the sheets above and below race toward the lip and churn outward. Murkwater, soup and lava fall slower. Splashes and mist rise near the hero, or cinders for lava. Compare the `torrent-*.png` captures. [Fall mesh](../src/waterfall.zig) · [Splashes](../src/game_surroundings.zig)
 
 1. Draw ground, scenery and visible submerged fish. Copy backdrop color and depth. Match `worldFromClip` to the retro target and water projection. Use reconstructed thickness for tint, opacity and refraction. Zero thickness clears the tint at banks and walls. Use the original pixel at capture edges or when refraction would duplicate a foreground hull or fish. Fade floating hulls just below the surface.
 2. With reflections enabled, render one mirror per visible pond elevation using scene meshes and floating motion. Clip below the plane and sample only at its elevation. Shift color and depth together horizontally to anchor the waterline. Taper at shore and screen edges and allow for the shift when cropping. Alpha identifies floating props. Depth controls fade above water.

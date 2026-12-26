@@ -17,7 +17,7 @@ During play, switch weapons independently in each hand. Switching skips empty sl
 | Vitality | Maximum health |
 | Endurance | Maximum stamina and recovery, including while guarding |
 | Strength | Mace and poleaxe damage |
-| Dexterity | Sword, spear and bow damage |
+| Dexterity | Sword, spear, bow and hookshot damage |
 | Intelligence | Spell damage, maximum mana and mana recovery |
 | Luck | Eligible item drops, including the Pib's Cracked Fragment |
 
@@ -30,9 +30,25 @@ Equipment shows damage to the nearest tenth. Each foe keeps fractional damage fr
 | Firebolt | Flies until it meets a foe or solid cover. | Holds the bolt until you release it. |
 | Arc | Strikes the nearest foe ahead, or your locked target, then jumps to one more nearby. Shorter reach than Firebolt. | Hits harder for extra mana. If the first strike hits a wading foe or open water, it shocks everyone wading nearby in that pool, including you. |
 
+### Hookshot
+
+A one-handed ranged weapon. Its hook deals little damage and builds more stun than a heavy strike, then returns on its chain. The traveler can't attack again until it is back. Cover and full reach also turn it around, and a stagger cancels the shot.
+
+A hook that catches the ring of a hook-pole pulls the traveler to a free spot beside the post. The pull crosses chasms, water and drops, and nothing can hurt the traveler on the way. It needs a clear path and room to land. With no locked target, a shot aimed near a pole in reach goes to its ring.
+
+**Interact** offers the grapple when the traveler faces a visible pole that a straight walk can't reach. It borrows an owned hookshot that isn't equipped, as felling a trunk borrows the sword. Without one the traveler only has a thought about it. Ground above the traveler hides its poles, so a grapple goes across or down. [Flight and pull](../src/hookshot.zig) 路 [Firing](../src/game_hook.zig) 路 [Offer](../src/interaction.zig)
+
 ### Charging and stamina
 
 Drawing a heavy bow shot or charging a spell slows movement to guarding speed. Sprinting or rolling cancels the charge without firing. The traveler keeps the arrow. Stamina and mana already spent stay spent.
+
+An arrow catches fire when it passes through an open flame and turns cold when it passes over a frost bowl. A burning arrow lights cold braziers and torches. A cold one puts them out. The arrow keeps its charge and can change every fire in its line. Campfires stay lit, and lanterns and staffs shield their flames. Firebolts light fires but ignore cold. The charge leaves bow damage unchanged. [Exchange rules](../src/arena_props.zig)
+
+Ricochet stones turn arrows off either broad face at the angle they came in. Their ends and top stop a shot. A bounce never adds reach. Inspecting a stone or an unlit fire always gives the same thought. [Arrow flight](../src/projectile.zig)
+
+Facing aims a free shot, so `loft` settles its height on the next flame, frost bowl or ricochet stone that would react. The arrow falls as usual when a foe stands nearer, cover blocks the way or the climb is too steep. Locked shots fly straight at their target until a bounce. Free Firebolts rise or dip the same way, but only toward cold fires, and settle on the next one after lighting each. They leave the chest, so a fire at arm鈥檚 length still catches.
+
+Charging a free bow shot shows faint motes along the arrow's path. They end at the first thing it strikes, lights or puts out, or a short way past the first bounce. `Arrow.course` runs the real flight, so change the two together.
 
 With a left-hand wand, tap the left-hand action to cast your memorized spell or hold to charge it. A charged Firebolt costs the same mana and deals the same damage as a quick one.
 
@@ -113,7 +129,7 @@ The three slots use `save-1.json`, `save-2.json` and `save-3.json` in Wanderer鈥
 | macOS | `~/Library/Application Support/Wanderer` |
 | Linux | `$XDG_DATA_HOME/Wanderer` if set and nonempty, otherwise `~/.local/share/Wanderer` |
 
-**Compatibility.** Saves accept earlier names for Fragments, Cracked Fragments and Crystalline Buds. Locked gear and duplicate unique weapons block loading. Full-access characters may equip duplicates. [Checkpoint data](../src/save_slots.zig) 路 [Save flow](../src/main.zig)
+**Compatibility.** Saves accept earlier names for Fragments, Cracked Fragments and Crystalline Buds. Locked gear and duplicate unique weapons block loading. Full-access characters may equip duplicates. Full access saved before the hookshot existed includes it. [Checkpoint data](../src/save_slots.zig) 路 [Save flow](../src/main.zig)
 
 ## Foe pursuit and rewards
 

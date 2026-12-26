@@ -91,7 +91,7 @@ pub const Block = struct {
     }
 };
 
-fn tiltPoint(foot: P, height: f32, lean: Lean, point: V) V {
+pub fn tiltPoint(foot: P, height: f32, lean: Lean, point: V) V {
     if (lean.angle == 0) return point;
     const offset = lean.apply(V.init(point.x - foot.x, point.y - height, point.z - foot.y));
     return V.init(foot.x + offset.x, height + offset.y, foot.y + offset.z);

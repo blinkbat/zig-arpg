@@ -291,6 +291,7 @@ pub const Renderer = struct {
         if (try ground_art.bakeGround(ground, area.caves(), area.cuts())) r.dropCachedShadows();
         if (!try r.ground_texture.upload(ground)) return;
         r.set(.groundFlat, ground.flat);
+        r.set(.groundPouring, ground.pouring);
         r.set(.groundLowest, ground.lowest);
         r.set(.groundExtent, rl.Vector2.init(ground.hx, ground.hz));
     }
@@ -715,7 +716,7 @@ pub const Renderer = struct {
         const imps = for (effects.visible_foes.constSlice()) |i| {
             if (impPose(actors, i) != null) break true;
         } else false;
-        if (effects.cinders.len > 0 or actors.fireballs.len > 0 or imps) r.flamePass(g.time, drawFoeFire, .{ effects, actors, g, region });
+        if (effects.cinders.len > 0 or actors.fireballs.len > 0 or imps or effects.burningArrows(g)) r.flamePass(g.time, drawFoeFire, .{ effects, actors, g, region });
         r.set(.solidFoe, false);
     }
 

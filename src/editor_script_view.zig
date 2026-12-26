@@ -44,10 +44,7 @@ pub fn paint(s: *editor_script.Workspace, w: *const World, p: *Pass, portrait: ?
     const l = Layout.init(p.view);
     const data = &w.script;
     const covered = s.modal() != null;
-    const click = p.click;
-    p.click = click and !covered;
-    p.blocked = covered;
-    board.frame(l, p);
+    const click = board.cover(l, p, covered);
     const header = l.bounds.x + inset;
     p.text(if (p.editor != null and p.editor.?.dirty) "Map Script  *" else "Map Script", R(header, l.bounds.y + 16, 240, 33), Size.title, ui.pen);
     p.button(R(l.bounds.x + l.bounds.width - inset - 114, l.bounds.y + 19, 114, row_height), "Back to map", .close, false);
@@ -70,8 +67,7 @@ pub fn paint(s: *editor_script.Workspace, w: *const World, p: *Pass, portrait: ?
         s.reveal_added = null;
     }
     if (s.reveal_edit) if (measure.typing_box) |box| {
-        const top = box.y - l.right.y;
-        s.detail_scroll = @min(top, @max(s.detail_scroll, top + box.height - l.right.height));
+        s.detail_scroll = board.reveal(l.right, box, s.detail_scroll);
     };
     s.reveal_edit = false;
     s.detail_scroll = p.scrollbar(l.right, content.y - l.right.y, s.detail_scroll, &s.detail_drag);
@@ -102,8 +98,7 @@ pub fn paint(s: *editor_script.Workspace, w: *const World, p: *Pass, portrait: ?
             row.draw(bottom, ui.muted);
         }
     }
-    p.click = click and covered;
-    p.blocked = false;
+    board.uncover(p, covered, click);
     if (s.deletion != null and p.font != null) ui.dim(p.view);
     if (s.picker) |pick| paintPicker(s, w, p, l, pick);
     if (s.deletion != null) {
@@ -514,7 +509,7 @@ pub fn paintPicker(s: *editor_script.Workspace, w: *const World, p: *Pass, l: La
         },
         .delay => options.addTimes(delays, current.?, &seconds, secondsLabel),
     }
-    const query = if (pick.searchable()) s.query.value() else "";
+    const query = if (pick.searchable()) std.mem.trim(u8, s.query.value(), " ") else "";
     var flag_label: new_flag_text.Buffer = undefined;
     const create: ?struct { label: []const u8, command: ?script_command.Command } = if (pick.kind == .branch or pick.kind == .choice_branch)
         .{ .label = "+ New line and link", .command = if (data.full(.dialog_line)) null else .new_branch }
@@ -576,7 +571,7 @@ pub fn paintPicker(s: *editor_script.Workspace, w: *const World, p: *Pass, l: La
     const count = @min(matches.len - focus.first, rows);
     for (matches[focus.first..][0..count], 0..) |item, i| {
         var row = ui.stack(first, drop_step, i);
-        if (matches.len > rows) row.width -= 12;
+        if (matches.len > rows) row.width -= ui.list_bar.width + ui.tab_gap;
         const focused = focus.first + i == focus.index;
         if (p.click and p.hit(row)) p.command = .{ .value = item.value };
         if (p.font == null) continue;

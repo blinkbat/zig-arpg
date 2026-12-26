@@ -8,6 +8,7 @@ const wardrobe = @import("wardrobe.zig");
 const shot_check = @import("shot_check.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
+const hero_action = @import("hero_action.zig");
 const play_view = @import("play_view.zig");
 const shot_scene = @import("shot_scene.zig");
 const capture_image = @import("capture.zig");
@@ -17,6 +18,7 @@ const editor_look = @import("editor_look.zig");
 const editor_panel = @import("editor_panel.zig");
 const editor_view = @import("editor_view.zig");
 const fx = @import("fx.zig");
+const game_projectiles = @import("game_projectiles.zig");
 const hud_title = @import("hud_title.zig");
 const lighting = @import("lighting.zig");
 const loot_model = @import("loot.zig");
@@ -218,6 +220,45 @@ pub fn captureWaterfalls(renderer: *lighting.Renderer, looks: Looks, area: *aren
     try shot_scene.saveSceneAt(renderer, &g, close, vision.noon, 0.14, looks, area, "waterfall-later.png");
 }
 
+pub fn captureTorrents(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    const terrain = arena.terrain;
+    const Pair = struct { kinds: [2]terrain.WaterKind, name: []const u8 };
+    inline for ([_]Pair{
+        .{ .kinds = .{ .clear, .murkwater }, .name = "torrent-water" },
+        .{ .kinds = .{ .fungal_soup, .lava }, .name = "torrent-thick" },
+    }) |pair| {
+        var map = world.World{ .start = .{ .x = 0, .z = 3.2 } };
+        defer map.deinit();
+        terrain.paint(&map, -8, 8, -9, -2, 1);
+        for ([_]f32{ -6, 0.5 }, pair.kinds) |left, kind| {
+            terrain.paint(&map, left, left + 5.5, -2, 2, -1);
+            terrain.paint(&map, left + 1, left + 4.5, -6, -2, 0);
+            terrain.paint(&map, left + 2, left + 3.5, -2, -1, 0);
+            const window = terrain.Window.around(left + 2.75, -2, 2.7, 3.95);
+            var cells = window.cells();
+            while (cells.next()) |c| switch (map.terrain.levels[c]) {
+                0 => map.terrain.water[c] = kind.store(1),
+                -1 => map.terrain.water[c] = kind.store(0),
+                else => {},
+            };
+        }
+        var g = try sceneOn(renderer, &map, area, true);
+        defer g.deinit();
+        defer reloadFixture(renderer, area);
+        if (area.groundMap().stranded_water or !area.groundMap().pouring) return error.TorrentDrained;
+        for (0..sim_time.ticksOf(1.5)) |_| g.update(.{}, area);
+        try saveScene(renderer, &g, cameraFor(&g), looks, area, pair.name ++ "-play.png");
+        for ([_]f32{ -3.25, 3.25 }, pair.kinds) |x, kind| {
+            const close = lookFrom(v(x + 2.6, 4.6, 6), v(x, 0.35, -1.2), 5.4);
+            var name: [64]u8 = undefined;
+            try saveScene(renderer, &g, close, looks, area, try std.fmt.bufPrintZ(&name, "torrent-{s}.png", .{@tagName(kind)}));
+        }
+        const later = 0.14;
+        for (0..sim_time.ticksOf(later)) |_| g.update(.{}, area);
+        try shot_scene.saveSceneAt(renderer, &g, lookFrom(v(-0.65, 4.6, 6), v(-3.25, 0.35, -1.2), 5.4), vision.noon, later, looks, area, pair.name ++ "-later.png");
+    }
+}
+
 pub fn captureBoulderFractures(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var map = world.World{};
     defer map.deinit();
@@ -259,6 +300,74 @@ pub fn captureFormations(renderer: *lighting.Renderer, looks: Looks, area: *aren
         .{ .target = v(-3.6, 0.8, -1.2), .name = "formations-basalt.png" },
         .{ .target = v(3.4, 0.9, -1.2), .name = "formations-crystals.png" },
     }) |close| try saveScene(renderer, &g, play_camera.at(close.target, 6.2), looks, area, close.name);
+}
+
+fn burnsAt(z: f32, g: *const sim.Game) bool {
+    const shots = g.shots.constSlice();
+    return shots.len == 0 or shots[0].flight.tip.z <= z;
+}
+
+fn hasBounced(_: void, g: *const sim.Game) bool {
+    const shots = g.shots.constSlice();
+    return shots.len == 0 or (shots[0].flight.dir.x > 0.5 and shots[0].flight.tip.x > 6);
+}
+
+pub fn captureArrowPuzzles(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var map = try map_bundle.loadBundled(map_bundle.arrow_fixture);
+    defer map.deinit();
+    const shot = &hero_action.charged_shot;
+    for ([_]struct { x: f32, stop: ?f32, name: []const u8 }{
+        .{ .x = -7, .stop = -2.4, .name = "arrow-fire" },
+        .{ .x = 0, .stop = -2.4, .name = "arrow-frost" },
+        .{ .x = 5, .stop = null, .name = "arrow-ricochet" },
+        .{ .x = -7, .stop = -11, .name = "arrow-kindled" },
+        .{ .x = 0, .stop = -11, .name = "arrow-snuffed" },
+    }) |scene| {
+        var g = try sceneOn(renderer, &map, area, true);
+        defer g.deinit();
+        g.pos = v(scene.x, 0, 2.5);
+        g.face = v(0, 0, -1);
+        g.traveler.arrows = 5;
+        g.traveler.loadout = .{ .right_slot = 1 };
+        g.aimBow(shot, area);
+        game_projectiles.fireArrow(&g, shot, area);
+        if (scene.stop) |z| try waitFor(&g, area, z, burnsAt, error.ArrowNeverArrived) else try waitFor(&g, area, {}, hasBounced, error.ArrowNeverBounced);
+        const target = v(scene.x + @as(f32, if (scene.stop == null) 2 else 0), 0.6, -3);
+        inline for (.{ "-day.png", "-night.png" }, .{ vision.noon, vision.midnight }) |suffix, phase| {
+            var name: [48]u8 = undefined;
+            try shot_scene.saveSceneAt(renderer, &g, play_camera.at(target, play_camera.height), phase, g.time, looks, area, try std.fmt.bufPrint(&name, "{s}" ++ suffix, .{scene.name}));
+        }
+        if (scene.stop == -2.4) {
+            var name: [48]u8 = undefined;
+            const tip = g.shots.constSlice()[0].flight.tip;
+            try shot_scene.saveSceneAt(renderer, &g, play_camera.at(tip, 2.6), vision.noon, g.time, looks, area, try std.fmt.bufPrint(&name, "{s}-close.png", .{scene.name}));
+        }
+    }
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    for ([_]f32{ -7, 5 }, [_][2][]const u8{ .{ "arrow-course-fire-day.png", "arrow-course-fire-night.png" }, .{ "arrow-course-ricochet-day.png", "arrow-course-ricochet-night.png" } }) |x, names| {
+        g.pos = v(x, 0, 2.5);
+        g.face = v(0, 0, -1);
+        g.traveler.arrows = 5;
+        g.traveler.loadout = .{ .right_slot = 1 };
+        g.current = .{};
+        g.course_shown = 0;
+        g.update(.{ .heavy = true, .heavy_held = true }, area);
+        for (0..sim_time.ticksOf(1)) |_| g.update(.{ .heavy_held = true }, area);
+        if (g.course_shown != 1) return error.CourseNeverShown;
+        for (names, [_]f32{ vision.noon, vision.midnight }) |name, phase| try shot_scene.saveSceneAt(renderer, &g, play_camera.at(v(x + 2, 0.6, -3), play_camera.height), phase, g.time, looks, area, name);
+    }
+    g.current = .{};
+    g.course_shown = 0;
+    g.pos = v(-3, 0, 9);
+    g.time = 0.72;
+    for ([_]struct { target: V, name: []const u8 }{
+        .{ .target = v(0, 0.55, 0), .name = "arrow-frost-bowl.png" },
+        .{ .target = v(5, 0.85, -5), .name = "arrow-ricochet-stone.png" },
+        .{ .target = v(-7, 0.55, -9), .name = "arrow-cold-brazier.png" },
+        .{ .target = v(-7, 0.85, -5), .name = "arrow-cold-torch.png" },
+    }) |close| try saveScene(renderer, &g, play_camera.at(close.target, 2.8), looks, area, close.name);
 }
 
 pub fn captureRockShapes(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -659,7 +768,7 @@ pub fn captureFragmentGrove(renderer: *lighting.Renderer, font: rl.Font, looks: 
     meadow.start.z = 1.8;
     _ = try meadow.add(.{ .kind = .cracked_fragment, .x = 2.7, .z = 0.4 });
     _ = try meadow.add(.{ .kind = .tree, .x = -3, .z = 0.8, .seed = 131, .style = .{ .tree = .{ .trunk_height = .tall, .bough_height = .high } } });
-    _ = try meadow.add(.{ .kind = .bush, .x = 3.2, .z = -1.5, .seed = 131, .style = .{ .tree = .{ .bough_height = .low } } });
+    _ = try meadow.add(.{ .kind = .bush, .x = 3.2, .z = -1.5, .seed = 131, .style = .{ .bush = .{ .bough_height = .low } } });
     var g = try sceneOn(renderer, &meadow, area, false);
     defer g.deinit();
     defer reloadFixture(renderer, area);

@@ -353,6 +353,7 @@ fn visitFoe(g: *sim.Game, after: usize, area: *arena.Arena) usize {
         if (area.nearestGround(calc.offsetXZ(foe.pos, foe.face, 1.6))) |ground| {
             g.pos = ground;
             g.climb = null;
+            g.hook = null;
             return i;
         }
     }

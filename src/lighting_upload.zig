@@ -46,7 +46,7 @@ comptime {
     for (std.enums.values(SceneSampler)) |s| std.debug.assert(s.slot() < texture_units);
 }
 
-pub const Uniform = enum { sunlightVP, lightningVP, lightning, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, lanternEnabled, itemCount, itemBounds, crystalCount, glowCount, glowBounds, fireflyCount, fireflyBounds, wakeCount, wakeBounds, locationCount, sightCircle, solidFoe, wallFog, premultiply, eye, viewSource, worldFromClip, terrainPass, figureMask, figureBounds, playView, portraitCrystal, groundFlat, groundLowest, groundExtent, visionScale, groundBlockCount, trunkCount, brazierCount, model, time, flamePass, rain, overcast, actorDither, boulderOpacity, submergedFish, sceneryTime, breeze, treadCount, treadArea, @"treads[0]", liveDebrisAnchor, mirrorPass, waterPlane, skyboxLook, waterLook, reflectionFadeHeight, sceneSize };
+pub const Uniform = enum { sunlightVP, lightningVP, lightning, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, lanternEnabled, itemCount, itemBounds, crystalCount, glowCount, glowBounds, fireflyCount, fireflyBounds, wakeCount, wakeBounds, locationCount, sightCircle, solidFoe, wallFog, premultiply, eye, viewSource, worldFromClip, terrainPass, figureMask, figureBounds, playView, portraitCrystal, groundFlat, groundPouring, groundLowest, groundExtent, visionScale, groundBlockCount, trunkCount, brazierCount, model, time, flamePass, rain, overcast, actorDither, boulderOpacity, submergedFish, sceneryTime, breeze, treadCount, treadArea, @"treads[0]", liveDebrisAnchor, mirrorPass, waterPlane, skyboxLook, waterLook, reflectionFadeHeight, sceneSize };
 pub const LayerUniform = enum { @"opacity[0]", @"bounds[0]", layerCount, rank };
 
 pub fn colorSlot(i: usize) i32 {

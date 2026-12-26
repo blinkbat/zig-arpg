@@ -18,6 +18,7 @@ const shade = paper.tint;
 const wreck = @import("wreck.zig");
 const mushroom = @import("mushroom.zig");
 const camp = @import("camp.zig");
+const ricochet = @import("ricochet_stone.zig");
 
 // Depth is half the box along Z. A null depth makes the box square.
 pub const Solid = struct { half: f32, height: f32, depth: ?f32 = null };
@@ -40,6 +41,7 @@ pub fn solid(kind: Kind) ?Solid {
         .stump => .{ .half = 0.27, .height = 0.7 },
         .crate => .{ .half = 0.27, .height = 0.54 },
         .barrel => .{ .half = 0.19, .height = 0.66 },
+        .ricochet_stone => ricochet.solid,
         else => if (camp.pieceOf(kind)) |piece| camp.solid(piece) else mushroom.foot(kind),
     };
 }
@@ -65,15 +67,21 @@ pub fn wings(p: placement.Placement) ?[wreck.bow_blocks]masonry.Block {
     };
 }
 
-pub fn collision(p: placement.Placement) ?struct { box: masonry.Block, prism: ?masonry.Prism = null } {
+pub const Collision = struct { box: masonry.Block, prism: ?masonry.Prism = null };
+
+pub fn leaned(p: placement.Placement, upright: masonry.Block) Collision {
+    if (p.lean == 0) return .{ .box = upright };
+    const tilted = upright.tilted(.init(p.x, p.z), masonry.floor_y + p.lift, .degrees(p.lean, p.lean_dir));
+    return .{ .box = tilted.bounds(), .prism = tilted };
+}
+
+pub fn collision(p: placement.Placement) ?Collision {
     const bottom = masonry.floor_y + p.lift;
     const upright = if (p.kind == .shipwreck) wreck.block(p) else box: {
         const s = solid(p.kind) orelse return null;
         break :box masonry.Block{ .x = p.x, .z = p.z, .w = s.half * p.scale, .d = (s.depth orelse s.half) * p.scale, .bottom = bottom, .top = bottom + s.height * p.scale, .turn = .of(p.yaw) };
     };
-    if (p.lean == 0) return .{ .box = upright };
-    const tilted = upright.tilted(.init(p.x, p.z), bottom, .degrees(p.lean, p.lean_dir));
-    return .{ .box = tilted.bounds(), .prism = tilted };
+    return leaned(p, upright);
 }
 
 pub const Extents = struct { height: f32, reach: f32 };
@@ -109,6 +117,7 @@ pub fn extents(kind: Kind) Extents {
         .tall_grass => .{ .height = 1.0, .reach = 0.3 },
         .cattails => .{ .height = 1.45, .reach = 0.3 },
         .flowers => .{ .height = 0.45, .reach = 0.24 },
+        .ricochet_stone => ricochet.extents,
         .great_twinned_toad => .{ .height = 7.6 * @import("great_twinned_toad.zig").scale, .reach = 5 * @import("great_twinned_toad.zig").scale },
         inline else => |k| if (comptime builtHere(k)) @compileError("Missing scenery extents for " ++ @tagName(k)) else unreachable,
     };
@@ -118,7 +127,7 @@ pub fn extents(kind: Kind) Extents {
 pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zig").Recipes, sink: anytype) void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
-    if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, r, sink);
+    if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, wardrobe.Model.mainPart(kind), r, sink);
     if (mushroom.grows(kind)) return mushroom.build(kind, seed, recipes, sink);
     if (camp.pieceOf(kind)) |piece| return camp.build(piece, seed, recipes, sink);
     switch (kind.base()) {
@@ -130,6 +139,7 @@ pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zi
         .tall_grass => tallGrass(sink, r),
         .cattails => cattails(sink, r),
         .flowers => flowers(sink, r, petalTone(seed), recipes.flowers),
+        .ricochet_stone => ricochet.build(r, sink),
         .great_twinned_toad => @import("great_twinned_toad.zig").place(recipes.great_twinned_toad, seed, sink),
         inline else => |k| if (comptime builtHere(k)) @compileError("Missing scenery build for " ++ @tagName(k)) else unreachable,
     }
@@ -151,7 +161,7 @@ const shard_profile = [_]Ring{ .{ .h = -0.05, .r = 1.1 }, .{ .h = 0.26, .r = 0.9
 const chip_profile = [_]Ring{ .{ .h = -0.1, .r = 1.08 }, .{ .h = 0.4, .r = 0.76 } };
 const pebble_profile = [_]Ring{ .{ .h = -0.1, .r = 0.95 }, .{ .h = 0.45, .r = 1.0 } };
 const Lump = struct {
-    part: Part = .rock,
+    part: Part,
     center: V = v(0, 0, 0),
     radius: f32,
     height: f32,
@@ -176,12 +186,12 @@ const Lump = struct {
 };
 // Round first, then angular.
 const boulders = [2]Lump{
-    .{ .radius = 0.95, .height = solid(.boulder).?.height, .jag = 0.09, .peak = 0.12 },
-    .{ .radius = 1.0, .height = solid(.boulder).?.height, .jag = 0.12, .peak = 0.2, .tilt = 0.12, .narrow = 0.16, .widest = crag_profile[0].r },
+    .{ .part = .boulder_rock, .radius = 0.95, .height = solid(.boulder).?.height, .jag = 0.09, .peak = 0.12 },
+    .{ .part = .boulder_rock, .radius = 1.0, .height = solid(.boulder).?.height, .jag = 0.12, .peak = 0.2, .tilt = 0.12, .narrow = 0.16, .widest = crag_profile[0].r },
 };
 const rocks = [2]Lump{
-    .{ .radius = 0.56, .height = solid(.rock).?.height, .jag = 0.17, .peak = 0.4 },
-    .{ .radius = 0.6, .height = solid(.rock).?.height, .jag = 0.15, .peak = 0.3, .tilt = 0.14, .narrow = 0.2, .widest = shard_profile[0].r },
+    .{ .part = .rock, .radius = 0.56, .height = solid(.rock).?.height, .jag = 0.17, .peak = 0.4 },
+    .{ .part = .rock, .radius = 0.6, .height = solid(.rock).?.height, .jag = 0.15, .peak = 0.3, .tilt = 0.14, .narrow = 0.2, .widest = shard_profile[0].r },
 };
 
 fn widest(lumps: []const Lump) Extents {
@@ -243,7 +253,7 @@ fn lump(sink: anytype, r: std.Random, comptime sides: usize, comptime profile: [
             split(sink, Cut.edge(a, b, l.seed, i, 2 * (profile.len - 1)), Cut.tip(top), shade(l.part.color(), between(r, 0.9, 1.06)), false);
         } else facet(sink, r, l.part, top, a, b);
     }
-    if (l.part == .rock) {
+    if (l.part != .pebble) {
         const base = rings[0];
         const center = v(l.center.x, base[0].y, l.center.z);
         for (0..sides) |i| sink.face(l.part, center, base[(i + 1) % sides], base[i], shade(l.part.color(), 0.76));
@@ -311,19 +321,19 @@ fn flank(sink: anytype, from: Cut, to: Cut, color: Color, fork: bool) void {
         const Stone = struct {
             target: @TypeOf(sink),
             pub fn triangle(s: @This(), u: V, w: V, z: V, tone: Color) void {
-                s.target.face(.rock, u, w, z, tone);
+                s.target.face(.boulder_rock, u, w, z, tone);
             }
         };
         const mouth = @import("stone_art.zig").fissure(Stone{ .target = sink }, c, a, b, color);
-        sink.face(.rock, a, from.root, mouth[0], dark);
-        sink.face(.rock, mouth[0], from.root, mouth[1], dark);
-        sink.face(.rock, mouth[1], from.root, b, dark);
+        sink.face(.boulder_rock, a, from.root, mouth[0], dark);
+        sink.face(.boulder_rock, mouth[0], from.root, mouth[1], dark);
+        sink.face(.boulder_rock, mouth[1], from.root, b, dark);
     } else {
-        if (!std.meta.eql(b, c)) sink.face(.rock, a, b, c, color);
-        if (!std.meta.eql(a, from.root)) sink.face(.rock, a, from.root, b, dark);
+        if (!std.meta.eql(b, c)) sink.face(.boulder_rock, a, b, c, color);
+        if (!std.meta.eql(a, from.root)) sink.face(.boulder_rock, a, from.root, b, dark);
     }
-    if (!std.meta.eql(c, d) and !std.meta.eql(a, d)) sink.face(.rock, a, c, d, color);
-    if (!std.meta.eql(b, to.root)) sink.face(.rock, from.root, to.root, b, shade(color, 0.32));
+    if (!std.meta.eql(c, d) and !std.meta.eql(a, d)) sink.face(.boulder_rock, a, c, d, color);
+    if (!std.meta.eql(b, to.root)) sink.face(.boulder_rock, from.root, to.root, b, shade(color, 0.32));
 }
 
 fn split(sink: anytype, low: Cut, high: Cut, color: Color, fork: bool) void {

@@ -7,6 +7,8 @@ const canvas = @import("canvas.zig");
 const calc = @import("calc.zig");
 const fog = @import("vision.zig");
 const grove_mesh = @import("grove.zig");
+const placement = @import("placement.zig");
+const Kind = placement.Kind;
 
 const Part = wardrobe.Part;
 const V = rl.Vector3;
@@ -104,7 +106,7 @@ fn gateBlockVertices(box: arena.Block, sample: [2]u8, fitting: wardrobe.Fitting)
     for (box_faces) |indices| for (face_triangles) |k| {
         const sign = box_corners[indices[k]];
         const corner = box.world(sign[0] * box.w, sign[2] * box.d);
-        out[n] = solidVertex(v(corner.x, mid_y + sign[1] * half_y, corner.y), rgb(gate_stone), box, sample, fitting, .stone);
+        out[n] = solidVertex(v(corner.x, mid_y + sign[1] * half_y, corner.y), rgb(gate_stone), box, sample, fitting, .gate_stone);
         n += 1;
     };
     return out;
@@ -132,9 +134,13 @@ fn gate(face: ?LampFace, at: arena.Gate) void {
     for (at.frame().constSlice()) |box| gateBlock(face, box, variationSample(at.seed), at.fitting);
 }
 
+fn ironOf(kind: arena.FireKind) Part {
+    return wardrobe.Model.mainPart(placement.sameTag(Kind, kind).?);
+}
+
 fn brazierIn(face: ?LampFace, bowl: arena.Brazier, sample: [2]u8) void {
     if (bowl.carried()) return;
-    if (bowl.kind != .brazier) {
+    if (!bowl.bowled()) {
         torchIn(face, bowl, sample);
         return;
     }
@@ -144,9 +150,10 @@ fn brazierIn(face: ?LampFace, bowl: arena.Brazier, sample: [2]u8) void {
         const radius = @max(arena.brazier_base_radius, arena.brazier_radius);
         if (!view.sees(bowl.world(v(0, arena.floor_y + half, 0)), bowl.scale * @sqrt(radius * radius + half * half))) return;
     }
-    const uv = bowl.fitting.sampledUV(.bowl, sample);
+    const part = ironOf(bowl.kind);
+    const uv = bowl.fitting.sampledUV(part, sample);
     texCoord(uv.x, uv.y);
-    const iron = Part.bowl.color();
+    const iron = part.color();
     for (0..3) |i| {
         const a = tau * f(i) / 3.0 + 0.3;
         const foot = posedRing(5, bowl, paper.circlePoint(v(0, arena.floor_y, 0), arena.brazier_base_radius - 0.04, a), 0.04);
@@ -168,6 +175,26 @@ fn brazierIn(face: ?LampFace, bowl: arena.Brazier, sample: [2]u8) void {
         low = high;
     }
     texCoord(0, 0);
+    if (bowl.kind == .frost_bowl) iceIn(bowl);
+}
+
+const ice_tones = [_]u24{ 0xbfe2f1, 0x93c3dc, 0xd9f0f8, 0xa9d3e7, 0x7fb2cf };
+const ice_shards = 9;
+
+fn iceIn(bowl: arena.Brazier) void {
+    const bed = arena.brazier_lip_y - 0.15;
+    for (0..ice_shards) |i| {
+        const turn = f(i) * calc.golden_angle + f(bowl.seed % 97);
+        const out = 0.08 * @sqrt(f(i));
+        const grain = calc.scatter(@as(usize, @truncate(bowl.seed % 8191)) + i);
+        const tall = std.math.lerp(0.36, 0.2, out / 0.3) * std.math.lerp(0.8, 1.15, grain);
+        const base = paper.circlePoint(v(0, bed, 0), out, turn);
+        const waist = paper.circlePoint(v(0, bed + 0.6 * tall, 0), out * 1.35, turn);
+        const tip = paper.circlePoint(v(0, bed + tall, 0), out * 1.7 + 0.02, turn);
+        const low = posedRing(5, bowl, base, 0.085);
+        const high = posedRing(5, bowl, waist, 0.062);
+        paper.strip(pen, &low, &high, bowl.world(tip), rgb(ice_tones[i % ice_tones.len]));
+    }
 }
 
 pub fn posedRing(comptime sides: usize, bowl: arena.Brazier, center: V, radius: f32) [sides]V {
@@ -185,20 +212,22 @@ fn torchIn(face: ?LampFace, torch: arena.Brazier, sample: [2]u8) void {
     const neck = posedRing(6, torch, height(head, head.y - 0.16), 0.055);
     texCoord(0, 0);
     paper.strip(pen, &lower, &neck, null, rgb(0x604231));
-    const uv = torch.fitting.sampledUV(.bowl, sample);
+    const part = ironOf(torch.kind);
+    const iron = part.color();
+    const uv = torch.fitting.sampledUV(part, sample);
     texCoord(uv.x, uv.y);
     const cup = posedRing(6, torch, head, 0.105);
-    paper.strip(pen, &neck, &cup, null, Part.bowl.color());
+    paper.strip(pen, &neck, &cup, null, iron);
     if (wall) {
         const mount = arena.Brazier.wall_plate_height;
         const back = torch.world(v(0, mount, 0.015));
         const plate = paper.section(8, back, torch.axis_x, torch.axis_y, 0.105 * torch.scale, 0.14 * torch.scale);
-        paper.fan(pen, torch.world(v(0, mount, 0.05)), &plate, Part.bowl.color());
+        paper.fan(pen, torch.world(v(0, mount, 0.05)), &plate, iron);
         const axis = torch.axis_z;
         const arm = paper.section(5, back, torch.axis_x, torch.axis_y, 0.032 * torch.scale, 0.032 * torch.scale);
         var end = arm;
         for (&end) |*p| p.* = paper.along(p.*, axis, 0.245 * torch.scale);
-        paper.strip(pen, &arm, &end, null, Part.bowl.color());
+        paper.strip(pen, &arm, &end, null, iron);
     }
     texCoord(0, 0);
     const wick = posedRing(6, torch, height(head, head.y + 0.027), 0.081);
@@ -217,7 +246,13 @@ const GatewayMesh = struct {
     baked: bool = false,
 
     fn holds(m: *const GatewayMesh, scene: Props) bool {
-        return m.baked and calc.sameItems(arena.Gate, m.gates, scene.gates) and calc.sameItems(arena.Brazier, m.braziers, scene.braziers);
+        return m.baked and calc.sameItems(arena.Gate, m.gates, scene.gates) and sameBraziers(m.braziers, scene.braziers);
+    }
+
+    fn sameBraziers(a: []const arena.Brazier, b: []const arena.Brazier) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |*x, *y| if (!x.sameFixture(y)) return false;
+        return true;
     }
 
     fn release(m: *GatewayMesh) void {
@@ -324,7 +359,7 @@ test "a baked gateway holds exactly the vertices each fixture draws, one item pe
     for (items.items) |item| for (list.items[item.first..][0..item.count]) |vertex| try std.testing.expect(rl.math.vector3Distance(vertex.p, item.center) <= item.radius + 1e-4);
     for (gates) |at| for (at.frame().constSlice()) |box| for (gateBlockVertices(box, variationSample(at.seed), at.fitting)) |vertex| {
         try std.testing.expectEqual(stoneUV(vertex.p.x, vertex.p.z, box, variationSample(at.seed)), vertex.uv);
-        try std.testing.expectEqual(at.fitting.solidAlpha(.stone), vertex.c.a);
+        try std.testing.expectEqual(at.fitting.solidAlpha(.gate_stone), vertex.c.a);
     };
 }
 
@@ -355,11 +390,12 @@ pub fn fissure(s: anytype, tip: V, left: V, right: V, pigment: Color) [2]V {
 const Ashlar = struct {
     buffer: *std.ArrayListUnmanaged(StoneVertex),
     foot: ?arena.Block,
+    part: Part,
     sample: [2]u8,
     fitting: wardrobe.Fitting,
 
     fn vertex(s: Ashlar, a: V, c: Color) void {
-        s.buffer.appendAssumeCapacity(if (s.foot) |foot| solidVertex(a, c, foot, s.sample, s.fitting, .stone) else .{ .p = a, .c = c, .uv = s.fitting.sampledUV(.stone, s.sample) });
+        s.buffer.appendAssumeCapacity(if (s.foot) |foot| solidVertex(a, c, foot, s.sample, s.fitting, s.part) else .{ .p = a, .c = c, .uv = s.fitting.sampledUV(s.part, s.sample) });
     }
 
     pub fn triangle(s: Ashlar, a: V, b: V, c: V, pigment: Color) void {
@@ -403,7 +439,7 @@ pub const max_stone_vertices = 6 * max_face_vertices;
 test "a stone face emits at most max_face_vertices, and a fractured one exactly that" {
     var buffer = std.ArrayListUnmanaged(StoneVertex){};
     defer buffer.deinit(std.testing.allocator);
-    const s = Ashlar{ .buffer = &buffer, .foot = .{ .x = 0, .z = 0, .w = 1, .d = 1, .top = 1 }, .sample = wardrobe.neutral_sample, .fitting = .{} };
+    const s = Ashlar{ .buffer = &buffer, .foot = .{ .x = 0, .z = 0, .w = 1, .d = 1, .top = 1 }, .part = .stone, .sample = wardrobe.neutral_sample, .fitting = .{} };
     var most: usize = 0;
     for (0..12) |seed| {
         buffer.clearRetainingCapacity();
@@ -414,10 +450,10 @@ test "a stone face emits at most max_face_vertices, and a fractured one exactly 
     try std.testing.expectEqual(max_face_vertices, most);
 }
 
-pub fn ruin(fabric: *const arena.masonry.Fabric, buffer: *std.ArrayListUnmanaged(StoneVertex), sample: [2]u8, fitting: wardrobe.Fitting, space: enum { world, preview }) !void {
+pub fn ruin(fabric: *const arena.masonry.Fabric, part: Part, buffer: *std.ArrayListUnmanaged(StoneVertex), sample: [2]u8, fitting: wardrobe.Fitting, space: enum { world, preview }) !void {
     try buffer.ensureUnusedCapacity(std.heap.page_allocator, fabric.count * max_stone_vertices);
     for (fabric.stones[0..fabric.count], 0..) |stone, index| {
-        const s = Ashlar{ .buffer = buffer, .foot = if (space == .world) stone.footprint(std.math.inf(f32)).? else null, .sample = sample, .fitting = fitting };
+        const s = Ashlar{ .buffer = buffer, .foot = if (space == .world) stone.footprint(std.math.inf(f32)).? else null, .part = part, .sample = sample, .fitting = fitting };
         const pigment = rgb(arena.masonry.tones[stone.tone]);
         var front: [4]V = undefined;
         var back: [4]V = undefined;
@@ -434,37 +470,37 @@ pub fn ruin(fabric: *const arena.masonry.Fabric, buffer: *std.ArrayListUnmanaged
     }
 }
 
-pub const preview_ruins = [_]arena.Site{
-    .{ .x = -0.81, .z = 0, .w = 1.68, .d = 0.46, .top = 3.03, .kind = .arch, .missing = 4 },
-    .{ .x = 1.83, .z = 0, .w = 0.64, .d = 0.61, .top = 1.77, .kind = .pier, .mirror = true },
-};
-
-fn previewRuinVertices(list: *std.ArrayListUnmanaged(StoneVertex)) !void {
-    for (preview_ruins) |site| {
-        const fabric = arena.masonry.Fabric.build(site);
-        try ruin(&fabric, list, wardrobe.neutral_sample, .{}, .preview);
-    }
+fn previewRuinVertices(kind: Kind, list: *std.ArrayListUnmanaged(StoneVertex)) !void {
+    const at = placement.Placement{ .kind = kind, .x = 0, .z = 0, .shape = @import("jitter.zig").defaultShape(kind) };
+    const part = wardrobe.Model.mainPart(kind);
+    if (kind != .gate) return ruin(&.build(arena.siteOf(at)), part, list, wardrobe.neutral_sample, .{}, .preview);
+    const uv = (wardrobe.Fitting{}).sampledUV(part, wardrobe.neutral_sample);
+    for (arena.gateOf(at).frame().constSlice()) |box| for (gateBlockVertices(box, wardrobe.neutral_sample, .{})) |vertex| {
+        try list.append(std.heap.page_allocator, .{ .p = vertex.p, .c = rgb(gate_stone), .uv = uv });
+    };
 }
 
-pub fn previewRuin() !paper.VertexArray {
+pub fn previewRuin(kind: Kind) !paper.VertexArray {
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(std.heap.page_allocator);
-    try previewRuinVertices(&list);
+    try previewRuinVertices(kind, &list);
     return paper.loadVertexArray(list.items.ptr, list.items.len, false);
 }
 
-test "every isolated ruin triangle carries the preview stone material" {
-    var list = std.ArrayListUnmanaged(StoneVertex){};
-    defer list.deinit(std.heap.page_allocator);
-    try previewRuinVertices(&list);
-    try std.testing.expect(list.items.len > 0);
-    try std.testing.expectEqual(@as(usize, 0), list.items.len % 3);
-    const uv = (wardrobe.Fitting{}).sampledUV(.stone, wardrobe.neutral_sample);
-    for (list.items) |vertex| try std.testing.expectEqual(uv, vertex.uv);
+test "every isolated ruin triangle carries its own stone material" {
+    for ([_]Kind{ .arch, .pier, .wall, .gate }) |kind| {
+        var list = std.ArrayListUnmanaged(StoneVertex){};
+        defer list.deinit(std.heap.page_allocator);
+        try previewRuinVertices(kind, &list);
+        try std.testing.expect(list.items.len > 0);
+        try std.testing.expectEqual(@as(usize, 0), list.items.len % 3);
+        const uv = (wardrobe.Fitting{}).sampledUV(wardrobe.Model.mainPart(kind), wardrobe.neutral_sample);
+        for (list.items) |vertex| try std.testing.expectEqual(uv, vertex.uv);
+    }
 }
 
-pub fn brazier(p: V) void {
-    brazierIn(null, arena.brazierOf(.{ .kind = .brazier, .x = p.x, .z = p.z, .lift = p.y - arena.brazier_y }), wardrobe.neutral_sample);
+pub fn previewFire(kind: Kind) void {
+    brazierIn(null, arena.brazierOf(.{ .kind = kind, .x = 0, .z = 0 }), wardrobe.neutral_sample);
 }
 
 test "a posed brazier draws its rim around the placed fire" {

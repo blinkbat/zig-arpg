@@ -305,7 +305,7 @@ test "a world round-trips every field through its text form" {
     _ = try w.add(.{ .kind = .gate, .x = 0, .z = -7.6, .seed = 3 });
     _ = try w.add(.{ .kind = .grass, .x = 0.1, .z = 0.2, .scale = 0.8 });
     _ = try w.add(.{ .kind = .cracked_fragment, .x = -2, .z = 1 });
-    _ = try w.add(.{ .kind = .bush, .x = 2, .z = 3, .seed = 5, .style = .{ .tree = .{ .trunk_height = .short, .bough_height = .low } } });
+    _ = try w.add(.{ .kind = .bush, .x = 2, .z = 3, .seed = 5, .style = .{ .bush = .{ .trunk_height = .short, .bough_height = .low } } });
     _ = try w.add(.{ .kind = .tree, .x = 3, .z = 4, .seed = 9, .style = .{ .tree = .{ .crown = .weeping, .leaf_shape = .lance } } });
     _ = try w.add(.{ .kind = .snag, .x = -3, .z = 4, .seed = 9, .style = .{ .snag = .{ .roots = .buttressed } } });
     _ = try w.add(.{ .kind = .flowers, .x = 2, .z = 1, .style = .{ .flowers = .{ .petal_shape = .notched, .bloom_size = .large } } });
@@ -519,10 +519,10 @@ test "bridge wood and rings round-trip while old trunk leaves stay compatible" {
     );
     defer map.deinit();
     const props = map.placements.items;
-    try std.testing.expectEqual(wardrobe.Pattern.wood_grain, props[0].tailoring.of(.bark).values.pattern);
-    try std.testing.expectEqual(@as(u8, 172), props[0].tailoring.of(.heartwood).values.red);
-    try std.testing.expectEqual(@as(u8, 73), props[1].tailoring.of(.wood).values.smoothness);
-    try std.testing.expectEqual(wardrobe.Pattern.peat, props[1].tailoring.of(.heartwood).values.pattern);
+    try std.testing.expectEqual(wardrobe.Pattern.wood_grain, props[0].tailoring.of(.trunk_bridge_bark).values.pattern);
+    try std.testing.expectEqual(@as(u8, 172), props[0].tailoring.of(.trunk_bridge_rings).values.red);
+    try std.testing.expectEqual(@as(u8, 73), props[1].tailoring.of(.snag_bridge_wood).values.smoothness);
+    try std.testing.expectEqual(wardrobe.Pattern.peat, props[1].tailoring.of(.snag_bridge_rings).values.pattern);
     const saved = try map_format.encode(&map);
     defer gpa.free(saved);
     var back = try parse(saved);

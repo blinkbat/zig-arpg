@@ -564,6 +564,7 @@ pub const Session = struct {
     portraits: @import("editor_portraits.zig").Desk = .{},
     view: editor_view.View = .{},
     look: editor_look.Look = .{},
+    followed: ?u32 = null,
     // Draft edits leave saved looks in sync with looks.json.
     draft: Looks = .{},
     look_idle: f32 = 0,
@@ -823,7 +824,8 @@ pub const Session = struct {
     }
 
     pub fn followSelection(s: *Session) void {
-        const first = s.editor.lead() orelse return;
+        s.followed = s.editor.lead();
+        const first = s.followed orelse return;
         if (first == editor.start_id) return s.look.selectModel(.hero);
         const p = s.editor.map.get(first) orelse return;
         s.look.selectModel(.of(p.kind));
@@ -897,7 +899,6 @@ pub const Session = struct {
             if (s.playtest == null) try s.view.frame(&s.editor, renderer, s.draft, dt, area);
             return false;
         }
-        const previous_selection = s.editor.lead();
         if (menu_input.mouse_pressed) {
             try s.tool.endWheel(&s.editor);
             try s.editor.bankLooks();
@@ -938,8 +939,8 @@ pub const Session = struct {
                 } }),
                 .session => |r| if (try s.handle(r, context, area)) return true,
             }
-            if (s.editor.lead() != previous_selection) s.followSelection();
         }
+        if (s.editor.lead() != s.followed) s.followSelection();
         s.look_idle = if (look_changed) 0 else s.look_idle + dt;
         if (!s.look.dragging() and !s.panel.adjustingWater() and s.look_idle > editor.settle_seconds) try s.editor.bankLooks();
         if (s.playtest == null) try s.view.frame(&s.editor, renderer, s.draft, dt, area);

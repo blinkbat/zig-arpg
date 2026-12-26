@@ -57,6 +57,8 @@ Walk up ramps, drop from ledges or **Interact** with a ladder and hold up or dow
 
 Stand at the latch and use **Interact** to open a chest. Once the lid is up, use **Interact** again to take the contents. The same action picks up ground loot, enters caves and lets you rest at crystals. At the marked bank, strike a bridge trunk in melee or **Interact** with a melee weapon, bow, wand or staff equipped. You can inspect a vine-covered door before cutting the vines from the front with any melee weapon.
 
+Face a hook-pole across a gap and **Interact** to grapple to it with a hookshot you own, equipped or not. An equipped hookshot also fires with its attack action. [Hookshot](docs/SYSTEMS.md#hookshot)
+
 Use **Interact** at the Crystalline Bud where you died to recover your Fragments. A second death before recovery destroys the previous bud.
 
 ### Foe guide
@@ -96,7 +98,7 @@ For bug reports, point at a landmark with **Coordinates** enabled to read its ma
 
 ## Editor
 
-Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocking scenery), **Decor** (ground details), **Ground** or **Interactables** and click to place the preview. Edit geometry, seeds and loot in **Object**. The status bar shows pointer pixels, ground coordinates and cell, hovered object and seed, selection count, camera and frame rate.
+Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocking scenery), **Decor** (ground details), **Ground** (terrain, water and areas) or **Interactables** (anything the hero can use) and click to place the preview. Edit geometry, seeds and loot in **Object**. The status bar shows pointer pixels, ground coordinates and cell, hovered object and seed, selection count, camera and frame rate.
 
 | Task | Control |
 | --- | --- |
@@ -126,7 +128,7 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | [Terrain](docs/MAP_EDITOR.md#editor-interaction) and [ponds](docs/WATER.md#editing) | In **Ground**, choose **Sculpt height** or **Paint terrain**. Shift restores level ground or moss. **Eraser** clears textures, borders, shallows and scenery. Use **Stroke border**, **Preview & edit tile** and **Floor dimensions** for edges, materials and size. |
 | [Placement](docs/MAP_EDITOR.md#placement) | Place **Fish** in any liquid except lava and mount a **Wall torch** on a wall or pier. Use **Fell from this end** for trunk bridges. |
 | [Cave formations](docs/MAP_EDITOR.md#cave-formations) | Find stalagmites, rock shelves, interlocking basalt and solid crystals in **Props** and walk-through crystals in **Decor**. Use **Ground** for lava pools and shallows. |
-| [Plank bridges](docs/MAP_EDITOR.md#plank-bridges) | In **Props**, choose **Rope bridge** or **Wood bridge**. Set **Yaw**, **Length** and **Width** in **Object**. **Ricketiness** controls plank spacing and sway. |
+| [Plank bridges](docs/MAP_EDITOR.md#plank-bridges) | Under **Props → Bridges**, choose **Rope bridge** or **Wood bridge**. Set **Yaw**, **Length** and **Width** in **Object**. **Ricketiness** controls plank spacing and sway. |
 | [Foe behavior](docs/MAP_EDITOR.md#foe-ai) | Place a foe from **Units**. Where available, use **Object → AI** to set how it waits. Choose **Fight** to face it in a practice arena. |
 | [Spawn times](docs/MAP_EDITOR.md#spawn-times) | **Units → Fireflies** places a group. **Object → Spawn time** also applies to foes, birds, rats and fish. |
 | [Ladders, gates and loot](docs/MAP_EDITOR.md#other-props-and-fixtures) | **Raise ladder** or **Lower ladder** in **Object**. Right-click an **Iron gate**, **Pickup** or **Chest** to set the opening side or contents. |
@@ -134,7 +136,7 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | [Fog doors](docs/MAP_EDITOR.md#fog-doors) | Place a **Fog door** under **Interactables**. Right-click and choose **Set boss** to link Mother Lantern or the Fungal Warden. |
 | [Materials and recipes](docs/MAP_EDITOR.md#materials-and-undo) | **Look** edits instances. **Object → Generator** changes individual plants, mushrooms, travelers, camp props, the Great Twinned Toad, the Fungal Warden and his brawlers. **Edit &lt;Model&gt; defaults** or I opens shared settings. |
 | [Locations and weather](docs/MAP_EDITOR.md#locations-and-weather) · [Lighting](docs/MAP_EDITOR.md#location-lighting) | In **Ground → Location**, drag a rectangle or click polygon corners. Set light and day/night weather in **Object**. |
-| [Areas](docs/MAP_EDITOR.md#area-borders) · [Caves](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers) | In **Ground → Area borders**, click three corners to name an area. Click a side to add a point. Place cave doors and vines in **Ground**. Set conversations and triggers in **Script**. |
+| [Areas](docs/MAP_EDITOR.md#area-borders) · [Caves](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers) | In **Ground → Area borders**, click three corners to name an area. Click a side to add a point. Place cave doors under **Interactables → Doors** and cliff vines under **Decor → Plants**. Set conversations and triggers in **Script**. |
 | [Speakers and portraits](docs/MAP_EDITOR.md#speakers-and-portraits) | Use **Portraits** to pose, light and filter portraits and save versions for different moods. Pair a name with a portrait in **Script → Speakers**. |
 
 ## Development

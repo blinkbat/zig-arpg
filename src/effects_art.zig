@@ -4,6 +4,7 @@ const game = @import("game.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const bow = @import("bow.zig");
+const hookshot = @import("hookshot.zig");
 const paper = @import("paper.zig");
 const render_target = @import("render_target.zig");
 const slime = @import("slime.zig");
@@ -57,6 +58,7 @@ fn fireClock(time: f32, bowl: arena.Brazier) f32 {
 }
 
 const coal_bed_drop: f32 = 0.09;
+const ash = rgb(0x35343a);
 
 const CoalBed = struct {
     center: V,
@@ -67,7 +69,7 @@ const CoalBed = struct {
         return switch (kind) {
             .brazier => .{ .center = v(0, arena.brazier_lip_y - coal_bed_drop, 0) },
             .campfire => .{ .center = v(0, camp.hearth_y - 0.045, 0), .count = 14, .spread = 0.07 },
-            .standing_torch, .wall_torch, .lantern_post, .wagon, .wunda => null,
+            .standing_torch, .wall_torch, .lantern_post, .wagon, .wunda, .frost_bowl => null,
         };
     }
 
@@ -93,7 +95,8 @@ pub fn drawCoals(time: f32, braziers: []const arena.Brazier, region: ?*const Reg
             const peak = bowl.world(v(center.x + 0.024 * @cos(angle), center.y + 0.037, center.z));
             for (coal, 0..) |p, j| {
                 const ember = 0.5 + 0.5 * @sin(clock * 2.3 + angle + f(j) * 0.7);
-                tri(p, peak, coal[(j + 1) % coal.len], if (j == i % coal.len) tint(rgb(0xef6324), 0.7 + 0.3 * ember) else tint(rgb(0x573328), 0.65 + 0.45 * ember));
+                const hot = if (j == i % coal.len) tint(rgb(0xef6324), 0.7 + 0.3 * ember) else tint(rgb(0x573328), 0.65 + 0.45 * ember);
+                tri(p, peak, coal[(j + 1) % coal.len], rl.colorLerp(tint(ash, 0.8 + 0.09 * f(j)), hot, bowl.heat));
             }
         }
     }
@@ -181,10 +184,11 @@ const FireMotes = struct {
         if (!reachesRegion(region, bounds)) return null;
         var motes = FireMotes{ .bounds = bounds, .cubes = undefined };
         const clock = fireClock(time, bowl);
+        const tones: [2]u24 = if (bowl.flames()) .{ 0xff8939, 0xffce62 } else .{ 0x9fd0ec, 0xe2f5ff };
         for (&motes.cubes, 0..) |*cube, j| {
             const mote = FireMote.at(bowl, clock, j);
-            var color = particleColor(rgb(if (j % 3 == 0) 0xffce62 else 0xff8939), calc.arch(mote.progress));
-            color.a = calc.fadeByte(color.a, sight);
+            var color = particleColor(rgb(tones[@intFromBool(j % 3 == 0)]), calc.arch(mote.progress));
+            color.a = calc.fadeByte(color.a, sight * bowl.heat);
             cube.* = .{
                 .bounds = cubeBounds(mote.point, mote.size),
                 .size = mote.size,
@@ -659,7 +663,7 @@ const ParticleArt = union(enum) { vapor: Vapor, drop: DropStyle, cinder };
 const particle_art = std.EnumArray(fx.Kind, ParticleArt).init(.{
     .cave_smoke = .{ .vapor = .{ .peak = 0.42, .rise = 0.14, .shades = .{ 0xa89a89, 0x786f65, 0x978271 } } },
     .murk_gas = .{ .vapor = .{ .peak = 0.34, .rise = 0.09, .fade_fraction = 0.37, .shades = .{ 0xc6cc87, 0x9da765, 0xb1bd73 } } },
-    .soup_gas = .{ .vapor = .{ .peak = 0.52, .rise = 0.09, .fade_fraction = 0.37, .shades = .{ 0xfff1d2, 0xe9c79a, 0xf6dfb6 } } },
+    .soup_gas = .{ .vapor = .{ .peak = 0.52, .rise = 0.09, .fade_fraction = 0.37, .shades = .{ 0xcab089, 0xa98a63, 0xbb9e76 } } },
     .blood = .{ .drop = .{ .pigment = blood_color, .radius = 0.42 } },
     .bleed = .{ .drop = .{ .pigment = 0xc41e2c, .radius = 0.6, .streak = 0.03 } },
     .toad_blood = .{ .drop = .{ .pigment = 0x11564c, .radius = 0.42 } },
@@ -682,9 +686,12 @@ const particle_art = std.EnumArray(fx.Kind, ParticleArt).init(.{
     .splash = .{ .drop = .{ .pigment = 0xc8e8eb, .radius = 0.6, .fade = .splash } },
     .lava_splash = .{ .drop = .{ .pigment = 0xd8733f, .radius = 0.51, .fade = .splash } },
     .murk_splash = .{ .drop = .{ .pigment = 0xa3b972, .radius = 0.6, .fade = .splash } },
-    .soup_splash = .{ .drop = .{ .pigment = 0xf0cd97, .radius = 0.6, .fade = .splash } },
+    .soup_splash = .{ .drop = .{ .pigment = 0xb8925f, .radius = 0.6, .fade = .splash } },
     .scorch = .{ .vapor = .{ .peak = 0.62, .rise = 0.22, .shades = .{ 0xb9ac97, 0x8d8680, 0xa59a8e } } },
     .crystal_smoke = .{ .vapor = .{ .peak = 0.86, .rise = 0.04, .shades = .{ 0x8ba3c6, 0x566b91, 0x7088ad } } },
+    .frost_mist = .{ .vapor = .{ .peak = 0.5, .rise = 0.08, .shades = .{ 0xd3e9f6, 0xa6c6df, 0xbddaec } } },
+    .fall_mist = .{ .vapor = .{ .peak = 0.3, .rise = 0.1, .fade_fraction = 0.37, .shades = .{ 0xc3d6d2, 0x9db8b8, 0xb1c8c5 } } },
+    .rime = .{ .drop = .{ .pigment = 0xd9f1ff, .radius = 0.8, .fade = .brief } },
     .crystal_mote = .{ .drop = .{ .pigment = crystal_tone, .fade = .brief } },
     .crystal_chip = .{ .drop = .{ .pigment = crystal_tone, .radius = 1, .fade = .brief } },
     .stone_chip = .{ .drop = .{ .pigment = 0x776958, .radius = 1, .fade = .brief } },
@@ -717,6 +724,8 @@ pub const EffectLayers = struct {
     spines: VisibleProjectile.List("spines"),
     arrows: VisibleProjectile.List("shots"),
     firebolts: VisibleProjectile.List("firebolts"),
+    course: std.BoundedArray(CourseMote, course_capacity) = .{},
+    hook: ?VisibleHook = null,
     hazard_visibility: hazard_art.Visibility,
     count: usize = 0,
     forward: V = v(0, 0, 1),
@@ -725,6 +734,19 @@ pub const EffectLayers = struct {
     swarms: std.BoundedArray(Swarm, cached_swarms) = .{},
 
     const cached_swarms = 2;
+    const course_capacity = (projectiles.Arrow.Course{}).motes.capacity();
+    const CourseMote = struct { at: V, opacity: f32 };
+
+    fn prepareCourse(effects: *EffectLayers, g: *const game.Game, area: *arena.Arena, region: ?*const Region, fade: ?*const TerrainFade) void {
+        effects.course.len = 0;
+        if (g.course_shown == 0) return;
+        const course = @import("game_projectiles.zig").chargedCourse(g, area);
+        for (course.motes.constSlice()) |mote| {
+            if (!reachesRegion(region, .{ .center = mote.at, .radius = course_mote })) continue;
+            const opacity = visibleOpacity(g, mote.at, course_opacity * g.course_shown * (1 - 0.6 * mote.along), fade, area);
+            if (opacity > 0) effects.course.appendAssumeCapacity(.{ .at = mote.at, .opacity = opacity });
+        }
+    }
 
     pub fn prepareSwarms(effects: *EffectLayers, g: *const game.Game, actors: *const Actors, area: *arena.Arena, region: ?*const Region) void {
         for (effects.visible_foes.constSlice()) |slot| {
@@ -734,6 +756,11 @@ pub const EffectLayers = struct {
             swarm.* = .{ .slot = slot };
             buildSwarm(g, actors, slot, area, effects.forward, region, swarm);
         }
+    }
+
+    pub fn burningArrows(effects: *const EffectLayers, g: *const game.Game) bool {
+        for (effects.arrows.constSlice()) |shot| if (g.shots.constSlice()[shot.index].burning()) return true;
+        return false;
     }
 
     pub fn swarmOf(effects: *const EffectLayers, slot: usize) ?*const Swarm {
@@ -771,8 +798,10 @@ pub const EffectLayers = struct {
         effects.particles.len = 0;
         effects.stains.len = 0;
         VisibleProjectile.prepare(&effects.spines, g.spines.constSlice(), .spine, g, area, region, fade);
+        effects.prepareCourse(g, area, region, fade);
         VisibleProjectile.prepare(&effects.arrows, g.shots.constSlice(), .arrow, g, area, region, fade);
         VisibleProjectile.prepare(&effects.firebolts, g.firebolts.constSlice(), .firebolt, g, area, region, fade);
+        effects.hook = VisibleHook.init(g, area, fade);
         for (&g.fx.stains, 0..) |*stain, i| {
             if (stain.life <= 0) continue;
             effects.stains.appendAssumeCapacity(i);
@@ -863,8 +892,8 @@ pub const EffectLayers = struct {
         for (braziers) |bowl| {
             const sight = g.vision.renderOpacity(g.pos, bowl.pos, fade, area);
             if (sight == 0) continue;
-            if (bowl.fire().smoke == 0) continue;
-            if (region == null or reachesRegion(region, smokeBounds(bowl))) appendSmoke(bowl, g.time, sight, forward, &layers);
+            if (bowl.heat == 0 or (bowl.flames() and bowl.fire().smoke == 0)) continue;
+            if (bowl.flames()) if (region == null or reachesRegion(region, smokeBounds(bowl))) appendSmoke(bowl, g.time, sight, forward, &layers);
             if (FireMotes.prepare(bowl, g.time, sight, region)) |motes| effects.fire_motes.appendAssumeCapacity(motes);
         }
         appendSwoosh(g, forward, &layers, .world);
@@ -881,7 +910,9 @@ pub const EffectLayers = struct {
         fungal_art.draw(g, &effects.hazard_visibility.fungi, effects.forward, region);
         drawSpines(g, effects.spines.constSlice(), region, effects.forward);
         drawArrows(g, effects.arrows.constSlice(), region);
+        drawCourse(effects, region);
         drawFirebolts(g, effects.firebolts.constSlice(), region);
+        if (effects.hook) |*hook| hook.draw(region);
         drawArcs(g, area, effects.forward, region, fade);
         const glint = g.bowGlint();
         if (glint > 0) drawBowGlint(glint, actors.rig.bowGlintPoint(), effects.forward, region);
@@ -1116,10 +1147,75 @@ const TranslucentInk = struct {
 fn drawArrows(g: *const game.Game, visible: []const VisibleProjectile, region: ?*const Region) void {
     for (visible) |shot| {
         if (!reachesRegion(region, shot.bounds)) continue;
-        const flight = g.shots.constSlice()[shot.index].flight;
+        const arrow = &g.shots.constSlice()[shot.index];
+        const flight = arrow.flight;
         bow.arrow(TranslucentInk{ .alpha = calc.toByte(shot.opacity) }, flight.tip, flight.dir, @min(bow.arrow_length, flight.distance));
+        if (arrow.carries() == .frost) drawRime(flight, shot.opacity * arrow.charge.?.strength());
     }
 }
+
+const course_mote: f32 = 0.036;
+const course_opacity: f32 = 0.5;
+
+fn drawCourse(effects: *const EffectLayers, region: ?*const Region) void {
+    if (effects.course.len == 0) return;
+    const plane = facing(effects.forward);
+    const wide = plane.x.scale(course_mote);
+    const tall = plane.y.scale(course_mote);
+    texCoord(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow);
+    defer texCoord(0, 0);
+    for (effects.course.constSlice()) |mote| {
+        if (!reachesRegion(region, .{ .center = mote.at, .radius = course_mote })) continue;
+        quad(mote.at.subtract(tall), mote.at.add(wide), mote.at.add(tall), mote.at.subtract(wide), rgb(0xf6ecd2).fade(mote.opacity));
+    }
+}
+
+const rime_tones = [_]u24{ 0xe4f6ff, 0xa9d5ee, 0xc7e8f8, 0x8fc0de, 0xd3eefb };
+
+// Ice grown over the arrowhead, longer behind the point than ahead of it.
+fn drawRime(flight: projectiles.Flight, opacity: f32) void {
+    const frame = paper.basis(flight.dir, v(0, 1, 0), 0.9);
+    const point = flight.tip.add(flight.dir.scale(0.07));
+    const waist = flight.tip.subtract(flight.dir.scale(0.1));
+    const tail = flight.tip.subtract(flight.dir.scale(@min(0.4, flight.distance)));
+    const rim = paper.section(rime_tones.len, waist, frame.x, frame.y, 0.075, 0.062);
+    for (rim, rime_tones, 0..) |a, tone, i| {
+        const b = rim[(i + 1) % rim.len];
+        const ice = wardrobe.hexColor(tone, calc.toByte(0.86 * opacity));
+        tri(a, b, point, ice);
+        tri(b, a, tail, ice);
+    }
+}
+
+const VisibleHook = struct {
+    const stations = 8;
+
+    chain: hookshot.Chain,
+    tip: V,
+    dir: V,
+    opacity: [stations + 1]f32,
+
+    fn init(g: *const game.Game, area: *arena.Arena, fade: ?*const TerrainFade) ?VisibleHook {
+        const hook = if (g.hook) |*thrown| thrown else return null;
+        const hold = figure_pose.heroRig(g, area).hookHold(hook.left);
+        var shown = VisibleHook{ .chain = .between(hold.grip, hold.axis, hook), .tip = hook.flight.tip, .dir = hook.flight.dir, .opacity = undefined };
+        for (&shown.opacity, 0..) |*opacity, i| opacity.* = visibleOpacity(g, shown.chain.point(f(i) / stations), 1, fade, area);
+        return shown;
+    }
+
+    fn draw(shown: *const VisibleHook, region: ?*const Region) void {
+        const count = shown.chain.links();
+        if (!reachesRegion(region, cylinderBounds(shown.chain.from, shown.tip, 0.2 + shown.chain.slack))) return;
+        for (0..count) |i| {
+            const at = (f(i) + 0.5) / f(count) * stations;
+            const station: usize = @intFromFloat(at);
+            const opacity = std.math.lerp(shown.opacity[station], shown.opacity[station + 1], at - f(station));
+            if (opacity > 0) shown.chain.link(TranslucentInk{ .alpha = calc.toByte(opacity) }, i);
+        }
+        const seen = shown.opacity[stations];
+        if (seen > 0) hookshot.head(TranslucentInk{ .alpha = calc.toByte(seen) }, shown.tip, shown.dir);
+    }
+};
 
 fn fireboltTail(bolt: *const projectiles.Firebolt) V {
     const flight = bolt.flight;
@@ -1385,6 +1481,8 @@ fn fireballBounds(ball: Fireball) paper.Bounds {
     return .{ .center = ball.flight.tip, .radius = @max(Fireball.radius * ball.flare(), ember_gap * ember_count + (ember_width + ember_drop) * emberSize(ember_count - 1)) };
 }
 
+const arrow_flames = [_]struct { back: f32, size: f32 }{ .{ .back = 0.62, .size = 0.2 }, .{ .back = 0.36, .size = 0.3 }, .{ .back = 0.08, .size = 0.44 } };
+
 pub fn drawFlyingFire(effects: *const EffectLayers, fireballs: []const ShownFire, g: *const game.Game, region: ?*const Region) void {
     const view = render_target.cameraBasis(effects.camera);
     rl.gl.rlBegin(rl.gl.rl_quads);
@@ -1409,6 +1507,15 @@ pub fn drawFlyingFire(effects: *const EffectLayers, fireballs: []const ShownFire
         const radius = Fireball.radius * ball.flare() * (1 - 0.44 * ball.sputter());
         fireSprite(at, view.right.scale(radius), view.up.scale(radius), ball.sputter(), fire.shown);
     }
+    for (effects.arrows.constSlice()) |shot| {
+        const arrow = &g.shots.constSlice()[shot.index];
+        if (!arrow.burning() or !reachesRegion(region, shot.bounds)) continue;
+        const lit = shot.opacity * arrow.charge.?.strength();
+        for (arrow_flames, 0..) |flame, i| {
+            const at = arrow.flight.tip.subtract(arrow.flight.dir.scale(@min(flame.back, arrow.flight.distance)));
+            emitFlame(flameQuad(view.right, view.up, at, flame.size, 1.25 * flame.size), @intCast(83 * i), lit, .brazier);
+        }
+    }
     rl.gl.rlEnd();
     texCoord(0, 0);
 }
@@ -1417,6 +1524,7 @@ pub fn drawFlames(camera: rl.Camera3D, braziers: []const arena.Brazier, region: 
     const view = render_target.cameraBasis(camera);
     rl.gl.rlBegin(rl.gl.rl_quads);
     for (braziers) |bowl| {
+        if (!bowl.flames() or bowl.heat == 0) continue;
         const corners = flameCorners(view.right, view.up, bowl);
         if (region != null and !reachesRegion(region, cornerBounds(&corners))) continue;
         emitFlame(corners, @truncate(bowl.seed), 1, .brazier);

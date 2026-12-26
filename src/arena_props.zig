@@ -203,7 +203,8 @@ pub const Gate = struct {
     }
 };
 
-pub const FireKind = enum { brazier, standing_torch, wall_torch, campfire, lantern_post, wagon, wunda };
+pub const FireKind = enum { brazier, standing_torch, wall_torch, campfire, lantern_post, wagon, wunda, frost_bowl };
+pub const Element = enum { fire, frost };
 
 pub const Brazier = struct {
     kind: FireKind = .brazier,
@@ -219,35 +220,140 @@ pub const Brazier = struct {
     strike_top: f32,
     seed: u64,
     fitting: wardrobe.Fitting = .{},
+    starts_lit: bool = true,
+    burning: bool = true,
+    heat: f32 = 1,
 
     pub const Fire = struct { light: f32, smoke: f32, flame_width: f32, flame_rise: f32 };
     const bowl_fire = Fire{ .light = 1, .smoke = 1, .flame_width = 0.83, .flame_rise = 0.59 };
     const torch_fire = Fire{ .light = 0.42, .smoke = 0.48, .flame_width = 0.235, .flame_rise = 0.38 };
     const lantern_fire = Fire{ .light = 0.42, .smoke = 0, .flame_width = 0.105, .flame_rise = 0.15 };
+    const cold_glow = Fire{ .light = 0.3, .smoke = 0, .flame_width = 0.83, .flame_rise = 0.45 };
+    pub const dimmest_light = @min(bowl_fire.light, torch_fire.light, lantern_fire.light, cold_glow.light);
+    const kindle_time: f32 = 0.35;
+    const snuff_time: f32 = 0.3;
     const lantern_glow = v(0, 0.05, 0);
     pub const torch_strike_half: f32 = 0.065;
     const torch_radius: f32 = 0.09;
 
-    pub fn fire(b: Brazier) Fire {
+    fn fullFire(b: Brazier) Fire {
         return switch (b.kind) {
-            .brazier => bowl_fire,
+            .brazier, .campfire => bowl_fire,
             .standing_torch, .wall_torch, .wunda => torch_fire,
-            .campfire => bowl_fire,
             .lantern_post, .wagon => lantern_fire,
+            .frost_bowl => cold_glow,
         };
+    }
+
+    pub fn fire(b: Brazier) Fire {
+        const full = b.fullFire();
+        return .{ .light = full.light * b.heat, .smoke = full.smoke * b.heat, .flame_width = full.flame_width * @sqrt(b.heat), .flame_rise = full.flame_rise * b.heat };
+    }
+
+    pub fn sightShare(b: Brazier) f32 {
+        return @min(1, b.fire().light / dimmest_light);
+    }
+
+    pub fn bowled(b: Brazier) bool {
+        return bowlKind(b.kind);
+    }
+
+    pub fn flames(b: Brazier) bool {
+        return b.kind != .frost_bowl;
+    }
+
+    pub fn switchable(b: Brazier) bool {
+        return switch (b.kind) {
+            .brazier, .standing_torch, .wall_torch => true,
+            .campfire, .lantern_post, .wagon, .wunda, .frost_bowl => false,
+        };
+    }
+
+    pub fn unlit(b: Brazier) bool {
+        return b.switchable() and !b.burning;
+    }
+
+    pub fn besideBody(b: Brazier, feet: f32) bool {
+        const bottom, const top = bodyBand(feet, 0);
+        return b.strike_top > bottom and b.world(b.torchFoot()).y <= top;
+    }
+
+    // What a shot takes on by passing through.
+    pub fn source(b: Brazier) ?Element {
+        return switch (b.kind) {
+            .brazier, .standing_torch, .wall_torch => if (b.burning) .fire else null,
+            .campfire => .fire,
+            .frost_bowl => .frost,
+            .lantern_post, .wagon, .wunda => null,
+        };
+    }
+
+    pub const Exchange = struct { carries: ?Element, burning: bool };
+
+    pub fn exchange(b: Brazier, carries: ?Element) Exchange {
+        if (b.switchable()) if (carries) |element| return .{ .carries = element, .burning = element == .fire };
+        return .{ .carries = b.source() orelse carries, .burning = b.burning };
+    }
+
+    pub fn reacts(b: Brazier, carries: ?Element) bool {
+        const after = b.exchange(carries);
+        return after.carries != carries or after.burning != b.burning;
+    }
+
+    pub const Catch = struct {
+        const margin: f32 = 0.2;
+        base: V,
+        rise: f32,
+        radius: f32,
+
+        pub fn heart(c: Catch) V {
+            return c.base.add(v(0, 0.45 * c.rise, 0));
+        }
+
+        // How far along the way the flame is met.
+        pub fn crossedBy(c: Catch, from: V, to: V) ?f32 {
+            var t = @import("arena_motion.zig").Interval{};
+            const a = from.subtract(c.base);
+            const b = to.subtract(c.base);
+            return if (t.slab(a.y, b.y, -margin, c.rise + margin) and t.octagon(a.x, a.z, b.x, b.z, c.radius, c.radius)) t.low else null;
+        }
+    };
+
+    // Lanterns and staffs keep their flames shut away from passing shots.
+    pub fn catches(b: Brazier) ?Catch {
+        switch (b.kind) {
+            .lantern_post, .wagon, .wunda => return null,
+            .brazier, .standing_torch, .wall_torch, .campfire, .frost_bowl => {},
+        }
+        const full = b.fullFire();
+        return .{ .base = b.flameBase(), .rise = full.flame_rise * b.scale, .radius = 0.5 * full.flame_width * b.scale + Catch.margin };
+    }
+
+    pub fn smoulder(b: *Brazier, dt: f32) bool {
+        const goal: f32 = if (b.burning) 1 else 0;
+        if (b.heat == goal) return false;
+        b.heat = if (b.burning) @min(1, b.heat + dt / kindle_time) else @max(0, b.heat - dt / snuff_time);
+        return true;
+    }
+
+    pub fn sameFixture(a: *const Brazier, b: *const Brazier) bool {
+        var other = b.*;
+        other.burning = a.burning;
+        other.heat = a.heat;
+        return std.meta.eql(a.*, other);
     }
 
     // Scenery carries these fires, so its own mesh and box stand for the fixture.
     pub fn carried(b: Brazier) bool {
         return switch (b.kind) {
-            .brazier, .standing_torch, .wall_torch => false,
+            .brazier, .standing_torch, .wall_torch, .frost_bowl => false,
             .campfire, .lantern_post, .wagon, .wunda => true,
         };
     }
 
     pub fn flameBase(b: Brazier) V {
         return b.world(switch (b.kind) {
-            .brazier => v(0, brazier_lip_y - 0.048, 0),
+            .brazier, .frost_bowl => v(0, brazier_lip_y - 0.048, 0),
             .standing_torch, .wall_torch, .wunda => b.torchHead(),
             .campfire => v(0, camp.hearth_y, 0),
             .lantern_post => camp.flameIn(camp.post_hook),
@@ -258,7 +364,7 @@ pub const Brazier = struct {
     pub fn torchHead(b: Brazier) V {
         return switch (b.kind) {
             .wall_torch => v(0, 1.28, 0.31),
-            .brazier, .standing_torch => v(0, 1.19, 0),
+            .brazier, .standing_torch, .frost_bowl => v(0, 1.19, 0),
             .campfire => v(0, camp.hearth_y + 0.3, 0),
             .lantern_post => camp.flameIn(camp.post_hook).add(lantern_glow),
             .wagon => camp.flameIn(wagon.lantern_hook).add(lantern_glow),
@@ -282,7 +388,7 @@ pub const Brazier = struct {
     pub fn grounded(b: Brazier) bool {
         return switch (b.kind) {
             .wall_torch, .campfire, .lantern_post, .wagon, .wunda => false,
-            .brazier, .standing_torch => true,
+            .brazier, .standing_torch, .frost_bowl => true,
         };
     }
 
@@ -771,6 +877,10 @@ pub fn gateOf(p: placement.Placement) Gate {
     };
 }
 
+fn bowlKind(kind: FireKind) bool {
+    return kind == .brazier or kind == .frost_bowl;
+}
+
 pub fn litKind(kind: placement.Kind) bool {
     return placement.sameTag(FireKind, kind) != null;
 }
@@ -791,8 +901,11 @@ pub fn brazierOf(p: placement.Placement) Brazier {
         .strike_bounds = undefined,
         .strike_top = undefined,
         .seed = p.seed,
+        .starts_lit = !p.unlit,
+        .burning = !p.unlit,
+        .heat = if (p.unlit) 0 else 1,
     };
-    if (p.kind != .brazier) {
+    if (!b.bowled()) {
         const head = b.torchHead();
         b.pos = b.world(head);
         if (b.carried()) {

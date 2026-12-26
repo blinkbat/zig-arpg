@@ -781,6 +781,7 @@ test {
     _ = @import("vision.zig");
     _ = @import("wardrobe.zig");
     _ = @import("looks_store.zig");
+    _ = @import("waterfall.zig");
     _ = @import("weather.zig");
     _ = @import("weather_fog.zig");
     _ = @import("arena.zig");
@@ -816,6 +817,7 @@ test {
     _ = @import("game_foe_attack_test.zig");
     _ = @import("game_hero_test.zig");
     _ = @import("game_rest_test.zig");
+    _ = @import("arrow_puzzle_test.zig");
     _ = @import("projectile.zig");
     _ = @import("controls.zig");
     _ = @import("driver.zig");
@@ -838,6 +840,8 @@ test {
     _ = shot;
     _ = @import("capture.zig");
     _ = @import("shot_scene.zig");
+    _ = @import("hook_pole.zig");
+    _ = @import("game_hook_test.zig");
     _ = @import("shot_bosses.zig");
     _ = @import("canvas.zig");
     _ = @import("arena_buckets.zig");

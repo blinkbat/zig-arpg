@@ -12,6 +12,7 @@ const play_view = @import("play_view.zig");
 const shot_bosses = @import("shot_bosses.zig");
 const shot_foes = @import("shot_foes.zig");
 const shot_fungal = @import("shot_fungal.zig");
+const shot_hookshot = @import("shot_hookshot.zig");
 const shot_npcs = @import("shot_npcs.zig");
 const shot_portraits = @import("shot_portraits.zig");
 const shot_ui = @import("shot_ui.zig");
@@ -47,6 +48,7 @@ pub fn runUI(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks
 
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(shot_hookshot.captureHookshot, .{ renderer, viewer, font, looks, area });
     try step(shot_npcs.captureNpcs, .{ renderer, viewer, font, looks, area });
     try step(shot_fungal.captureBrawlers, .{ renderer, looks, area });
     try step(shot_fungal.capture, .{ renderer, looks, area });
@@ -58,6 +60,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_foes.captureSleepingFoes, .{ renderer, font, looks, area });
     try step(shot_world.capturePlankBridges, .{ renderer, viewer, font, looks, area });
     try step(shot_world.captureWaterfalls, .{ renderer, looks, area });
+    try step(shot_world.captureTorrents, .{ renderer, looks, area });
     try step(shot_world.captureMushrooms, .{ renderer, viewer, font, looks, area });
     try step(shot_world.captureBoulderFractures, .{ renderer, looks, area });
     try step(shot_bosses.captureToadWeather, .{ renderer, font, looks, area });
@@ -72,6 +75,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_bosses.captureBosses, .{ renderer, font, looks, area, true });
     try step(shot_world.captureRockShapes, .{ renderer, looks, area });
     try step(shot_world.captureFormations, .{ renderer, looks, area });
+    try step(shot_world.captureArrowPuzzles, .{ renderer, looks, area });
     try step(shot_bosses.captureLanternFight, .{ renderer, font, looks, area });
     try step(shot_foes.captureFoeIdles, .{ renderer, looks, area });
     try step(shot_foes.captureWarriorWalk, .{ renderer, looks, area });

@@ -171,6 +171,8 @@ fn damage(s: State, g: *const game.Game, l: rules.Loadout, heavy: bool) ?f64 {
     return g.traveler.stats.weaponDamage(item, base);
 }
 
+const detail_pitch: f32 = 35;
+
 fn detail(x: f32, y: f32, label: [:0]const u8, value: [:0]const u8, alpha: f32) void {
     hud.label(art.data, label, x, y, 20, 0, art.faded(hud.dim, alpha));
     hud.right(art.data, value, x + details_width, y, 20, 0, art.faded(hud.ivory, alpha));
@@ -201,11 +203,19 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, item: rules.Item, x: f3
         detail(x, y + 87, "Grip", if (item.twoHanded()) "Two-handed" else "One-handed", alpha);
         if (item.attack()) |attack| {
             detail(x, y + 122, "Scaling", attack.scaling.name(), alpha);
-            if (attack.kind == .spell) detail(x, y + 157, "Spell", if (g.traveler.memorized) |spell| spell.name() else "None", alpha);
+            var line = y + 157;
             const arrows_text = text_format.Format("{d}", .{u8});
             var arrows: arrows_text.Buffer = undefined;
-            if (attack.kind == .bow) detail(x, y + 157, "Arrows", arrows_text.print(&arrows, .{g.traveler.arrows}), alpha);
-            for ([_]bool{ false, true }, 0..) |heavy, i| {
+            const extra: ?struct { [:0]const u8, [:0]const u8 } = switch (attack.kind) {
+                .spell => .{ "Spell", if (g.traveler.memorized) |spell| spell.name() else "None" },
+                .bow => .{ "Arrows", arrows_text.print(&arrows, .{g.traveler.arrows}) },
+                .melee, .hook => null,
+            };
+            if (extra) |row| {
+                detail(x, line, row[0], row[1], alpha);
+                line += detail_pitch;
+            }
+            for ([_]bool{ false, true }) |heavy| {
                 const hit = displayDamage(s.damage(g, preview, heavy) orelse break);
                 const old = if (s.damage(g, l, heavy)) |prior| displayDamage(prior) else null;
                 const change_text = text_format.Format("{d} to {d}", .{ f64, f64 });
@@ -215,8 +225,13 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, item: rules.Item, x: f3
                     change_text.print(&damage_buf, .{ old.?, hit })
                 else
                     damage_text.print(&damage_buf, .{hit});
-                const label = if (attack.kind == .melee) (if (heavy) "Heavy damage" else "Light damage") else if (heavy) "Charged damage" else "Quick damage";
-                detail(x, y + (if (attack.kind == .melee) @as(f32, 157) else 192) + 35 * @as(f32, @floatFromInt(i)), label, value, alpha);
+                const label = switch (attack.kind) {
+                    .melee => if (heavy) "Heavy damage" else "Light damage",
+                    .bow, .spell => if (heavy) "Charged damage" else "Quick damage",
+                    .hook => if (heavy) break else "Damage",
+                };
+                detail(x, line, label, value, alpha);
+                line += detail_pitch;
             }
         } else if (wielding.wielded(hand) == .buckler) {
             if (wielding.canGuard())
@@ -445,6 +460,13 @@ const Emblem = struct {
                 rl.drawLineEx(e.point(0, -21), e.point(0, 19), 2, metal);
                 e.stroke(&.{ .{ -5, 14 }, .{ 0, 21 }, .{ 5, 14 } }, 3, metal);
                 e.stroke(&.{ .{ -4, -21 }, .{ 0, -16 }, .{ 4, -21 } }, 2, trim);
+            },
+            .hookshot => {
+                e.stroke(&.{ .{ 0, -25 }, .{ 0, 9 } }, 4, trim);
+                e.stroke(&.{ .{ 0, -12 }, .{ 0, 3 } }, 7, metal);
+                rl.drawRing(e.point(-6, -8), 4, 7, 0, 360, 20, trim);
+                e.stroke(&.{ .{ 0, 9 }, .{ 0, 25 } }, 3, metal);
+                for ([_]f32{ -1, 1 }) |side| e.stroke(&.{ .{ 0, 26 }, .{ 7 * side, 19 }, .{ 10 * side, 11 } }, 3, metal);
             },
             inline .sword, .spear, .staff, .wand, .poleaxe, .mace => |shafted| {
                 const grip: f32 = if (shafted == .sword) -10 else 11;

@@ -52,7 +52,21 @@ pub const Layout = struct {
 };
 
 // Dims the map behind and paints the surface shared by the full-screen workspaces.
-pub fn frame(l: Layout, p: anytype) void {
+// Holds clicks back from a board that a modal covers and returns the click for `uncover`.
+pub fn cover(l: Layout, p: anytype, covered: bool) bool {
+    const click = p.click;
+    p.click = click and !covered;
+    p.blocked = covered;
+    frame(l, p);
+    return click;
+}
+
+pub fn uncover(p: anytype, covered: bool, click: bool) void {
+    p.click = click and covered;
+    p.blocked = false;
+}
+
+fn frame(l: Layout, p: anytype) void {
     if (p.font == null) return;
     ui.dim(p.view);
     ui.surfacePanel(l.bounds);
@@ -285,12 +299,19 @@ fn isSymbol(value: []const u8) bool {
     return (std.unicode.utf8CountCodepoints(value) catch 0) == 1;
 }
 
+// The scroll that brings a row, measured unscrolled, inside its box.
+pub fn reveal(box: rl.Rectangle, row: rl.Rectangle, scroll: f32) f32 {
+    const top = row.y - box.y;
+    return @min(top, @max(scroll, top + row.height - box.height));
+}
+
 pub fn Column(comptime Command: type) type {
     return struct {
         const Self = @This();
         bounds: rl.Rectangle,
         y: f32,
         reveal_bottom: f32 = 0,
+        focused: ?rl.Rectangle = null,
 
         pub fn init(bounds: rl.Rectangle, offset: f32) Self {
             return .{ .bounds = bounds, .y = bounds.y - offset };

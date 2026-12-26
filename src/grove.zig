@@ -591,11 +591,12 @@ pub fn drawBatches(shader: rl.Shader, view: ?View, list: []const *const Batch, s
     }
 }
 
-pub const TreeKind = enum { tree, snag, fungal_snag };
+pub const TreeKind = enum { tree, bush, snag, fungal_snag };
 
 pub fn specimenTree(kind: TreeKind) arena.Tree {
     return arena.treeOf(switch (kind) {
         .tree => .{ .kind = .tree, .x = 0, .z = 0, .scale = 0.7952426, .seed = 13881388324489138260 },
+        .bush => .{ .kind = .bush, .x = 0, .z = 0, .seed = 13881388324489138260 },
         .snag => .{ .kind = .snag, .x = 0, .z = 0, .seed = 8785674172304009172 },
         .fungal_snag => .{ .kind = .fungal_snag, .x = 0, .z = 0, .seed = 8785674172304009172 },
     });
@@ -621,9 +622,9 @@ pub const Specimen = struct {
         var b = Builder{ .recipes = recipes, .stool_out = stool_out };
         errdefer b.list.deinit(gpa);
         switch (kind) {
-            inline .tree, .snag, .fungal_snag => |k| b.tree(specimenTree(@field(TreeKind, @tagName(k)))),
+            inline .tree, .bush, .snag, .fungal_snag => |k| b.tree(specimenTree(@field(TreeKind, @tagName(k)))),
             .mother_lantern, .fungal_warden, .fungal_brawler => unreachable,
-            inline .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => |k| placeScenery(&b, .{ .kind = @field(placement.Kind, @tagName(k)), .x = 0, .z = 0, .seed = preview_seed }, .local),
+            inline .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .hook_pole, .bedroll => |k| placeScenery(&b, .{ .kind = @field(placement.Kind, @tagName(k)), .x = 0, .z = 0, .seed = preview_seed }, .local),
             .grass => {
                 var prng = Random.DefaultPrng.init(preview_seed);
                 const spots = [_]V{ v(-0.32, 0, 0.08), v(0.12, 0, -0.19), v(0.31, 0, 0.12), v(-0.02, 0, 0.23) };
@@ -657,6 +658,9 @@ pub const Specimen = struct {
 
 pub const Builder = struct {
     part: Part = .bark,
+    bark: Part = .bark,
+    leaves: Part = .leaves,
+    canopy: gen.Tree = .{},
     recipes: gen.Recipes = .{},
     stool_out: bool = false,
     fitting: wardrobe.Fitting = .{},
@@ -695,7 +699,10 @@ pub const Builder = struct {
         b.sample = growth.sample;
         b.leaf_sample = growth.leaf_sample;
         b.detail = null;
-        const wood: Part = if (t.fungal) .fungal_snag_wood else if (t.snag) .wood else .bark;
+        b.canopy = b.recipes.canopyOf(t.bush);
+        b.bark = if (t.bush) .bush_bark else .bark;
+        b.leaves = if (t.bush) .bush_leaves else .leaves;
+        const wood: Part = if (t.fungal) .fungal_snag_wood else if (t.snag) .wood else b.bark;
         b.part = wood;
         var parts = TreeParts{};
         drawTrunk(b, &growth.trunk, wood.color(), &parts);
@@ -710,11 +717,11 @@ pub const Builder = struct {
 
     fn ruin(b: *Builder, p: placement.Placement) !void {
         const fabric = arena.masonry.Fabric.build(arena.siteOf(p));
-        try stone_art.ruin(&fabric, &b.list, stone_art.variationSample(p.seed), b.fitting, .world);
+        try stone_art.ruin(&fabric, wardrobe.Model.mainPart(p.kind), &b.list, stone_art.variationSample(p.seed), b.fitting, .world);
     }
 
     pub fn tri(b: *Builder, p: V, q: V, r: V, c: Color) void {
-        const uv = b.fitting.sampledUV(b.part, if (b.part == .leaves) b.leaf_sample else b.sample);
+        const uv = b.fitting.sampledUV(b.part, if (b.part == b.leaves) b.leaf_sample else b.sample);
         paper.appendTri(&b.list, p, q, r, c, uv) catch {
             b.failed = true;
         };
@@ -1052,9 +1059,9 @@ fn lump(comptime build_mesh: bool, b: *Builder, r: Random, look: Random, at: V, 
         var stalk = Limb{};
         stalk.add(at, radius * 0.05);
         stalk.add(v(center.x, center.y + 0.32 * height, center.z), 0);
-        b.part = .bark;
-        tube(b, &stalk, 3, Part.bark.color(), true, flex);
-        b.part = .leaves;
+        b.part = b.bark;
+        tube(b, &stalk, 3, b.bark.color(), true, flex);
+        b.part = b.leaves;
     }
     const first = b.list.items.len;
     defer b.bendFrom(first, flex);
@@ -1072,7 +1079,7 @@ pub fn leafTone(color: Color, warmth: f32) Color {
 fn pad(comptime build_mesh: bool, b: *Builder, r: Random, flex: Flex, size: f32, leaves: Color) void {
     const at = flex.root;
     const previous = b.part;
-    b.part = .leaves;
+    b.part = b.leaves;
     defer b.part = previous;
     var prng = if (build_mesh) b.nextShoot() else Random.DefaultPrng.init(0);
     const look = prng.random();
@@ -1104,7 +1111,7 @@ fn pad(comptime build_mesh: bool, b: *Builder, r: Random, flex: Flex, size: f32,
 
 const Profile = struct { along: f32, width: f32 };
 fn leaf(b: *Builder, at: V, angle: f32, length: f32, lift: f32, color: Color, r: Random, flex: Flex) void {
-    const shape = b.recipes.tree.leaf_shape;
+    const shape = b.canopy.leaf_shape;
     if (shape == .pads) {
         const center = paper.along(at, headingFromX(angle, lift), length * 0.43);
         return lump(true, b, r, r, at, center, length * 0.47, length * 0.20, color, flex);
@@ -1151,7 +1158,7 @@ fn leaf(b: *Builder, at: V, angle: f32, length: f32, lift: f32, color: Color, r:
 
 fn foliage(b: *Builder, r: Random, at: V, direction: V, base_size: f32, leaves: Color, hold: f32) void {
     const flex = Flex.leaves(at, hold, base_size);
-    const style = b.recipes.tree;
+    const style = b.canopy;
     const size = base_size * switch (style.leaf_size) {
         .small => @as(f32, 0.65),
         .medium => 1,
@@ -1183,10 +1190,10 @@ fn foliage(b: *Builder, r: Random, at: V, direction: V, base_size: f32, leaves: 
             const u = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(nodes));
             stem.add(paper.along(at, axis, u), base_size * std.math.lerp(@as(f32, 0.04), 0.012, u));
         }
-        tube(b, &stem, 3, Part.bark.color(), false, flex);
+        tube(b, &stem, 3, b.bark.color(), false, flex);
     }
     const previous = b.part;
-    b.part = .leaves;
+    b.part = b.leaves;
     defer b.part = previous;
     for (0..nodes) |i| {
         const u = @as(f32, @floatFromInt(i + 1)) / @as(f32, @floatFromInt(nodes));
@@ -1229,9 +1236,9 @@ fn crownLimb(limb: *Limb, style: gen.Tree) void {
 
 fn leafy(b: *Builder, trunk: Limb, lean: f32, r: Random, parts: *TreeParts) void {
     const segments = trunk.len - 1;
-    const style = b.recipes.tree;
-    const bark = Part.bark.color();
-    const leaves = Part.leaves.color();
+    const style = b.canopy;
+    const bark = b.bark.color();
+    const leaves = b.leaves.color();
     const tip_first = b.list.items.len;
     foliage(b, r, v(0, 0, 0), trunk.direction(trunk.len - 1), between(r, 0.72, 0.88), leaves, 0);
     b.finishPart(parts, tip_first, .{ .crown = @intCast(segments) });
@@ -1572,33 +1579,11 @@ pub fn sceneryPreview(model: wardrobe.Model) !paper.VertexArray {
 }
 
 fn placeSceneryPreview(b: *Builder, model: wardrobe.Model) void {
-    const kinds = model.sceneryKinds();
-    const back = if (kinds.len <= longest_preview_row) kinds.len else (kinds.len + 1) / 2;
-    const rows = [_][]const placement.Kind{ kinds[0..back], kinds[back..] };
-    const gap = if (rows[1].len == 0) 0 else 0.6 * (widestReach(rows[0]) + widestReach(rows[1]));
-    var shown: usize = 0;
-    for (rows, [_]f32{ -gap, gap }) |row, z| {
-        var width: f32 = 0;
-        for (row) |kind| width += 3 * scenery.extents(kind).reach;
-        var x = -width / 2;
-        for (row) |kind| {
-            const reach = 1.5 * scenery.extents(kind).reach;
-            const yaw: f32 = if (kind == .shipwreck) -59 else 0;
-            const share: u64 = calc.toByte(@as(f32, @floatFromInt(shown)) / @as(f32, @floatFromInt(@max(1, kinds.len - 1))));
-            // Spread the pieces over the Look's Variation range, which reads these seed bytes.
-            placeScenery(b, .{ .kind = kind, .x = x + reach, .z = z, .yaw = yaw, .seed = preview_seed | share << 8 | share << 16 }, .local);
-            x += 2 * reach;
-            shown += 1;
-        }
-    }
-}
-
-const longest_preview_row = 3;
-
-fn widestReach(kinds: []const placement.Kind) f32 {
-    var most: f32 = 0;
-    for (kinds) |kind| most = @max(most, scenery.extents(kind).reach);
-    return most;
+    const kind = model.sceneryKind() orelse return;
+    placeScenery(b, .{ .kind = kind, .x = 0, .z = 0, .yaw = switch (kind) {
+        .shipwreck, .plank, .floating_plank => -59,
+        else => 0,
+    }, .seed = preview_seed }, .local);
 }
 
 fn placeTuft(b: *Builder, p: placement.Placement) void {

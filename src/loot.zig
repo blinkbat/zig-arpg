@@ -116,7 +116,6 @@ pub const LootNotices = struct {
                 toast.fade_at = n.time;
             }
             toast.count +|= count;
-            toast.fragments +|= fragments;
             toast.expires = entry.expires;
             return;
         }

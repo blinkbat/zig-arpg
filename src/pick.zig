@@ -75,7 +75,7 @@ pub fn placementBound(p: Placement) Bounds {
         .fish => .{ 0.3, fish.tether * s },
         .fireflies => .{ 2 * firefly.flight_height, @max(0.35, firefly.flight_radius * s) },
         .arch, .pier, .wall => .{ p.shape.top, @max(p.shape.w, p.shape.top / 2) },
-        .brazier => .{ 0.75 * s, 0.5 * s },
+        .brazier, .frost_bowl => .{ 0.75 * s, 0.5 * s },
         .gate => .{ arena.lintel_y + arena.lintel_size.y / 2, arena.pillar_x + arena.pillar_width / 2 },
         .fog_door => .{ p.shape.top, p.shape.w },
         .iron_gate => .{ arena.Gate.iron_post_height, arena.Gate.iron_half_span },

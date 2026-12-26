@@ -156,6 +156,7 @@ pub fn setCrystalSeat(g: *Game, seat: V, area: *arena.Arena) void {
 
 pub fn resetEncounterObstacles(area: *arena.Arena) void {
     area.resetFogDoors();
+    area.resetFires();
     _ = area.mendBoulders(null);
 }
 

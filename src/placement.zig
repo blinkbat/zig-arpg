@@ -116,6 +116,9 @@ pub const Kind = enum(u8) {
     weapon_rack,
     goods_table,
     bedroll,
+    frost_bowl,
+    ricochet_stone,
+    hook_pole,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
@@ -128,11 +131,11 @@ pub const Kind = enum(u8) {
             .chest => .container,
             .crystal => .shrine,
             .arch, .pier, .wall => .ruin,
-            .brazier, .standing_torch, .wall_torch, .gate, .iron_gate, .fog_door => .fixture,
+            .brazier, .standing_torch, .wall_torch, .frost_bowl, .gate, .iron_gate, .fog_door => .fixture,
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
             .location => .location,
-            .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table => .prop,
+            .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .ricochet_stone, .hook_pole => .prop,
             .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll => .decor,
             .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge => .bridge,
             inline else => |kind| if (comptime kind.spawnKind() != null) .foe else @compileError("missing placement group for " ++ @tagName(kind)),
@@ -248,8 +251,7 @@ pub const Kind = enum(u8) {
     pub fn base(k: Kind) Kind {
         return switch (k) {
             .iron_gate, .fog_door => .gate,
-            .bush => .tree,
-            .standing_torch, .wall_torch => .brazier,
+            .standing_torch, .wall_torch, .frost_bowl => .brazier,
             .floating_plank => .plank,
             .floating_crate => .crate,
             .floating_barrel => .barrel,
@@ -278,7 +280,7 @@ pub const Kind = enum(u8) {
     }
 
     pub fn styled(k: Kind) ?gen.Style.Model {
-        return sameTag(gen.Style.Model, k.base());
+        return sameTag(gen.Style.Model, k);
     }
 };
 
@@ -367,6 +369,7 @@ pub const Placement = struct {
     brittle: u8 = 0,
     round: bool = false,
     raised: bool = false,
+    unlit: bool = false,
     boss: u32 = 0,
     spawn_time: ?SpawnTime = null,
     ai: ?FoeAI = null,
@@ -527,7 +530,7 @@ pub const light_tints = [_]struct { name: [:0]const u8, rgb: u24 }{
     .{ .name = "Mint", .rgb = 0x90ffc4 },
 };
 
-pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, crystal_name, roll_to, fell_from_far, ricketiness, brittle, round, raised, spawn_time, ai, boss, light, light_tint, light_fade, light_round, light_night, light_sight, weather, night_weather, path };
+pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, crystal_name, roll_to, fell_from_far, ricketiness, brittle, round, raised, unlit, spawn_time, ai, boss, light, light_tint, light_fade, light_round, light_night, light_sight, weather, night_weather, path };
 
 pub fn styleKey(comptime row: []const u8) []const u8 {
     comptime {
@@ -554,8 +557,10 @@ pub const field_names = names: {
 
 pub fn fieldsOf(kind: Kind) []const Field {
     return switch (kind) {
-        .standing_torch, .wall_torch, .wall_crystals, .floor_crystals => &.{ .lift, .seed },
-        .tree, .bush, .snag, .fungal_snag, .grass, .brazier, .stump, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => &.{ .lean, .lean_dir, .lift, .seed },
+        .standing_torch, .wall_torch => &.{ .lift, .seed, .unlit },
+        .brazier => &.{ .lean, .lean_dir, .lift, .seed, .unlit },
+        .wall_crystals, .floor_crystals, .ricochet_stone => &.{ .lift, .seed },
+        .tree, .bush, .snag, .fungal_snag, .grass, .frost_bowl, .stump, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .hook_pole => &.{ .lean, .lean_dir, .lift, .seed },
         .great_twinned_toad => &.{ .lean, .lean_dir, .lift, .seed, .spawn_time },
         .boulder => &.{ .lean, .lean_dir, .lift, .seed, .location_name, .roll_to, .brittle, .round },
         .rock, .small_rocks => &.{ .lean, .lean_dir, .lift, .seed, .round },
@@ -592,7 +597,7 @@ pub fn scalarOf(p: *Placement, field: Field) ?Scalar {
         .missing => .{ .count = &p.shape.missing },
         inline .ricketiness, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => |f| .{ .count = &@field(p, @tagName(f)) },
         .mirror => .{ .flag = &p.shape.mirror },
-        inline .fell_from_far, .round, .raised => |f| .{ .flag = &@field(p, @tagName(f)) },
+        inline .fell_from_far, .round, .raised, .unlit => |f| .{ .flag = &@field(p, @tagName(f)) },
         .seed, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .spawn_time, .ai, .boss, .weather, .night_weather, .path => null,
     };
 }
@@ -654,7 +659,7 @@ pub fn limits(kind: Kind, field: Field) ?[2]f32 {
         .light, .light_fade, .light_round => .{ 0, full_percent },
         .light_tint => .{ 0, light_tints.len - 1 },
         .light_night, .light_sight => .{ 0, 1 },
-        .ricketiness, .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .spawn_time, .ai, .boss, .weather, .night_weather, .path => null,
+        .ricketiness, .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .unlit, .spawn_time, .ai, .boss, .weather, .night_weather, .path => null,
     };
 }
 

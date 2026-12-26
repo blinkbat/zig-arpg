@@ -152,8 +152,9 @@ pub fn radialReach(from: V, to: V, reach: f32, area: *arena.Arena) bool {
     return sameLevel(from, to) and calc.distXZ(from, to) <= reach and clearTorso(from, to, area);
 }
 
+pub const spell_reach: f32 = 0.55;
+
 pub fn castPoint(pos: V, face: V) V {
-    const spell_reach: f32 = 0.55;
     return torso(pos).add(face.scale(spell_reach));
 }
 

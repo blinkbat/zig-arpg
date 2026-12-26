@@ -15,6 +15,7 @@ pub const Spread = struct {
     cells: [grid_data.count]CellId = undefined,
     len: usize = 0,
     leaked: bool = false,
+    pours: bool = false,
 
     fn joins(a: Cell, b: Cell, d: [2]isize, surface: f32) bool {
         if (!a.sloped() and !b.sloped()) return (if (b.shallow) b.water else b.y) < surface;
@@ -40,6 +41,7 @@ pub const Spread = struct {
         s.cells[0] = @intCast(from);
         s.len = 1;
         s.leaked = false;
+        s.pours = false;
         const floor = g.floorWindow();
         var head: usize = 0;
         while (head < s.len) : (head += 1) {
@@ -62,6 +64,10 @@ pub const Spread = struct {
                 const m = next orelse continue;
                 const k = g.cells[m];
                 if (!joins(from_cell, k, d, surface)) continue;
+                if (k.catches(from_cell)) {
+                    s.pours = true;
+                    continue;
+                }
                 if (!only_body and k.shallow) {
                     s.leaked = true;
                     return;
@@ -81,27 +87,45 @@ pub const Spread = struct {
     }
 };
 
-pub fn settlePonds(g: *Ground, seeds: *const CellSet) bool {
+pub const Seeds = struct {
+    cells: CellSet = .empty,
+    levels: std.StaticBitSet(grid_data.level_count) = .initEmpty(),
+
+    pub fn add(s: *Seeds, c: usize, level: i8) void {
+        s.cells.set(c);
+        s.levels.set(grid_data.levelIndex(level));
+    }
+};
+
+// Settle upward so each pond meets lower water that has already kept or lost its hold.
+pub fn settle(g: *Ground, seeds: *const Seeds) void {
+    g.stranded_water = false;
+    g.pouring = false;
+    if (seeds.levels.count() == 0) return;
     var s = Spread{};
-    var cells = seeds.bits.iterator(.{});
-    var stranded = false;
-    while (cells.next()) |c| {
-        if (s.seen.isSet(c)) continue;
-        const k = g.cells[c];
-        if (!k.wet) {
-            stranded = true;
-            continue;
-        }
-        s.run(g, c, k.water, true);
-        if (s.leaked) {
-            stranded = true;
+    var levels = seeds.levels.iterator(.{});
+    while (levels.next()) |slot| {
+        const surface = grid_data.waterRise(grid_data.levelOfIndex(slot));
+        var cells = seeds.cells.bits.iterator(.{});
+        while (cells.next()) |c| {
+            const k = &g.cells[c];
+            if (!k.wet) {
+                g.stranded_water = true;
+                continue;
+            }
+            if (k.water != surface or s.seen.isSet(c)) continue;
+            s.run(g, c, surface, true);
+            if (!s.leaked) {
+                g.pouring = g.pouring or s.pours;
+                continue;
+            }
+            g.stranded_water = true;
             for (s.body()) |b| {
                 g.cells[b].wet = false;
                 g.cells[b].water = -std.math.inf(f32);
             }
         }
     }
-    return stranded;
 }
 
 pub fn fill(g: *const Ground, grid: *Grid, at: usize) bool {

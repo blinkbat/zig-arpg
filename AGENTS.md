@@ -21,7 +21,8 @@ Reuse existing helpers and prefer code without comments. Ask before making produ
 - Mutate maps through `Editor` and invalidate live state with `changes`. Bank selection with `beginGesture`, commit with `endGesture` and restore refused edits with `cancelGesture`. Group shared Look edits with `changeLooks` and `bankLooks`.
 - Use `Ground.seat` for placement, including lift and floating draft. Use the exact quarter turns of `masonry.Turn` for ruin collision, sight and strikes on axis-aligned maps.
 - After posing, keep trunk nodes below body height inside the octagonal foot for collision, pursuit and sight. Use `Tree.pose` for live and baked crowns. Preserve seeded tuft blade sequences across blade counts.
-- Give each mushroom type its own Look, isolated preview and Generator. Keep cap, stem and gill controls independent where those parts exist. [Mushrooms](docs/MAP_EDITOR.md#mushrooms)
+- Give every prop and every decor type its own Look slot and isolated preview, always. Never edit or group different types through one shared Look. `wardrobe.Model.of` refuses to compile a prop or decor kind without its own model. List crystals, loot, doors, crossings, fires, arrow targets and anything else the hero acts on under Interactables, never Props, Decor or Ground. [Look slots](docs/MAP_EDITOR.md#cave-formations)
+- Give each mushroom type its own Generator. Keep cap, stem and gill controls independent where those parts exist. [Mushrooms](docs/MAP_EDITOR.md#mushrooms)
 - Give new `Looks` fields bundled defaults. Generator field order drives the UI. Per-placement recipe field and option names belong to the map format. [Map schema and Look storage](docs/MAP_EDITOR.md)
 
 ## Rendering

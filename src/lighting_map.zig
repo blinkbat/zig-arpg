@@ -303,7 +303,7 @@ pub const MapPacking = enum { play, editor };
 
 pub fn fireRow(fires: []const arena.Brazier) FireRow {
     var row = FireRow{};
-    for (fires) |fire| row.appendAssumeCapacity(.{ fire.pos.x, fire.pos.y, fire.pos.z, fire.fire().light });
+    for (fires) |fire| row.appendAssumeCapacity(.{ fire.pos.x, fire.pos.y, fire.pos.z, if (fire.flames()) fire.fire().light else -fire.fire().light });
     return row;
 }
 

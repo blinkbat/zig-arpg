@@ -96,11 +96,13 @@ pub const Stats = struct {
         const stat = switch (attack.scaling) {
             inline else => |attribute| @field(s, @tagName(attribute)),
         };
-        const bonus: u32 = s.modifiers.get(switch (attack.kind) {
+        const modifier_bonus: ?progression.Modifier = switch (attack.kind) {
             .bow => .bow_damage,
             .spell => .spell_damage,
             .melee => .melee_damage,
-        });
+            .hook => null,
+        };
+        const bonus: u32 = if (modifier_bonus) |effect| s.modifiers.get(effect) else 0;
         const scaled = @as(u32, base) * (starting + @as(u32, stat)) * (100 + bonus);
         return @as(f64, @floatFromInt(scaled)) / (200 * starting);
     }
@@ -132,6 +134,8 @@ pub const charged_shot = BowShot{
     .reach = 18,
     .feedback = .heavy_hit,
 };
+
+pub const hook_shot = Weight{ .time = 0.55, .cost = 18, .contact = 0.38, .advance = 0, .rumble = 0.28, .damage = 6, .hit = .{ .stun = 0.65, .knockback = 1.8, .spray = 2, .spray_power = 0.45, .stain = 0.035 } };
 
 pub const Input = struct {
     move: V = zero,
@@ -234,6 +238,7 @@ pub const Action = enum {
     quick_shot,
     charged_shot,
     cast,
+    hook,
     parry,
     roll,
     drink,
@@ -244,18 +249,24 @@ pub const Action = enum {
             .melee => if (heavy) .heavy else .swing,
             .bow => if (heavy) .charged_shot else .quick_shot,
             .spell => .cast,
+            .hook => .hook,
         };
     }
 
     pub fn weight(a: Action, item: Weapon) ?Weight {
+        if (a == .hook) return hook_shot;
         return strikeWeight(item, a) orelse if (a.shot()) |profile| profile.weight else null;
+    }
+
+    pub fn takesEitherHand(a: Action) bool {
+        return a.strike() != null or a == .cast or a == .hook;
     }
 
     pub fn strike(a: Action) ?Weight {
         return switch (a) {
             .swing => light_strike,
             .heavy => heavy_strike,
-            .idle, .quick_shot, .charged_shot, .cast, .parry, .roll, .drink, .stagger => null,
+            .idle, .quick_shot, .charged_shot, .cast, .hook, .parry, .roll, .drink, .stagger => null,
         };
     }
 
@@ -263,7 +274,7 @@ pub const Action = enum {
         return switch (a) {
             .quick_shot => &quick_shot,
             .charged_shot => &charged_shot,
-            .idle, .swing, .heavy, .cast, .parry, .roll, .drink, .stagger => null,
+            .idle, .swing, .heavy, .cast, .hook, .parry, .roll, .drink, .stagger => null,
         };
     }
 };
@@ -322,7 +333,7 @@ pub fn strikeWeight(item: Weapon, action: Action) ?Weight {
             weight.damage += if (action == .heavy) @as(u8, 10) else 5;
             weight.advance *= 1.2;
         },
-        .sword, .bow, .wand, .staff, .buckler, .empty => {},
+        .sword, .bow, .wand, .staff, .buckler, .hookshot, .empty => {},
     }
     return weight;
 }

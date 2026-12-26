@@ -90,17 +90,26 @@ pub const Model = enum {
     bloat,
     golem,
     tree,
+    bush,
     snag,
     fungal_snag,
     grass,
-    ruins,
+    arch,
+    pier,
+    wall,
+    gate,
     brazier,
+    standing_torch,
+    wall_torch,
+    frost_bowl,
     floor,
+    cliff_vines,
     bird,
     rat,
     cracked_fragment,
     chest,
-    rocks,
+    boulder,
+    rock,
     small_rocks,
     stump,
     tall_grass,
@@ -110,7 +119,12 @@ pub const Model = enum {
     crystal,
     spine_spitter,
     shipwreck,
-    debris,
+    crate,
+    barrel,
+    plank,
+    floating_crate,
+    floating_barrel,
+    floating_plank,
     regal_slime,
     trunk_bridge,
     snag_bridge,
@@ -139,7 +153,14 @@ pub const Model = enum {
     stalagmite,
     rock_shelf,
     basalt_columns,
-    crystals,
+    basalt_column,
+    basalt_row,
+    basalt_trio,
+    basalt_stubs,
+    crystal_spire,
+    crystal_crown,
+    crystal_cluster,
+    crystal_ridge,
     crystal_growth,
     floor_crystals,
     wall_crystals,
@@ -158,6 +179,8 @@ pub const Model = enum {
     weapon_rack,
     goods_table,
     bedroll,
+    ricochet_stone,
+    hook_pole,
 
     pub fn fullName(m: Model) [:0]const u8 {
         return switch (m) {
@@ -205,30 +228,52 @@ pub const Model = enum {
             .weapon_rack => "Weapon rack",
             .goods_table => "Goods table",
             .bedroll => "Bedroll",
+            .ricochet_stone => "Ricochet stone",
+            .hook_pole => "Hook-pole",
             .pib => "Pib",
             .slime => "Mold Slime",
             .tree => "Tree",
+            .bush => "Bush",
             .snag => "Snag",
             .fungal_snag => "Fungal snag",
             .grass => "Grass",
-            .ruins => "Ruins",
+            .arch => "Arch",
+            .pier => "Pier",
+            .wall => "Wall",
+            .gate => "Stone gateway",
             .brazier => "Brazier",
+            .standing_torch => "Standing torch",
+            .wall_torch => "Wall torch",
+            .frost_bowl => "Frost bowl",
             .floor => "Ground",
             .stalagmite => "Stalagmite",
             .rock_shelf => "Rock shelf",
             .basalt_columns => "Basalt columns",
-            .crystals => "Crystals",
+            .basalt_column => "Basalt column",
+            .basalt_row => "Basalt row",
+            .basalt_trio => "Basalt trio",
+            .basalt_stubs => "Basalt stubs",
+            .crystal_spire => "Crystal spire",
+            .crystal_crown => "Crystal crown",
+            .crystal_cluster => "Crystal cluster",
+            .crystal_ridge => "Crystal ridge",
             .crystal_growth => "Crystal growth",
             .floor_crystals => "Floor crystals",
             .wall_crystals => "Wall crystals",
-            .rocks => "Rocks",
+            .boulder => "Boulder",
+            .rock => "Rock",
             .small_rocks => "Small rocks",
             .stump => "Stump",
             .tall_grass => "Tall grass",
             .cattails => "Cattails",
             .flowers => "Flowers",
             .shipwreck => "Shipwreck",
-            .debris => "Debris",
+            .crate => "Crate",
+            .barrel => "Barrel",
+            .plank => "Plank",
+            .floating_crate => "Floating crate",
+            .floating_barrel => "Floating barrel",
+            .floating_plank => "Floating plank",
             .mushroom_cluster => "Mushroom cluster",
             .puffballs => "Puffballs",
             .shelf_fungus => "Shelf fungus",
@@ -242,6 +287,7 @@ pub const Model = enum {
             .iron_gate => "Iron gate",
             .fog_door => "Fog door",
             .cave => "Cave door",
+            .cliff_vines => "Cliff vines",
             .ladder => "Ladder",
             .crystalline_bud => "Crystalline Bud",
         };
@@ -249,16 +295,9 @@ pub const Model = enum {
 
     pub fn of(kind: placement.Kind) Model {
         return switch (kind) {
-            .arch, .pier, .wall, .gate => .ruins,
-            .iron_gate => .iron_gate,
-            .fog_door => .fog_door,
-            .cave, .vine_cave, .cave_exit => .cave,
-            .ladder => .ladder,
-            .location => .floor,
-            .boulder, .rock => .rocks,
-            .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs => .basalt_columns,
-            .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge => .crystals,
-            inline else => |k| comptime if (k.affectsTerrain()) .floor else if (k.debris()) .debris else placement.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
+            .vine_cave, .cave_exit => .cave,
+            .ramp, .location => .floor,
+            inline else => |k| comptime placement.sameTag(Model, k) orelse @compileError("missing model for " ++ @tagName(k)),
         };
     }
 
@@ -273,24 +312,40 @@ pub const Model = enum {
     pub fn group(m: Model) Group {
         return switch (m) {
             .hero, .bird, .fish, .rat, .fireflies, .great_twinned_toad, .luido, .wunda, .wolf => .units,
-            .tree, .snag, .fungal_snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .crystals, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table => .props,
-            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll => .decor,
-            .floor, .cave, .ladder => .ground,
-            .chest, .cracked_fragment, .crystal, .iron_gate, .fog_door, .crystalline_bud => .interactables,
+            .tree, .bush, .snag, .fungal_snag, .stump, .arch, .pier, .wall, .gate, .boulder, .rock, .shipwreck, .crate, .barrel, .rope_bridge, .wood_bridge, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table => .props,
+            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll, .plank, .floating_crate, .floating_barrel, .floating_plank, .cliff_vines => .decor,
+            .floor => .ground,
+            .chest, .cracked_fragment, .crystal, .crystalline_bud, .cave, .iron_gate, .fog_door, .ladder, .trunk_bridge, .snag_bridge, .hook_pole, .brazier, .standing_torch, .wall_torch, .frost_bowl, .ricochet_stone => .interactables,
             inline else => |model| if (comptime model.foeKind() != null) .units else @compileError("missing model group for " ++ @tagName(model)),
         };
+    }
+
+    pub fn mainPart(kind: placement.Kind) Part {
+        return of(kind).parts()[0];
     }
 
     pub fn foeKind(m: Model) ?foe_kinds.Kind {
         return foe_models.get(m);
     }
 
-    pub fn sceneryKinds(m: Model) []const placement.Kind {
-        return scenery_kinds.get(m);
+    pub fn sceneryKind(m: Model) ?placement.Kind {
+        const kind = placement.sameTag(placement.Kind, m) orelse return null;
+        return if (kind.scenery()) kind else null;
+    }
+
+    pub fn ruin(m: Model) bool {
+        return switch (m) {
+            .arch, .pier, .wall, .gate => true,
+            else => false,
+        };
+    }
+
+    pub fn leafy(m: Model) bool {
+        return m == .tree or m == .bush;
     }
 
     pub fn scenery(m: Model) bool {
-        return m.sceneryKinds().len != 0;
+        return m.sceneryKind() != null;
     }
 
     pub fn generator(m: Model) ?gen.Kind {
@@ -310,6 +365,7 @@ pub const Model = enum {
             .crystal => &.{ .rest_crystal, .rest_glow },
             .iron_gate => &.{.gate_iron},
             .cave => &.{ .cave_stone, .door_vines },
+            .cliff_vines => &.{.cliff_vine_leaves},
             .ladder => &.{.ladder_wood},
             .crystalline_bud => &.{ .bud_crystal, .bud_stem, .bud_motes },
             .bird => &.{.plumage},
@@ -332,24 +388,39 @@ pub const Model = enum {
             .slime => &.{ .gel, .veins },
             .regal_slime => &.{ .regal_gel, .regal_veins, .crown_gold, .crown_crystal },
             .tree => &.{ .bark, .leaves },
+            .bush => &.{ .bush_bark, .bush_leaves },
             .snag => &.{.wood},
             .fungal_snag => &.{ .fungal_snag_wood, .fungal_snag_mold, .fungal_snag_shelves, .fungal_snag_caps, .fungal_snag_gills, .fungal_snag_stems },
-            .trunk_bridge => &.{ .bark, .heartwood },
-            .snag_bridge => &.{ .wood, .heartwood },
+            .trunk_bridge => &.{ .trunk_bridge_bark, .trunk_bridge_rings },
+            .snag_bridge => &.{ .snag_bridge_wood, .snag_bridge_rings },
             .rope_bridge => &.{ .rope_planks, .bridge_rope },
             .wood_bridge => &.{ .wood_planks, .bridge_frame },
             .grass => &.{.blades},
-            .ruins => &.{.stone},
+            .arch => &.{.stone},
+            .pier => &.{.pier_stone},
+            .wall => &.{.wall_stone},
+            .gate => &.{.gate_stone},
             .brazier => &.{.bowl},
+            .standing_torch => &.{.standing_torch_iron},
+            .wall_torch => &.{.wall_torch_iron},
+            .frost_bowl => &.{.frost_bowl_iron},
             .floor => &floor_parts,
             .stalagmite => &.{.calcite},
             .rock_shelf => &.{.ledge_stone},
             .basalt_columns => &.{.basalt},
-            .crystals => &.{.spar},
+            .basalt_column => &.{.column_basalt},
+            .basalt_row => &.{.row_basalt},
+            .basalt_trio => &.{.trio_basalt},
+            .basalt_stubs => &.{.stubs_basalt},
+            .crystal_spire => &.{.spar},
+            .crystal_crown => &.{.crown_spar},
+            .crystal_cluster => &.{.cluster_spar},
+            .crystal_ridge => &.{.ridge_spar},
             .crystal_growth => &.{.prism},
             .floor_crystals => &.{.floor_shard},
             .wall_crystals => &.{.wall_shard},
-            .rocks => &.{.rock},
+            .boulder => &.{.boulder_rock},
+            .rock => &.{.rock},
             .small_rocks => &.{.pebble},
             .stump => &.{ .stump_bark, .heartwood },
             .tall_grass => &.{.tall_blades},
@@ -362,7 +433,12 @@ pub const Model = enum {
             .bellcap => &.{ .bellcap_cap, .bellcap_gills, .bellcap_stalk },
             .tablecap => &.{ .tablecap_cap, .tablecap_gills, .tablecap_stalk },
             .shipwreck => &.{.wreck_wood},
-            .debris => &.{.debris_wood},
+            .crate => &.{.debris_wood},
+            .barrel => &.{.barrel_wood},
+            .plank => &.{.plank_wood},
+            .floating_crate => &.{.floating_crate_wood},
+            .floating_barrel => &.{.floating_barrel_wood},
+            .floating_plank => &.{.floating_plank_wood},
             .luido => &.{ .luido_hide, .luido_coat, .luido_trousers, .luido_linen, .luido_scarf, .luido_hat, .luido_trim, .luido_feather, .luido_leather, .luido_brass, .luido_brows, .luido_mustache, .luido_eyes, .luido_bottle, .luido_stool_bark, .luido_stool_seat },
             .wunda => &.{ .wunda_skin, .wunda_hair, .wunda_eyes, .wunda_robe, .wunda_shawl, .wunda_hat, .wunda_trim, .wunda_leather, .wunda_shoes, .wunda_brass, .wunda_cover, .wunda_pages, .wunda_staff },
             .wolf => &.{ .wolf_fur, .wolf_mantle, .wolf_underfur, .wolf_eyes, .wolf_claws, .wolf_blanket, .wolf_harness, .wolf_brass },
@@ -375,20 +451,10 @@ pub const Model = enum {
             .weapon_rack => &.{ .weapon_rack_wood, .weapon_rack_steel, .weapon_rack_brass, .weapon_rack_grips, .weapon_rack_paint },
             .goods_table => &.{ .goods_table_wood, .goods_table_cloth, .goods_table_steel, .goods_table_brass, .goods_table_glass, .goods_table_paint },
             .bedroll => &.{ .bedroll_blanket, .bedroll_lining, .bedroll_strap },
+            .ricochet_stone => &.{ .ricochet_frame, .ricochet_plate },
+            .hook_pole => &.{ .hook_pole_wood, .hook_pole_iron, .hook_pole_wrap, .hook_pole_stone },
         };
     }
-};
-
-const scenery_kinds = blk: {
-    @setEvalBranchQuota(10_000);
-    var table = std.EnumArray(Model, []const placement.Kind).initFill(&.{});
-    for (std.enums.values(placement.Kind)) |kind| {
-        if (kind.scenery() and !kind.floating()) {
-            const kinds = table.getPtr(Model.of(kind));
-            kinds.* = kinds.* ++ .{kind};
-        }
-    }
-    break :blk table;
 };
 
 const floor_parts = blk: {
@@ -406,10 +472,18 @@ pub const Part = enum {
     trousers,
     bark,
     leaves,
+    bush_bark,
+    bush_leaves,
     wood,
     blades,
     stone,
+    pier_stone,
+    wall_stone,
+    gate_stone,
     bowl,
+    standing_torch_iron,
+    wall_torch_iron,
+    frost_bowl_iron,
     moss,
     sac,
     tendrils,
@@ -431,9 +505,14 @@ pub const Part = enum {
     dry_grass,
     lichen,
     rock,
+    boulder_rock,
     pebble,
     stump_bark,
     heartwood,
+    trunk_bridge_bark,
+    trunk_bridge_rings,
+    snag_bridge_wood,
+    snag_bridge_rings,
     tall_blades,
     reeds,
     cattail_heads,
@@ -445,6 +524,11 @@ pub const Part = enum {
     snail_spines,
     wreck_wood,
     debris_wood,
+    barrel_wood,
+    plank_wood,
+    floating_crate_wood,
+    floating_barrel_wood,
+    floating_plank_wood,
     regal_gel,
     regal_veins,
     crown_gold,
@@ -457,6 +541,7 @@ pub const Part = enum {
     gate_iron,
     cave_stone,
     door_vines,
+    cliff_vine_leaves,
     ladder_wood,
     pickup_glow,
     rest_crystal,
@@ -528,7 +613,14 @@ pub const Part = enum {
     calcite,
     ledge_stone,
     basalt,
+    column_basalt,
+    row_basalt,
+    trio_basalt,
+    stubs_basalt,
     spar,
+    crown_spar,
+    cluster_spar,
+    ridge_spar,
     prism,
     floor_shard,
     wall_shard,
@@ -622,18 +714,34 @@ pub const Part = enum {
     bedroll_blanket,
     bedroll_lining,
     bedroll_strap,
+    hook_pole_wood,
+    hook_pole_iron,
+    hook_pole_wrap,
+    hook_pole_stone,
     fungal_snag_wood,
     fungal_snag_mold,
     fungal_snag_shelves,
     fungal_snag_caps,
     fungal_snag_gills,
     fungal_snag_stems,
+    ricochet_frame,
+    ricochet_plate,
 
     pub fn savedPart(p: Part) Part {
         return switch (p) {
             .fungus_cap, .puffball_cap, .shelf_cap, .broadcap_cap, .bellcap_cap, .tablecap_cap => .fungus_cap,
             .fungus_gills, .shelf_gills, .broadcap_gills, .bellcap_gills, .tablecap_gills => .fungus_gills,
             .fungus_stalk, .shelf_stalk, .broadcap_stalk, .bellcap_stalk, .tablecap_stalk => .fungus_stalk,
+            .spar, .crown_spar, .cluster_spar, .ridge_spar => .spar,
+            .basalt, .column_basalt, .row_basalt, .trio_basalt, .stubs_basalt => .basalt,
+            .boulder_rock, .rock => .rock,
+            .bark, .bush_bark, .trunk_bridge_bark => .bark,
+            .leaves, .bush_leaves => .leaves,
+            .wood, .snag_bridge_wood => .wood,
+            .heartwood, .trunk_bridge_rings, .snag_bridge_rings => .heartwood,
+            .stone, .pier_stone, .wall_stone, .gate_stone => .stone,
+            .bowl, .standing_torch_iron, .wall_torch_iron, .frost_bowl_iron => .bowl,
+            .debris_wood, .barrel_wood, .plank_wood, .floating_crate_wood, .floating_barrel_wood, .floating_plank_wood => .debris_wood,
             else => p,
         };
     }
@@ -730,6 +838,12 @@ pub const Part = enum {
             .bedroll_blanket => "Blanket",
             .bedroll_lining => "Lining",
             .bedroll_strap => "Straps",
+            .ricochet_frame => "Frame",
+            .ricochet_plate => "Plate",
+            .hook_pole_wood => "Post",
+            .hook_pole_iron => "Iron",
+            .hook_pole_wrap => "Wrap",
+            .hook_pole_stone => "Stones",
             .fungal_snag_wood => "Wood",
             .fungal_snag_mold => "Mold",
             .fungal_snag_shelves => "Shelves",
@@ -799,12 +913,13 @@ pub const Part = enum {
             .cape => "Cape",
             .hide => "Hide",
             .trousers => "Trousers",
-            .bark => "Bark",
-            .leaves => "Leaves",
-            .wood => "Wood",
+            .bark, .bush_bark, .trunk_bridge_bark => "Bark",
+            .leaves, .bush_leaves => "Leaves",
+            .wood, .snag_bridge_wood => "Wood",
             .blades => "Blades",
-            .stone => "Stone",
-            .bowl => "Bowl",
+            .stone, .pier_stone, .wall_stone, .gate_stone => "Stone",
+            .bowl, .frost_bowl_iron => "Bowl",
+            .standing_torch_iron, .wall_torch_iron => "Iron",
             .moss => "Moss",
             .cliff => "Cliff",
             .loam => "Loamy tufts",
@@ -821,25 +936,25 @@ pub const Part = enum {
             .dark_fungal_dirt => "Dark fungal dirt",
             .calcite => "Calcite",
             .ledge_stone => "Layers",
-            .basalt => "Basalt",
-            .spar, .prism, .floor_shard, .wall_shard => "Crystals",
-            .rock => "Rock",
+            .basalt, .column_basalt, .row_basalt, .trio_basalt, .stubs_basalt => "Basalt",
+            .spar, .crown_spar, .cluster_spar, .ridge_spar, .prism, .floor_shard, .wall_shard => "Crystals",
+            .boulder_rock, .rock => "Rock",
             .pebble => "Pebbles",
             .stump_bark => "Bark",
-            .heartwood => "Rings",
+            .heartwood, .trunk_bridge_rings, .snag_bridge_rings => "Rings",
             .tall_blades => "Blades",
             .reeds => "Reeds",
             .cattail_heads => "Heads",
             .stems => "Stems",
             .petals => "Petals",
-            .wreck_wood, .debris_wood => "Timber",
+            .wreck_wood, .debris_wood, .barrel_wood, .plank_wood, .floating_crate_wood, .floating_barrel_wood, .floating_plank_wood => "Timber",
             .chest_wood, .ladder_wood => "Wood",
             .chest_trim => "Trim",
             .gate_iron => "Iron",
             .fog_mist => "Unsealed",
             .fog_sealed => "Sealed",
             .cave_stone => "Stone",
-            .door_vines => "Vines",
+            .door_vines, .cliff_vine_leaves => "Vines",
             .pickup_glow, .rest_glow => "Glow",
             .rest_crystal, .bud_crystal => "Crystal",
             .bud_stem => "Plant",
@@ -852,13 +967,17 @@ pub const Part = enum {
 
     pub fn procedural(p: Part) bool {
         return switch (part_models.get(p)) {
-            .tree, .snag, .fungal_snag, .grass => true,
+            .tree, .bush, .snag, .fungal_snag, .grass => true,
             else => false,
         };
     }
 
     pub fn varied(p: Part) bool {
-        return p.procedural() or p == .stone or p == .bowl or part_models.get(p) == .great_twinned_toad or part_models.get(p).scenery();
+        const model = part_models.get(p);
+        return switch (model) {
+            .trunk_bridge, .snag_bridge, .great_twinned_toad, .brazier, .standing_torch, .wall_torch, .frost_bowl => true,
+            else => p.procedural() or model.ruin() or model.scenery(),
+        };
     }
 
     pub fn layered(p: Part) bool {
@@ -872,6 +991,11 @@ pub const Part = enum {
     // Luido keeps his stool out of sight until he uses it, so previews of its parts draw it in his hand.
     pub fn stool(p: Part) bool {
         return p == .luido_stool_bark or p == .luido_stool_seat;
+    }
+
+    // Parts out of sight until something calls for them, which a check has to bring out to see.
+    pub fn staged(p: Part) bool {
+        return p.fogDoor() or p.stool() or p == .neruj_spores or p == .brawler_chanterelle;
     }
 
     pub fn colorOnly(p: Part) bool {
@@ -992,6 +1116,12 @@ pub const Part = enum {
             .bedroll_blanket => 0x4b575d,
             .bedroll_lining => 0x877b64,
             .bedroll_strap => 0x574034,
+            .ricochet_frame => 0x7f8480,
+            .ricochet_plate => 0xc9d3d4,
+            .hook_pole_wood => 0x6d5040,
+            .hook_pole_iron => 0x7d868c,
+            .hook_pole_wrap => 0xb5532f,
+            .hook_pole_stone => 0x7b7469,
             .fur => 0x7b6d62,
             .snail_flesh => 0x777e61,
             .snail_shell => 0x907357,
@@ -1056,12 +1186,12 @@ pub const Part = enum {
             .cape => 0x91a273,
             .hide => 0xe8899a,
             .trousers => 0x8e9bb0,
-            .bark => 0x472e31,
-            .leaves => 0x6ab86f,
-            .wood => 0x655b55,
+            .bark, .bush_bark, .trunk_bridge_bark => 0x472e31,
+            .leaves, .bush_leaves => 0x6ab86f,
+            .wood, .snag_bridge_wood => 0x655b55,
             .blades => 0x98b37f,
-            .stone => 0x8b9286,
-            .bowl => 0x505753,
+            .stone, .pier_stone, .wall_stone, .gate_stone => 0x8b9286,
+            .bowl, .standing_torch_iron, .wall_torch_iron, .frost_bowl_iron => 0x505753,
             .moss => 0x474b3a,
             .cliff => 0x795237,
             .loam => 0x4f4a33,
@@ -1078,25 +1208,25 @@ pub const Part = enum {
             .dark_fungal_dirt => 0x512e41,
             .calcite => 0xb59d80,
             .ledge_stone => 0x947966,
-            .basalt => 0x696479,
-            .spar, .prism, .floor_shard, .wall_shard => 0x69b7b0,
-            .rock, .pebble => 0x8a867c,
+            .basalt, .column_basalt, .row_basalt, .trio_basalt, .stubs_basalt => 0x696479,
+            .spar, .crown_spar, .cluster_spar, .ridge_spar, .prism, .floor_shard, .wall_shard => 0x69b7b0,
+            .boulder_rock, .rock, .pebble => 0x8a867c,
             .stump_bark => 0x5b4434,
-            .heartwood => 0xb49470,
+            .heartwood, .trunk_bridge_rings, .snag_bridge_rings => 0xb49470,
             .tall_blades => 0x8fac68,
             .reeds => 0x6e9150,
             .cattail_heads => 0x6b472c,
             .stems => 0x5d8c46,
             .petals => 0xf0cf62,
             .wreck_wood => 0x917252,
-            .debris_wood => 0xa17d53,
+            .debris_wood, .barrel_wood, .plank_wood, .floating_crate_wood, .floating_barrel_wood, .floating_plank_wood => 0xa17d53,
             .chest_wood => 0xa87c50,
             .chest_trim => 0xf1e28a,
             .gate_iron => 0x727c81,
             .fog_mist => 0xdaf5ff,
             .fog_sealed => 0xfd8447,
             .cave_stone => 0x77776d,
-            .door_vines => 0x66844c,
+            .door_vines, .cliff_vine_leaves => 0x66844c,
             .ladder_wood => 0x6e5539,
             .pickup_glow => 0xffffff,
             .rest_crystal => 0x618cbc,
@@ -1115,7 +1245,7 @@ pub const Part = enum {
     }
 
     pub fn band(p: Part) Band {
-        const i: u8 = @intFromEnum(p);
+        const i: Band = @intFromEnum(p);
         return if (p.onHero()) first_cloth_band + i else prop_band_start + i - hero_parts;
     }
 
@@ -1135,7 +1265,7 @@ pub const Part = enum {
 
     fn polished(p: Part) bool {
         return switch (p) {
-            .luido_brass, .wunda_brass, .wolf_brass, .wagon_iron, .wagon_brass, .campfire_iron, .lantern_post_iron, .weapon_rack_steel, .weapon_rack_brass, .goods_table_steel, .goods_table_brass => true,
+            .luido_brass, .wunda_brass, .wolf_brass, .wagon_iron, .wagon_brass, .campfire_iron, .lantern_post_iron, .weapon_rack_steel, .weapon_rack_brass, .goods_table_steel, .goods_table_brass, .ricochet_plate, .hook_pole_iron => true,
             else => false,
         };
     }
@@ -1149,7 +1279,7 @@ pub const Part = enum {
             .brawler_oyster, .brawler_chanterelle => 72,
             .corruptor_skin => 148,
             .imp_horns => 56,
-            .spar, .prism, .floor_shard, .wall_shard => 123,
+            .spar, .crown_spar, .cluster_spar, .ridge_spar, .prism, .floor_shard, .wall_shard => 123,
             .warrior_iron => 212,
             .toad_skin => 154,
             .toad_heads => 164,
@@ -1181,6 +1311,7 @@ pub const Part = enum {
             m.metalness = 210;
         }
         if (p == .warrior_iron) m.metalness = 52;
+        if (p == .ricochet_plate) m.metalness = 120;
         if (p.cover()) |c| {
             const look = cover_looks.get(c);
             m.pattern = look.pattern;
@@ -1212,7 +1343,7 @@ pub const Part = enum {
             .spar, .prism, .floor_shard, .wall_shard => {
                 m.variance = 6;
                 m.smoothness = 87;
-                if (p == .spar) {
+                if (p.savedPart() == .spar) {
                     m.hue_low = 104;
                     m.hue_high = 176;
                     m.value_low = 112;
@@ -1295,7 +1426,7 @@ pub const Part = enum {
                 m.pattern = .mottled;
                 m.variance = 28;
             },
-            .wunda_staff, .campfire_logs, .lantern_post_wood, .weapon_rack_wood, .goods_table_wood => {
+            .wunda_staff, .campfire_logs, .lantern_post_wood, .weapon_rack_wood, .goods_table_wood, .hook_pole_wood => {
                 m.pattern = .wood_grain;
                 m.variance = 40;
             },
@@ -1341,7 +1472,7 @@ pub const Part = enum {
                 m.pattern = .pebbles;
                 m.variance = 34;
             },
-            .lantern_post_cord => {
+            .lantern_post_cord, .hook_pole_stone => {
                 m.pattern = .pebbles;
                 m.variance = 26;
             },
@@ -1361,9 +1492,13 @@ pub const Part = enum {
                 m.pattern = .herringbone;
                 m.variance = 24;
             },
-            .bedroll_lining => {
+            .bedroll_lining, .hook_pole_wrap => {
                 m.pattern = .twill;
                 m.variance = 22;
+            },
+            .ricochet_frame => {
+                m.pattern = .mottled;
+                m.variance = 30;
             },
             .bedroll_strap => {
                 m.pattern = .mottled;
@@ -1401,7 +1536,7 @@ const part_models = blk: {
     for (std.enums.values(Model)) |model| {
         for (model.parts(), 0..) |part, slot| {
             if (assigned.contains(part)) {
-                if (model != .trunk_bridge and model != .snag_bridge and model != .mimic) @compileError("editable part belongs to multiple models");
+                if (model != .mimic) @compileError("editable part belongs to multiple models");
                 if (std.mem.indexOfScalar(Part, owners.get(part).parts(), part).? != slot)
                     @compileError("shared part must use its original fitting slot");
                 continue;
@@ -1511,6 +1646,7 @@ const PartFlags = packed struct {
     local_uv: bool,
     paper: bool,
     varied: bool,
+    masonry: bool,
 
     fn mask(comptime field: []const u8) u32 {
         return 1 << @bitOffsetOf(PartFlags, field);
@@ -1545,16 +1681,15 @@ pub const shader_material_data = blk: {
         dye.* = fmt("vec4({d},{d},{d},{s})", .{ c.red, c.green, c.blue, render_target.glslFloat(part.density()) });
         const uv: enum { paper, local, world } = switch (part_models.get(part)) {
             .fish, .fireflies => unreachable,
-            .cracked_fragment, .crystal, .crystalline_bud, .chest, .mimic, .iron_gate, .fog_door, .cave => .local,
+            .cracked_fragment, .crystal, .crystalline_bud, .chest, .mimic, .iron_gate, .fog_door, .cave, .cliff_vines => .local,
             .rope_bridge, .wood_bridge => .local,
             .ladder => .world,
             .hero, .pib, .golem => .paper,
             .corruptor, .fungal_warden, .fungal_brawler, .skeleton_warrior, .bird, .rat, .bloat, .sporeling, .fire_imp, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
-            .tree, .snag, .fungal_snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .crystals, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => .world,
-            .trunk_bridge, .snag_bridge => unreachable,
+            .tree, .bush, .snag, .fungal_snag, .grass, .arch, .pier, .wall, .gate, .brazier, .standing_torch, .wall_torch, .frost_bowl, .trunk_bridge, .snag_bridge, .floor, .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .crate, .barrel, .plank, .floating_crate, .floating_barrel, .floating_plank, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole => .world,
         };
         const cover_slot: u32 = if (part.cover()) |painted| @as(u32, @intFromEnum(painted)) + 1 else 0;
-        const flags = PartFlags{ .plant = part.procedural(), .local_uv = uv != .world, .paper = uv == .paper, .varied = part.varied() };
+        const flags = PartFlags{ .plant = part.procedural(), .local_uv = uv != .world, .paper = uv == .paper, .varied = part.varied(), .masonry = part_models.get(part).ruin() };
         const bits: std.meta.Int(.unsigned, @bitSizeOf(PartFlags)) = @bitCast(flags);
         trait.* = fmt("{d}", .{bits | cover_slot << @bitSizeOf(PartFlags)});
     }
@@ -1607,7 +1742,7 @@ pub const shader_material_data = blk: {
         array("vec3", "stains", fmt("{d}", .{stains.len}), &ink_list) ++
         array("vec3", "meanInk", fmt("{d}", .{patterns.len}), &mean_list) ++
         array("vec4", "partDye", "partCount", &dye_list) ++
-        fmt("const int stonePart = {d}, cliffPart = {d};\n", .{ @intFromEnum(Part.stone), @intFromEnum(Part.cliff) }) ++
+        fmt("const int cliffPart = {d};\n", .{@intFromEnum(Part.cliff)}) ++
         array("int", "solidParts", "solidPartCount", &solid_part_list) ++
         fmt("const int sacPart = {d}, bloatEyePart = {d};\n", .{ @intFromEnum(Part.sac), @intFromEnum(Part.bloat_eye) }) ++
         fmt("const int snailShellPart = {d}, snailSpinesPart = {d}, golemToothBand = {d};\n", .{ @intFromEnum(Part.snail_shell), @intFromEnum(Part.snail_spines), golem_tooth_band }) ++
@@ -1623,8 +1758,9 @@ pub const shader_material_data = blk: {
             "bool partLocalUV(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
             "bool partPaper(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
             "bool partVaried(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
+            "bool partMasonry(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
             "int partCover(int p) {{ return (partTrait(p) >> {d}) - 1; }}\n", .{
-            PartFlags.mask("plant"), PartFlags.mask("local_uv"), PartFlags.mask("paper"), PartFlags.mask("varied"), @bitSizeOf(PartFlags),
+            PartFlags.mask("plant"), PartFlags.mask("local_uv"), PartFlags.mask("paper"), PartFlags.mask("varied"), PartFlags.mask("masonry"), @bitSizeOf(PartFlags),
         }) ++
         array("int", "clothRows", fmt("{d}", .{rows.len}), &row_list);
 };
@@ -2200,7 +2336,7 @@ pub const Fitting = struct {
 pub const Cut = struct { part: Part, tailor: Tailor };
 
 pub const uncut_alpha: u8 = std.math.maxInt(u8);
-pub const solid_parts = [_]Part{ .stone, .rock, .calcite, .ledge_stone, .basalt, .spar, .wagon_timber, .wagon_paint, .wagon_wheels, .wagon_iron, .wagon_canvas, .wagon_cloth, .wagon_goods, .wagon_brass, .tent_canvas, .tent_hem, .tent_poles, .tent_rope, .tent_bedding };
+pub const solid_parts = [_]Part{ .stone, .rock, .boulder_rock, .calcite, .ledge_stone, .basalt, .column_basalt, .row_basalt, .trio_basalt, .stubs_basalt, .spar, .crown_spar, .cluster_spar, .ridge_spar, .wagon_timber, .wagon_paint, .wagon_wheels, .wagon_iron, .wagon_canvas, .wagon_cloth, .wagon_goods, .wagon_brass, .tent_canvas, .tent_hem, .tent_poles, .tent_rope, .tent_bedding, .pier_stone, .wall_stone, .gate_stone };
 
 fn uncutAlphaOf(part: Part) u8 {
     return uncut_alpha - @as(u8, @intCast(std.mem.indexOfScalar(Part, &solid_parts, part).?));
@@ -2537,12 +2673,12 @@ test "worn cuts keep their slots, a freed slot is reused, and the texture holds 
     };
     ownRed(&placements[0], .leaves, 10);
     ownRed(&placements[1], .leaves, 20);
-    ownRed(&placements[2], .stone, 30);
+    ownRed(&placements[2], .gate_stone, 30);
     var cuts = Cuts{};
     try cuts.sync(&placements);
     try std.testing.expectEqual(cut_band_start + 1, cuts.fitting(placements[1]).band(.leaves));
     try std.testing.expectEqual(Part.bark.band(), cuts.fitting(placements[1]).band(.bark));
-    try std.testing.expectEqual(@as(u8, 2), cuts.fitting(placements[2]).solidAlpha(.stone));
+    try std.testing.expectEqual(@as(u8, 2), cuts.fitting(placements[2]).solidAlpha(.gate_stone));
     try std.testing.expectEqual(uncut_alpha, (Fitting{}).solidAlpha(.stone));
     try std.testing.expectEqual(uncut_alpha - 1, (Fitting{}).solidAlpha(.rock));
 

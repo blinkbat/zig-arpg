@@ -15,6 +15,7 @@ const sim = @import("game.zig");
 const FoeFamily = @import("foe_kind.zig").Family;
 const gen = @import("generation.zig");
 const wardrobe = @import("wardrobe.zig");
+const placement = @import("placement.zig");
 const grove = @import("grove.zig");
 const arena = @import("arena.zig");
 const art = @import("art.zig");
@@ -136,21 +137,37 @@ pub fn framing(model: wardrobe.Model) Framing {
         .great_twinned_toad => .{ .target_y = 2, .height = 7.2, .width = 13.8, .pitch = 0.46 },
         .larva => .{ .target_y = 0.34, .height = 1.35, .width = 1.9, .pitch = 0.5 },
         .tree => .{ .target_y = 1.8, .height = 5.3, .width = 7.3 },
+        .bush => .{ .target_y = 0.55, .height = 1.9, .width = 2.6 },
         .snag, .fungal_snag => .{ .target_y = 1.8, .height = 4.8, .width = 5.8 },
         .rope_bridge, .wood_bridge => .{ .target_y = 0.24, .height = 3.2, .width = 5.4, .pitch = 0.6 },
         .trunk_bridge, .snag_bridge => .{ .target_y = -0.14, .height = 1.9, .width = 4.6, .pitch = 0.56 },
         .grass => .{ .target_y = 0.23, .height = 1.0, .width = 1.9, .pitch = 0.32 },
-        .ruins => .{ .target_y = stone_art.preview_ruins[0].top / 2, .height = 4.8, .width = 8.8, .pitch = 0.27 },
+        .arch => .{ .target_y = 1.5, .height = 4.4, .width = 4.8, .pitch = 0.27 },
+        .pier => .{ .target_y = 1.2, .height = 3.4, .width = 2.6, .pitch = 0.27 },
+        .wall => .{ .target_y = 1, .height = 3, .width = 4.3, .pitch = 0.27 },
+        .gate => .{ .target_y = 1.5, .height = 4.6, .width = 4.8, .pitch = 0.23 },
         .brazier => .{ .target_y = 0.32, .height = 1.28, .width = 1.8, .pitch = 0.32 },
+        .standing_torch => .{ .target_y = 0.62, .height = 1.7, .width = 1.2, .pitch = 0.28 },
+        .wall_torch => .{ .target_y = 1.2, .height = 1.3, .width = 1.2, .pitch = 0.28 },
+        .frost_bowl => .{ .target_y = 0.4, .height = 1.45, .width = 1.8, .pitch = 0.32 },
+        .cliff_vines => .{ .target_y = 1.25, .height = 1.8, .width = 1.7, .pitch = 0.18 },
         .floor => .{ .target_y = 0, .height = 4.9, .width = 7.4, .pitch = 0.84 },
         .stalagmite => .{ .target_y = 1.07, .height = 2.95, .width = 2, .pitch = 0.28 },
         .rock_shelf => .{ .target_y = 0.47, .height = 1.85, .width = 2.7, .pitch = 0.38 },
-        .basalt_columns => .{ .target_y = 0.6, .height = 5.2, .width = 8.8, .pitch = 0.45 },
-        .crystals => .{ .target_y = 0.95, .height = 6, .width = 7.6, .pitch = 0.45 },
+        .basalt_columns => .{ .target_y = 0.95, .height = 3.2, .width = 2.9, .pitch = 0.32 },
+        .basalt_column => .{ .target_y = 0.82, .height = 2.5, .width = 2.1, .pitch = 0.3 },
+        .basalt_row => .{ .target_y = 0.75, .height = 2.5, .width = 3.2, .pitch = 0.32 },
+        .basalt_trio => .{ .target_y = 0.75, .height = 2.5, .width = 2.4, .pitch = 0.32 },
+        .basalt_stubs => .{ .target_y = 0.24, .height = 1.4, .width = 2.7, .pitch = 0.42 },
+        .crystal_spire => .{ .target_y = 1.5, .height = 4.1, .width = 2.7, .pitch = 0.28 },
+        .crystal_crown => .{ .target_y = 1, .height = 3.2, .width = 3.1, .pitch = 0.3 },
+        .crystal_cluster => .{ .target_y = 0.55, .height = 2, .width = 2.3, .pitch = 0.32 },
+        .crystal_ridge => .{ .target_y = 0.72, .height = 2.7, .width = 3.9, .pitch = 0.32 },
         .crystal_growth => .{ .target_y = 0.46, .height = 1.45, .width = 1.75, .pitch = 0.33 },
         .floor_crystals => .{ .target_y = 0.07, .height = 0.95, .width = 1.85, .pitch = 0.79 },
         .wall_crystals => .{ .target_y = 0.95, .height = 1.3, .width = 1.85, .pitch = 0.18 },
-        .rocks => .{ .target_y = 0.8, .height = 2.5, .width = 4.4, .pitch = 0.27 },
+        .boulder => .{ .target_y = 0.8, .height = 2.5, .width = 2.9, .pitch = 0.27 },
+        .rock => .{ .target_y = 0.48, .height = 1.6, .width = 1.9, .pitch = 0.28 },
         .small_rocks => .{ .target_y = 0.1, .height = 0.8, .width = 1.4, .pitch = 0.42 },
         .stump => .{ .target_y = 0.38, .height = 1.3, .width = 1.7, .pitch = 0.32 },
         .tall_grass => .{ .target_y = 0.55, .height = 1.5, .width = 1.7, .pitch = 0.2 },
@@ -174,8 +191,12 @@ pub fn framing(model: wardrobe.Model) Framing {
         .sack => .{ .target_y = 0.3, .height = 1.05, .width = 1.5, .pitch = 0.3 },
         .weapon_rack => .{ .target_y = 0.85, .height = 2.3, .width = 2.4, .pitch = 0.2 },
         .goods_table => .{ .target_y = 0.55, .height = 1.8, .width = 2.3, .pitch = 0.32 },
+        .hook_pole => .{ .target_y = 0.9, .height = 2.2, .width = 1.5, .pitch = 0.24 },
         .bedroll => .{ .target_y = 0.1, .height = 1.3, .width = 2.1, .pitch = 0.55 },
-        .debris => .{ .target_y = 0.32, .height = 2.2, .width = 5.8, .pitch = 0.44 },
+        .ricochet_stone => .{ .target_y = 0.86, .height = 2.2, .width = 2.1, .pitch = 0.2 },
+        .crate, .floating_crate => .{ .target_y = 0.33, .height = 1.2, .width = 1.6, .pitch = 0.32 },
+        .barrel, .floating_barrel => .{ .target_y = 0.36, .height = 1.2, .width = 1.4, .pitch = 0.3 },
+        .plank, .floating_plank => .{ .target_y = 0.07, .height = 1.1, .width = 2.3, .pitch = 0.5 },
     };
 }
 
@@ -274,7 +295,6 @@ fn previewArena() *arena.Arena {
 pub const Viewer = struct {
     material: ?Material = null,
     plant: ?grove.Specimen = null,
-    ruin: ?paper.VertexArray = null,
     scenery: ?paper.VertexArray = null,
     scenery_model: ?wardrobe.Model = null,
     figure: paper.Mesh = .{},
@@ -372,7 +392,6 @@ pub const Viewer = struct {
         viewer.figure.deinit();
         viewer.shell.deinit();
         if (viewer.plant) |p| p.deinit();
-        if (viewer.ruin) |ruin| ruin.deinit();
         if (viewer.scenery) |mesh| mesh.deinit();
         if (viewer.material) |*m| {
             m.finishes.deinit();
@@ -460,7 +479,7 @@ pub const Viewer = struct {
         const width = window.x;
         const height = window.y;
         var camera = if (sitting) |s| s.camera() else orbit.camera(model, render_target.windowAspect());
-        const inspecting = shoot_detail and model == .tree;
+        const inspecting = shoot_detail and model.leafy();
         if (sitting == null) if (model.generator()) |kind| if (gen.specimen(kind)) {
             const stool_out = part.stool();
             if (viewer.plant == null or viewer.plant.?.kind != kind or viewer.plant.?.stool_out != stool_out or !viewer.plant.?.recipes.matches(looks.generators, kind)) {
@@ -479,9 +498,8 @@ pub const Viewer = struct {
                 camera.fovy = bounds.radius * @max(2.16, 3.8 * height / width);
             }
         };
-        if (model == .ruins and viewer.ruin == null) viewer.ruin = try stone_art.previewRuin();
-        if (model.generator() == null and model.scenery() and viewer.scenery_model != model) {
-            const next = try grove.sceneryPreview(model);
+        if (model.generator() == null and (model.scenery() or model.ruin()) and viewer.scenery_model != model) {
+            const next = if (model.ruin()) try stone_art.previewRuin(placement.sameTag(placement.Kind, model).?) else try grove.sceneryPreview(model);
             if (viewer.scenery) |mesh| mesh.deinit();
             viewer.scenery = next;
             viewer.scenery_model = model;
@@ -592,8 +610,11 @@ pub const Viewer = struct {
                     const Pose = arena.bridge.Pose;
                     try viewer.drawStill(m, model, Pose.of(span, 1), Pose.append);
                 },
-                .ruins => viewer.ruin.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.ruin.?.count),
-                .brazier => stone_art.brazier(V(0, arena.brazier_y, 0)),
+                inline .brazier, .standing_torch, .wall_torch, .frost_bowl => |kind| stone_art.previewFire(@field(placement.Kind, @tagName(kind))),
+                .cliff_vines => try viewer.drawStill(m, model, cave_model.Pose{
+                    .at = .{ .kind = .cliff_vines, .foot = V(0, -arena.floor_y, 0), .into = V(0, 0, -1), .half = cave_model.half_width, .seed = 7 },
+                    .opacity = 255,
+                }, cave_model.preview),
                 .floor => ground_art.previewFloor(part),
                 inline else => |kind| {
                     if (comptime kind == .great_twinned_toad) {
@@ -645,12 +666,18 @@ pub const Viewer = struct {
                         if (sitting) |s| try viewer.drawTraveler(m, &looks, s) else viewer.plant.?.draw(m.cloth, inspecting);
                     } else if (comptime kind.generator() != null) {
                         viewer.plant.?.draw(m.cloth, inspecting);
-                    } else if (comptime kind.scenery()) {
+                    } else if (comptime kind.scenery() or kind.ruin()) {
                         const mesh = viewer.scenery.?;
                         mesh.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, mesh.count);
                     } else @compileError("missing preview for " ++ @tagName(kind));
                 },
             }
+        }
+        if (sitting == null and part == .neruj_spores) {
+            var pose = @import("fungal_warden.zig").Pose{ .pos = preview_origin, .face = V(0, 0, 1) };
+            pose.preview(time);
+            pose.wear(&.{}, &looks);
+            paper.translucent(@import("fungal_hazard_art.zig").previewBall, .{ pose.muzzle().add(calc.rightXZ(pose.face).scale(1.3)), wardrobe.Cuts.dyed(&.{}, .{}, .neruj_spores, &looks), camera });
         }
         if (model == .cracked_fragment) paper.translucent(effects_art.drawCrackedFragment, .{ effects_art.crackedFragmentCenter(preview_origin), time, @as(f32, 1), wardrobe.ColorLook.of(.pickup_glow, looks.pickup_glow) });
         if (model == .crystalline_bud) paper.translucent(crystalline_bud.Pose.drawGlow, .{ preview_bud, camera, time, viewer.bud_look.? });

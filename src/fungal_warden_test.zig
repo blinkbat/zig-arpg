@@ -279,6 +279,41 @@ test "each stride covers ground and its footfall hurts whoever stands there" {
     }
 }
 
+test "a footfall hits the same whatever move came before it" {
+    var y = try Yard.open();
+    defer y.close();
+    var first: ?[2]f32 = null;
+    for ([_]Move{ .spores, .whip, .slaps }) |before| {
+        y.meet(9);
+        const f = y.boss();
+        f.recharge = @splat(60);
+        f.blow = foes.blowIndex(Move, before);
+        f.state = .chase;
+        while (y.lost() == 0) {
+            if (f.fungal_motion.?.step) |step| y.g.pos = step.to;
+            y.g.velocity = calc.zero;
+            y.step();
+        }
+        const felt = [2]f32{ y.g.feel.flash_duration, calc.lengthXZ(y.g.velocity) };
+        const expected = first orelse felt;
+        for (expected, felt) |a, b| try std.testing.expectApproxEqAbs(a, b, 0.001);
+        first = expected;
+    }
+}
+
+test "a stun or a poise break that stops his attack leaves him waiting to try it again" {
+    var y = try Yard.open();
+    defer y.close();
+    for ([_]Move{ .summon, .sprout, .slaps }) |move| for ([_]bool{ true, false }) |stunned| {
+        y.begin(move, 5);
+        const f = y.boss();
+        f.recharge = @splat(0);
+        if (stunned) f.daze(f.stunThreshold()) else f.staggerFromHit(f.max_hp);
+        try expect(f.state == if (stunned) foes.FoeState.stunned else .stagger);
+        try std.testing.expectEqual(foes.interrupted_wait * ai.blow(move).cooldown, f.wait(Move, move).*);
+    };
+}
+
 test "riled, he stamps every foot in turn and shakes the ground without tiring" {
     var y = try Yard.open();
     defer y.close();
@@ -555,6 +590,12 @@ test "he channels puffy shrooms around himself, never under the hero, and they b
         for (h.shrooms.constSlice()[0..i]) |other| try expect(calc.distXZ(s.pos, other.pos) >= 0.5 * (s.size + other.size) * hazards.Shroom.gap);
     }
     try expect(farthest > 0.7 * hazards.Fungi.field and sizes[1] > 1.6 * sizes[0]);
+    y.begin(.sprout, 4);
+    y.boss().fungal_build.size = 0.5;
+    y.g.fungi = .{};
+    y.finish();
+    try expect(h.shrooms.len > 0);
+    for (h.shrooms.constSlice()) |s| try expect(calc.distXZ(s.pos, y.boss().pos) <= 0.5 * hazards.Fungi.field + 0.01);
     for ([_]bool{ true, false }) |touches| {
         y.meet(4);
         y.g.foes[0].hp = 0;

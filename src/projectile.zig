@@ -160,14 +160,27 @@ pub const Fireball = struct {
 pub const Firebolt = struct {
     flight: Flight,
     damage: f64,
+    aimed: bool = false,
 
+    pub const pitch: f32 = -0.055;
     const speed: f32 = 15;
-    const reach: f32 = 13;
+    pub const reach: f32 = 13;
     pub const fade_time: f32 = 0.18;
     pub const capacity = @import("hero_action.zig").castOverlap(reach / speed + fade_time) + 1;
 
     pub fn opacity(b: Firebolt) f32 {
         return b.flight.opacity(0, 0.35, fade_time);
+    }
+
+    pub fn steer(b: *Firebolt, foes: []const Foe, area: *arena.Arena) void {
+        if (b.aimed) return;
+        const heading = b.flight.headingXZ();
+        const from = b.flight.tip;
+        b.flight.dir = if (coldFire(from, heading, reach - b.flight.distance, foes, area)) |mark| mark.subtract(from).normalize() else tilted(heading, pitch);
+    }
+
+    pub fn coldFire(from: V, heading: V, range: f32, foes: []const Foe, area: *arena.Arena) ?V {
+        return openMark(from, heading, range, .firebolt, pitch, foes, area);
     }
 
     pub fn advance(b: *Firebolt, foes: []const Foe, area: *arena.Arena) Impact {
@@ -180,6 +193,20 @@ pub const Arrow = struct {
     speed_scale: f32 = 1,
     flight: Flight,
     shot: *const BowShot,
+    charge: ?Charge = null,
+    aimed: bool = false,
+
+    pub const Charge = struct {
+        element: arena.Element,
+        age: f32 = 0,
+
+        pub fn strength(c: Charge) f32 {
+            return calc.ramp(c.age, 0, 0.1);
+        }
+    };
+
+    const Outcome = union(enum) { clear, cover, foe: ProjectileHit, ricochet: V };
+    const bounce_gap: f32 = 0.02;
 
     pub const fade_time: f32 = 0.15;
     pub const capacity = capacity: {
@@ -196,10 +223,96 @@ pub const Arrow = struct {
         return a.flight.opacity(bow.arrow_length * 0.4, bow.arrow_length * 1.75, fade_time);
     }
 
-    pub fn advance(a: *Arrow, foes: []const Foe, area: *arena.Arena) Impact {
+    fn reach(a: Arrow) f32 {
+        return a.shot.reach * a.reach_scale;
+    }
+
+    pub fn carries(a: Arrow) ?arena.Element {
+        return if (a.charge) |charge| charge.element else null;
+    }
+
+    pub fn seeker(a: Arrow) arena.Arena.Seeker {
+        return .{ .arrow = a.carries() };
+    }
+
+    pub fn burning(a: Arrow) bool {
+        return a.carries() == .fire;
+    }
+
+    pub fn take(a: *Arrow, element: ?arena.Element) void {
+        if (a.carries() != element) a.charge = if (element) |taken| .{ .element = taken } else null;
+    }
+
+    pub fn steer(a: *Arrow, foes: []const Foe, area: *arena.Arena) void {
+        if (!a.aimed) a.flight.dir = loft(a.flight.tip, a.flight.headingXZ(), a.reach() - a.flight.distance, a.seeker(), foes, area);
+    }
+
+    pub fn advance(a: *Arrow, foes: []const Foe, area: *arena.Arena) Outcome {
+        if (a.charge) |*charge| charge.age += tick;
         const lead = if (a.flight.distance == 0) bow.arrow_length else 0;
-        const next = a.flight.step(a.shot.speed * a.speed_scale * tick + lead, a.shot.reach * a.reach_scale);
-        return advanceHero(&a.flight, next, foes, area);
+        const next = a.flight.step(a.shot.speed * a.speed_scale * tick + lead, a.reach());
+        if (a.ricochet(next, foes, area)) |at| return .{ .ricochet = at };
+        return switch (advanceHero(&a.flight, next, foes, area)) {
+            inline else => |hit, tag| @unionInit(Outcome, @tagName(tag), hit),
+        };
+    }
+
+    pub const Course = struct {
+        const past_bounce: f32 = 2.6;
+        const longest = longest: {
+            const hero_action = @import("hero_action.zig");
+            const stats = hero_action.Stats{ .modifiers = @import("progression.zig").maximum_bonuses.modifiers };
+            break :longest @max(hero_action.quick_shot.reach, hero_action.charged_shot.reach) * stats.factor(.bow_reach);
+        };
+        pub const spacing: f32 = 0.55;
+        pub const Mote = struct { at: V, along: f32 };
+        motes: std.BoundedArray(Mote, @intFromFloat(@ceil(longest / spacing))) = .{},
+    };
+
+    // Where this arrow would fly, ending at the first thing it strikes or changes and shortly after its first bounce.
+    pub fn course(nocked: Arrow, foes: []const Foe, area: *arena.Arena) Course {
+        var a = nocked;
+        var out = Course{};
+        var end = a.reach();
+        var next = bow.arrow_length + Course.spacing;
+        while (a.flight.stopped == null and a.flight.distance < end) {
+            const from = a.flight.tip;
+            const start = a.flight.distance;
+            const outcome = a.advance(foes, area);
+            const passage = area.passage(from, a.flight.tip, a.seeker());
+            const stride = a.flight.distance - start;
+            while (next <= a.flight.distance and next <= end) : (next += Course.spacing) {
+                out.motes.appendAssumeCapacity(.{ .at = from.lerp(a.flight.tip, if (stride == 0) 1 else (next - start) / stride), .along = next / a.reach() });
+            }
+            if (passage.switches) return out;
+            switch (outcome) {
+                .ricochet => {
+                    if (end < a.reach()) return out;
+                    end = @min(end, a.flight.distance + Course.past_bounce);
+                },
+                .cover, .foe => return out,
+                .clear => {},
+            }
+            a.take(passage.carries());
+            if (passage.changed and outcome == .clear) a.steer(foes, area);
+        }
+        return out;
+    }
+
+    // A bounce spends the whole step, so no path between stones outlasts a straight one.
+    fn ricochet(a: *Arrow, next: Flight.Step, foes: []const Foe, area: *arena.Arena) ?V {
+        const from = a.flight.tip;
+        const bounce = area.bounceOff(from, next.to) orelse return null;
+        const face = from.lerp(next.to, bounce.fraction);
+        const at = face.add(bounce.normal.scale(bounce_gap));
+        if (nearestProjectileHit(foes, from, at, area) != null or !area.clearStrike(from, at)) return null;
+        a.flight.tip = at;
+        a.flight.distance += next.distance;
+        a.flight.dir = a.flight.dir.subtract(bounce.normal.scale(2 * a.flight.dir.dotProduct(bounce.normal)));
+        a.aimed = false;
+        a.steer(foes, area);
+        if (a.flight.distance >= next.reach) a.flight.stopped = 0;
+        return face;
     }
 };
 
@@ -260,9 +373,34 @@ fn nearestProjectileHit(foes: []const Foe, from: V, to: V, area: *arena.Arena) ?
     return hit;
 }
 
+const drop: f32 = 0.11;
+const skimming_height: f32 = 0.8;
+const steepest_tilt: f32 = 0.6;
+
+fn tilted(heading: V, rise: f32) V {
+    return V.init(heading.x, rise, heading.z).normalize();
+}
+
+pub fn loft(from: V, heading: V, reach: f32, seeker: arena.Arena.Seeker, foes: []const Foe, area: *arena.Arena) V {
+    const fall: f32 = if (from.y - area.floorBelow(from) < skimming_height) 0 else -drop;
+    const fallen = tilted(heading, fall);
+    const mark = openMark(from, heading, reach, seeker, fall, foes, area) orelse return fallen;
+    const rise = (mark.y - from.y) / calc.distXZ(from, mark);
+    return if (@abs(rise) > steepest_tilt) fallen else tilted(heading, rise);
+}
+
+// Facing alone aims a free shot, so its height settles on whatever it would set off, unless a foe stands nearer.
+fn openMark(from: V, heading: V, reach: f32, seeker: arena.Arena.Seeker, fall: f32, foes: []const Foe, area: *arena.Arena) ?V {
+    const mark = area.markAhead(from, heading, reach, seeker) orelse return null;
+    if (!area.clearStrike(from, mark) and !area.passage(from, Flight.coveredTip(from, mark, area), seeker).switches) return null;
+    const out = calc.distXZ(from, mark);
+    if (nearestProjectileHit(foes, from, calc.offsetXZ(from, heading, out).add(.init(0, fall * out, 0)), area) != null) return null;
+    return mark;
+}
+
 const Impact = union(enum) { clear, cover, foe: ProjectileHit };
 
-fn advanceHero(flight: *Flight, step: Flight.Step, foes: []const Foe, area: *arena.Arena) Impact {
+pub fn advanceHero(flight: *Flight, step: Flight.Step, foes: []const Foe, area: *arena.Arena) Impact {
     const hit = nearestProjectileHit(foes, flight.tip, step.to, area);
     if (!flight.advance(step, if (hit) |landed| landed.contact.fraction else null, area)) return .cover;
     const landed = hit orelse return .clear;

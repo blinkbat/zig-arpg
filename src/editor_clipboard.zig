@@ -274,7 +274,7 @@ pub fn transformGroup(e: *Editor, action: GroupEdit, positive: bool) !void {
         for (map_placement.fieldsOf(p.kind)) |f| switch (f) {
             .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .path => {},
             .w, .d, .top => map_placement.floatOf(p, f).?.* *= scale,
-            .lean, .lean_dir, .lift, .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .ricketiness, .brittle, .round, .raised, .spawn_time, .ai, .boss => {},
+            .lean, .lean_dir, .lift, .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .ricketiness, .brittle, .round, .raised, .unlit, .spawn_time, .ai, .boss => {},
         };
         if (!map_placement.accepted(p.*)) {
             try e.cancelGesture();

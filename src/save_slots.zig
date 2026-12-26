@@ -98,7 +98,8 @@ fn displayArea(map: ?*const world.World, name: []const u8, pos: V) map_names.Nam
     }
     return area;
 }
-const version = 1;
+const version = 2;
+const version_before_hookshot = 1;
 const byte_limit = 4 * 1024 * 1024 + preview.encoded_size + 32;
 const bridge_capacity = arena.PlacementCap.bridges.limit();
 const legacy_pickup_item: map_items.Item = .cracked_fragment;
@@ -325,7 +326,7 @@ pub const Checkpoint = struct {
     fn checkArrayLengths(comptime T: type, comptime lengths: anytype) void {
         inline for (@typeInfo(@TypeOf(lengths)).@"struct".fields) |field| {
             if (@typeInfo(@FieldType(T, field.name)).array.len != @field(lengths, field.name)) {
-                @compileError("Preserve the version 1 checkpoint array length or migrate " ++ @typeName(T) ++ "." ++ field.name);
+                @compileError("Preserve the checkpoint array length or migrate " ++ @typeName(T) ++ "." ++ field.name);
             }
         }
     }
@@ -613,6 +614,10 @@ fn decode(bytes: []const u8) !Checkpoint {
     var parsed = try parseCheckpoint(bytes);
     defer parsed.deinit();
     const state = &parsed.value;
+    if (state.version == version_before_hookshot) {
+        state.character.gear_access = state.character.gear_access.fromBeforeHookshot();
+        state.version = version;
+    }
     if (state.version != version) return error.UnsupportedSaveVersion;
     if (!state.character.tree.valid()) return error.InvalidPassiveTree;
     if (state.character.flask_life > progression.flask_pool) return error.InvalidFlaskAllotment;
@@ -774,6 +779,28 @@ test "checkpoint equipment respects unique weapons and full access" {
     const restored = try read(tmp.dir, .one);
     defer restored.deinit();
     try std.testing.expectEqual(state.character.loadout, restored.character.loadout);
+}
+
+test "a save from before the hookshot keeps its full access and no later save gains one" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var state = blankCheckpoint(map_bundle.fixture_map);
+    state.character = .new_game;
+    const everything_before: progression.GearAccess = @enumFromInt(0xff);
+    for ([_]struct { version: u16, access: progression.GearAccess, restored: progression.GearAccess }{
+        .{ .version = version_before_hookshot, .access = everything_before, .restored = .all },
+        .{ .version = version_before_hookshot, .access = .sword, .restored = .sword },
+        .{ .version = version, .access = everything_before, .restored = everything_before },
+    }, 0..) |saved, i| {
+        state.version = saved.version;
+        state.character.gear_access = saved.access;
+        try write(tmp.dir, .one, &state, if (i == 0) .create else .replace);
+        const restored = try read(tmp.dir, .one);
+        defer restored.deinit();
+        try std.testing.expectEqual(saved.restored, restored.character.gear_access);
+        try std.testing.expectEqual(@as(u16, version), restored.version);
+    }
+    try std.testing.expect(!everything_before.allows(.hookshot));
 }
 
 test "a first checkpoint preserves a slot filled after New Game was selected" {
@@ -998,7 +1025,7 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     var routes = travel.Travel{};
     defer routes.deinit();
     const state = try Checkpoint.capture(&g, &map, map_bundle.fixture_map, 0.4, &routes, area);
-    try std.testing.expectEqual(@as(u8, 0xc0), @intFromEnum(state.character.gear_access));
+    try std.testing.expectEqual(@as(u16, 0xc0), @intFromEnum(state.character.gear_access));
     try write(tmp.dir, .one, &state, .replace);
     var saved = try read(tmp.dir, .one);
     saved.restore(&g, &map, &routes, area);

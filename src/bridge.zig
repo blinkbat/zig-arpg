@@ -93,6 +93,10 @@ pub const Span = struct {
     fall: ?f32 = null,
     rebound: f32 = 0,
 
+    fn parts(span: *const Span) [2]wardrobe.Part {
+        return wardrobe.Model.of(if (span.snag) .snag_bridge else .trunk_bridge).parts()[0..2].*;
+    }
+
     pub fn of(p: map_placement.Placement, ground: *const terrain.Ground, fitting: wardrobe.Fitting) Span {
         var span = layout(p, ground, fitting);
         span.usable = span.crosses(ground);
@@ -457,11 +461,11 @@ pub const Pose = struct {
 
     pub fn append(p: Pose, mesh: *paper.Mesh) void {
         if (p.span.planks != null) return @import("bridge_art.zig").append(p, mesh);
-        const part: wardrobe.Part = if (p.span.snag) .wood else .bark;
+        const part, const rings = p.span.parts();
         const bark = p.span.fitting.sampledUV(part, p.span.sample);
-        const endwood = p.span.fitting.sampledUV(.heartwood, p.span.sample);
+        const endwood = p.span.fitting.sampledUV(rings, p.span.sample);
         const bark_color = part.color();
-        const heartwood = wardrobe.Part.heartwood.color();
+        const heartwood = rings.color();
         var a = p.ring(0);
         for (0..sections) |i| {
             const b = p.ring(i + 1);
@@ -679,10 +683,10 @@ test "a landed trunk rebounds from its pivot and settles on its original deck" {
 test "bridge textures keep their material and surface coordinates through felling" {
     for ([_]map_placement.Kind{ .trunk_bridge, .snag_bridge }) |kind| {
         const snag = kind == .snag_bridge;
-        const outer: wardrobe.Part = if (snag) .wood else .bark;
+        const outer, const rings = wardrobe.Model.of(kind).parts()[0..2].*;
         var placement = map_placement.Placement{ .kind = kind, .x = 0, .z = 0 };
         placement.tailoring.at(outer).set.insert(.red);
-        placement.tailoring.at(.heartwood).set.insert(.pattern);
+        placement.tailoring.at(rings).set.insert(.pattern);
         var cuts = wardrobe.Cuts{};
         try cuts.sync(&.{placement});
         const fit = cuts.fitting(placement);
@@ -702,8 +706,8 @@ test "bridge textures keep their material and surface coordinates through fellin
         var moving = paper.Mesh{};
         defer moving.deinit();
         const wood_band = fit.band(outer);
-        const ring_band = fit.band(.heartwood);
-        try std.testing.expect(wood_band != outer.band() and ring_band != wardrobe.Part.heartwood.band());
+        const ring_band = fit.band(rings);
+        try std.testing.expect(wood_band != outer.band() and ring_band != rings.band());
         for ([_]f32{ 0.23, 0.6, 1 }) |progress| {
             Pose.of(span, progress).append(moving.start());
             const a = standing.vertices.items;

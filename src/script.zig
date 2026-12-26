@@ -594,7 +594,7 @@ pub const Runtime = struct {
         rt.startMap(w, scene);
         if (rt.engaged()) return;
         const s = &w.script;
-        const grounded = if (scene) |play| play.hero.climb == null and play.hero.fall == 0 else true;
+        const grounded = if (scene) |play| play.hero.climb == null and play.hero.pull() == null and play.hero.fall == 0 else true;
         const previous = rt.grounded_position;
         const pos = LocationPoint{ x, z };
         const area = w.areas.containing(pos);
@@ -647,6 +647,7 @@ pub const Runtime = struct {
                     play.hero.holdForScript();
                     play.hero.motion = .{};
                     play.hero.climb = null;
+                    play.hero.hook = null;
                     play.hero.fall = 0;
                     play.hero.pos.y = play.area.walkingHeight(play.hero.pos);
                     rt.wake = .{};

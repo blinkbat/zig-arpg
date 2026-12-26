@@ -25,6 +25,7 @@ const FireflyGroup = arena_props.FireflyGroup;
 const Gate = arena_props.Gate;
 const Pickup = arena_props.Pickup;
 const PlacementCap = arena.PlacementCap;
+const Pole = @import("hook_pole.zig").Pole;
 const Ruin = arena_props.Ruin;
 const Spawn = arena_props.Spawn;
 const Tree = wood.Tree;
@@ -128,6 +129,8 @@ pub const Layout = struct {
     buried_trunks: std.StaticBitSet(max_trees) = .initEmpty(),
     spawns: std.BoundedArray(Spawn, PlacementCap.limit(.spawns)) = .{},
     props: std.BoundedArray(arena_props.Prop, PlacementCap.limit(.props)) = .{},
+    mirrors: std.BoundedArray(Block, PlacementCap.limit(.props)) = .{},
+    hook_poles: std.BoundedArray(Pole, PlacementCap.limit(.props)) = .{},
     drop_boulders: std.BoundedArray(DropBoulder, max_props) = .{},
     static_props: usize = 0,
     static_blocks: usize = 0,
@@ -232,6 +235,10 @@ pub const Layout = struct {
         return nearIn(&c.brazier_cells, c.braziers.len, p, p, pad);
     }
 
+    pub fn firesNear(c: *const Layout, a: V, b: V) buckets.Near {
+        return nearIn(&c.brazier_cells, c.braziers.len, a, b, 0);
+    }
+
     pub fn ruinsNear(c: *const Layout, a: V, b: V, pad: f32) buckets.Near {
         return nearIn(&c.ruin_cells, c.ruins.len, a, b, pad);
     }
@@ -250,13 +257,9 @@ pub const Layout = struct {
     }
 
     pub fn brazierRect(b: Brazier) buckets.Rect {
-        const body = buckets.Rect.around(b.contact.x, b.contact.z, b.radius, b.radius);
-        return .{
-            .x0 = @min(body.x0, b.strike_bounds.x0),
-            .x1 = @max(body.x1, b.strike_bounds.x1),
-            .z0 = @min(body.z0, b.strike_bounds.z0),
-            .z1 = @max(body.z1, b.strike_bounds.z1),
-        };
+        const body = buckets.Rect.around(b.contact.x, b.contact.z, b.radius, b.radius).covering(b.strike_bounds);
+        const flame = b.catches() orelse return body;
+        return body.covering(.around(flame.base.x, flame.base.z, flame.radius, flame.radius));
     }
 
     fn ruinRect(ruin: Ruin) buckets.Rect {

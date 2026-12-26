@@ -4,7 +4,8 @@ const placement = @import("placement.zig");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
 const tint = @import("paper.zig").tint;
-const Part = @import("wardrobe.zig").Part;
+const wardrobe = @import("wardrobe.zig");
+const Part = wardrobe.Part;
 const Kind = placement.Kind;
 const V = rl.Vector3;
 const v = V.init;
@@ -137,7 +138,7 @@ fn reliefOf(piece: Basalt) Relief {
     };
 }
 
-fn basaltPiece(sink: anytype, r: std.Random, piece: Basalt, phase: f32) void {
+fn basaltPiece(sink: anytype, r: std.Random, part: Part, piece: Basalt, phase: f32) void {
     const cells = hexCells(piece);
     const relief = reliefOf(piece);
     var middle = v(0, 0, 0);
@@ -147,7 +148,7 @@ fn basaltPiece(sink: anytype, r: std.Random, piece: Basalt, phase: f32) void {
         const swell = relief.swell * (at.x * @cos(phase) + at.z * @sin(phase)) / hex_pitch;
         const crest = if (i == 0) relief.crest else 0;
         column(sink, r, 6, &basalt, .{
-            .part = .basalt,
+            .part = part,
             .root = v(at.x, -0.08, at.z),
             .axis = v(0, relief.mid + crest + swell + between(r, -relief.noise, relief.noise), 0),
             .width = hex_radius,
@@ -165,10 +166,10 @@ pub fn crystalOf(kind: Kind) ?Crystal {
     return placement.sameTag(Crystal, kind);
 }
 
-fn spar(sink: anytype, r: std.Random, root: V, axis: V, radius: f32) void {
+fn spar(sink: anytype, r: std.Random, part: Part, root: V, axis: V, radius: f32) void {
     const point = @min(0.45, radius * between(r, 1.2, 2.3) / axis.length());
     column(sink, r, 6, &.{ .{ .y = 0, .radius = 1 }, .{ .y = 1 - point, .radius = between(r, 0.84, 0.98) } }, .{
-        .part = .spar,
+        .part = part,
         .root = root,
         .axis = axis,
         .width = radius,
@@ -186,19 +187,19 @@ fn outward(a: f32, distance: f32, y: f32) V {
 
 const crystal_root: f32 = -0.12;
 
-fn crystalPiece(sink: anytype, r: std.Random, piece: Crystal, phase: f32) void {
+fn crystalPiece(sink: anytype, r: std.Random, part: Part, piece: Crystal, phase: f32) void {
     switch (piece) {
         .crystal_spire => {
             const lean = between(r, 0.08, 0.34);
-            spar(sink, r, v(0, crystal_root, 0), outward(phase, lean, between(r, 2.55, 3.15)), between(r, 0.29, 0.37));
+            spar(sink, r, part, v(0, crystal_root, 0), outward(phase, lean, between(r, 2.55, 3.15)), between(r, 0.29, 0.37));
             const partners = r.intRangeAtMost(usize, 0, 2);
             for (0..partners) |i| {
                 const a = calc.goldenTurn(phase + between(r, 1.6, 2.6), i);
-                spar(sink, r, outward(a, between(r, 0.2, 0.3), crystal_root), outward(a, between(r, 0.12, 0.42), between(r, 1.1, 2.1)), between(r, 0.17, 0.26));
+                spar(sink, r, part, outward(a, between(r, 0.2, 0.3), crystal_root), outward(a, between(r, 0.12, 0.42), between(r, 1.1, 2.1)), between(r, 0.17, 0.26));
             }
             for (0..r.intRangeAtMost(usize, 4, 7)) |i| {
                 const a = calc.goldenTurn(phase + 0.7, i);
-                spar(sink, r, outward(a, between(r, 0.27, 0.41), crystal_root), outward(a, between(r, 0.1, 0.34), between(r, 0.36, 0.92)), between(r, 0.08, 0.15));
+                spar(sink, r, part, outward(a, between(r, 0.27, 0.41), crystal_root), outward(a, between(r, 0.1, 0.34), between(r, 0.36, 0.92)), between(r, 0.08, 0.15));
             }
         },
         .crystal_crown => {
@@ -206,11 +207,11 @@ fn crystalPiece(sink: anytype, r: std.Random, piece: Crystal, phase: f32) void {
             for (0..count) |i| {
                 const a = calc.goldenTurn(phase, i);
                 const spread = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count - 1));
-                spar(sink, r, outward(a, 0.12 + 0.4 * spread, crystal_root), outward(a, between(r, 0.12, 0.3) + 0.5 * spread, between(r, 1.75, 2.15) - 0.85 * spread), between(r, 0.23, 0.33) - 0.07 * spread);
+                spar(sink, r, part, outward(a, 0.12 + 0.4 * spread, crystal_root), outward(a, between(r, 0.12, 0.3) + 0.5 * spread, between(r, 1.75, 2.15) - 0.85 * spread), between(r, 0.23, 0.33) - 0.07 * spread);
             }
             for (0..r.intRangeAtMost(usize, 5, 9)) |i| {
                 const a = calc.goldenTurn(phase + 1.1, i);
-                spar(sink, r, outward(a, between(r, 0.52, 0.73), crystal_root), outward(a, between(r, 0.08, 0.3), between(r, 0.32, 0.7)), between(r, 0.08, 0.15));
+                spar(sink, r, part, outward(a, between(r, 0.52, 0.73), crystal_root), outward(a, between(r, 0.08, 0.3), between(r, 0.32, 0.7)), between(r, 0.08, 0.15));
             }
         },
         .crystal_cluster => {
@@ -219,7 +220,7 @@ fn crystalPiece(sink: anytype, r: std.Random, piece: Crystal, phase: f32) void {
                 const a = calc.goldenTurn(phase, i);
                 const spread = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count - 1));
                 const lopsided = 1 + 0.28 * spread * @cos(a - phase);
-                spar(sink, r, outward(a, 0.4 * spread, crystal_root), outward(a, 0.06 + between(r, 0.1, 0.3) * spread, (between(r, 0.95, 1.25) - 0.62 * spread) * lopsided), between(r, 0.15, 0.21) - 0.07 * spread);
+                spar(sink, r, part, outward(a, 0.4 * spread, crystal_root), outward(a, 0.06 + between(r, 0.1, 0.3) * spread, (between(r, 0.95, 1.25) - 0.62 * spread) * lopsided), between(r, 0.15, 0.21) - 0.07 * spread);
             }
         },
         .crystal_ridge => {
@@ -231,7 +232,7 @@ fn crystalPiece(sink: anytype, r: std.Random, piece: Crystal, phase: f32) void {
                 const fall = @abs(along - summit) / (1 + @abs(summit));
                 const side: f32 = if (i % 2 == 0) 1 else -1;
                 const z = bow * (1 - 2 * along * along) + side * between(r, 0.03, 0.14);
-                spar(sink, r, v(1.12 * along, crystal_root, z), v(between(r, 0.05, 0.4) * (along - summit), std.math.lerp(1.62, 0.55, fall) * between(r, 0.8, 1.1), side * between(r, 0.02, 0.24)), std.math.lerp(0.26, 0.13, fall) * between(r, 0.86, 1.14));
+                spar(sink, r, part, v(1.12 * along, crystal_root, z), v(between(r, 0.05, 0.4) * (along - summit), std.math.lerp(1.62, 0.55, fall) * between(r, 0.8, 1.1), side * between(r, 0.02, 0.24)), std.math.lerp(0.26, 0.13, fall) * between(r, 0.86, 1.14));
             }
         },
     }
@@ -239,8 +240,9 @@ fn crystalPiece(sink: anytype, r: std.Random, piece: Crystal, phase: f32) void {
 
 pub fn build(kind: Kind, r: std.Random, sink: anytype) void {
     const phase = r.float(f32) * tau;
-    if (basaltOf(kind)) |piece| return basaltPiece(sink, r, piece, phase);
-    if (crystalOf(kind)) |piece| return crystalPiece(sink, r, piece, phase);
+    const part = wardrobe.Model.mainPart(kind);
+    if (basaltOf(kind)) |piece| return basaltPiece(sink, r, part, piece, phase);
+    if (crystalOf(kind)) |piece| return crystalPiece(sink, r, part, piece, phase);
     switch (kind) {
         .stalagmite => {
             const count = r.intRangeAtMost(usize, 4, 6);
@@ -251,7 +253,7 @@ pub fn build(kind: Kind, r: std.Random, sink: anytype) void {
                 const radius: f32 = if (center) 0.54 else between(r, 0.15, 0.235);
                 const rise = if (center) between(r, 2.1, 2.4) else between(r, 0.54, 1.6);
                 column(sink, r, 7, &calcite, .{
-                    .part = .calcite,
+                    .part = part,
                     .root = v(distance * @cos(a), -0.07, distance * @sin(a)),
                     .axis = v(0.085 * @cos(a), rise, 0.085 * @sin(a)),
                     .width = radius,
@@ -279,7 +281,7 @@ pub fn build(kind: Kind, r: std.Random, sink: anytype) void {
                     else => between(r, 0.94, 1.05),
                 };
                 column(sink, r, 7, &ledge, .{
-                    .part = .ledge_stone,
+                    .part = part,
                     .root = v(drift * layer, bottom, -layer * 0.11),
                     .axis = v(0.085, top - bottom, 0.03),
                     .width = 1.02 - 0.14 * layer,
@@ -298,7 +300,7 @@ pub fn build(kind: Kind, r: std.Random, sink: anytype) void {
                 const radius = between(r, 0.14, 0.19) - 0.076 * spread;
                 const reach = 0.1 + 0.18 * spread;
                 column(sink, r, 6, &prism, .{
-                    .part = .prism,
+                    .part = part,
                     .root = v(0.29 * spread * @cos(a), -0.09, 0.29 * spread * @sin(a)),
                     .axis = v(reach * @cos(a), between(r, 0.86, 1.15) - 0.56 * spread, reach * @sin(a)),
                     .width = radius,
@@ -318,7 +320,7 @@ pub fn build(kind: Kind, r: std.Random, sink: anytype) void {
                 const rise = between(r, 0.1, 0.34) * size;
                 const lean = between(r, -0.22, 0.22) * size;
                 column(sink, r, 5, &prism, .{
-                    .part = if (wall) .wall_shard else .floor_shard,
+                    .part = part,
                     .root = v(x, -0.12, z),
                     .axis = v(x * 0.1 + lean, 0.14 + (if (wall) rise else rise * 0.58), if (wall) -rise * 0.75 else lean),
                     .width = radius,

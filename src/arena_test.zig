@@ -205,19 +205,20 @@ pub fn nearSomething(random: std.Random, scene: *const Arena) V {
     return v(x, scene.rise(x, z), z);
 }
 
-test "a strike across a wall torch shaft finds it outside the flame's bucket" {
+test "a strike across a leaning torch's shaft finds it outside the flame's bucket" {
     var map = world.World{};
     defer map.deinit();
-    _ = try map.add(.{ .kind = .wall_torch, .x = 0, .z = buckets.cell - 0.205 });
+    _ = try map.add(.{ .kind = .standing_torch, .x = 0, .z = buckets.cell - 0.1, .lean = map_placement.max_lean, .lean_dir = 0 });
     const scene = try Arena.create();
     defer scene.destroy();
     try scene.load(&map);
     const layout = scene.loaded_layout;
     const torch = layout.braziers.constSlice()[0];
-    try std.testing.expect(torch.contact.z - torch.radius > buckets.cell);
+    const flame = torch.catches().?;
+    try std.testing.expect(flame.base.z - flame.radius > buckets.cell);
     layout.brazier_cells.build(layout.braziers.constSlice(), Layout.brazierRect);
     try std.testing.expect(layout.brazier_cells.built);
-    const a = v(-0.3, 0.84, buckets.cell - 0.03);
+    const a = v(-0.3, 0.1, buckets.cell - 0.05);
     const b = v(0.3, a.y, a.z);
     try std.testing.expect(!scene.clearStrike(a, b));
     layout.brazier_cells.built = false;
@@ -1066,6 +1067,21 @@ test "a leaned shipwreck blocks movement through its lower bow and leaves room b
     const right = v(0.8, 0, stem.z);
     try std.testing.expect(scene.fitsAt(stem, actor_radius));
     try std.testing.expectApproxEqAbs(right.x, scene.move(left, right).x, touch_eps);
+}
+
+test "a leaned tent's eaves lean with it" {
+    const upright = map_placement.Placement{ .kind = .tent, .x = 3, .z = 2, .yaw = 40, .scale = 1.3 };
+    var leaned = upright;
+    leaned.lean = 25;
+    leaned.lean_dir = 65;
+    for (propOf(upright).wings.?, propOf(leaned).wings.?) |eave, got| {
+        const lean = @import("trunks.zig").Lean.degrees(leaned.lean, leaned.lean_dir);
+        for (eave.corners()) |corner| for ([_]f32{ eave.bottom, eave.top }) |y| {
+            const offset = lean.apply(v(corner.x - upright.x, y - masonry.floor_y, corner.y - upright.z));
+            try std.testing.expect(got.within(upright.x + offset.x, upright.z + offset.z, touch_eps));
+            try std.testing.expect(masonry.floor_y + offset.y <= got.top + touch_eps);
+        };
+    }
 }
 
 test "grounded crates and barrels are solid props with no chest state" {

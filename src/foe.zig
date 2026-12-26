@@ -1474,6 +1474,8 @@ pub const Foe = struct {
             .away = away,
             .crushing = blow.crushing,
             .afflictions = .{ .poison = f.tune().poison, .bleed = blow.bleed, .burning = blow.burning },
+            .shove = blow.shove,
+            .hurt_flash = blow.hurt_flash,
         };
     }
 
@@ -1559,7 +1561,8 @@ pub const Foe = struct {
             .corruptor => corruptor.breakOff(f),
             .mimic => mimic.reopen(f),
             .fire_imp => imp.breakOff(f),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fungal_warden, .fungal_brawler => {},
+            .fungal_warden => if (f.state == .windup) f.cutShort(f.blow, f.attack().cooldown),
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fungal_brawler => {},
         }
         if (f.state == .idle) if (f.lantern_motion) |*m| {
             m.roused = true;

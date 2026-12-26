@@ -19,6 +19,7 @@ pub const Item = enum {
     buckler,
     spear,
     arrows,
+    hookshot,
 
     pub fn name(i: Item) [:0]const u8 {
         return switch (i) {

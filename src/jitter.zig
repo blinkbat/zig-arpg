@@ -40,13 +40,13 @@ fn leanLimit(kind: Kind) f32 {
         .snag, .fungal_snag => 8,
         .grass => 12,
         .arch, .pier, .wall => 2,
-        .brazier => 3,
+        .brazier, .frost_bowl => 3,
         .boulder, .rock, .stump, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .crystal_growth => 3,
         .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge => 5,
         .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs => unreachable,
         .shipwreck => 2,
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => 3,
-        .luido, .wunda, .wolf, .wagon, .lantern_post, .log_seat, .weapon_rack, .goods_table => 2,
+        .luido, .wunda, .wolf, .wagon, .lantern_post, .log_seat, .weapon_rack, .goods_table, .hook_pole => 2,
         .tent, .campfire, .bedroll => 1,
         .sack => 4,
         .small_rocks => 6,
@@ -60,7 +60,7 @@ fn scaleRange(kind: Kind) Range {
         .tree, .bush => .{ .lo = 0.78, .hi = 1.28 },
         .snag, .fungal_snag => .{ .lo = 0.85, .hi = 1.20 },
         .grass => .{ .lo = 0.80, .hi = 1.25 },
-        .brazier => .{ .lo = 0.95, .hi = 1.05 },
+        .brazier, .frost_bowl => .{ .lo = 0.95, .hi = 1.05 },
         .stalagmite, .rock_shelf, .crystal_growth, .floor_crystals, .wall_crystals => .{ .lo = 0.8, .hi = 1.16 },
         .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge => .{ .lo = 0.7, .hi = 1.35 },
         .boulder, .rock, .small_rocks => .{ .lo = 0.7, .hi = 1.3 },
@@ -75,13 +75,13 @@ fn scaleRange(kind: Kind) Range {
         .shipwreck => .{ .lo = 0.9, .hi = 1.1 },
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .{ .lo = 0.75, .hi = 1.25 },
         .log_seat, .sack => .{ .lo = 0.85, .hi = 1.15 },
-        .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .standing_torch, .wall_torch, .great_twinned_toad, .fungal_warden, .fungal_brawler, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .weapon_rack, .goods_table, .bedroll => unscaled,
+        .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .standing_torch, .wall_torch, .great_twinned_toad, .fungal_warden, .fungal_brawler, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole => unscaled,
         inline else => |k| if (comptime k.resizable()) @compileError("Missing jitter scale range for " ++ @tagName(k)) else unscaled,
     };
 }
 
 fn rollsYaw(kind: Kind) bool {
-    return kind.turns() and !interlocks(kind) and !kind.affectsTerrain() and !kind.bridge() and kind.base() != .gate;
+    return kind.turns() and kind != .ricochet_stone and !interlocks(kind) and !kind.affectsTerrain() and !kind.bridge() and kind.base() != .gate;
 }
 
 pub fn bounds(kind: Kind) Bounds {
@@ -189,13 +189,7 @@ pub const Footprint = struct {
     // Padded so rounding in a box's turn never drops a point `contains` would accept.
     fn extent(f: *const Footprint) Rect {
         var b = Rect{ .x0 = std.math.inf(f32), .x1 = -std.math.inf(f32), .z0 = std.math.inf(f32), .z1 = -std.math.inf(f32) };
-        for (f.shapes[0..f.len]) |s| {
-            const part = s.extent();
-            b.x0 = @min(b.x0, part.x0);
-            b.x1 = @max(b.x1, part.x1);
-            b.z0 = @min(b.z0, part.z0);
-            b.z1 = @max(b.z1, part.z1);
-        }
+        for (f.shapes[0..f.len]) |s| b = b.covering(s.extent());
         return b;
     }
 };
@@ -220,7 +214,7 @@ pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
         },
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
         .great_twinned_toad => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = foe_model.tuning(.great_twinned_toad).girth * p.scale } }),
-        .brazier, .standing_torch, .wall_torch => {
+        .brazier, .standing_torch, .wall_torch, .frost_bowl => {
             const bowl = arena.brazierOf(p);
             f.add(.{ .circle = .{ .x = bowl.contact.x, .z = bowl.contact.z, .r = bowl.radius } });
         },

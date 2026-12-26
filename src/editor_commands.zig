@@ -53,6 +53,8 @@ pub const Action = enum {
     make_angular,
     raise_ladder,
     lower_ladder,
+    light_fire,
+    put_out_fire,
     add_door_vines,
     remove_door_vines,
     focus,
@@ -81,7 +83,7 @@ pub const Action = enum {
         return switch (a) {
             .play_here, .name_crystal, .name_door, .link_door, .name_location, .drop_on_location, .set_boss, .set_item, .set_contents, .add_favorite => .panel,
             .fell_here => .menu,
-            .delete, .duplicate, .reroll, .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder, .add_door_vines, .remove_door_vines, .focus, .fill, .drain, .paint, .flatten, .start_here, .reverse_gate, .objects_only => .editor,
+            .delete, .duplicate, .reroll, .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder, .light_fire, .put_out_fire, .add_door_vines, .remove_door_vines, .focus, .fill, .drain, .paint, .flatten, .start_here, .reverse_gate, .objects_only => .editor,
         };
     }
 
@@ -113,7 +115,7 @@ pub const Action = enum {
             .set_contents => "Set contents",
             .add_favorite => "Add to Favorites",
             .objects_only => "Objects only",
-            .delete, .duplicate, .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder, .focus => ui.tagTitle(a),
+            .delete, .duplicate, .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder, .light_fire, .put_out_fire, .focus => ui.tagTitle(a),
         };
     }
 };
@@ -133,7 +135,6 @@ pub fn kindLabel(kind: Kind) [:0]const u8 {
     return switch (kind) {
         .cracked_fragment => "Pickup",
         .cave, .vine_cave, .cave_exit => "Cave door",
-        .cliff_vines => "Cliff vines",
         .location => "Location",
         else => if (map_placement.sameTag(wardrobe.Model, kind)) |model| model.fullName() else ui.tagTitle(kind),
     };
@@ -146,6 +147,7 @@ pub fn extras(p: *const Placement) []const Action {
         .vine_cave => &.{ .new_seed, .remove_door_vines },
         .boulder, .rock, .small_rocks => if (p.isDropBoulder()) &.{.new_seed} else if (p.round) &.{ .new_seed, .make_angular } else &.{ .new_seed, .make_round },
         .ladder => if (p.raised) &.{.lower_ladder} else &.{.raise_ladder},
+        .brazier, .standing_torch, .wall_torch => if (p.unlit) &.{ .new_seed, .light_fire } else &.{ .new_seed, .put_out_fire },
         else => if (kind.mirrors()) &.{ .new_seed, .mirror } else if (kind.seeded()) &.{.new_seed} else &.{},
     };
 }
@@ -206,7 +208,7 @@ pub fn perform(e: *Editor, action: Action, at: ?V) !void {
         .delete => try e.deleteSelection(),
         .duplicate => try e.duplicateSelection(),
         .reroll => try e.rerollSelection(),
-        .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder => {
+        .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder, .light_fire, .put_out_fire => {
             const Extra = struct {
                 action: Action,
                 random: std.Random,
@@ -217,6 +219,7 @@ pub fn perform(e: *Editor, action: Action, at: ?V) !void {
                         .mirror => p.shape.mirror = !p.shape.mirror,
                         .make_round, .make_angular => p.round = c.action == .make_round,
                         .raise_ladder, .lower_ladder => p.raised = c.action == .raise_ladder,
+                        .light_fire, .put_out_fire => p.unlit = c.action == .put_out_fire,
                         else => unreachable,
                     }
                     return true;

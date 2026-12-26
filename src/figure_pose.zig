@@ -72,6 +72,7 @@ pub fn heroBody(g: *const game.Game, t: f32, stroke: Stroke) Body {
         b.tilt = stroke.tilt;
         b.bob = -stroke.dip;
     }
+    b.tilt += 0.52 * g.pullWeight();
     const seat = g.seated();
     if (seat > 0) {
         b.tilt *= 1 - seat;
@@ -134,7 +135,7 @@ pub fn heroStroke(g: *const game.Game, t: f32) Stroke {
     const attack = switch (g.current.action) {
         .heavy, .swing => melee.attackStroke(g.current.weapon, t, g.current.action == .heavy, g.current.cut),
         .cast => return melee.blend(ready, melee.heroPose(v(0.34, 1.10, 0.42), 0.13, 0.26, 0), calc.arch(t)),
-        .idle, .quick_shot, .charged_shot, .parry, .roll, .drink, .stagger => return ready,
+        .idle, .quick_shot, .charged_shot, .hook, .parry, .roll, .drink, .stagger => return ready,
     };
     var posed = attack;
     const entry = 1 - calc.ease(t, 0, 0.12);
@@ -153,7 +154,7 @@ pub fn heroStroke(g: *const game.Game, t: f32) Stroke {
             posed.yaw *= 1 + 0.22 * swing_weight;
             posed.pitch -= 0.16 * swing_weight;
         },
-        .sword, .bow, .wand, .staff, .buckler, .spear, .empty => {},
+        .sword, .bow, .wand, .staff, .buckler, .spear, .hookshot, .empty => {},
     }
     return posed;
 }

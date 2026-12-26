@@ -77,7 +77,7 @@ test "every slider has a row on some panel" {
 }
 
 fn variationHeading(model: Model) ?[:0]const u8 {
-    @setEvalBranchQuota(2000);
+    @setEvalBranchQuota(4000);
     return switch (model) {
         inline else => |m| if (comptime !hasVariedPart(m)) null else switch (m) {
             .grass => "Across tufts",
@@ -97,22 +97,40 @@ fn variationHeading(model: Model) ?[:0]const u8 {
             .weapon_rack => "Across weapon racks",
             .goods_table => "Across goods tables",
             .bedroll => "Across bedrolls",
+            .ricochet_stone => "Across ricochet stones",
+            .hook_pole => "Across hook-poles",
             .bellcap => "Across bellcaps",
             .tablecap => "Across tablecaps",
             .snag => "Across snags",
             .fungal_snag => "Across fungal snags",
-            .ruins => "Across ruins",
+            .arch => "Across arches",
+            .pier => "Across piers",
+            .wall => "Across walls",
+            .gate => "Across gateways",
             .brazier => "Across braziers",
+            .standing_torch => "Across standing torches",
+            .wall_torch => "Across wall torches",
+            .frost_bowl => "Across frost bowls",
             .tree => "Across trees",
-            .trunk_bridge, .snag_bridge => "Across bridges",
+            .bush => "Across bushes",
+            .trunk_bridge => "Across trunk bridges",
+            .snag_bridge => "Across snag bridges",
             .stalagmite => "Across stalagmites",
             .rock_shelf => "Across shelves",
-            .basalt_columns => "Across columns",
-            .crystals => "Across crystals",
+            .basalt_columns => "Across basalt columns",
+            .basalt_column => "Across single columns",
+            .basalt_row => "Across basalt rows",
+            .basalt_trio => "Across basalt trios",
+            .basalt_stubs => "Across basalt stubs",
+            .crystal_spire => "Across spires",
+            .crystal_crown => "Across crowns",
+            .crystal_cluster => "Across crystal clusters",
+            .crystal_ridge => "Across ridges",
             .crystal_growth => "Across growths",
             .floor_crystals => "Across floor crystals",
             .wall_crystals => "Across wall crystals",
-            .rocks => "Across rocks",
+            .boulder => "Across boulders",
+            .rock => "Across rocks",
             .small_rocks => "Across small rocks",
             .stump => "Across stumps",
             .great_twinned_toad => "Across toads",
@@ -120,7 +138,12 @@ fn variationHeading(model: Model) ?[:0]const u8 {
             .cattails => "Across cattails",
             .flowers => "Across flowers",
             .shipwreck => "Across wrecks",
-            .debris => "Across debris",
+            .crate => "Across crates",
+            .barrel => "Across barrels",
+            .plank => "Across planks",
+            .floating_crate => "Across floating crates",
+            .floating_barrel => "Across floating barrels",
+            .floating_plank => "Across floating planks",
             else => @compileError("no Variation heading for " ++ @tagName(m)),
         },
     };
@@ -404,7 +427,7 @@ pub const Look = struct {
     pub fn previewActionOf(l: *const Look) ?PreviewAction {
         if (!l.isolated) return null;
         if (l.model == .hero) return .clip;
-        return if (l.generating and l.model == .tree) .leaf_spray else null;
+        return if (l.generating and l.model.leafy()) .leaf_spray else null;
     }
 
     fn toggleTuning(l: *Look, input: MenuInput) void {
@@ -701,13 +724,13 @@ pub const Look = struct {
         l.drawFooter(font, view, if (l.opponent() != null) "Back to map" else "Back to the map", hover);
         if (l.previewActionOf()) |action| {
             if (action == .clip) hover.offer(previewAction(view), "Cycle through the hero’s animations in this preview.");
-            const whole_tree = "View whole tree";
+            const whole_plant = "View whole plant";
             const leaf_spray = "Inspect leaf spray";
-            const action_text = text_format.Format("{s}  >", .{@max(text_format.longest(Clip, Clip.name), whole_tree.len, leaf_spray.len)});
+            const action_text = text_format.Format("{s}  >", .{@max(text_format.longest(Clip, Clip.name), whole_plant.len, leaf_spray.len)});
             var buf: action_text.Buffer = undefined;
             const name = switch (action) {
                 .clip => l.clip.name(),
-                .leaf_spray => if (l.shoot_detail) whole_tree else leaf_spray,
+                .leaf_spray => if (l.shoot_detail) whole_plant else leaf_spray,
             };
             const label = action_text.print(&buf, .{name});
             button(font, previewAction(view), label, ui.tileColors(true), Size.button);

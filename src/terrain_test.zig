@@ -763,8 +763,9 @@ test "a ramp holds a pond below its dry crest at the floor rim" {
     try std.testing.expect(g.stranded_water and !g.wet(-0.75, -0.25));
 }
 
-test "a higher pond drains into a lower pond that has already been checked" {
+test "a higher pond pours over its level rim until the lower pond catching it dries" {
     var w = world.World{};
+    defer w.deinit();
     paint(&w, -2, 3, -2, 2, 2);
     const low = cellAt(0.25, 0.25).?;
     w.terrain.levels[low] = -1;
@@ -775,8 +776,41 @@ test "a higher pond drains into a lower pond that has already been checked" {
     }
     const g = testGround(&w);
     defer std.testing.allocator.destroy(g);
-    try std.testing.expect(g.cells[low].wet);
+    try std.testing.expect(g.pouring and !g.stranded_water);
+    try std.testing.expect(g.cells[low].wet and g.cells[low + 1].pours(g.cells[low]));
+    try std.testing.expect(!g.cells[low].pours(g.cells[low + 1]) and !g.cells[low + 1].pours(g.cells[low + 2]));
+    try std.testing.expect(!g.submergedSegment(center(low + 1), center(low)));
+    w.terrain.water[low] = dry;
+    g.build(&w);
+    try std.testing.expect(!g.pouring and g.stranded_water);
     try std.testing.expect(!g.cells[low + 1].wet and !g.cells[low + 2].wet);
+}
+
+test "filling a terrace above a pond pours into it and draining the pond empties every terrace above" {
+    for (std.enums.values(WaterKind)) |kind| {
+        var w = world.World{};
+        defer w.deinit();
+        paint(&w, -6, 6, -2, 2, -1);
+        paint(&w, -2, 6, -2, 2, -2);
+        paint(&w, 2, 6, -2, 2, -3);
+        const g = testGround(&w);
+        defer std.testing.allocator.destroy(g);
+        const terraces = [_][2]f32{ .{ 4, 0 }, .{ 0, 0 }, .{ -4, 0 } };
+        for (terraces, 0..) |at, i| {
+            try std.testing.expect(g.fillAt(&w.terrain, at[0], at[1], kind));
+            g.build(&w);
+            try std.testing.expect(!g.stranded_water);
+            try std.testing.expectEqual(i > 0, g.pouring);
+        }
+        for (terraces, 0..) |at, i| {
+            const level: i8 = @as(i8, @intCast(i)) - 2;
+            try std.testing.expectEqual(waterRise(level), (&g.cells)[cellAt(at[0], at[1]).?].water);
+        }
+        try std.testing.expect(g.drain(&w.terrain, cellAt(4, 0).?));
+        g.build(&w);
+        try std.testing.expect(g.stranded_water and !g.pouring);
+        for (terraces) |at| try std.testing.expect(!g.wet(at[0], at[1]));
+    }
 }
 
 test "a fill starting at the floor edge stops at its first cell" {

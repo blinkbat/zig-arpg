@@ -1,5 +1,5 @@
 const std = @import("std");
-const wardrobe = @import("wardrobe.zig");
+const camp = @import("camp.zig");
 const placement = @import("placement.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
@@ -82,10 +82,10 @@ pub fn paintPoint(e: *Editor, x: f32, z: f32, erase: bool) void {
 }
 
 pub fn erasable(p: *const Placement) bool {
-    if (wardrobe.Model.of(p.kind).group() == .units) return false;
+    if (camp.pieceOf(p.kind) != null) return false;
     return switch (p.kind.group()) {
         .trunk, .tuft, .decor => true,
-        .prop => p.kind != .shipwreck and !p.isLooseBoulder(),
+        .prop => p.kind != .shipwreck and p.kind != .ricochet_stone and !p.isLooseBoulder(),
         .cliff => p.kind == .cliff_vines,
         else => false,
     };

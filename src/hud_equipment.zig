@@ -12,7 +12,7 @@ const v2 = rl.Vector2.init;
 const col = rl.Color.init;
 
 const equipment_size = v2(66, 90);
-const equipment_gap = 12;
+pub const equipment_gap = 12;
 const equipment_pitch = v2(equipment_size.x + equipment_gap, 72);
 const equipment_icon_size = 48;
 const tally_size = 20;

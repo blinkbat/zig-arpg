@@ -42,6 +42,9 @@ fn parseLooks(data: []const u8) !Looks {
         if (old == part or parsed.value.object.contains(@tagName(part))) continue;
         if (parsed.value.object.contains(@tagName(old))) material(&looks, part).* = material(&looks, old).*;
     }
+    if (parsed.value.object.get("generators")) |saved| if (saved == .object) {
+        if (saved.object.contains("tree") and !saved.object.contains("bush")) looks.generators.bush = looks.generators.tree;
+    };
     normalizeRanges(&looks);
     return looks;
 }
@@ -224,11 +227,13 @@ test "an unreadable looks file loads the bundled models and is never overwritten
 test "partial generator and material saves inherit only missing settings" {
     var expected = try bundledLooks();
     expected.generators.tree.trunk = .straight;
+    expected.generators.bush = expected.generators.tree;
     expected.leaves.red = 7;
     expected.leaves.green = 8;
     expected.leaves.blue = 9;
     expected.leaves.hue_low = 68;
     expected.leaves.hue_high = 163;
+    expected.bush_leaves = expected.leaves;
     const saved = try parseLooks(
         \\{"generators":{"tree":{"trunk":"straight"}},"leaves":{"red":7,"green":8,"blue":9,"hue_low":163,"hue_high":68}}
     );

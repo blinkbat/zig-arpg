@@ -8,7 +8,7 @@ const V = rl.Vector3;
 const v = V.init;
 const zero = calc.zero;
 
-pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, soup_splash, soup_gas, shock, violet_spore, cinder, splinter, lava_splash, scorch, crystal_mote, crystal_chip, crystal_smoke };
+pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, soup_splash, soup_gas, shock, violet_spore, cinder, splinter, lava_splash, scorch, crystal_mote, crystal_chip, crystal_smoke, frost_mist, rime, fall_mist };
 
 pub fn splashAt(effects: *Effects, at: V, area: *const arena.Arena, count: usize, power: f32) bool {
     const ground = area.groundMap();
@@ -71,6 +71,9 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .crystal_mote = .{ .life = .{ 0.6, 1.6 }, .height = .{ 0.2, 0.75 }, .size = .{ 0.03, 0.07 }, .gravity = -0.35, .drag = 4.5, .rise_cap = 0.7 },
     .crystal_chip = .{ .life = .{ 0.5, 1.05 }, .height = .{ 0.15, 0.6 }, .size = .{ 0.05, 0.12 }, .gravity = 14, .bounce = .{ .up = 0.36, .keep = 0.55 } },
     .crystal_smoke = .{ .life = .{ 0.7, 1.5 }, .height = .{ 0.2, 0.7 }, .size = .{ 0.30, 0.58 }, .gravity = -0.35, .drag = 4.5, .rise_cap = 0.6 },
+    .frost_mist = .{ .life = .{ 0.55, 1.2 }, .height = .{ 0.04, 0.2 }, .size = .{ 0.13, 0.27 }, .gravity = 0.35, .drag = 3.2 },
+    .fall_mist = .{ .life = .{ 0.7, 1.3 }, .height = .{ 0.02, 0.2 }, .size = .{ 0.15, 0.3 }, .gravity = -0.5, .drag = 2.6, .rise_cap = 0.5 },
+    .rime = .{ .life = .{ 0.4, 0.95 }, .height = .{ 0.1, 0.5 }, .size = .{ 0.022, 0.05 }, .gravity = 2.6, .drag = 1.8 },
     .splinter = .{ .life = .{ 0.35, 0.81 }, .size = .{ 0.026, 0.054 }, .gravity = 13, .bounce = .{ .up = 0.28, .keep = 0.57 } },
     .ember = .{ .gravity = 2 },
     .cinder = .{ .life = .{ 0.42, 0.92 }, .size = .{ 0.017, 0.039 }, .gravity = -0.55, .drag = 2.4, .rise_cap = 2.45 },
@@ -441,12 +444,50 @@ pub const Effects = struct {
         if (water != .lava) e.ripple(surface, 0.86 * power, .footstep);
     }
 
+    const plunge_mist: f32 = 0.2;
+
+    // Spray and mist thrown clear of the cliff where a fall lands.
+    pub fn plunge(e: *Effects, foot: V, out: V, water: arena.terrain.WaterKind) void {
+        const side = calc.leftXZ(out);
+        if (water == .lava) return e.cinders(foot, out.scale(e.between(0.2, 0.9)), 1, 0.5);
+        const rise = e.between(1.1, 2.9);
+        e.push(.{
+            .kind = splashKind(water),
+            .pos = foot.add(v(0, e.pick(splash_style.height), 0)),
+            .velocity = out.scale(e.between(0.25, 1.5)).add(side.scale(e.between(-0.8, 0.8))).add(v(0, rise, 0)),
+            .size = e.pick(splash_style.size) * e.between(0.7, 1.25),
+            .life = 2 * rise / splash_style.gravity,
+        });
+        if (e.random().float(f32) >= plunge_mist) return;
+        const drift = out.scale(e.between(0.2, 0.7)).add(side.scale(e.between(-0.25, 0.25)));
+        const mist: Kind = switch (water) {
+            .clear => .fall_mist,
+            .murkwater => .murk_gas,
+            .fungal_soup => .soup_gas,
+            .lava => unreachable,
+        };
+        const style = styles.getPtrConst(mist);
+        const life = e.pick(style.life);
+        e.push(.{
+            .kind = mist,
+            .pos = foot.add(v(0, e.pick(style.height), 0)),
+            .velocity = drift.add(v(0, e.between(0.2, 0.5), 0)),
+            .size = e.pick(style.size),
+            .life = life,
+        });
+    }
+
     pub fn burstScaled(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32, size_scale: f32) void {
         e.scatter(kind, origin, direction, count, power, size_scale, styles.getPtrConst(kind).height);
     }
 
     pub fn burstAt(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32) void {
         e.scatter(kind, origin, direction, count, power, 0.7, .{ -0.045, 0.045 });
+    }
+
+    pub fn chill(e: *Effects, origin: V, drift: V, mist: usize, rime: usize) void {
+        e.burstAt(.frost_mist, origin, drift, mist, 0.3);
+        e.burstAt(.rime, origin, drift, rime, 0.4);
     }
 
     pub fn cinders(e: *Effects, origin: V, drift: V, count: usize, spread: f32) void {

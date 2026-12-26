@@ -17,7 +17,6 @@ const calc = @import("calc.zig");
 const centipede_ai = @import("centipede_ai.zig");
 const combat = @import("combat.zig");
 const corruptor = @import("corruptor.zig");
-const fungal = @import("fungal_warden.zig");
 const fungal_ai = @import("fungal_warden_ai.zig");
 const brawler = @import("fungal_brawler.zig");
 const sim_time = @import("sim_time.zig");
@@ -210,15 +209,15 @@ pub fn spaceFoe(g: *Game, i: usize, area: *arena.Arena, blockers: *Blockers) voi
         if (foe_ai.skipsSpacing(other)) continue;
         const their_rule = other.tune();
         if (jointed) {
-            if (canDisplace(other)) blockers.keepClear(f, &other.pos, spacing - rule.girth, their_rule.gait, area, null);
+            if (canDisplace(other)) blockers.keepClear(f, &other.pos, spacing - girth, their_rule.gait, area, null);
         } else if (other_jointed) {
-            if (canDisplace(f)) blockers.keepClear(other, &f.pos, spacing - their_rule.girth, rule.gait, area, null);
+            if (canDisplace(f)) blockers.keepClear(other, &f.pos, spacing - other.girth(), rule.gait, area, null);
         } else {
             const share = separationShare(.{ .a = canDisplace(f), .b = canDisplace(other) }, 0.5) orelse continue;
             separate(&f.pos, &other.pos, spacing, share, rule.gait, their_rule.gait, area, null);
         }
     }
-    if (holding != null or g.crossing != null or (game_bodies.slipsThroughFoes(g) and !f.disguised())) return;
+    if (holding != null or g.carried() or (game_bodies.slipsThroughFoes(g) and !f.disguised())) return;
     if (jointed) {
         if (g.climb == null) blockers.keepClear(f, &g.pos, g.bodyRadius(), .walk, area, g);
     } else if (separationShare(.{ .a = canDisplace(f), .b = g.climb == null }, 0.78)) |share| {
@@ -293,7 +292,11 @@ pub fn hurtFoeFrom(g: *Game, i: usize, damage: u16, source: V, direct: bool, are
     const foe = &g.foes[i];
     const before = foe.hp;
     foe.wound(@floatFromInt(damage));
-    if (direct) foe.staggerFromHit(before - foe.hp);
+    if (direct) {
+        const at_rest = foe.state == .idle;
+        foe.staggerFromHit(before - foe.hp);
+        if (at_rest and foe.state != .idle and foe.ai == .idle_neutral) foe.return_left = foe_ai.return_timeout;
+    }
     return resolveWound(g, i, faceToward(source, foe.pos, foe.face), area);
 }
 
@@ -396,7 +399,7 @@ pub fn fungalAttack(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peers)
         raise(g, f, .{ .kind = .fungal_brawler, .count = outcome.summons, .out = fungal_ai.skirt(f) + foe_ai.foeSpacing(0, brawler.girth) + brawler.berth, .berths = 8, .lag = brawler.rise_lag }, area);
         peers.invalidate();
     }
-    if (outcome.sprouts != 0) g.fungi.sprout(f.pos, g.pos, outcome.sprouts, source, area, g.luck.random());
+    if (outcome.sprouts != 0) g.fungi.sprout(f.pos, fungal_ai.sproutReach(f), g.pos, outcome.sprouts, source, area, g.luck.random());
 }
 
 pub fn mimicAttack(g: *Game, f: *Foe, area: *arena.Arena) void {
@@ -628,7 +631,7 @@ fn recover(g: *Game, f: *Foe, area: *arena.Arena) bool {
         .fungal_brawler => return brawler.followUp(f),
         .great_twinned_toad => {
             if (f.toadMove() == .topple) {
-                if (toad_ai.thrash(f, prey(g), area, &g.fx)) |hit| game_harm.receiveHit(g, null, hit.damage, hit.away, hit.crushing, .{}, area);
+                if (toad_ai.thrash(f, prey(g), area, &g.fx)) |hit| game_harm.receiveHit(g, null, hit, area);
             }
             return toad_ai.followUp(f);
         },
@@ -763,7 +766,7 @@ pub fn crackRocks(g: *Game, mother: *const Foe, area: *arena.Arena) void {
 
 pub fn sufferFlash(g: *Game, f: *const Foe, area: *arena.Arena) void {
     if (game_harm.protected(g)) return;
-    const seen = g.state == .playing and lantern_ai.seesHero(f, g.pos, area);
+    const seen = g.state == .playing and lantern_ai.inView(f, g.pos, area);
     g.feel.dazzle = if (seen) 1 else covered_dazzle;
     game_harm.jolt(&g.feel, .{ .shake = 0.3 * g.feel.dazzle, .low = 0.5 * g.feel.dazzle, .high = 0.6 * g.feel.dazzle });
     if (!seen) return;
@@ -789,7 +792,7 @@ pub fn receiveFoeHit(g: *Game, f: *Foe, hit: foe_ai.Hit, area: *arena.Arena) voi
         game_harm.jolt(&g.feel, .{ .shake = 0.23, .high = 0.51 });
         return;
     }
-    game_harm.receiveHit(g, f, hit.damage, hit.away, hit.crushing, hit.afflictions, area);
+    game_harm.receiveHit(g, f, hit, area);
 }
 
 pub fn feelOutcome(g: *Game, f: *Foe, outcome: foe_ai.Strike, area: *arena.Arena) void {

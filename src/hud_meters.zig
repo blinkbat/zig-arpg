@@ -17,7 +17,7 @@ const fadeToward = calc.fadeToward;
 
 pub const meter_border_pad = 4;
 pub const health_bar = rl.Rectangle.init(hud.hud_margin.x + 2 * hud_dial.dial_radius + 12 + meter_border_pad, 24, 300, 19);
-const meter_gap = 6;
+pub const meter_gap = 6;
 pub const stamina_bar = barBelow(health_bar, 260, 15);
 pub const mana_bar = barBelow(stamina_bar, 220, 12);
 

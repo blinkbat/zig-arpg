@@ -31,6 +31,7 @@ const section = paper.section;
 const sim = @import("game.zig");
 const melee = @import("melee.zig");
 const bow = @import("bow.zig");
+const hookshot = @import("hookshot.zig");
 const motion = @import("hero_motion.zig");
 const Folds = motion.Folds;
 const hem_row = motion.fold_rows - 1;
@@ -58,7 +59,7 @@ const knee_out = motion.knee_out;
 const ankle_out = motion.ankle_out;
 const ankle_fore: f32 = 0.033;
 const head_pivot_y: f32 = 1.25;
-const hat_drop: f32 = 0.035;
+const hat_drop: f32 = 0.09;
 const hat_apex: f32 = 1.865 - hat_drop;
 const blade_half_width: f32 = 0.09;
 const blade_back: f32 = -0.087;
@@ -188,6 +189,7 @@ pub const Rig = struct {
     bow_up: V,
     bow_draw: f32,
     nock_opacity: f32,
+    hook_opacity: f32 = 1,
     flask: ?struct { kind: hero_action.Flask, opacity: f32 } = null,
     wake_hands: ?struct { forward: V, up: V, plant: f32, relax: f32 } = null,
     mood: expression.Expression = .{},
@@ -207,12 +209,13 @@ pub const Rig = struct {
         const parrying = g.current.action == .parry;
         var main = g.held_main;
         var off = g.held_off;
-        const swap_for_chop = main.item != .sword or main.hand != .right;
-        if (swap_for_chop and g.chop_equip > 0) {
-            main.opacity *= 1 - calc.ramp(g.chop_equip, 0, 0.5);
-            off.opacity *= 1 - calc.ramp(g.chop_equip, 0, 0.5);
-            if (g.chop_equip >= 0.5) main = .{ .item = .sword, .hand = .right, .opacity = calc.ramp(g.chop_equip, 0.5, 1) };
+        const borrowed = g.borrowed;
+        if (borrowed.weight > 0) {
+            main.opacity *= 1 - calc.ramp(borrowed.weight, 0, 0.5);
+            off.opacity *= 1 - calc.ramp(borrowed.weight, 0, 0.5);
+            if (borrowed.weight >= 0.5) main = .{ .item = borrowed.item, .hand = .right, .opacity = calc.ramp(borrowed.weight, 0.5, 1) };
         }
+        const aloft = g.pullWeight();
         const spear_thrust = striking and g.current.weapon == .spear;
         const right_shield = main.item == .buckler and off.item != .buckler;
         const shield_side: f32 = if (right_shield) -1 else 1;
@@ -243,7 +246,7 @@ pub const Rig = struct {
         const twist: f32 = switch (g.current.action) {
             .swing, .heavy => if (left_attack) -stroke.twist else stroke.twist,
             .roll => -0.28 * tuck,
-            else => 0.061 * m.stepSway() + shield_side * (0.33 * guard - 0.18 * block - 0.60 * sweep) + 0.21 * fall + 0.31 * g.bowRaise(),
+            else => 0.061 * m.stepSway() + shield_side * (0.33 * guard - 0.18 * block - 0.60 * sweep) + 0.21 * fall + 0.31 * g.bowRaise() + (if (g.current.left) @as(f32, 0.24) else -0.24) * g.hookRaise(),
         };
         const off_ready = add(ready_hand, v(0, 0.16 * run + 0.13 * hurt, -(0.08 + 0.15 * run) * swing));
         const off_block = v(-0.115 - 0.29 * sweep, 1.075 + 0.065 * block + 0.07 * parry, 0.405 - 0.12 * block + 0.075 * parry);
@@ -334,8 +337,8 @@ pub const Rig = struct {
             const sagittal = m.moving * @abs(m.forward);
             const strafe = sidestep.foot(m.gait, side * m.lateral > 0);
             const cross = side * strafe.spread * lateral;
-            const flex = sagittal * hip_angle + strafe.flex * lateral + tuck * (1.15 - side * 0.49) + brace * (0.18 - side * 0.20) + (1.134 - side * 0.087) * fall;
-            const shin = flex - (sagittal * knee_angle + (1.57 + side * 0.15) * tuck + brace * 0.24 + (1.833 - side * 0.087) * fall);
+            const flex = -aloft * (0.5 - side * 0.21) + sagittal * hip_angle + strafe.flex * lateral + tuck * (1.15 - side * 0.49) + brace * (0.18 - side * 0.20) + (1.134 - side * 0.087) * fall;
+            const shin = flex - (aloft * (0.62 + side * 0.26) + sagittal * knee_angle + (1.57 + side * 0.15) * tuck + brace * 0.24 + (1.833 - side * 0.087) * fall);
             const chain = legChain(side, flex, shin, cross);
             const hip = chain.hip;
             const knee = chain.knee;
@@ -353,7 +356,7 @@ pub const Rig = struct {
                 const sole = sole_drop * @cos(pitch) + @max(heel_length * @sin(pitch), -toe_length * @sin(pitch));
                 const walk_height = @max(sole, r.point(ankle).y - g.pos.y);
                 const goal = g.pos.y + std.math.lerp(sole, walk_height, sagittal) + strafe.lift * lateral;
-                const plant = if (landing_roll) gait_blend else 1 - trapped.hold;
+                const plant = if (landing_roll) gait_blend else (1 - trapped.hold) * (1 - aloft);
                 const dy = (goal - r.point(ankle).y) * plant;
                 leg.ankle.y += dy * c;
                 leg.ankle.z -= dy * s;
@@ -391,6 +394,7 @@ pub const Rig = struct {
             r.off_edge = melee.inHand(r.edge, true);
             r.hold(melee.carry);
         } else r.off_edge = edgeAcross(r.off_axis);
+        r.aimHook(g);
         if (g.drinking) |kind| Draught.at(t).pose(&r, kind);
         if (g.script.wake) |wake| r.wakeUp(wake);
         if (r.wake_hands == null) {
@@ -637,6 +641,24 @@ pub const Rig = struct {
         if (shot != null) r.nock_opacity = calc.ease(t, 0, contact * 0.52) * (if (g.holdsCharge()) @as(f32, 1) else 1 - calc.ease(t, contact - 0.03, contact));
     }
 
+    fn aimHook(r: *Rig, g: *const sim.Game) void {
+        if (g.hook != null) r.hook_opacity = 0;
+        const raise = g.hookRaise();
+        if (raise == 0) return;
+        const left = if (g.hook) |*thrown| thrown.left else g.current.left;
+        const held = melee.inHand(hookshot.hand, left);
+        const aim = if (g.hook) |*thrown| hookshot.directionTo(r.point(held), thrown.flight.tip) else g.hook_direction;
+        const grip, const axis = if (left) .{ &r.hand, &r.off_axis } else .{ &r.grip, &r.axis };
+        grip.* = rl.math.vector3Lerp(grip.*, held, raise);
+        axis.* = blendDirection(axis.*, localDelta(r.frame, aim), raise);
+    }
+
+    pub const HookHold = struct { grip: V, axis: V };
+
+    pub fn hookHold(r: *const Rig, left: bool) HookHold {
+        return .{ .grip = r.point(if (left) r.hand else r.grip), .axis = r.frame.vector(if (left) r.off_axis else r.axis) };
+    }
+
     fn bowNock(r: *const Rig) V {
         return bow.nockAt(bow.shelfAt(r.hand), r.bow_forward, r.bow_draw);
     }
@@ -736,7 +758,7 @@ fn hat(p: anytype, color: u24) void {
 pub fn skull(p: anytype, color: u24, under: u24) void {
     const chin = ring(7, v(0, 1.245, 0.043), 0.143, 0.14);
     const cheeks = ring(7, v(0, 1.325, 0.034), 0.235, 0.196);
-    const temple = ring(7, v(0, 1.535, 0.018), 0.253, 0.217);
+    const temple = ring(7, v(0, 1.57 - hat_drop, 0.018), 0.253, 0.217);
     p.join(&chin, &cheeks, color);
     p.join(&cheeks, &temple, color);
     p.fan(v(0, 1.232, 0.043), &chin, under);
@@ -745,7 +767,7 @@ pub fn skull(p: anytype, color: u24, under: u24) void {
 fn head(p: Paper) void {
     skull(p, skin, leather);
     var hairline = ring(7, v(0, 0, 0.018), 0.254, 0.224);
-    for (&hairline) |*a| a.y = 1.385 - hat_drop + 0.50 * a.z;
+    for (&hairline) |*a| a.y = 1.385 - hat_drop + 0.38 * a.z;
     const roots = ring(7, v(0, 1.56 - hat_drop, 0.018), 0.258, 0.224);
     p.join(&hairline, &roots, 0x665340);
     for (hairline, 0..) |a, i| {
@@ -1113,6 +1135,13 @@ fn handGear(p: Paper, item: hero_action.Weapon, grip: V, axis: V, offhand: bool)
             const crown = top.add(axis.scale(2.3 * radius));
             p.rod(top, crown, radius * 0.55, radius * 1.35, 0xcd9254);
             p.rod(crown, crown.add(axis.scale(2 * radius)), radius * 1.35, 0.003, 0xf9c377);
+        },
+        .hookshot => {
+            hookshot.launcher(p, steel, grip, axis);
+            var loaded = steel;
+            loaded.alpha = calc.fadeByte(p.alpha, r.hook_opacity);
+            loaded.shadow_opacity = calc.fromByte(loaded.alpha);
+            hookshot.head(loaded, hookshot.loadedTip(grip, axis), axis);
         },
         .empty => unreachable,
     }

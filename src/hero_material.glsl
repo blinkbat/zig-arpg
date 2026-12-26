@@ -180,7 +180,7 @@ vec3 dyedMaterial(vec3 base, vec4 patternUV, int part, int material, vec2 sample
 vec3 partMaterial(vec3 base, int material, int part, vec4 patternUV, vec3 position, vec3 n, vec2 sampleUV) {
     if (material < 0) return base;
     vec3 dyed = dyedMaterial(base, patternUV, part, material, sampleUV);
-    if (part == stonePart) return weatheredStone(dyed, position, n);
+    if (partMasonry(part)) return weatheredStone(dyed, position, n);
     return part == cliffPart ? layeredSoil(dyed, position) : dyed;
 }
 

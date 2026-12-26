@@ -164,7 +164,7 @@ pub const Pose = struct {
 };
 
 pub fn preview(p: Pose, mesh: *paper.Mesh) void {
-    mouth(p, mesh);
+    if (p.at.kind != .cliff_vines) mouth(p, mesh);
     vines(p, mesh);
 }
 
@@ -280,7 +280,7 @@ pub fn vines(p: Pose, mesh: *paper.Mesh) void {
     var prng = std.Random.DefaultPrng.init(s.seed ^ 0x76696e6573);
     const rng = prng.random();
     const cover = s.kind == .vine_cave;
-    const band = if (cover and !p.flash) s.fitting.band(.door_vines) else 0;
+    const band = if (p.flash) 0 else s.fitting.band(if (cover) .door_vines else .cliff_vine_leaves);
     const sprigs: []const VineSprig = if (cover) &cave_sprigs else &cliff_sprigs;
     const hand: f32 = if (rng.boolean()) 1 else -1;
     const width_scale = s.half / half_width;

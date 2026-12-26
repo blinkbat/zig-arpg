@@ -33,7 +33,7 @@ A slow, heavy stomp is an addition to his strides, for a hero who stays close. I
 
 **Spore balls.** His head rocks back once, then nods for each of three balls. The first flies at the hero and the others land to either side. The gas builds [confusion](SYSTEMS.md).
 
-**Brawlers.** He throws both arms up, drives them into the ground and heaves. Two brawlers climb out, to either side of him but never past a wall or fog door, and cannot be hit until they are up. He calls them the moment he falls to half health. His legs shoulder them aside.
+**Brawlers.** He throws both arms up, drives them into the ground and heaves. Two brawlers climb out on the hero's side of him but never past a wall or fog door, and cannot be hit until they are mostly out of the ground. He calls them the moment he falls to half health. His legs shoulder them aside.
 
 While either stands he keeps back and never follows the hero. He only spits spore balls, and now and then raises shrooms. He backs away slower than the hero walks, slants along walls and stays near home, so the hero can run him down or deal with the brawlers first. His footfalls still hurt.
 

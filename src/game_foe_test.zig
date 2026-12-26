@@ -743,10 +743,10 @@ test "a bleeding wound drains its full dose within seconds in pulsing spurts" {
     var g = Game.fresh(area);
     g.clearFoes();
     const bleed = Centipede.blows.get(.bite).bleed.?;
-    game_harm.receiveHit(&g, null, 0, v(1, 0, 0), true, .{ .bleed = bleed }, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 0, .away = v(1, 0, 0), .crushing = true, .afflictions = .{ .bleed = bleed } }, area);
     try std.testing.expectEqual(hit_buildup, g.traveler.ailments.bleed.buildup.fraction);
     try std.testing.expect(!g.traveler.ailments.bleed.active());
-    game_harm.receiveHit(&g, null, 0, v(1, 0, 0), true, .{ .bleed = bleed }, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 0, .away = v(1, 0, 0), .crushing = true, .afflictions = .{ .bleed = bleed } }, area);
     try std.testing.expectEqual(bleed.duration, g.traveler.ailments.bleed.remaining);
     const before = g.traveler.hp;
     for (0..ticksOf(bleed.duration) + 2) |_| game_harm.sufferBleeding(&g);
@@ -1059,23 +1059,47 @@ test "a hit late in a recovery draws it out without rewinding the pose" {
     try std.testing.expectEqual(1, f.recoverProgress());
 }
 
+fn besideNeutralToad(area: *arena.Arena) Game {
+    var g = Game.fresh(area);
+    g.clearFoes();
+    g.pos = v(-8, 0, 0);
+    g.foes[0] = .spawn(.great_twinned_toad, zero);
+    g.foes[0].initMotion(area);
+    g.foes[0].ai = .idle_neutral;
+    return g;
+}
+
 test "a neutral foe staggered on its way home by another foe still goes home" {
     const area = try arena.testArena();
     defer area.destroy();
-    var g = Game.fresh(area);
+    var g = besideNeutralToad(area);
     defer g.deinit();
-    g.clearFoes();
-    g.pos = v(-8, 0, 0);
     const f = &g.foes[0];
-    f.* = .spawn(.great_twinned_toad, zero);
-    f.initMotion(area);
-    f.ai = .idle_neutral;
     f.pos = v(4, 0, 0);
     f.headHome();
     f.staggerFromHit(f.max_hp);
     try std.testing.expectEqual(.stagger, f.state);
     for (0..ticksOf(1)) |_| g.advanceFoe(f, area);
     try std.testing.expectEqual(.returning, f.state);
+}
+
+test "a neutral foe staggered at rest by another foe settles again, and a hit from the hero still rouses it" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = besideNeutralToad(area);
+    defer g.deinit();
+    const f = &g.foes[0];
+    _ = game_foes.hurtFoeFrom(&g, 0, f.max_hp / 2, v(4, 0, 0), true, area);
+    try std.testing.expectEqual(.stagger, f.state);
+    for (0..ticksOf(2)) |_| {
+        g.advanceFoe(f, area);
+        try std.testing.expect(distXZ(f.pos, f.home) < 0.6);
+    }
+    try std.testing.expectEqual(.idle, f.state);
+    _ = game_foes.hurtFoeFrom(&g, 0, f.max_hp / 4, v(4, 0, 0), true, area);
+    f.provoke();
+    for (0..ticksOf(2)) |_| g.advanceFoe(f, area);
+    try std.testing.expect(f.state != .idle and f.state != .returning);
 }
 
 test "dying bosses lose their marks, settle, keep their slot and fade after a long hold" {

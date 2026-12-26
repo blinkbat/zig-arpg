@@ -20,9 +20,9 @@ Script text edits in place, and a new line, response, trigger or flag starts wit
 
 Every text field shares [text_edit.zig](../src/text_edit.zig). Undo inside a field covers the typing. After the text is stored, undo covers the whole change.
 
-The palette shows the next placement. **Object** shows the selection, which can coexist with a placement tool. Brushes, water, area borders and floor dimensions clear the selection and open **Object**. The command row prioritizes the current gesture and cancellation, then wheel adjustments and shortcuts. Hover over a selection for wheel transforms. An open list takes over the row.
+The palette sorts each tab under headings. Crystals, loot, doors, crossings, fires and arrow targets are under **Interactables**. **Props** are solid, **Decor** never blocks and **Ground** shapes the map. The palette shows the next placement. **Object** shows the selection, which can coexist with a placement tool. Brushes, water, area borders and floor dimensions clear the selection and open **Object**. The command row prioritizes the current gesture and cancellation, then wheel adjustments and shortcuts. Hover over a selection for wheel transforms. An open list takes over the row.
 
-Drag **Ground → Eraser** to restore base texture and inherited borders, erase shallows and clear plants, ordinary rocks, cave formations, loose debris and standalone cliff vines by placement point. Heights, deep water, structures, wildlife, foes, items and interactables survive, including linked and breakable boulders. Undo restores the whole stroke.
+Drag **Ground → Eraser** to restore base texture and inherited borders, erase shallows and clear plants, ordinary rocks, cave formations, loose debris and standalone cliff vines by placement point. Heights, deep water, structures, camp props, wildlife, units, items and interactables survive, including linked and breakable boulders. Undo restores the whole stroke.
 
 Box selection includes outlined terrain cells, even without objects. Copy and paste transfer height, water, cover and borders in one grid-snapped undo step. Pasting identical terrain alone preserves redo. Right-click **Objects only** to exclude terrain.
 
@@ -110,7 +110,7 @@ Under **Props → Mushrooms**, broadcaps, bellcaps and tablecaps block movement 
 
 ### Fungal snags
 
-**Props → Fungal snag** is a dead trunk that fungus is taking over. It blocks movement and sight like a snag.
+**Props → Trees → Fungal snag** is a dead trunk that fungus is taking over. It blocks movement and sight like a snag.
 
 - **Generator** shares the trunk, limb, crown and root choices with the snag. **Spread** sets how far mold and shelves have climbed. **Shelves** sizes the brackets, and **Caps** changes the number of mushrooms at the foot, on the bark and at the break.
 - **Look** edits the wood, mold, shelves, caps, gills and stems separately from snags and mushrooms.
@@ -118,7 +118,7 @@ Under **Props → Mushrooms**, broadcaps, bellcaps and tablecaps block movement 
 
 ### Plank bridges
 
-Place a **Rope bridge** or **Wood bridge** in **Props**. Set **Yaw**, **Length** and **Width** in **Object**. Each end follows its bank, even across terraces. A red outline marks an unusable span, hidden in play. Check for unwalkable landings, terrain through the boards or a grade that needs a longer span.
+Place a **Rope bridge** or **Wood bridge** under **Props → Bridges**. Set **Yaw**, **Length** and **Width** in **Object**. Each end follows its bank, even across terraces. A red outline marks an unusable span, hidden in play. Check for unwalkable landings, terrain through the boards or a grade that needs a longer span.
 
 Both are immediately walkable. Enter at either end. Rails block both sides, gaps support feet and high decks allow passage underneath. Zero **Ricketiness** gives even, steady boards. Increase it for gaps, crooked planks and sway. Rope bridges dip and flex more than timber.
 
@@ -126,13 +126,19 @@ Both are immediately walkable. Enter at either end. Rails block both sides, gaps
 
 ### Other props and fixtures
 
-Crates and barrels are under **Props → Debris**. Planks and floating debris are under **Decor → Debris**.
+Crates and barrels are under **Props → Debris**. Planks and floating debris are under **Decor → Debris**. Each has its own **Look**, including the floating versions.
 
-Place `trunk_bridge` or `snag_bridge` where it should land. Set the starting bank with **Fell from this end** (`fellFromFar=1` for the yaw-facing end). From that bank, use a melee strike or **Interact** with an attack-capable weapon. Editor and game share bank and deck checks. Landing supports walking through the rebound. Steps toward deep water slide along the tapered edge to the bank. [Bridge geometry](../src/bridge.zig)
+Under **Interactables → Crossings**, place a **Trunk bridge** or **Snag bridge** (`trunk_bridge`, `snag_bridge`) where it should land. Set the starting bank with **Fell from this end** (`fellFromFar=1` for the yaw-facing end). From that bank, use a melee strike or **Interact** with an attack-capable weapon. Editor and game share bank and deck checks. Landing supports walking through the rebound. Steps toward deep water slide along the tapered edge to the bank. [Bridge geometry](../src/bridge.zig)
 
 **Raise ladder** and **Lower ladder** in **Object** or the context menu toggle `raised=1`. A raised ladder hangs `Ladder.hang_rise` above its foot. **Interact** from above drops it over `Ladder.drop_time`. Climbing and routing wait for landing. Dropped ladders stay down across visits and checkpoints. Bake raised ladders on a separate sheet at the foot and lift via the model transform. [Ladder state](../src/terrain_features.zig) · [Ladder art](../src/ground_art.zig)
 
+Braziers, standing torches, wall torches and frost bowls are under **Interactables → Fire and arrows**, each with its own **Look**. **Put out fire** and **Light fire** toggle `unlit=1` on a brazier, standing torch or wall torch. An unlit fire gives no light until a burning arrow or Firebolt kindles it. Resting, dying and returning to the map restore each fire to its placed state.
+
+A `frost_bowl` chills passing arrows. A `ricochet_stone` turns them. Its **Yaw** aims both faces, and **Re-roll** keeps that angle. The bow sits left of the hero, so leave room for an arrow to strike off center. [Arrow rules](SYSTEMS.md) · [Example map](../worlds/test/test_arrow_puzzles.world)
+
 An `iron_gate` opens from opposite its yaw direction. The editor arrow and the latch show the opening side. **Reverse opening side** turns it 180 degrees. The pointed grille slides up between the fixed posts. A raised gate allows travel both ways and stays raised on return visits and in checkpoints. Legacy square stone gateways still load.
+
+A `hook_pole` is under **Interactables → Crossings**. The [hookshot](SYSTEMS.md#hookshot) reaches `hookshot.reach` from the hero's hand to the ring, so stand the pole near the far edge with level ground beside its foot. Put another on the near side if the hero should be able to return. Place the hookshot itself as a pickup or in a chest with `item=hookshot`. [Pole model and landing spots](../src/hook_pole.zig) · [Example](../worlds/test/test_hookshot.world)
 
 Other editor arrows show trunk fall direction, boulder destinations and the hero's starting facing.
 
@@ -148,7 +154,7 @@ The campfire, lantern post, wagon lamp and Wunda's staff use the game's shared f
 
 ### Fog doors
 
-Place **Interactables → Fog door** on level ground with clearance on both sides. Set **Yaw**, **Half width** (`w`) and **Height** (`top`). Right-click **Set boss**, choose a Mother Lantern or Fungal Warden by its hover number and position or select **None**, then **Apply**. Deleting a boss clears links. Copying the door with its boss links the copies.
+Place **Interactables → Doors → Fog door** on level ground with clearance on both sides. Set **Yaw**, **Half width** (`w`) and **Height** (`top`). Right-click **Set boss**, choose a Mother Lantern or Fungal Warden by its hover number and position or select **None**, then **Apply**. Deleting a boss clears links. Copying the door with its boss links the copies.
 
 **Look → Unsealed** and **Sealed** preview independent mist colors and textures without changing gameplay or links. Isolation edits shared defaults.
 
@@ -177,11 +183,12 @@ Boulders, rocks and small rocks come in two shapes. The default is angular, broa
 
 Open [Basalt and crystals](../worlds/test/test_formations.world) to see the solid pieces together, or [Cinder Hollow](../worlds/test/test_lava_cave.world) for [formations](../src/formations.zig) beside lava pools and shallows.
 
-- **Props** includes **Stalagmite** and **Rock shelf**. They block movement. Use **New seed** to change their shape.
-- **Props → Basalt columns** holds columns, a single column, a row, a trio and low stubs. All five are cut from one hexagonal grid. They place upright at the same turn and size, so pieces lock together. Turn them in steps of 60° and keep their scales equal to stay on the grid. The seed varies only the heights and shading. **Re-roll** and **Duplicate** keep their turn, lean and size.
-- **Props → Crystals** holds a spire, a crown, a cluster and a ridge. They block movement, and the spire and crown also block sight. The seed varies the number of crystals, their layout and their color. Set the range of colors under **Variation** in their shared **Look**.
-- **Decor** includes **Crystal growth**, **Floor crystals** and **Wall crystals**. These allow passage and have no rest action. Aim at the foot of a cliff or near a wall or pier to snap wall crystals to the face. Adjust **Lift** to set their height.
-- Basalt pieces share one **Look**, as do the solid crystals. Every other type has its own **Look** and isolated preview. Change the color of a single growth or edit the shared defaults.
+- **Props → Rocks** includes **Stalagmite** and **Rock shelf**. They block movement. Use **New seed** to change their shape.
+- **Props → Basalt** holds columns, a single column, a row, a trio and low stubs. All five are cut from one hexagonal grid. They place upright at the same turn and size, so pieces lock together. Turn them in steps of 60° and keep their scales equal to stay on the grid. The seed varies only the heights and shading. **Re-roll** and **Duplicate** keep their turn, lean and size.
+- **Props → Crystals** holds a spire, a crown, a cluster and a ridge. They block movement, and the spire and crown also block sight. The seed varies the number of crystals, their layout and their color. Each has its own **Look**. Set its range of colors under **Variation**.
+- **Decor → Crystals** includes **Crystal growth**, **Floor crystals** and **Wall crystals**. These allow passage and have no rest action. Aim at the foot of a cliff or near a wall or pier to snap wall crystals to the face. Adjust **Lift** to set their height.
+- Every piece has its own **Look** and isolated preview. Change the color of a single piece or edit the defaults for its type.
+- Older maps keep their `spar`, `basalt`, `rock`, `debrisWood`, `bark`, `leaves`, `wood`, `heartwood`, `stone` and `bowl` overrides. Older shared settings carry over to each type until it has its own.
 
 ### Foe AI
 
@@ -235,7 +242,7 @@ In isolation, use M or RT for the next model, Tab or RB for the next part or Gen
 
 For the [Great Twinned Toad](GREAT_TWINNED_TOAD.md#static-model-in-the-editor), choose **Object → Generator → Lash** to expose both tongues. The [Fungal Warden](FUNGAL_WARDEN.md#editing-him) can hold a pose from each of his attacks.
 
-Select a chest, pickup, crystal, iron gate, cave door, ladder or bridge to edit its Look. Under **Interactables**, **Crystalline Bud** opens shared defaults for buds that grow on death. Adjust the crystal, stalk and petals, or motes in the preview.
+Select anything under **Interactables** to edit its Look. **Crystalline Bud** opens shared defaults for buds that grow on death. Adjust the crystal, stalk and petals, or motes in the preview.
 
 In **Texture**, click a swatch or cycle patterns with E or the controller's X button. **Smoothness**, **Shade variance** and **Pixel size** tune the selected pattern.
 
@@ -249,7 +256,7 @@ Select a crystal and choose **Name crystal** in **Object** or the right-click me
 
 ## Cave travel
 
-Place **Cave door** at a cliff foot to recess it into the rock. Dragging or a group transform turns a moved cliff entrance to face its new cliff. Use **Add door vines** or **Remove door vines** from **Object** or the right-click menu. **Cliff vines** are a separate decoration. The seed varies the entrance or vegetation. Removing the cliff preserves the placement.
+Place **Interactables → Doors → Cave door** at a cliff foot to recess it into the rock. Dragging or a group transform turns a moved cliff entrance to face its new cliff. Use **Add door vines** or **Remove door vines** from **Object** or the right-click menu. **Decor → Plants → Cliff vines** are a separate decoration with their own Look. The seed varies the entrance or vegetation. Removing the cliff preserves the placement.
 
 Right-click **Name door**. On the source, use **Set destination** to choose a map and named door or **Hero start**. **This map** links locally. Records use `doorName=`, `destination=` (filename stem) and `targetDoor=`. Names are unique per map ignoring case. Use letters, digits, hyphens and underscores.
 

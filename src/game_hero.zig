@@ -8,6 +8,7 @@ const game_bodies = @import("game_bodies.zig");
 const game_foes = @import("game_foes.zig");
 const fx = @import("fx.zig");
 const game_harm = @import("game_harm.zig");
+const game_hook = @import("game_hook.zig");
 const game_projectiles = @import("game_projectiles.zig");
 const game_rest = @import("game_rest.zig");
 const game_surroundings = @import("game_surroundings.zig");
@@ -187,6 +188,8 @@ pub fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) voi
             g.face = v(ladder.dx, 0, ladder.dz);
         },
         .inspect_gate => think(g, &script.gate_thought),
+        .inspect_ricochet_stone => think(g, &script.ricochet_thought),
+        .inspect_brazier, .inspect_torch => think(g, &script.unlit_thought),
         .drop_ladder => |i| {
             const ladder = area.groundMap().ladders.constSlice()[i];
             g.velocity = zero;
@@ -201,7 +204,9 @@ pub fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) voi
             g.face = faceToward(g.pos, area.bridges()[i].root, g.face);
             if (kind == .melee) game_attack.beginAction(g, .heavy, gear.item, gear.left, null) else game_attack.beginAction(g, .heavy, .sword, false, null);
             g.current.bridge_chop = i;
+            g.current.borrowed = kind != .melee;
         },
+        .hook_pole => |i| if (g.traveler.gear_access.allows(.hookshot)) game_hook.fireAt(g, i, area) else think(g, &script.hook_thought),
     }
 }
 
@@ -368,7 +373,8 @@ pub fn actOn(g: *Game, input: Input, intent: Intent, step: *Step, area: *arena.A
     if (g.current.action != .idle and g.current.action != .drink) return action_input;
     g.face = calc.directionOrFacing(intent.aim, g.face);
     refuseUnpaidQueue(g);
-    if (g.queue.action != .idle and g.traveler.stamina >= game_attack.cost(&g.traveler, g.queue.action, g.queue.weapon)) {
+    const reeling = g.queue.action == .hook and g.hook != null;
+    if (g.queue.action != .idle and !reeling and g.traveler.stamina >= game_attack.cost(&g.traveler, g.queue.action, g.queue.weapon)) {
         const attack_direction = if (g.queue.action == .roll) g.queue.direction else intent.locked_aim orelse g.queue.direction;
         g.face = calc.directionOrFacing(attack_direction, g.face);
         game_attack.startWith(g, g.queue.action, g.queue.weapon, g.queue.left, g.queue.charge);

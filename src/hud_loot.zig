@@ -50,12 +50,12 @@ fn acquiredBanner(font: rl.Font, entry: loot_model.LootNotices.Entry, r: rl.Rect
     art.engraved(art.data, itemGain(entry, &buffer), text_x, r.y + 44 * scale, 18 * scale, 0, art.faded(hud.parchment, k));
 }
 
-const loot_banner_width = 380;
+const loot_banner_width = 360;
 const loot_banner_height = 74;
 const loot_banner_gap = 8;
-const loot_banner_title = 28;
-const loot_toast_width = 254;
-const loot_toast_height = 46;
+pub const loot_banner_title = 28;
+pub const loot_toast_width = 254;
+pub const loot_toast_height = 46;
 pub const loot_toast_gap = 6;
 
 const purse_height: f32 = 46;
@@ -85,31 +85,38 @@ const LootLayout = struct {
     pub fn bannerBounds(layout: LootLayout, index: usize) rl.Rectangle {
         const banner_width = loot_banner_width * layout.banner_scale;
         const height = loot_banner_height * layout.banner_scale;
-        const left = layout.banner_x - lootStackExtent(layout.banner_columns, banner_width, loot_banner_gap) / 2;
+        const gap = loot_banner_gap * layout.banner_scale;
+        const left = layout.banner_x - lootStackExtent(layout.banner_columns, banner_width, gap) / 2;
         const column: f32 = @floatFromInt(index % layout.banner_columns);
         const row: f32 = @floatFromInt(index / layout.banner_columns);
-        return .init(left + column * (banner_width + loot_banner_gap), layout.banner_bottom - height - row * (height + loot_banner_gap * layout.banner_scale), banner_width, height);
+        return .init(left + column * (banner_width + gap), layout.banner_bottom - height - row * (height + gap), banner_width, height);
+    }
+
+    pub fn toastWidth(layout: LootLayout) f32 {
+        return loot_toast_width * layout.toast_scale;
     }
 };
 
 pub fn lootLayout(view: hud.View, purse: rl.Rectangle, popups: usize, toasts: usize) LootLayout {
     const top = hud_meters.mana_bar.y + hud_meters.mana_bar.height + 8;
-    const toast_left = purse.x + purse.width - loot_toast_width;
+    const edge = purse.x + purse.width;
     var clear_below = purse.y;
     for (std.enums.values(hud_status.Status)) |status| {
         const bounds = hud_status.statusBounds(view.w, view.h, status);
-        if (toast_left < bounds.x + bounds.width) clear_below = @min(clear_below, bounds.y);
+        if (edge - loot_toast_width < bounds.x + bounds.width) clear_below = @min(clear_below, bounds.y);
     }
     const toast_bottom = clear_below - loot_toast_gap;
     const toast_height = lootStackExtent(toasts, loot_toast_height, loot_toast_gap);
     const toast_scale = @min(1, (toast_bottom - top) / @max(1, toast_height));
     const toast_top = toast_bottom - toast_height * toast_scale;
+    const toast_left = edge - loot_toast_width * toast_scale;
     const banner_height = lootStackExtent(popups, loot_banner_height, loot_banner_gap);
     var x = view.w / 2;
     var span: f32 = loot_banner_width;
     var beside_toasts: ?f32 = null;
     var bottom = belowEquipment(view.h, x - span / 2, x + span / 2, view.h - 148);
-    if (toasts > 0 and x + loot_banner_width / 2 > toast_left) {
+    const crowded = banner_height > 2 * (bottom - top);
+    if (toasts > 0 and (crowded or x + loot_banner_width / 2 > toast_left)) {
         const above_toasts = toast_top - loot_hint_rise;
         if (above_toasts - banner_height >= top) {
             bottom = @min(bottom, above_toasts);
@@ -121,12 +128,16 @@ pub fn lootLayout(view: hud.View, purse: rl.Rectangle, popups: usize, toasts: us
             bottom = belowEquipment(view.h, right_edge - span, right_edge, bottom);
         }
     }
-    const columns: usize = if (banner_height > 2 * (bottom - top)) 2 else 1;
-    const rows = (popups + columns - 1) / columns;
-    const row_height = lootStackExtent(rows, loot_banner_height, loot_banner_gap);
-    const width_scale = @min(1, (span - lootStackExtent(columns, 0, loot_banner_gap)) / (loot_banner_width * @as(f32, @floatFromInt(columns))));
-    const scale = @min(width_scale, (bottom - top) / @max(1, row_height));
-    if (beside_toasts) |right_edge| x = right_edge - lootStackExtent(columns, loot_banner_width * scale, loot_banner_gap) / 2;
+    const room = rl.Vector2.init(span, bottom - top);
+    var columns: usize = 1;
+    var scale = bannerScale(room, popups, columns);
+    if (banner_height > 2 * room.y) for (2..popups + 1) |count| {
+        const wider = bannerScale(room, popups, count);
+        if (wider <= scale) break;
+        columns = count;
+        scale = wider;
+    };
+    if (beside_toasts) |right_edge| x = right_edge - lootStackExtent(columns, loot_banner_width, loot_banner_gap) * scale / 2;
     return .{
         .banner_x = x,
         .banner_bottom = bottom,
@@ -136,6 +147,11 @@ pub fn lootLayout(view: hud.View, purse: rl.Rectangle, popups: usize, toasts: us
         .toast_top = toast_top,
         .toast_scale = toast_scale,
     };
+}
+
+fn bannerScale(room: rl.Vector2, popups: usize, columns: usize) f32 {
+    const rows = lootStackExtent(std.math.divCeil(usize, popups, columns) catch unreachable, loot_banner_height, loot_banner_gap);
+    return @min(1, room.x / lootStackExtent(columns, loot_banner_width, loot_banner_gap), room.y / @max(1, rows));
 }
 
 fn belowEquipment(h: f32, left: f32, right_edge: f32, bottom: f32) f32 {
@@ -171,24 +187,25 @@ pub fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: hud.V
 
     const toast_scale = layout.toast_scale;
     const toast_height = loot_toast_height * toast_scale;
+    const toast_width = layout.toastWidth();
     var toast_y = layout.toast_bottom - toast_height;
     for (g.traveler.loot_notices.toasts.constSlice()) |entry| {
         const alpha = entry.opacity(g.traveler.loot_notices.time) * fade;
         if (alpha == 0) continue;
         const slide = 1 - calc.ease(g.traveler.loot_notices.time - entry.at, 0, loot_model.LootNotices.fade);
-        const x = std.math.lerp(edge - loot_toast_width, view.w, slide);
-        hud.borderedPanel(.init(x, toast_y, loot_toast_width, toast_height), art.faded(hud.panel_fill, alpha));
-        var text_x = x + 13;
+        const x = std.math.lerp(edge - toast_width, view.w, slide);
+        hud.borderedPanel(.init(x, toast_y, toast_width, toast_height), art.faded(hud.panel_fill, alpha));
+        var text_x = x + 13 * toast_scale;
         if (hud_equipment.itemIcon(entry.item)) |mark| {
-            art.icon(mark, x + 24, toast_y + toast_height / 2, 33 * toast_scale, alpha);
-            text_x = x + 47;
+            art.icon(mark, x + 24 * toast_scale, toast_y + toast_height / 2, 33 * toast_scale, alpha);
+            text_x = x + 47 * toast_scale;
         }
         hud.label(font, entry.item.name(), text_x, toast_y + 12 * toast_scale, 22 * toast_scale, 0.3, art.faded(hud.ivory, alpha));
         if (entry.count > 1 or entry.item == .arrows) {
             const count_text = text_format.Format("x{d}", .{u16});
             var buffer: count_text.Buffer = undefined;
             const count = count_text.print(&buffer, .{entry.count});
-            art.engravedAt(art.data, count, x + loot_toast_width - 13, .right, toast_y + 15 * toast_scale, 17 * toast_scale, 0, art.faded(hud.parchment, alpha));
+            art.engravedAt(art.data, count, x + toast_width - 13 * toast_scale, .right, toast_y + 15 * toast_scale, 17 * toast_scale, 0, art.faded(hud.parchment, alpha));
         }
         toast_y -= (loot_toast_height + loot_toast_gap) * toast_scale;
     }

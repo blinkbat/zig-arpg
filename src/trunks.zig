@@ -155,14 +155,15 @@ pub const Growth = struct {
 pub fn grow(t: Tree, shared: gen.Recipes) Growth {
     const recipes = shared.with(t.style);
     const bones = recipes.snagOf(t.fungal);
-    const variation = if (t.snag) bones.seed_variation else recipes.tree.seed_variation;
+    const canopy = recipes.canopyOf(t.bush);
+    const variation = if (t.snag) bones.seed_variation else canopy.seed_variation;
     const seed = t.seed ^ (@as(u64, variation) *% seed_mix);
     var prng = Random.DefaultPrng.init(seed);
     const r = prng.random();
     const sample = [2]u8{ toByte(r.float(f32)), @truncate(seed >> 8) };
     const leaves: [2]u8 = if (t.snag) @import("wardrobe.zig").neutral_sample else .{ toByte(r.float(f32)), r.int(u8) };
     var bearing: f32 = 0;
-    var limb = if (t.snag) snag(t, r, bones) else leafy(t, r, recipes.tree, &bearing);
+    var limb = if (t.snag) snag(t, r, bones) else leafy(t, r, canopy, &bearing);
     pin(t, &limb);
     if (!t.upright()) {
         for (limb.nodes[0..limb.len]) |*node| node.p = t.pose(node.p);

@@ -228,6 +228,11 @@ pub fn draw(g: *const game.Game, visibility: *const Visibility, forward: V, regi
     }
 }
 
+pub fn previewBall(over: V, color: u24, camera: rl.Camera3D) void {
+    const forward = @import("render_target.zig").cameraForward(camera);
+    drawBall(.hanging(over), 1, color, effects_art.facing(forward), forward);
+}
+
 // Slides a halo toward the camera until the ground no longer cuts its lower edge.
 fn groundHalo(at: V, ground: f32, size: f32, color: rl.Color, plane: paper.Basis, forward: V) void {
     const sunk = @max(0, ground + size * plane.y.y - at.y);

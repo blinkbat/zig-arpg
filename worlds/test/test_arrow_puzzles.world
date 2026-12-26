@@ -1,0 +1,14 @@
+version: 8
+name: Arrow puzzles
+floor: 24 24
+start: 0 5 180
+at: brazier -7 0 0 1 seed=11
+at: standing_torch -7 -5 0 1 seed=12 unlit=1
+at: brazier -7 -9 0 1 seed=13 unlit=1
+at: frost_bowl 0 0 0 1 seed=14
+at: standing_torch 0 -5 0 1 seed=15
+at: brazier 0 -9 0 1 seed=16
+at: brazier 5 0 0 1 seed=17
+at: ricochet_stone 5 -5 45 1 seed=18
+at: ricochet_stone 9 -4.75 45 1 seed=19
+at: brazier 9 -9 0 1 seed=20 unlit=1

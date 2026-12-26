@@ -231,7 +231,7 @@ const History = struct {
     }
 };
 
-const settle_seconds = 0.4;
+const settle_seconds = @import("editor.zig").settle_seconds;
 const preview_gap = 22;
 
 pub const Desk = struct {
@@ -240,6 +240,7 @@ pub const Desk = struct {
     draft: Style = .{},
     tab: Tab = .angle,
     focus: ?Slider = null,
+    reveal_focus: bool = false,
     undo: History = .{},
     redo: History = .{},
     // The style before the edit in progress, banked as one undo step once it ends.
@@ -415,6 +416,7 @@ pub const Desk = struct {
         const last: i32 = @intCast(sliders.len - 1);
         const at: i32 = if (s.focusIndex(&sliders)) |i| std.math.clamp(@as(i32, @intCast(i)) + by, 0, last) else if (by > 0) 0 else last;
         s.focus = sliders.get(@intCast(at));
+        s.reveal_focus = true;
     }
 
     fn focusIndex(s: *const Desk, sliders: *const Sliders) ?usize {
@@ -426,6 +428,7 @@ pub const Desk = struct {
     fn nudge(s: *Desk, by: i16) void {
         const slider = s.focus orelse return;
         s.slide(slider, slider.value(&s.draft) + by);
+        s.reveal_focus = true;
     }
 
     fn updatePreview(s: *Desk, menu: control.MenuInput, box: rl.Rectangle, pointer: rl.Vector2, wheel: f32) void {
@@ -598,6 +601,7 @@ pub const Desk = struct {
 
     fn resetTab(s: *const Desk) Style {
         var style = s.draft;
+        if (s.tab == .expression) style.putMood(.neutral);
         for (slidersOf(s.tab, s.selected.figure).constSlice()) |slider| slider.put(&style, slider.value(&.{}));
         return style;
     }
@@ -613,10 +617,7 @@ pub const Desk = struct {
     fn paint(s: *Desk, library: *const portraits.Library, p: *Pass, image: ?rl.Texture2D) void {
         const l = board.Layout.init(p.view);
         const covered = s.modal() != null;
-        const click = p.click;
-        p.click = click and !covered;
-        p.blocked = covered;
-        board.frame(l, p);
+        const click = board.cover(l, p, covered);
         s.paintHeader(library, p, l);
         s.paintList(library, p, l);
         for (std.enums.values(Tab), 0..) |tab, i| p.button(cell(tabRow(l), std.enums.values(Tab).len, i), ui.tagTitle(tab), .{ .tab = tab }, tab == s.tab);
@@ -625,14 +626,17 @@ pub const Desk = struct {
         var measure = Pass{ .view = p.view, .pointer = .zero(), .blocked = true };
         var content = Column.init(box, 0);
         s.paintControls(&measure, &content);
+        if (s.reveal_focus) if (content.focused) |row| {
+            s.detail_scroll = board.reveal(box, row, s.detail_scroll);
+        };
+        s.reveal_focus = false;
         s.detail_scroll = p.scrollbar(box, content.y - box.y, s.detail_scroll, &s.detail_drag);
         p.clip(box);
         var column = Column.init(box, s.detail_scroll);
         s.paintControls(p, &column);
         p.unclip();
         if (!covered) s.paintCommands(p, l);
-        p.click = click and covered;
-        p.blocked = false;
+        board.uncover(p, covered, click);
         if (covered and p.font != null) ui.dim(p.view);
         if (s.writing) |*writing| board.paintEdit(&writing.edit, p, l, writing.title(), writing.problem);
         if (s.deleting) s.paintDelete(library, p, l);
@@ -699,7 +703,11 @@ pub const Desk = struct {
         }
         for (slidersOf(s.tab, s.selected.figure).constSlice()) |slider| {
             if (slider == .channel and slider.channel.color == .red) s.paintColor(p, col, slider.channel.end);
-            s.paintSlider(p, col.row(), slider);
+            const row = col.row();
+            if (s.focus) |focus| if (std.meta.eql(focus, slider)) {
+                col.focused = row;
+            };
+            s.paintSlider(p, row, slider);
         }
         col.gap(6);
         const row = col.row();
@@ -885,6 +893,20 @@ test "saving a new version leaves the original portrait alone and its lines pick
     try testing.expectEqual(@as(usize, 0), shelf.library.versions.len);
 }
 
+test "resetting the expression clears a mood on every figure, even the parts it has no sliders for" {
+    var shelf = portraits.Shelf{};
+    for (std.enums.values(portraits.Figure)) |figure| {
+        var desk = Desk{ .tab = .expression };
+        desk.show(&shelf.library, .{ .figure = figure });
+        desk.tab = .expression;
+        for (std.enums.values(Mood)) |mood| {
+            _ = try desk.apply(&shelf, .{ .mood = mood });
+            _ = try desk.apply(&shelf, .reset_tab);
+            try testing.expectEqual(Style{}, desk.draft);
+        }
+    }
+}
+
 test "leaving an edited portrait asks first, and discard keeps the saved look" {
     var shelf = portraits.Shelf{};
     var desk = Desk{};
@@ -951,23 +973,46 @@ test "every slider on every tab reaches both ends by dragging and stays in range
 fn findSlider(desk: *Desk, library: *const portraits.Library, slider: Slider) ?rl.Rectangle {
     const l = board.Layout.init(hud.View.fromPixels(test_size));
     const box = controlsBox(l);
+    const width = Column.init(box, 0).width();
     desk.detail_scroll = 0;
     while (true) {
         var y = box.y + 2;
         while (y < box.y + box.height) : (y += 4) {
-            const track = Pass.sliderTrack(R(box.x, y, box.width - board.scroll_bar.width - 4, board.row_height));
+            const track = Pass.sliderTrack(R(box.x, y, width, board.row_height));
             var pass = Pass{ .view = hud.View.fromPixels(test_size), .pointer = .init(track.x + track.width / 2, y), .click = true, .menu = .{ .mouse_pressed = true, .mouse_down = true } };
             const scroll = desk.detail_scroll;
             desk.paint(library, &pass, null);
             desk.detail_scroll = scroll;
             const command = pass.command orelse continue;
-            if (command == .slide and std.meta.eql(command.slide.slider, slider)) return R(box.x, y - board.row_height / 2 + 4, box.width - board.scroll_bar.width - 4, board.row_height);
+            if (command == .slide and std.meta.eql(command.slide.slider, slider)) return R(box.x, y - board.row_height / 2 + 4, width, board.row_height);
         }
         const before = desk.detail_scroll;
         desk.detail_scroll += box.height / 2;
         var pass = Pass{ .view = hud.View.fromPixels(test_size), .pointer = .zero() };
         desk.paint(library, &pass, null);
         if (desk.detail_scroll == before) return null;
+    }
+}
+
+test "stepping through the sliders keeps the focused one in view" {
+    var shelf = portraits.Shelf{};
+    for ([_]rl.Vector2{ @import("menu.zig").min_window, test_size }) |size| {
+        const view = hud.View.fromPixels(size);
+        const box = controlsBox(board.Layout.init(view));
+        for (std.enums.values(Tab)) |tab| {
+            var desk = Desk{};
+            desk.show(&shelf.library, .{ .figure = .pib });
+            _ = try desk.apply(&shelf, .{ .tab = tab });
+            for ([_]i32{ 1, -1 }) |by| for (0..slidersOf(tab, .pib).len) |_| {
+                desk.moveFocus(by);
+                var pass = Pass{ .view = view, .pointer = .zero() };
+                desk.paint(&shelf.library, &pass, null);
+                var column = Column.init(box, desk.detail_scroll);
+                desk.paintControls(&pass, &column);
+                const row = column.focused.?;
+                try testing.expect(row.y >= box.y - 0.01 and row.y + row.height <= box.y + box.height + 0.01);
+            };
+        }
     }
 }
 

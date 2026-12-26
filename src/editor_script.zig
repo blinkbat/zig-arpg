@@ -1051,7 +1051,11 @@ test "naming a flag in a picker creates it and links it in one undo step" {
     try std.testing.expectEqualStrings("Met Luido", flag.name.items());
     try std.testing.expectEqual(flag.id, e.map.script.line(s.line_id).?.choices.items()[0].set_flag);
     try s.apply(&e, .{ .pick = pick });
-    s.query.text.insert("met luido", true);
+    s.query.text.insert("  ", true);
+    pass.command = null;
+    script_view.paintPicker(&s, &e.map, &pass, script_view.Layout.init(view), pick);
+    try std.testing.expect(pass.command == null or pass.command.? != .new_flag);
+    s.query.text.insert("met luido ", true);
     pass.command = null;
     script_view.paintPicker(&s, &e.map, &pass, script_view.Layout.init(view), pick);
     try std.testing.expectEqual(flag.id, pass.command.?.value);

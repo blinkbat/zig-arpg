@@ -243,11 +243,19 @@ pub const Bedroll = struct {
     seed_variation: u16 = 0,
 };
 
+pub const HookPole = struct {
+    post: enum { slim, stout, tapered } = .stout,
+    ring: enum { hoop, double, toothed } = .hoop,
+    wrap: enum { bare, cord, cloth } = .cloth,
+    footing: enum { bare, stones } = .stones,
+    seed_variation: u16 = 0,
+};
+
 pub const Kind = std.meta.FieldEnum(Recipes);
 
 pub fn specimen(kind: Kind) bool {
     return switch (kind) {
-        .tree, .snag, .fungal_snag, .grass, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => true,
+        .tree, .bush, .snag, .fungal_snag, .grass, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .hook_pole => true,
         .mother_lantern, .fungal_warden, .fungal_brawler => false,
     };
 }
@@ -275,6 +283,7 @@ pub fn Override(comptime R: type) type {
 
 pub const Style = union(enum) {
     tree: Override(Tree),
+    bush: Override(Tree),
     snag: Override(Snag),
     fungal_snag: Override(FungalSnag),
     flowers: Override(Flowers),
@@ -299,6 +308,7 @@ pub const Style = union(enum) {
     weapon_rack: Override(WeaponRack),
     goods_table: Override(GoodsTable),
     bedroll: Override(Bedroll),
+    hook_pole: Override(HookPole),
 
     pub const Model = std.meta.Tag(Style);
 
@@ -391,6 +401,7 @@ pub const Style = union(enum) {
 
 pub const Recipes = struct {
     tree: Tree = .{},
+    bush: Tree = .{},
     snag: Snag = .{},
     fungal_snag: FungalSnag = .{},
     grass: Grass = .{},
@@ -417,6 +428,7 @@ pub const Recipes = struct {
     weapon_rack: WeaponRack = .{},
     goods_table: GoodsTable = .{},
     bedroll: Bedroll = .{},
+    hook_pole: HookPole = .{},
 
     pub fn with(recipes: Recipes, style: ?Style) Recipes {
         var out = recipes;
@@ -431,12 +443,16 @@ pub const Recipes = struct {
         return out;
     }
 
+    pub fn canopyOf(recipes: Recipes, bush: bool) Tree {
+        return if (bush) recipes.bush else recipes.tree;
+    }
+
     pub fn snagOf(recipes: Recipes, fungal: bool) Snag {
         return if (fungal) recipes.fungal_snag.bones() else recipes.snag;
     }
 
     pub fn sameTrunks(a: Recipes, b: Recipes) bool {
-        return a.matches(b, .tree) and a.matches(b, .snag) and a.matches(b, .fungal_snag);
+        return a.matches(b, .tree) and a.matches(b, .bush) and a.matches(b, .snag) and a.matches(b, .fungal_snag);
     }
 
     pub fn matches(a: Recipes, b: Recipes, kind: Kind) bool {
@@ -465,16 +481,16 @@ pub const Recipes = struct {
     pub fn description(recipes: Recipes, kind: Kind, row: usize) [:0]const u8 {
         const seed = "Vary each specimen at its\nexisting site.";
         return switch (kind) {
-            .tree => switch (rowField(Tree, row)) {
+            .tree, .bush => switch (rowField(Tree, row)) {
                 .trunk => "Shape the main stem\nfrom root to crown.",
-                .branching => switch (recipes.tree.branching) {
+                .branching => switch (recipes.canopyOf(kind == .bush).branching) {
                     .spiral => "Successive branches turn\naround the trunk.",
                     .opposite_pairs => "Two branches share a level\nand grow in opposite directions.",
                     .whorled => "Three branches radiate\nfrom each trunk level.",
                 },
                 .crown => "Change how far branches\nreach, rise or hang.",
                 .leaf_shape => "Set the outline and fold\nof each leaf.",
-                .arrangement => switch (recipes.tree.arrangement) {
+                .arrangement => switch (recipes.canopyOf(kind == .bush).arrangement) {
                     .tip_cluster => "Group leaves at the\nend of each branch.",
                     .alternate => "Place one leaf per node,\nalternating sides.",
                     .opposite => "Place a pair of leaves\nacross from one another.",
@@ -658,6 +674,13 @@ pub const Recipes = struct {
                 .blanket => "Change how the blanket lies.",
                 .pillow => "Add or remove the\nbundled pillow.",
                 .seed_variation => "Vary the folds.",
+            },
+            .hook_pole => switch (rowField(HookPole, row)) {
+                .post => "Change the thickness and\ntaper of the post.",
+                .ring => "Choose the iron that\nthe hook catches.",
+                .wrap => "Bind the post with cord\nor a strip of cloth.",
+                .footing => "Set stones around the base.",
+                .seed_variation => "Vary the wood and stones.",
             },
             .mother_lantern => switch (rowField(MotherLantern, row)) {
                 .neck => "Set how far the head\nstrains from the body.",

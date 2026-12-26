@@ -25,17 +25,17 @@ const calc = @import("calc.zig");
 
 const bindings = controls.bindings;
 const v2 = rl.Vector2.init;
-const meter_border_pad = 4;
-const health_bar = rl.Rectangle.init(hud_margin.x + 2 * dial_radius + 12 + meter_border_pad, 24, 300, 19);
-const meter_gap = 6;
+const meter_border_pad = hud_meters.meter_border_pad;
+const health_bar = hud_meters.health_bar;
+const meter_gap = hud_meters.meter_gap;
 const Indicators = ailment_model.Indicators;
-const equipment_gap = 12;
-const loot_banner_title = 28;
-const loot_toast_width = 254;
-const loot_toast_height = 46;
-const loot_toast_gap = 6;
-const tip_body_size = 32;
-const tip_inset = 32;
+const equipment_gap = hud_equipment.equipment_gap;
+const loot_banner_title = hud_loot.loot_banner_title;
+const loot_toast_width = hud_loot.loot_toast_width;
+const loot_toast_height = hud_loot.loot_toast_height;
+const loot_toast_gap = hud_loot.loot_toast_gap;
+const tip_body_size = hud_tips.tip_body_size;
+const tip_inset = hud_tips.tip_inset;
 const hud_margin = hud.hud_margin;
 const View = hud.View;
 const SaveNotice = save_notice.SaveNotice;
@@ -356,7 +356,7 @@ test "loot banners, interaction prompts and status meters fit the lower HUD" {
             try std.testing.expect(loot_banner_title * layout.banner_scale >= legible_title);
             if (count.toasts > 0) {
                 const toast_height = lootStackExtent(count.toasts, loot_toast_height, loot_toast_gap) * layout.toast_scale;
-                const toasts = rl.Rectangle.init(edge - loot_toast_width, layout.toast_bottom - toast_height, loot_toast_width, toast_height);
+                const toasts = rl.Rectangle.init(edge - layout.toastWidth(), layout.toast_bottom - toast_height, layout.toastWidth(), toast_height);
                 try std.testing.expect(toasts.y > mana_bar.y + mana_bar.height);
                 try std.testing.expect(layout.toast_bottom <= purse.y - loot_toast_gap);
                 if (view.w >= 1280) try std.testing.expectEqual(purse.y - loot_toast_gap, layout.toast_bottom);

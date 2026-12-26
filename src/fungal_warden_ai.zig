@@ -56,6 +56,10 @@ fn size(f: *const Foe) f32 {
     return f.fungal_build.size;
 }
 
+pub fn sproutReach(f: *const Foe) f32 {
+    return blow(.sprout).reach * size(f);
+}
+
 pub fn blow(move: Move) foes.Blow {
     return foes.fungal_blows.get(move);
 }
@@ -154,12 +158,11 @@ pub fn muster(f: *Foe, standing: u8) void {
     const m = if (f.fungal_motion) |*moving| moving else return;
     const bereft = m.company > 0 and standing == 0;
     m.company = standing;
-    if (f.state == .idle or f.state == .returning) {
-        m.riled = false;
-    } else if (bereft) {
+    if (bereft and f.state != .idle) {
         m.riled = true;
         f.wait(Move, .summon).* = blow(.summon).cooldown;
     }
+    if (f.state == .idle or f.state == .returning) m.riled = false;
 }
 
 // Whether the fight calls for the move, cooldown aside.
@@ -397,14 +400,10 @@ fn tread(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) ai.St
     return land(f, at, footfall.reach * size(f), footfall.damage, 0.62, prey, area, effects);
 }
 
+const scuff = ai.Dust{ .count = 3, .splash = 1.2, .speed = 1.4, .size = 1.3 };
+
 pub fn kickDust(at: V, reach: f32, strength: f32, effects: *fx.Effects, area: *arena.Arena) void {
-    const rim = 12;
-    for (0..rim) |i| {
-        const dir = calc.heading(@as(f32, @floatFromInt(i)) * std.math.tau / rim, 0);
-        const edge = area.walkingPoint(calc.offsetXZ(at, dir, 0.72 * reach));
-        if (!combat.sameLevel(at, edge) or !combat.clearTorso(at, edge, area)) continue;
-        if (!fx.splashAt(effects, edge, area, 3, 1.2 * strength)) effects.burstScaled(.landing_dust, edge, dir, 3, 1.4 * strength, 1.3 * strength);
-    }
+    scuff.ring(at, 0.72 * reach, 12, strength, effects, area);
 }
 
 // Stone and dirt thrown up under a landing blow, with spores shaken off him.
@@ -566,7 +565,12 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             const side = swing.side orelse {
                 if (f.timer > 0) return .{};
                 const at = area.walkingPoint(f.pos.add(f.face.scale(fungal.Slaps.slam_out * size(f))));
-                return .{ .strike = land(f, at, fungal.Slaps.slam_reach * size(f), fungal.Slaps.slam_damage, 1.15, prey, area, effects) };
+                var slam = land(f, at, fungal.Slaps.slam_reach * size(f), fungal.Slaps.slam_damage, 1.15, prey, area, effects);
+                if (slam.hit) |*hit| {
+                    hit.shove = attack.shove;
+                    hit.hurt_flash = attack.hurt_flash;
+                }
+                return .{ .strike = slam };
             };
             if (f.landed or t * attack.tell > swing.start + swing.time) return .{};
             return .{ .strike = .{ .hit = lashed(f, past[side], side, attack, prey, area) orelse return .{} } };

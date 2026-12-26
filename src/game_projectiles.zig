@@ -3,6 +3,7 @@ const game = @import("game.zig");
 const progression = @import("progression.zig");
 const game_attack = @import("game_attack.zig");
 const game_harm = @import("game_harm.zig");
+const game_hook = @import("game_hook.zig");
 const game_surroundings = @import("game_surroundings.zig");
 const projectiles = @import("projectile.zig");
 const foe_model = @import("foe.zig");
@@ -23,11 +24,11 @@ const BowShot = projectiles.BowShot;
 const Firebolt = projectiles.Firebolt;
 const Flight = projectiles.Flight;
 const Foe = foe_model.Foe;
-const Sparks = struct { count: usize, power: f32 };
+pub const Sparks = struct { count: usize, power: f32 };
 const Spine = projectiles.Spine;
 const V = rl.Vector3;
 const arrow_sparks = Sparks{ .count = 5, .power = 0.42 };
-const bolt_pitch: f32 = -0.055;
+const ricochet_sparks = Sparks{ .count = 9, .power = 0.55 };
 const bolt_sparks = Sparks{ .count = 8, .power = 0.5 };
 pub const deadeye_speed_scale = hero_action.percentFactor(Capstone.deadeye_bonus_percent, false);
 const spine_blow = foe_model.spine_blow;
@@ -43,15 +44,28 @@ pub fn fireArrow(g: *Game, shot: *const BowShot, area: *arena.Arena) void {
     if (g.traveler.arrows == 0) return;
     g.traveler.arrows -= 1;
     game_harm.jolt(&g.feel, .{ .high = shot.weight.rumble });
-    const dir = g.bow_direction;
-    const nock = bow.nockAt(g.bowShelf(), dir, shot.pull);
-    if (!clearLaunch(&g.fx, v(g.pos.x, nock.y, g.pos.z), nock, dir.negate(), arrow_sparks, area)) return;
-    g.shots.appendAssumeCapacity(.{
-        .flight = .{ .tip = nock, .dir = dir },
+    const arrow = nocked(g, shot);
+    if (!clearLaunch(&g.fx, bowBore(g, arrow), arrow.flight.tip, arrow.flight.dir.negate(), arrow_sparks, area)) return;
+    g.shots.appendAssumeCapacity(arrow);
+}
+
+fn nocked(g: *const Game, shot: *const BowShot) Arrow {
+    return .{
+        .flight = .{ .tip = bow.nockAt(g.bowShelf(), g.bow_direction, shot.pull), .dir = g.bow_direction },
         .shot = shot,
+        .aimed = g.target != null,
         .reach_scale = g.traveler.stats.factor(.bow_reach),
         .speed_scale = if (g.traveler.passives.hasCapstone(.deadeye)) deadeye_speed_scale else 1,
-    });
+    };
+}
+
+fn bowBore(g: *const Game, arrow: Arrow) V {
+    return v(g.pos.x, arrow.flight.tip.y, g.pos.z);
+}
+
+pub fn chargedCourse(g: *const Game, area: *arena.Arena) Arrow.Course {
+    const arrow = nocked(g, &hero_action.charged_shot);
+    return if (area.clearStrike(bowBore(g, arrow), arrow.flight.tip)) arrow.course(&g.foes, area) else .{};
 }
 
 pub fn sparksAt(effects: *fx.Effects, at: V, dir: V, sparks: Sparks) void {
@@ -61,6 +75,7 @@ pub fn sparksAt(effects: *fx.Effects, at: V, dir: V, sparks: Sparks) void {
 pub fn advanceProjectiles(g: *Game, before: V, area: *arena.Arena, can_hit: bool) void {
     advanceArrows(g, area, can_hit);
     advanceFirebolts(g, area, can_hit);
+    game_hook.advance(g, area, can_hit);
     arc.advance(&g.arcs);
     advanceSpines(g, before, area, can_hit);
     advanceFireballs(g, before, area, can_hit);
@@ -84,12 +99,12 @@ pub fn advanceFungi(g: *Game, area: *arena.Arena, can_hit: bool) void {
     if (out.tremor) |tremor| game_harm.groundImpact(g, tremor);
     const struck = out.struck orelse return;
     const blow = foe_model.fungal_blows.get(struck.move);
-    game_harm.receiveHit(g, null, blow.damage, struck.away, blow.crushing, .{}, area);
+    game_harm.receiveHit(g, null, .{ .damage = blow.damage, .away = struck.away, .crushing = blow.crushing }, area);
 }
 
 pub fn advanceHazards(g: *Game, area: *arena.Arena, can_hit: bool) void {
     const out = g.hazards.step(hazardTarget(g, can_hit), area, &g.fx);
-    if (out.struck) |away| game_harm.receiveHit(g, null, foe_model.Lantern.blows.get(.spit).damage, away, false, .{}, area);
+    if (out.struck) |away| game_harm.receiveHit(g, null, .{ .damage = foe_model.Lantern.blows.get(.spit).damage, .away = away, .crushing = false }, area);
     if (out.burn != 0 and g.state == .playing) {
         game_harm.hurt(g, out.burn, area);
         g.fx.burst(.goo, g.pos, zero, 6, 0.4);
@@ -102,12 +117,45 @@ pub fn advanceHazards(g: *Game, area: *arena.Arena, can_hit: bool) void {
     }
 }
 
+fn passFires(g: *Game, from: V, to: V, shot: arena.Arena.Seeker, area: *arena.Arena) arena.Arena.Passage {
+    var passage = area.firesCrossed(from, to, shot);
+    while (passage.nextSwitched()) |i| {
+        const fire = area.braziers()[i];
+        area.setBurning(i, !fire.burning);
+        const heart = fire.catches().?.heart();
+        if (!fire.burning) g.fx.cinders(heart, zero, 14, 0.9) else g.fx.chill(heart, zero, 7, 16);
+    }
+    return passage;
+}
+
+fn trailCharge(g: *Game, arrow: *const Arrow) void {
+    const element = arrow.carries() orelse return;
+    const at = arrow.flight.tip;
+    if (arrow.flight.stopped != null) return switch (element) {
+        .fire => g.fx.cinders(at, arrow.flight.dir.negate(), 9, 0.9),
+        .frost => g.fx.chill(at, arrow.flight.dir.negate(), 3, 10),
+    };
+    const drift = arrow.flight.dir.scale(1.1);
+    switch (element) {
+        .fire => g.fx.cinders(at, drift, 1, 0.3),
+        .frost => g.fx.chill(at, drift, 0, 1),
+    }
+}
+
 pub fn advanceArrows(g: *Game, area: *arena.Arena, can_hit: bool) void {
+    const foes: []const Foe = if (can_hit) &g.foes else &.{};
     var i = g.shots.len;
     while (projectiles.nextFlying(&g.shots, &i, Arrow.fade_time)) |arrow| {
         const shot = arrow.shot;
-        switch (arrow.advance(if (can_hit) &g.foes else &.{}, area)) {
+        const from = arrow.flight.tip;
+        const outcome = arrow.advance(foes, area);
+        const passage = passFires(g, from, arrow.flight.tip, arrow.seeker(), area);
+        arrow.take(passage.carries());
+        if (passage.changed and outcome == .clear) arrow.steer(foes, area);
+        trailCharge(g, arrow);
+        switch (outcome) {
             .clear => {},
+            .ricochet => |at| sparksAt(&g.fx, at, arrow.flight.dir, ricochet_sparks),
             .cover => sparksAt(&g.fx, arrow.flight.tip, arrow.flight.dir.negate(), arrow_sparks),
             .foe => |hit| {
                 const direction = arrow.flight.headingXZ();
@@ -120,7 +168,7 @@ pub fn advanceArrows(g: *Game, area: *arena.Arena, can_hit: bool) void {
 
 pub fn spellTip(g: *Game, area: *arena.Arena) ?V {
     const tip = game_attack.castPoint(g);
-    return if (clearLaunch(&g.fx, combat.torso(g.pos), tip, g.aimProjectile(tip, bolt_pitch).negate(), bolt_sparks, area)) tip else null;
+    return if (clearLaunch(&g.fx, combat.torso(g.pos), tip, g.aimProjectile(tip, Firebolt.pitch).negate(), bolt_sparks, area)) tip else null;
 }
 
 pub fn clearLaunch(effects: *fx.Effects, bore: V, tip: V, back: V, sparks: Sparks, area: *arena.Arena) bool {
@@ -130,16 +178,34 @@ pub fn clearLaunch(effects: *fx.Effects, bore: V, tip: V, back: V, sparks: Spark
 }
 
 pub fn fireBolt(g: *Game, area: *arena.Arena) void {
-    const tip = spellTip(g, area) orelse return;
+    const chest = combat.torso(g.pos);
+    const aimed = g.target != null;
+    var tip = game_attack.castPoint(g);
+    var dir = g.aimProjectile(tip, Firebolt.pitch);
+    if (!aimed) if (Firebolt.coldFire(chest, g.face, Firebolt.reach, &g.foes, area)) |mark| {
+        dir = mark.subtract(chest).normalize();
+        tip = chest.add(dir.scale(combat.spell_reach));
+    };
+    const clear = clearLaunch(&g.fx, chest, tip, dir.negate(), bolt_sparks, area);
+    const passage = passFires(g, chest, if (clear) tip else Flight.coveredTip(chest, tip, area), .firebolt, area);
+    if (!clear) return;
     const damage = game_attack.spellDamage(g, hero_action.spellTuning(.firebolt, false));
-    g.firebolts.appendAssumeCapacity(.{ .flight = .{ .tip = tip, .dir = g.aimProjectile(tip, bolt_pitch) }, .damage = damage });
+    var bolt = Firebolt{ .flight = .{ .tip = tip, .dir = dir }, .damage = damage, .aimed = aimed };
+    if (passage.switches) bolt.steer(&g.foes, area);
+    g.firebolts.appendAssumeCapacity(bolt);
 }
 
 pub fn advanceFirebolts(g: *Game, area: *arena.Arena, can_hit: bool) void {
     var i = g.firebolts.len;
     while (projectiles.nextFlying(&g.firebolts, &i, Firebolt.fade_time)) |bolt| {
-        const result = bolt.advance(if (can_hit) &g.foes else &.{}, area);
-        if (result == .clear) continue;
+        const from = bolt.flight.tip;
+        const foes: []const Foe = if (can_hit) &g.foes else &.{};
+        const result = bolt.advance(foes, area);
+        const passage = passFires(g, from, bolt.flight.tip, .firebolt, area);
+        if (result == .clear) {
+            if (passage.switches) bolt.steer(foes, area);
+            continue;
+        }
         sparksAt(&g.fx, bolt.flight.tip, bolt.flight.dir.negate(), bolt_sparks);
         if (result == .foe) {
             const hit = result.foe;
@@ -188,7 +254,7 @@ pub fn advanceFireballs(g: *Game, before: V, area: *arena.Arena, can_hit: bool) 
                 g.fx.burstAt(.spark, at, recoil.scale(0.45), 14, 1.21);
                 if (event == .hero) {
                     const blow = foe_model.imp_blows.get(.throw);
-                    game_harm.receiveHit(g, null, blow.damage, dir, false, .{ .burning = blow.burning }, area);
+                    game_harm.receiveHit(g, null, .{ .damage = blow.damage, .away = dir, .crushing = false, .afflictions = .{ .burning = blow.burning } }, area);
                 }
             },
         }
@@ -204,7 +270,7 @@ pub fn advanceSpines(g: *Game, before: V, area: *arena.Arena, can_hit: bool) voi
             .hero => {
                 sparksAt(&g.fx, spine.flight.tip, spine.flight.dir.negate(), spine_hit_sparks);
                 const away = spine.flight.headingXZ();
-                game_harm.receiveHit(g, null, spine_blow.damage, away, false, .{}, area);
+                game_harm.receiveHit(g, null, .{ .damage = spine_blow.damage, .away = away, .crushing = false }, area);
             },
         }
     }

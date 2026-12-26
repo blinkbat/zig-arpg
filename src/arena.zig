@@ -8,6 +8,7 @@ const calc = @import("calc.zig");
 const nav = @import("arena_navigation.zig");
 pub const visibility = @import("arena_sight.zig");
 pub const masonry = @import("masonry.zig");
+const Pole = @import("hook_pole.zig").Pole;
 pub const terrain = @import("terrain.zig");
 const map_settings = @import("map_settings.zig");
 const world = @import("world.zig");
@@ -40,6 +41,7 @@ pub const facingOf = arena_props.facingOf;
 pub const spawnSlotsNeeded = arena_props.spawnSlotsNeeded;
 pub const Gate = arena_props.Gate;
 pub const FireKind = arena_props.FireKind;
+pub const Element = arena_props.Element;
 pub const Brazier = arena_props.Brazier;
 pub const Stance = arena_props.Stance;
 const Ruin = arena_props.Ruin;
@@ -266,6 +268,7 @@ pub const Arena = struct {
     loaded_layout: *Layout = undefined,
     staging: *Layout = undefined,
     generation: u64 = 0,
+    fire_version: u64 = 0,
     grounds: [2]terrain.Ground = undefined,
     current_ground: usize = 0,
     trunk_profiles: [max_trees]wood.Limb = undefined,
@@ -530,6 +533,170 @@ pub const Arena = struct {
             self.refreshLadders();
             return;
         }
+    }
+
+    pub fn setBurning(self: *Arena, i: usize, burning: bool) void {
+        self.loaded_layout.braziers.slice()[i].burning = burning;
+    }
+
+    pub fn advanceFires(self: *Arena, dt: f32) void {
+        var changed = false;
+        for (self.loaded_layout.braziers.slice()) |*fire| changed = fire.smoulder(dt) or changed;
+        if (changed) self.fire_version +%= 1;
+    }
+
+    pub fn resetFires(self: *Arena) void {
+        for (self.loaded_layout.braziers.slice()) |*fire| fire.burning = fire.starts_lit;
+    }
+
+    pub fn firesNear(self: *const Arena, a: V, b: V) buckets.Near {
+        return self.loaded_layout.firesNear(a, b);
+    }
+
+    // What a shot carries, lights and puts out as it meets the fires between two points in order.
+    pub const Passage = struct {
+        area: *const Arena,
+        from: V,
+        to: V,
+        shot: Seeker,
+        changed: bool = false,
+        switches: bool = false,
+        last: ?Entry = null,
+
+        const Entry = struct {
+            at: f32,
+            fire: usize,
+
+            fn before(a: Entry, b: Entry) bool {
+                return if (a.at == b.at) a.fire < b.fire else a.at < b.at;
+            }
+        };
+
+        pub fn carries(p: Passage) ?Element {
+            return p.shot.carries();
+        }
+
+        // The next fire this shot lights or puts out.
+        pub fn nextSwitched(p: *Passage) ?usize {
+            while (p.nextDrawn()) |met| {
+                const fire = &p.area.braziers()[met.fire];
+                const after = fire.exchange(p.carries());
+                p.last = met;
+                p.shot = p.shot.taking(after.carries);
+                p.changed = true;
+                if (after.burning == fire.burning) continue;
+                p.switches = true;
+                return met.fire;
+            }
+            return null;
+        }
+
+        fn nextDrawn(p: *const Passage) ?Entry {
+            var nearest: ?Entry = null;
+            var near = p.area.firesNear(p.from, p.to);
+            while (near.next()) |i| {
+                const fire = &p.area.braziers()[i];
+                if (!p.shot.drawnTo(fire)) continue;
+                const flame = fire.catches() orelse continue;
+                const met = Entry{ .at = flame.crossedBy(p.from, p.to) orelse continue, .fire = i };
+                if (p.last) |last| if (!last.before(met)) continue;
+                if (nearest) |found| if (!met.before(found)) continue;
+                nearest = met;
+            }
+            return nearest;
+        }
+    };
+
+    pub fn firesCrossed(self: *const Arena, from: V, to: V, shot: Seeker) Passage {
+        return .{ .area = self, .from = from, .to = to, .shot = shot };
+    }
+
+    pub fn passage(self: *const Arena, from: V, to: V, shot: Seeker) Passage {
+        var crossed = self.firesCrossed(from, to, shot);
+        while (crossed.nextSwitched()) |_| {}
+        return crossed;
+    }
+
+    pub fn ricochetStones(self: *const Arena) []const Block {
+        return self.loaded_layout.mirrors.constSlice();
+    }
+
+    pub const Bounce = struct { fraction: f32, normal: V };
+
+    // Only the broad faces of a ricochet stone turn a shot. Its ends and top stop it.
+    pub fn bounceOff(self: *const Arena, a: V, b: V) ?Bounce {
+        var nearest: ?Bounce = null;
+        for (self.loaded_layout.mirrors.constSlice()) |box| {
+            var t = Interval{};
+            if (!t.solid(a, b, box)) continue;
+            if (nearest) |found| if (t.low >= found.fraction) continue;
+            const at = a.lerp(b, t.low);
+            const side = box.local(at.x, at.z);
+            if (box.d - @abs(side.y) > touch_eps) continue;
+            const out = box.turn.apply(0, std.math.sign(side.y));
+            if ((b.x - a.x) * out.x + (b.z - a.z) * out.y >= 0) continue;
+            nearest = .{ .fraction = t.low, .normal = v(out.x, 0, out.y) };
+        }
+        return nearest;
+    }
+
+    const mark_near: f32 = 0.05;
+    const mark_edge: f32 = 0.25;
+
+    pub const Seeker = union(enum) {
+        arrow: ?Element,
+        firebolt,
+
+        pub fn carries(s: Seeker) ?Element {
+            return switch (s) {
+                .arrow => |element| element,
+                .firebolt => .fire,
+            };
+        }
+
+        // A Firebolt burns through cold, so only an arrow swaps what it carries.
+        fn taking(s: Seeker, element: ?Element) Seeker {
+            return switch (s) {
+                .arrow => .{ .arrow = element },
+                .firebolt => .firebolt,
+            };
+        }
+
+        fn drawnTo(s: Seeker, fire: *const Brazier) bool {
+            return switch (s) {
+                .arrow => |element| fire.reacts(element),
+                .firebolt => fire.unlit(),
+            };
+        }
+    };
+
+    // The next thing along `heading` that would change a shot or be changed by it, whatever its height.
+    pub fn markAhead(self: *const Arena, from: V, heading: V, reach: f32, seeker: Seeker) ?V {
+        const end = calc.offsetXZ(from, heading, reach);
+        var along = reach;
+        var mark: ?V = null;
+        var near = self.firesNear(from, end);
+        while (near.next()) |i| {
+            const fire = &self.braziers()[i];
+            if (!seeker.drawnTo(fire)) continue;
+            const flame = fire.catches() orelse continue;
+            const heart = flame.heart();
+            const dx = heart.x - from.x;
+            const dz = heart.z - from.z;
+            const ahead = dx * heading.x + dz * heading.z;
+            if (ahead < mark_near or ahead >= along or @abs(dx * heading.z - dz * heading.x) > flame.radius) continue;
+            along = ahead;
+            mark = v(from.x + heading.x * ahead, heart.y, from.z + heading.z * ahead);
+        }
+        if (seeker == .arrow) for (self.loaded_layout.mirrors.constSlice()) |box| {
+            var t = Interval{};
+            if (!t.footprint(from, end, box, 0, 0)) continue;
+            const ahead = t.low * reach - mark_near;
+            if (ahead < mark_near or ahead >= along) continue;
+            along = ahead;
+            mark = v(from.x + heading.x * ahead, std.math.clamp(from.y, box.bottom + mark_edge, box.top - mark_edge), from.z + heading.z * ahead);
+        };
+        return mark;
     }
 
     pub fn dropLadder(self: *Arena, i: usize) void {
@@ -824,6 +991,10 @@ pub const Arena = struct {
 
     pub fn braziers(self: *const Arena) []const Brazier {
         return self.loaded_layout.braziers.constSlice();
+    }
+
+    pub fn hookPoles(self: *const Arena) []const Pole {
+        return self.loaded_layout.hook_poles.constSlice();
     }
 
     pub fn ruins(self: *const Arena) []const Ruin {
@@ -1125,7 +1296,10 @@ pub const Arena = struct {
                     if (next.props.len + next.drop_boulders.len == max_props) return error.TooManyProps;
                     if (cap == .campers) next.campers.append(p) catch return error.TooManyCampers;
                     if (!raw.isLooseBoulder()) {
-                        next.props.appendAssumeCapacity(propOf(p));
+                        const prop = propOf(p);
+                        next.props.appendAssumeCapacity(prop);
+                        if (p.kind == .ricochet_stone) next.mirrors.appendAssumeCapacity(prop.box);
+                        if (p.kind == .hook_pole) next.hook_poles.appendAssumeCapacity(.of(p));
                         if (litKind(p.kind)) next.braziers.append(brazierOf(p)) catch return error.TooManyBraziers;
                     } else if (!raw.isDropBoulder()) {
                         next.drop_boulders.appendAssumeCapacity(.of(raw, ground, null));
@@ -1454,7 +1628,7 @@ pub const Arena = struct {
             const start = brazier.local(a);
             const end = brazier.local(b);
             var t = Interval{};
-            if (brazier.kind != .brazier) {
+            if (!brazier.bowled()) {
                 const head = brazier.torchHead();
                 const half = Brazier.torch_strike_half;
                 const za = start.z - brazier.torchShaftZ(start.y);

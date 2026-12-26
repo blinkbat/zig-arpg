@@ -65,12 +65,12 @@ pub fn bowBlocks(p: placement.Placement) [bow_blocks]masonry.Block {
     return result;
 }
 
-pub fn build(p: Piece, random: std.Random, sink: anytype) void {
+pub fn build(p: Piece, wood: Part, random: std.Random, sink: anytype) void {
     switch (p) {
-        .shipwreck => hull(sink, random),
-        .plank => plank(sink, random),
-        .crate => crate(sink, random),
-        .barrel => barrel(sink, random),
+        .shipwreck => hull(sink, wood, random),
+        .plank => plank(sink, wood, random),
+        .crate => crate(sink, wood, random),
+        .barrel => barrel(sink, wood, random),
     }
 }
 
@@ -127,8 +127,6 @@ const stations = [_]Station{
 };
 const stem: f32 = stations.len - 1;
 const hull_spine = [_]V{ v(0, 0.12, -2.62), v(0, 0.10, 1.11), v(0, 0.39, 2.24), v(0, 0.91, 2.83), v(0, 1.61, 3.01), v(0.015, 2.44, 3.20) };
-const timber: Part = .wreck_wood;
-const scrap: Part = .debris_wood;
 
 fn flank(at: Station, side: f32, rise: f32) V {
     const flare = rise * (1.67 - 0.67 * rise);
@@ -140,7 +138,7 @@ fn shell(at: f32, side: f32, rise: f32) V {
     return lerp(flank(stations[i], side, rise), flank(stations[i + 1], side, rise), at - @as(f32, @floatFromInt(i)));
 }
 
-fn strake(sink: anytype, random: std.Random, side: f32, low: f32, high: f32, start: f32, end: f32) void {
+fn strake(sink: anytype, wood: Part, random: std.Random, side: f32, low: f32, high: f32, start: f32, end: f32) void {
     const inset = v(-side * 0.086, 0.023, 0);
     var edges: std.BoundedArray(Edge, stations.len + 2) = .{};
     const split = @min((end - start) * 0.19, 0.23);
@@ -150,11 +148,11 @@ fn strake(sink: anytype, random: std.Random, side: f32, low: f32, high: f32, sta
         edges.appendAssumeCapacity(.{ .a = shell(at, side, high), .b = shell(at, side, low), .inset = inset });
     }
     edges.appendAssumeCapacity(.{ .a = shell(end, side, high), .b = shell(end - split * 0.72, side, low), .inset = inset });
-    board(sink, timber, edges.constSlice(), paper.tint(timber.color(), between(random, 0.60, 1.17)));
+    board(sink, wood, edges.constSlice(), paper.tint(wood.color(), between(random, 0.60, 1.17)));
 }
 
-fn hull(sink: anytype, random: std.Random) void {
-    const frame = paper.tint(timber.color(), 0.78);
+fn hull(sink: anytype, wood: Part, random: std.Random) void {
+    const frame = paper.tint(wood.color(), 0.78);
     for ([_]f32{ -1, 1 }) |side| {
         for (1..stations.len - 1) |i| {
             const at = stations[i];
@@ -167,57 +165,57 @@ fn hull(sink: anytype, random: std.Random) void {
                 edge.* = .{ .a = point.subtract(half), .b = point.add(half), .inset = inset };
             }
             edges[3].b.y -= between(random, 0.04, 0.15);
-            board(sink, timber, &edges, paper.tint(frame, between(random, 0.77, 1.30)));
+            board(sink, wood, &edges, paper.tint(frame, between(random, 0.77, 1.30)));
         }
     }
 
-    strake(sink, random, -1, 0.025, 0.17, 0.52, stem - 0.3);
-    strake(sink, random, -1, 0.19, 0.34, 0.22, stem);
-    strake(sink, random, -1, 0.36, 0.50, 1.45, stem);
-    strake(sink, random, -1, 0.54, 0.66, 0.11, 2.48);
-    strake(sink, random, -1, 0.56, 0.72, 3.12, stem);
-    strake(sink, random, -1, 0.76, 0.86, 1.05, 4.56);
-    strake(sink, random, -1, 0.91, 1.01, 0.08, stem);
-    strake(sink, random, 1, 0.025, 0.17, 0.73, stem - 0.18);
-    strake(sink, random, 1, 0.19, 0.33, 1.41, stem);
-    strake(sink, random, 1, 0.35, 0.47, 0.34, 2.72);
-    strake(sink, random, 1, 0.36, 0.50, 4.13, stem);
-    strake(sink, random, 1, 0.52, 0.68, 5.35, stem);
-    strake(sink, random, 1, 0.73, 0.87, 6.25, stem);
+    strake(sink, wood, random, -1, 0.025, 0.17, 0.52, stem - 0.3);
+    strake(sink, wood, random, -1, 0.19, 0.34, 0.22, stem);
+    strake(sink, wood, random, -1, 0.36, 0.50, 1.45, stem);
+    strake(sink, wood, random, -1, 0.54, 0.66, 0.11, 2.48);
+    strake(sink, wood, random, -1, 0.56, 0.72, 3.12, stem);
+    strake(sink, wood, random, -1, 0.76, 0.86, 1.05, 4.56);
+    strake(sink, wood, random, -1, 0.91, 1.01, 0.08, stem);
+    strake(sink, wood, random, 1, 0.025, 0.17, 0.73, stem - 0.18);
+    strake(sink, wood, random, 1, 0.19, 0.33, 1.41, stem);
+    strake(sink, wood, random, 1, 0.35, 0.47, 0.34, 2.72);
+    strake(sink, wood, random, 1, 0.36, 0.50, 4.13, stem);
+    strake(sink, wood, random, 1, 0.52, 0.68, 5.35, stem);
+    strake(sink, wood, random, 1, 0.73, 0.87, 6.25, stem);
 
     var keel: [hull_spine.len]Edge = undefined;
     for (hull_spine, &keel) |p, *edge| {
         edge.* = .{ .a = p.add(v(-0.105, 0, 0)), .b = p.add(v(0.105, 0, 0)), .inset = v(0, -0.13, -0.12) };
     }
     keel[keel.len - 1].a.y -= 0.11;
-    board(sink, timber, &keel, paper.tint(frame, 1.28));
+    board(sink, wood, &keel, paper.tint(frame, 1.28));
 
     for ([_]f32{ -0.52, -0.29, -0.08, 0.17, 0.39, 0.62 }) |x| {
         const y = between(random, 0.19, 0.29);
-        beam(sink, timber, v(x, y, between(random, -2.51, -1.2)), v(x + between(random, -0.17, 0.18), y + 0.12, between(random, 0.2, 1.73)), v(0.098, 0, 0), 0.08, 0.12, paper.tint(frame, between(random, 0.84, 1.28)));
+        beam(sink, wood, v(x, y, between(random, -2.51, -1.2)), v(x + between(random, -0.17, 0.18), y + 0.12, between(random, 0.2, 1.73)), v(0.098, 0, 0), 0.08, 0.12, paper.tint(frame, between(random, 0.84, 1.28)));
     }
-    beam(sink, timber, v(-1.34, 1.54, -1.77), v(0.88, 0.32, -0.87), v(0, 0, 0.115), 0.12, 0.15, frame);
-    beam(sink, timber, v(-0.74, 0.64, 1.84), v(0.78, 0.28, 0.47), v(0, 0, 0.14), 0.10, -0.19, paper.tint(frame, 1.27));
-    beam(sink, timber, v(-0.74, 0.13, -0.73), v(0.88, 0.79, 0.70), v(0, 0, 0.17), 0.11, 0.21, paper.tint(frame, 1.06));
+    beam(sink, wood, v(-1.34, 1.54, -1.77), v(0.88, 0.32, -0.87), v(0, 0, 0.115), 0.12, 0.15, frame);
+    beam(sink, wood, v(-0.74, 0.64, 1.84), v(0.78, 0.28, 0.47), v(0, 0, 0.14), 0.10, -0.19, paper.tint(frame, 1.27));
+    beam(sink, wood, v(-0.74, 0.13, -0.73), v(0.88, 0.79, 0.70), v(0, 0, 0.17), 0.11, 0.21, paper.tint(frame, 1.06));
 }
 
-fn plank(sink: anytype, random: std.Random) void {
+fn plank(sink: anytype, wood: Part, random: std.Random) void {
     const reach = between(random, 0.53, 0.84);
     const half = between(random, 0.09, 0.16);
     const inset = v(0, -0.10, 0);
-    board(sink, scrap, &.{
+    board(sink, wood, &.{
         .{ .a = v(-half * 0.62, 0.135, -reach), .b = v(half, 0.11, -reach + 0.17), .inset = inset },
         .{ .a = v(-half, 0.13, -reach * 0.09), .b = v(half, 0.115, -reach * 0.09), .inset = inset },
         .{ .a = v(-half * 0.91, 0.16, reach - 0.15), .b = v(half * 0.74, 0.15, reach), .inset = inset },
-    }, paper.tint(scrap.color(), between(random, 0.80, 1.16)));
+    }, paper.tint(wood.color(), between(random, 0.80, 1.16)));
 }
 
-fn crate(sink: anytype, random: std.Random) void {
+fn crate(sink: anytype, wood: Part, random: std.Random) void {
     const w = between(random, 0.29, 0.38);
     const d = between(random, 0.27, 0.35);
     const h = between(random, 0.43, 0.65);
     const turn = random.uintLessThan(usize, 4);
-    const frame = paper.tint(scrap.color(), 0.81);
+    const frame = paper.tint(wood.color(), 0.81);
     for (0..4) |side| {
         const face = masonry.Turn.of(@as(f32, @floatFromInt(side)) * 90);
         const width = if (side % 2 == 0) w else d;
@@ -229,18 +227,18 @@ fn crate(sink: anytype, random: std.Random) void {
             const y = h / 3 * (@as(f32, @floatFromInt(i)) + 0.5);
             const end: f32 = if (side == turn and i == 2) 0.48 else 1;
             const tip = lerp(v(left.x, y, left.y), v(right.x, y, right.y), end);
-            beam(sink, scrap, v(left.x, y, left.y), tip, v(0, h / 6 - 0.008, 0), 0.046, if (end < 1) 0.058 else 0, paper.tint(scrap.color(), between(random, 0.74, 1.10)));
+            beam(sink, wood, v(left.x, y, left.y), tip, v(0, h / 6 - 0.008, 0), 0.046, if (end < 1) 0.058 else 0, paper.tint(wood.color(), between(random, 0.74, 1.10)));
         }
-        beam(sink, scrap, v(post.x, 0.012, post.y), v(post.x, h + 0.019, post.y), v(0.036, 0, 0), 0.073, 0, frame);
+        beam(sink, wood, v(post.x, 0.012, post.y), v(post.x, h + 0.019, post.y), v(0.036, 0, 0), 0.073, 0, frame);
     }
     for ([_]f32{ -1, 1 }) |side| {
         const x = side * w * 0.49;
-        beam(sink, scrap, v(x, 0.034, -d), v(x, 0.034, d), v(w * 0.47, 0, 0), 0.056, 0, frame);
+        beam(sink, wood, v(x, 0.034, -d), v(x, 0.034, d), v(w * 0.47, 0, 0), 0.056, 0, frame);
     }
-    beam(sink, scrap, v(-w, 0.07, d + 0.032), v(w, h - 0.045, d + 0.032), v(0, 0.042, 0), 0.045, 0, paper.tint(frame, 1.17));
+    beam(sink, wood, v(-w, 0.07, d + 0.032), v(w, h - 0.045, d + 0.032), v(0, 0.042, 0), 0.045, 0, paper.tint(frame, 1.17));
 }
 
-fn barrel(sink: anytype, random: std.Random) void {
+fn barrel(sink: anytype, wood: Part, random: std.Random) void {
     const radius = between(random, 0.28, 0.36);
     const height = between(random, 0.58, 0.76);
     const n = 10;
@@ -249,11 +247,11 @@ fn barrel(sink: anytype, random: std.Random) void {
     const base = paper.ringFrom(n, v(0, 0.015, 0), radius * 0.81, radius * 0.81, 0);
     const top = paper.ringFrom(n, v(0, height, 0), radius * 0.81, radius * 0.81, 0);
     const middle = paper.ringFrom(n, v(0, height * 0.50, 0), radius, radius, 0);
-    const hoop = paper.tint(scrap.color(), 0.41);
+    const hoop = paper.tint(wood.color(), 0.41);
     const lid = v(0, height, 0).subtract(recess);
     for (0..n) |i| {
         const j = (i + 1) % n;
-        const tone = paper.tint(scrap.color(), between(random, 0.72, 1.12));
+        const tone = paper.tint(wood.color(), between(random, 0.72, 1.12));
         const a = lerp(base[i], base[j], stave_gap);
         const b = lerp(base[j], base[i], stave_gap);
         const c = lerp(middle[i], middle[j], stave_gap);
@@ -261,12 +259,12 @@ fn barrel(sink: anytype, random: std.Random) void {
         const e = lerp(top[i], top[j], stave_gap);
         const f = lerp(top[j], top[i], stave_gap);
         const inset = v(-middle[i].x - middle[j].x, 0, -middle[i].z - middle[j].z).normalize().scale(0.036);
-        board(sink, scrap, &.{ .{ .a = a, .b = b, .inset = inset }, .{ .a = c, .b = d, .inset = inset }, .{ .a = e, .b = f, .inset = inset } }, tone);
-        sink.face(scrap, lid, e.add(inset).subtract(recess), f.add(inset).subtract(recess), paper.tint(tone, 0.83));
-        sink.face(scrap, v(0, a.y, 0), b, a, tone);
+        board(sink, wood, &.{ .{ .a = a, .b = b, .inset = inset }, .{ .a = c, .b = d, .inset = inset }, .{ .a = e, .b = f, .inset = inset } }, tone);
+        sink.face(wood, lid, e.add(inset).subtract(recess), f.add(inset).subtract(recess), paper.tint(tone, 0.83));
+        sink.face(wood, v(0, a.y, 0), b, a, tone);
         for ([_][4]V{ .{ base[i], base[j], middle[i], middle[j] }, .{ top[i], top[j], middle[i], middle[j] } }) |stave| {
             const rim = inset.scale(-0.54);
-            quad(sink, scrap, lerp(stave[0], stave[2], 0.36).add(rim), lerp(stave[1], stave[3], 0.36).add(rim), lerp(stave[1], stave[3], 0.52).add(rim), lerp(stave[0], stave[2], 0.52).add(rim), hoop);
+            quad(sink, wood, lerp(stave[0], stave[2], 0.36).add(rim), lerp(stave[1], stave[3], 0.36).add(rim), lerp(stave[1], stave[3], 0.52).add(rim), lerp(stave[0], stave[2], 0.52).add(rim), hoop);
         }
     }
 }

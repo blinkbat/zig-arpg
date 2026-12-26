@@ -39,6 +39,7 @@ const sun_far = lighting_model.sun_far;
 const sun_near = lighting_model.sun_near;
 const portrait_margin: f32 = 0.12;
 const terrain = arena.terrain;
+const waterfall = @import("waterfall.zig");
 const Jet = @import("fire_imp.zig").Jet;
 pub const material_glsl = wardrobe.material_glsl ++
     render_target.glslEnum(wardrobe.FlameMode, "flame") ++
@@ -160,12 +161,13 @@ pub const surface_fragment = blk: {
     const ground_glsl = std.fmt.comptimePrint(
         \\uniform sampler2D groundData;
         \\uniform bool groundFlat;
+        \\uniform bool groundPouring;
         \\uniform float groundLowest;
         \\uniform vec2 groundExtent;
-        \\const float groundCell = {d}, groundHalf = {d}, dryWater = {d}, groundStride = {d}, groundStep = {d}, pondDepth = {d};
+        \\const float groundCell = {d}, groundHalf = {d}, dryWater = {d}, groundStride = {d}, groundStep = {d}, pondDepth = {d}, torrentReach = {d}, standardGravity = {d};
         \\const int groundSide = {d}, shapePlane = {d}, coverPlane = {d}, coverRadius = {d};
         \\
-    , .{ terrain.cell, terrain.half, lighting_map.dry_water, terrain.climb, terrain.step, terrain.step - terrain.water_drop, terrain.side, GroundPlane.shape.rowOffset(), GroundPlane.cover.rowOffset(), lighting_map.cover_radius }) ++ ground_texel_glsl;
+    , .{ terrain.cell, terrain.half, lighting_map.dry_water, terrain.climb, terrain.step, terrain.step - terrain.water_drop, waterfall.reach, waterfall.gravity, terrain.side, GroundPlane.shape.rowOffset(), GroundPlane.cover.rowOffset(), lighting_map.cover_radius }) ++ ground_texel_glsl;
     const banks = bank_table: {
         var turns: [terrain.turns.len][]const u8 = undefined;
         for (terrain.turns, &turns) |d, *turn| turn.* = std.fmt.comptimePrint("ivec2({d},{d})", .{ d[0], d[1] });

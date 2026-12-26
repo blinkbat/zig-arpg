@@ -21,6 +21,7 @@ const BorderShape = struct {
     index: usize,
     drag: editor_grip.GripDrag,
     attempted: ?area_map.Point = null,
+    added: bool,
     changed: bool,
     blocked: bool = false,
 
@@ -96,6 +97,7 @@ pub const BorderTool = struct {
             .cut = grip.cut,
             .index = index,
             .drag = .{ .from = grip.at, .grab = point, .press = in.mouse },
+            .added = added,
             .changed = added,
         } });
         t.grip = null;
@@ -109,7 +111,7 @@ pub const BorderTool = struct {
             if (shape.base.reshape(e.map.floor(), shape.cut, .{ .move = .{ .index = shape.index, .to = to } })) |next| {
                 shape.shown.deinit();
                 shape.shown = next;
-                shape.changed = true;
+                shape.changed = shape.added or !std.meta.eql(to, shape.drag.from);
                 shape.blocked = false;
                 t.revision +%= 1;
             } else |err| {
@@ -367,7 +369,24 @@ test "area points drag, split a line and delete, each as one undo entry" {
     try testing.expect(try Pointer.rightClick(&tool, &e, .{ -wall, 0 }) == .none);
     try testing.expectEqual(start + 2, e.history.cursor);
 
-    var in = fixture.frameAt(0, 0, .{ .x = 100, .y = 100 });
+    var in = fixture.frameAt(0.1, 0, .{ .x = 100, .y = 100 });
+    in.pressed = true;
+    in.down = true;
+    _ = try tool.update(&e, in);
+    in.pressed = false;
+    in.mouse.x = 200;
+    in.ray = fixture.downAt(2.1, 3);
+    _ = try tool.update(&e, in);
+    try testing.expect(tool.border.draft.shape.changed);
+    in.ray = fixture.downAt(0.1, 0);
+    _ = try tool.update(&e, in);
+    in.down = false;
+    in.released = true;
+    _ = try tool.update(&e, in);
+    try testing.expect(tool.border.draft == .begin);
+    try testing.expectEqual(start + 2, e.history.cursor);
+
+    in = fixture.frameAt(0, 0, .{ .x = 100, .y = 100 });
     in.pressed = true;
     in.down = true;
     _ = try tool.update(&e, in);

@@ -340,6 +340,7 @@ pub const Library = struct {
         const parsed = try std.json.parseFromSlice(Saved, gpa, data, .{});
         defer parsed.deinit();
         var l = Library{ .next_id = parsed.value.next_id };
+        if (l.next_id == 0 or l.next_id >= version_code) return error.InvalidPortrait;
         for (parsed.value.portraits) |*record| {
             if (record.figure == .none) return error.InvalidPortrait;
             const look = record.style.normalized();
@@ -347,7 +348,7 @@ pub const Library = struct {
                 l.base.set(record.figure, look);
                 continue;
             }
-            if (record.id >= l.next_id or l.next_id > version_code or l.indexOf(record.id) != null) return error.InvalidPortrait;
+            if (record.id >= l.next_id or l.indexOf(record.id) != null) return error.InvalidPortrait;
             const wanted = try l.freeName(record.figure, record.name, 0);
             l.versions.append(.{ .id = record.id, .figure = record.figure, .name = wanted, .style = look }) catch return error.InvalidPortrait;
         }
@@ -515,6 +516,8 @@ test "an unreadable portraits file loads the bundled ones and is never overwritt
     const path = looks_store.asset_dir ++ "/" ++ file_name;
     for ([_][]const u8{
         "{\"next_id\":",
+        "{\"next_id\":0}",
+        "{\"next_id\":2147483648}",
         "{\"next_id\":1,\"portraits\":[{\"figure\":\"pib\",\"id\":4,\"name\":\"mad\"}]}",
         "{\"next_id\":9,\"portraits\":[{\"figure\":\"pib\",\"id\":4,\"name\":\"\"}]}",
         "{\"next_id\":9,\"portraits\":[{\"figure\":\"none\"}]}",

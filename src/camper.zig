@@ -12,7 +12,6 @@ const wolf = @import("wolf.zig");
 const wunda = @import("wunda.zig");
 const Placing = @import("grove.zig").Placing;
 const V = rl.Vector3;
-const v = V.init;
 
 pub const Kind = enum { luido, wunda, wolf };
 

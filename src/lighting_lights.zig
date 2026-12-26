@@ -21,6 +21,7 @@ const fungal = @import("fungal_warden.zig");
 const fungal_art = @import("fungal_hazard_art.zig");
 const loot_model = @import("loot.zig");
 const mother_lantern = @import("mother_lantern.zig");
+const projectile = @import("projectile.zig");
 const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");
 const world = @import("world.zig");
@@ -50,6 +51,7 @@ pub const bud_light_capacity = 2;
 pub const regal_light_power: f32 = 0.55;
 
 pub const orb_light = 0xffd079;
+const frost_light = 0x9fd6ff;
 
 pub fn texelStride(comptime T: type) comptime_int {
     return @divExact(@sizeOf(T), @sizeOf(rl.Vector4));
@@ -238,7 +240,7 @@ pub const jet_samples = [_]f32{ 0.29, 0.78 };
 
 pub const foe_glow_capacity = foe_kind.slots * @as(usize, @max(mother_lantern.glow_count, fungal.Pose.glow_count, 1 + jet_samples.len));
 
-pub const glow_light_capacity = foe_glow_capacity + game.fireball_slots + hazard_art.max_glows + fungal_art.max_glows + bud_light_capacity;
+pub const glow_light_capacity = foe_glow_capacity + game.fireball_slots + projectile.Arrow.capacity + hazard_art.max_glows + fungal_art.max_glows + bud_light_capacity;
 
 pub const pickup_light_reach: f32 = 1.85;
 
@@ -630,6 +632,16 @@ pub const PlacedLights = struct {
         for (actors.fireballs.constSlice()) |fire| {
             const ball = g.fireballs.constSlice()[fire.index];
             lights.glows.appendAssumeCapacity(.of(.{ .at = ball.flight.tip, .power = 3.85 * ball.flare(), .reach = 3.25, .color = orb_light, .halo = 0, .casts = true }, fire.shown));
+        }
+        for (g.shots.constSlice()) |arrow| {
+            const charge = arrow.charge orelse continue;
+            const shown = charge.strength() * effects_art.visibleOpacity(g, arrow.flight.tip, arrow.opacity(), fade, area);
+            if (shown == 0) continue;
+            const glow = switch (charge.element) {
+                .fire => mother_lantern.Glow{ .at = arrow.flight.tip, .power = 2.6, .reach = 3, .color = orb_light, .halo = 0, .casts = true },
+                .frost => mother_lantern.Glow{ .at = arrow.flight.tip, .power = 1.3, .reach = 2.4, .color = frost_light, .halo = 0, .casts = true },
+            };
+            lights.glows.appendAssumeCapacity(.of(glow, shown));
         }
         const goo = hazard_art.glows(g, &lights.hazard_visibility);
         for (goo.constSlice()) |glow| lights.glows.appendAssumeCapacity(.of(glow, 1));

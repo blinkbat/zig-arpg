@@ -297,8 +297,10 @@ test "limbs close every edge and share the wind motion of their attachment" {
 }
 
 test "boughs and snag prongs meet the posed trunk even at maximum lean" {
+    const canopy = gen.Tree{ .branching = .whorled, .trunk = .windswept, .leaf_shape = .oval, .bough_height = .high };
     const recipes = gen.Recipes{
-        .tree = .{ .branching = .whorled, .trunk = .windswept, .leaf_shape = .oval, .bough_height = .high },
+        .tree = canopy,
+        .bush = canopy,
         .snag = .{ .trunk = .leaning, .crown = .splintered },
         .fungal_snag = .{ .trunk = .leaning, .crown = .splintered },
     };
@@ -601,7 +603,7 @@ test "an object's own look bakes into its cut's band, and a ruin's into its ston
     var tree = placement.Placement{ .kind = .tree, .x = 6, .z = 2, .seed = 99 };
     tree.tailoring.at(.leaves).set.insert(.red);
     var wall = placement.Placement{ .kind = .wall, .x = 1, .z = 1, .shape = .{ .w = 1.6, .d = 0.44, .top = 2 } };
-    wall.tailoring.at(.stone).set.insert(.blue);
+    wall.tailoring.at(.wall_stone).set.insert(.blue);
     _ = try w.add(tree);
     _ = try w.add(wall);
     var cuts = wardrobe.Cuts{};
@@ -618,7 +620,7 @@ test "an object's own look bakes into its cut's band, and a ruin's into its ston
         if (band == Part.bark.band()) counts[1] += 1;
     }
     try std.testing.expect(counts[0] > 0 and counts[1] > 0);
-    const alpha = cuts.fitting(w.placements.items[1]).solidAlpha(.stone);
+    const alpha = cuts.fitting(w.placements.items[1]).solidAlpha(.wall_stone);
     try std.testing.expect(alpha != wardrobe.uncut_alpha);
     for (mesh.ruins.vertices) |vertex| try std.testing.expectEqual(alpha, vertex.c.a);
 }

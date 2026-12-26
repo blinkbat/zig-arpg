@@ -167,7 +167,7 @@ test "Interact fells a bridge with whichever melee weapon is held" {
         try std.testing.expect(g.current.action == .heavy and g.current.weapon == item);
         for (0..ticksOf(g.current.duration)) |_| g.update(.{}, area);
         try std.testing.expect(area.bridges()[0].fall != null);
-        try std.testing.expectEqual(@as(f32, 0), g.chop_equip);
+        try std.testing.expectEqual(@as(f32, 0), g.borrowed.weight);
     }
 }
 
@@ -203,7 +203,7 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(Action.heavy, g.current.action);
     try std.testing.expectEqual(Weapon.sword, g.current.weapon);
-    try std.testing.expect(g.chop_equip > 0 and g.chop_equip < 1);
+    try std.testing.expect(g.borrowed.weight > 0 and g.borrowed.weight < 1);
     for (0..ticksOf(g.current.duration)) |_| {
         if (area.bridges()[0].fall != null) break;
         try std.testing.expect(g.actionProgress() < heavy_strike.contact);
@@ -212,7 +212,7 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     } else return error.BridgeChopMissed;
     try std.testing.expectEqual(@as(?f32, 0), area.bridges()[0].fall);
     try std.testing.expect(g.feel.motor_low > 0 and g.feel.motor_high > heavy_strike.rumble);
-    try std.testing.expectEqual(@as(f32, 1), g.chop_equip);
+    try std.testing.expectEqual(@as(f32, 1), g.borrowed.weight);
     try std.testing.expectEqual(loadout, g.traveler.loadout);
     try std.testing.expectEqual(Weapon.bow, g.heldForHand(.right).?.item.?);
     const rig = @import("art.zig").Actors.init(&g, area).rig;
@@ -220,14 +220,14 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     var fading_back = false;
     for (0..ticksOf(arena.bridge.fall_time / 2)) |_| {
         g.update(.{}, area);
-        fading_back = fading_back or (g.chop_equip > 0 and g.chop_equip < 1);
+        fading_back = fading_back or (g.borrowed.weight > 0 and g.borrowed.weight < 1);
     }
     try std.testing.expect(fading_back);
     try std.testing.expect(!area.bridges()[0].landed());
     try std.testing.expect(g.feel.motor_low == 0 and g.feel.motor_high == 0);
     try std.testing.expect(g.pos.x < -2.5);
     try std.testing.expect(g.reachable(area) == null);
-    try std.testing.expectEqual(@as(f32, 0), g.chop_equip);
+    try std.testing.expectEqual(@as(f32, 0), g.borrowed.weight);
     try std.testing.expectEqual(@as(?Weapon, .bow), @import("art.zig").Actors.init(&g, area).rig.weapon);
     try std.testing.expectEqual(arena.terrain.levelRise(-1), area.walkingHeight(v(0, 0, pond.root.z)));
 

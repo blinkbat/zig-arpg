@@ -20,10 +20,10 @@ const damage_tip_height = 224;
 const switch_flask_tip_height = 252;
 const tip_headed_top = 86;
 const tip_bare_top = 39;
-const tip_body_size = 32;
+pub const tip_body_size = 32;
 const tip_title_size = 40;
 const tip_leading = 38;
-const tip_inset = 32;
+pub const tip_inset = 32;
 const tip_paragraph = 90;
 const tip_icon = v2(52, 46);
 

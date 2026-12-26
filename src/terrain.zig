@@ -119,6 +119,15 @@ pub const Cell = struct {
         return k.wet and !k.shallow;
     }
 
+    // Lower water catches whatever spills over a level rim, which holds deep water at that edge.
+    pub fn catches(lower: Cell, upper: Cell) bool {
+        return lower.wet and lower.water <= upper.y and !lower.sloped() and !upper.sloped();
+    }
+
+    pub fn pours(upper: Cell, lower: Cell) bool {
+        return upper.flooded() and lower.catches(upper);
+    }
+
     pub fn waterTouches(a: Cell, b: Cell, d: [2]isize) bool {
         if (!a.wet or !b.wet) return false;
         if (!a.sloped() and !b.sloped()) return true;
@@ -191,6 +200,8 @@ pub const Ground = struct {
     shape_window: ?Window,
     flat: bool,
     stranded_water: bool,
+    // Some deep pond pours into lower water.
+    pouring: bool,
     lowest: f32,
     highest: f32,
     hx: f32,
@@ -272,8 +283,7 @@ pub const Ground = struct {
         var water_window = Window.empty;
         var shape_window = water_window;
         var shaped: [side]ShapeRow = @splat(.{});
-        var pond_seeds = CellSet.empty;
-        var has_ponds = false;
+        var ponds = terrain_ponds.Seeds{};
         const base_levels: [side]i8 = @splat(0);
         const base_water: [side]i8 = @splat(dry);
         const base_cover: [side]Cover = @splat(Cover.base);
@@ -299,8 +309,7 @@ pub const Ground = struct {
                 const surface, const kind = switch (water) {
                     .dry => .{ -std.math.inf(f32), WaterKind.clear },
                     .pond => |pond| surface: {
-                        pond_seeds.set(index(i, j));
-                        has_ponds = true;
+                        ponds.add(index(i, j), pond.level);
                         break :surface .{ waterRise(pond.level), pond.kind };
                     },
                     .shallow => |kind| .{ y, kind },
@@ -332,7 +341,7 @@ pub const Ground = struct {
         }
         g.water_window = if (water_window.isEmpty()) null else water_window;
         g.shape_window = if (shape_window.isEmpty()) null else shape_window;
-        g.stranded_water = has_ponds and terrain_ponds.settlePonds(g, &pond_seeds);
+        terrain_ponds.settle(g, &ponds);
         g.flat = true;
         g.lowest = 0;
         g.highest = 0;

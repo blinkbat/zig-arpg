@@ -14,7 +14,7 @@ const Axis = grid_data.Axis;
 const Window = grid_data.Window;
 const Point = grid_data.Point;
 
-// Include grid_data.cell centers inside the footprint. Climb along the nearest grid axis.
+// Include cell centers inside the footprint. Climb along the nearest grid axis.
 pub const Ramp = struct {
     box: masonry.Block,
     axis: Axis,
@@ -84,7 +84,6 @@ pub const Ramp = struct {
     };
 };
 
-// Clamped and inclusive.
 fn gridRise(grid: *const Grid, at: [2]f32) f32 {
     const c = grid_data.cellAt(at[0], at[1]) orelse return 0;
     return grid_data.levelRise(grid.levels[c]);

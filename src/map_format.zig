@@ -61,7 +61,7 @@ fn retiredPart(kind: Kind, part: []const u8) bool {
 fn sinceVersion(field: Field) u32 {
     return switch (field) {
         .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .path => location_style_version,
-        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .ricketiness, .brittle, .round, .raised, .spawn_time, .ai, .boss => 1,
+        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .ricketiness, .brittle, .round, .raised, .unlit, .spawn_time, .ai, .boss => 1,
     };
 }
 

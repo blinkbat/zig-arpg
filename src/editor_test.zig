@@ -850,7 +850,7 @@ test "copied terrain pastes with its objects in one undo step and the menu narro
 test "group paste preserves recipes and spacing, refuses a partial paste, and rotates about the center" {
     var e = Editor.init(null);
     defer e.deinit();
-    const left = try e.place(.{ .kind = .bush, .x = -2, .z = 0, .seed = 37, .style = .{ .tree = .{ .bough_height = .low } } });
+    const left = try e.place(.{ .kind = .bush, .x = -2, .z = 0, .seed = 37, .style = .{ .bush = .{ .bough_height = .low } } });
     const right = try e.place(.{ .kind = .cracked_fragment, .x = 2, .z = 0 });
     e.select(left, false);
     e.select(right, true);
@@ -1851,11 +1851,11 @@ test "eraser respects the footprint and keeps height, deep water, structures and
     e.map.terrain.levels[pond] = -1;
     e.map.terrain.water[pond] = terrain.WaterKind.murkwater.store(0);
     e.map.terrain.cover[pond] = .dirt;
-    for ([_]Kind{ .shipwreck, .arch, .ladder, .slime, .gate, .cave, .crystal, .chest, .location, .fish, .trunk_bridge, .standing_torch }) |kind| {
+    for ([_]Kind{ .shipwreck, .arch, .ladder, .slime, .gate, .cave, .crystal, .chest, .location, .fish, .trunk_bridge, .standing_torch, .ricochet_stone }) |kind| {
         try testing.expect(!Editor.erasable(&.{ .kind = kind, .x = 0, .z = 0 }));
     }
     for (std.enums.values(Kind)) |kind| {
-        if (wardrobe.Model.of(kind).group() == .units) try testing.expect(!Editor.erasable(&.{ .kind = kind, .x = 0, .z = 0 }));
+        if (wardrobe.Model.of(kind).group() == .units or camp.pieceOf(kind) != null) try testing.expect(!Editor.erasable(&.{ .kind = kind, .x = 0, .z = 0 }));
     }
     const brittle = try e.map.add(.{ .kind = .boulder, .x = 0.25, .z = 0.25, .brittle = 1 });
     const linked = try e.map.add(.{ .kind = .boulder, .x = 0.25, .z = 0.25, .location_name = map_names.boundedName("drop") });

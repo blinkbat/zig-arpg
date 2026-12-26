@@ -5,6 +5,7 @@ const game_bodies = @import("game_bodies.zig");
 const game_foes = @import("game_foes.zig");
 const game_harm = @import("game_harm.zig");
 const game_hero = @import("game_hero.zig");
+const game_hook = @import("game_hook.zig");
 const game_projectiles = @import("game_projectiles.zig");
 const hero_action = @import("hero_action.zig");
 const toad_ai = @import("toad_ai.zig");
@@ -55,7 +56,7 @@ pub fn cost(hero: *const Traveler, action: Action, item: Weapon) f32 {
     return switch (action) {
         .roll => hero_action.roll_cost * hero.stats.factor(.dodge_cost),
         .cast => hero_action.cast_stamina,
-        .idle, .swing, .heavy, .quick_shot, .charged_shot, .parry, .drink, .stagger => 0,
+        .idle, .swing, .heavy, .quick_shot, .charged_shot, .hook, .parry, .drink, .stagger => 0,
     };
 }
 
@@ -105,14 +106,14 @@ pub fn beginAction(g: *Game, action: Action, item: Weapon, left: bool, charge: ?
         .stagger => stagger_time * g.traveler.stats.factor(.stagger_recovery),
         .drink => drink_time,
         .cast => hero_action.cast_time * g.traveler.stats.factor(.cast_time),
-        .idle, .swing, .heavy, .quick_shot, .charged_shot => unreachable,
+        .idle, .swing, .heavy, .quick_shot, .charged_shot, .hook => unreachable,
     };
     const next = CurrentAction{
         .action = action,
         .timer = duration,
         .duration = duration,
         .weapon = item,
-        .left = left and (action.strike() != null or action == .cast),
+        .left = left and action.takesEitherHand(),
         .charge = charge,
         .cut = if (action == .swing and g.current.chain > 0 and g.current.cut == .fore) .back else .fore,
         .roll_heading = g.current.roll_heading,
@@ -204,9 +205,9 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
             const contact = if (shot) |profile| profile.weight.contact else hero_action.cast_release;
             const held = if (g.current.charge) |charge| charge.phase == .held else false;
             if (before < contact or held) {
-                if (shot != null) {
+                if (shot) |profile| {
                     g.face = g.lockedFacing(g.face) orelse g.face;
-                    g.aimBow();
+                    g.aimBow(profile, area);
                 }
                 if (progress >= contact or held) {
                     if (g.current.charge) |*charge| {
@@ -224,6 +225,17 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
                         castSpell(g, charged, area);
                     }
                 }
+            }
+        },
+        .hook => {
+            const contact = hero_action.hook_shot.contact;
+            if (before < contact and g.hook == null) {
+                game_hook.aim(g, area);
+                if (progress >= contact) game_hook.fire(g, area);
+            }
+            if (g.hook != null) {
+                g.current.timer = g.current.duration * (1 - contact);
+                g.traveler.rest = @max(g.traveler.rest, g.current.timer + action_recovery_delay);
             }
         },
         .drink => if (g.current.timer == 0) {
@@ -363,5 +375,5 @@ pub fn dischargeArc(g: *Game, charged: bool, area: *arena.Arena) void {
         landWeaponHit(g, strike_at.index, spell.hit, damage, strike_at.contact, strike_at.direction, if (charged) .heavy_hit else .hit, area);
     }
     if (result.strikes.len == 0) g.fx.burstAt(.shock, result.bolts.constSlice()[0].to, g.face.negate(), 5, 0.6);
-    if (result.shocks_hero and game_harm.vulnerable(g)) game_harm.receiveHit(g, null, arc.self_damage, zero, true, .{}, area);
+    if (result.shocks_hero and game_harm.vulnerable(g)) game_harm.receiveHit(g, null, .{ .damage = arc.self_damage, .away = zero, .crushing = true }, area);
 }

@@ -756,7 +756,7 @@ test "a slime hit builds up poison and a second dose causes damage over time" {
     try std.testing.expect(!g.poisoned());
     g.foes[0].hp = 0;
     const poison = tuning(.slime).poison.?;
-    game_harm.receiveHit(&g, null, 0, v(1, 0, 0), true, .{ .poison = poison }, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 0, .away = v(1, 0, 0), .crushing = true, .afflictions = .{ .poison = poison } }, area);
     try std.testing.expect(g.poisoned());
     advance(&g, ticksOf(poison.duration) + 2, .{}, area);
     const lost = struck - g.traveler.hp;
@@ -848,7 +848,7 @@ test "mimic squeezes once while nearby foes step back and all other damage is bl
     const other = &g.foes[1];
     other.* = .spawn(.pib, v(1.1, 0, 0));
     other.state = .chase;
-    game_harm.receiveHit(&g, other, 50, other.face, true, .{}, area);
+    game_harm.receiveHit(&g, other, .{ .damage = 50, .away = other.face, .crushing = true }, area);
     game_harm.loseHealth(&g, 35);
     game_harm.hurt(&g, 25, area);
     for (0..ticksOf(grab.recover * 0.46)) |_| g.update(.{ .interact = true, .move = v(1, 0, 0) }, area);

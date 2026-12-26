@@ -50,11 +50,7 @@ pub const Outcome = struct {
     quit: bool = false,
 };
 
-pub fn seesHero(f: *const Foe, hero: V, area: *arena.Arena) bool {
-    return inView(f, hero, area);
-}
-
-fn inView(f: *const Foe, at: V, area: *arena.Arena) bool {
+pub fn inView(f: *const Foe, at: V, area: *arena.Arena) bool {
     return area.sight().sightCoverage(f.pos, at) >= lit_coverage;
 }
 
@@ -194,7 +190,7 @@ fn hitFrom(f: *const Foe, prey: Prey) foe_ai.Hit {
 fn wake(f: *Foe, hero: V, area: *arena.Arena) void {
     const m = &f.lantern_motion.?;
     const distance = distXZ(f.pos, hero);
-    if (f.hp == f.max_hp and (distance > wake_range or !seesHero(f, hero, area))) return;
+    if (f.hp == f.max_hp and (distance > wake_range or !inView(f, hero, area))) return;
     f.state = .chase;
     open(f, m);
 }
@@ -255,7 +251,7 @@ fn choose(f: *const Foe, prey: Prey, distance: f32, peers: []const Foe, area: *a
     const facing = calc.dotXZ(f.face, calc.faceToward(f.pos, hero, f.face));
     const spit = Lantern.blows.get(.spit);
     if (prey.silk == .held and f.ready(Move, .spit) and distance <= spit.trigger and
-        faces(facing, .spit) and seesHero(f, hero, area)) return .spit;
+        faces(facing, .spit) and inView(f, hero, area)) return .spit;
     var specials = std.BoundedArray(Move, 2){};
     if (m.fury and f.ready(Move, .threads) and prey.silk == .clear) specials.appendAssumeCapacity(.threads);
     if (f.ready(Move, .brood) and finishesBeforeFlash(f, .brood) and broodRoom(f, peers, m.wave().call) > 0) specials.appendAssumeCapacity(.brood);
@@ -265,7 +261,7 @@ fn choose(f: *const Foe, prey: Prey, distance: f32, peers: []const Foe, area: *a
         if (!lantern.timings.get(move).regular) continue;
         const blow = Lantern.blows.get(move);
         if (!f.ready(Move, move) or distance < blow.near or distance > blow.trigger or !faces(facing, move)) continue;
-        if (move == .spit and (prey.silk == .held or !seesHero(f, hero, area))) continue;
+        if (move == .spit and (prey.silk == .held or !inView(f, hero, area))) continue;
         options.appendAssumeCapacity(move);
     }
     if (m.close_time >= close_delay and options.len > 1) {

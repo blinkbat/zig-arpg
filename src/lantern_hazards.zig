@@ -34,6 +34,13 @@ pub const Gob = struct {
     age: f32 = 0,
     doused: ?f32 = null,
 
+    // At the top of its flight over one spot.
+    pub fn hanging(over: V) Gob {
+        var g = Gob{ .from = over, .to = over, .seed = 0 };
+        g.age = 0.5 * g.span();
+        return g;
+    }
+
     pub fn span(g: Gob) f32 {
         return std.math.clamp(distXZ(g.from, g.to) / speed, flight[0], flight[1]);
     }

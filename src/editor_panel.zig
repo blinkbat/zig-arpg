@@ -249,17 +249,9 @@ fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
     };
 }
 
-pub fn kindGroup(kind: Kind) Group {
-    const group = Model.of(kind).group();
-    if (group == .units) return group;
-    if (kind.prop()) return .props;
-    if (kind.decor()) return .decor;
-    return group;
-}
-
 fn armedGroup(armed: editor.Armed, model: Model) Group {
     return switch (armed) {
-        .kind => |kind| kindGroup(kind),
+        .kind => |kind| Model.of(kind).group(),
         else => model.group(),
     };
 }
@@ -272,16 +264,22 @@ pub const Entry = struct {
     armed: editor.Armed,
     model: Model,
     indent: bool = false,
-    // A heading whose model's kinds are split between groups names the group it heads.
-    heads: ?Group = null,
     title: ?[:0]const u8 = null,
 
     pub fn group(entry: Entry) Group {
-        return entry.heads orelse armedGroup(entry.armed, entry.model);
+        return armedGroup(entry.armed, entry.model);
     }
 
-    fn heading(model: Model, g: Group, title: ?[:0]const u8) Entry {
-        return .{ .armed = .none, .model = model, .heads = g, .title = title };
+    fn heading(title: [:0]const u8, first: Model) Entry {
+        return .{ .armed = .none, .model = first, .title = title };
+    }
+
+    fn tool(armed: editor.Armed) Entry {
+        return .{ .armed = armed, .model = .floor, .indent = true };
+    }
+
+    pub fn headed(entry: Entry) bool {
+        return entry.title != null;
     }
 
     pub fn lit(entry: Entry, armed: editor.Armed) bool {
@@ -295,10 +293,6 @@ pub const Entry = struct {
 
     fn text(entry: Entry) [:0]const u8 {
         return entry.title orelse armedLabel(entry.armed) orelse entry.model.name();
-    }
-
-    pub fn place(kind: Kind) Entry {
-        return .{ .armed = .{ .kind = kind }, .model = Model.of(kind) };
     }
 
     pub fn tip(entry: Entry) ?[]const u8 {
@@ -362,7 +356,11 @@ pub const Entry = struct {
                 .weapon_rack => "Blocks movement. Choose the weapons and shield in Generator.",
                 .goods_table => "Blocks movement. Choose the goods and cloth in Generator.",
                 .log_seat, .sack => "Blocks movement. Shape it in Generator.",
+                .hook_pole => "A hookshot catches its ring and pulls the hero across. The post blocks movement.",
                 .bedroll => "Lay it flat or roll it up in Generator. It allows passage.",
+                .brazier, .standing_torch => "Lights the ground. Use Put out fire to start it cold for a burning arrow to light.",
+                .frost_bowl => "Arrows that pass over the ice turn cold and put out fires.",
+                .ricochet_stone => "Turn it to aim the bounce. Arrows glance off both broad faces.",
                 .crate, .barrel => "Blocks movement on land. Find the floating version in Decor.",
                 .floating_plank, .floating_crate, .floating_barrel => "Place on water. The hero can pass through floating debris.",
                 .stalagmite => "Place a tapering stone spire. Its base blocks movement.",
@@ -389,10 +387,8 @@ pub const Entry = struct {
         };
     }
 
-    fn nested(kind: Kind) Entry {
-        var entry = place(kind);
-        entry.indent = true;
-        return entry;
+    pub fn nested(kind: Kind) Entry {
+        return .{ .armed = .{ .kind = kind }, .model = Model.of(kind), .indent = true };
     }
 };
 
@@ -402,6 +398,8 @@ pub fn actionTip(action: editor.Action) ?[]const u8 {
         .reroll => "Roll a new seed and vary the angle, lean and size where supported.",
         .new_seed => "Change the generated variation without changing the angle, lean or size.",
         .raise_ladder => "The hero must drop this ladder from above before anyone can climb it.",
+        .put_out_fire => "Start this fire cold. Flame lights it during play, and resting puts it out again.",
+        .light_fire => "Start this fire burning. Cold puts it out during play, and resting lights it again.",
         .add_door_vines => "Block this entrance until the vines are cut.",
         .fill => "Fill connected ground up to the next water level. The rim must hold water on every side.",
         .drain => "Drain the connected pond. Floating debris settles on the bed.",
@@ -482,57 +480,57 @@ fn borderSample(x: f32, y: f32, border: terrain.Border) void {
 pub const foe_entries = entries: {
     var entries: [foes.placeable.len]Entry = undefined;
     for (foes.placeable, 0..) |kind, i| {
-        const entry = Entry.place(@field(Kind, @tagName(kind)));
+        const entry = Entry.nested(@field(Kind, @tagName(kind)));
         if (entry.group() != .units) @compileError("missing Units model for " ++ @tagName(kind));
         entries[i] = entry;
     }
     break :entries entries;
 };
 
-const mushrooms_heading = "Mushrooms";
-const travelers_heading = "Travelers";
-const camp_heading = "Camp";
-
-pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entries ++ [_]Entry{
-    .place(.bird),
-    .place(.fish),
-    .place(.rat),
-    .place(.fireflies),
-    .heading(.luido, .units, travelers_heading),
+pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Foes", .pib) } ++ foe_entries ++ [_]Entry{
+    .heading("Wildlife", .bird),
+    .nested(.bird),
+    .nested(.fish),
+    .nested(.rat),
+    .nested(.fireflies),
+    .heading("Travelers", .luido),
     .nested(.luido),
     .nested(.wunda),
     .nested(.wolf),
-    .place(.tree),
+    .heading("Trees", .tree),
+    .nested(.tree),
     .nested(.bush),
-    .nested(.trunk_bridge),
-    .place(.snag),
-    .nested(.snag_bridge),
-    .place(.fungal_snag),
-    .place(.rope_bridge),
-    .place(.wood_bridge),
-    .place(.stump),
-    .place(.shipwreck),
-    .{ .armed = .none, .model = .rocks },
+    .nested(.snag),
+    .nested(.fungal_snag),
+    .nested(.stump),
+    .heading("Mushrooms", .broadcap),
+    .nested(.broadcap),
+    .nested(.bellcap),
+    .nested(.tablecap),
+    .heading("Rocks", .boulder),
     .nested(.boulder),
     .nested(.rock),
-    .place(.stalagmite),
-    .place(.rock_shelf),
-    .{ .armed = .none, .model = .basalt_columns },
+    .nested(.stalagmite),
+    .nested(.rock_shelf),
+    .heading("Basalt", .basalt_columns),
     .nested(.basalt_columns),
     .nested(.basalt_column),
     .nested(.basalt_row),
     .nested(.basalt_trio),
     .nested(.basalt_stubs),
-    .{ .armed = .none, .model = .crystals },
+    .heading("Crystals", .crystal_spire),
     .nested(.crystal_spire),
     .nested(.crystal_crown),
     .nested(.crystal_cluster),
     .nested(.crystal_ridge),
-    .heading(.broadcap, .props, mushrooms_heading),
-    .nested(.broadcap),
-    .nested(.bellcap),
-    .nested(.tablecap),
-    .heading(.wagon, .props, camp_heading),
+    .heading("Ruins", .arch),
+    .nested(.arch),
+    .nested(.pier),
+    .nested(.wall),
+    .heading("Bridges", .rope_bridge),
+    .nested(.rope_bridge),
+    .nested(.wood_bridge),
+    .heading("Camp", .wagon),
     .nested(.wagon),
     .nested(.tent),
     .nested(.campfire),
@@ -541,60 +539,72 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .nested(.sack),
     .nested(.weapon_rack),
     .nested(.goods_table),
-    .heading(.debris, .props, null),
+    .heading("Debris", .shipwreck),
+    .nested(.shipwreck),
     .nested(.crate),
     .nested(.barrel),
-    .place(.grass),
-    .place(.tall_grass),
-    .place(.cattails),
-    .place(.flowers),
-    .heading(.mushroom_cluster, .decor, mushrooms_heading),
+    .heading("Plants", .grass),
+    .nested(.grass),
+    .nested(.tall_grass),
+    .nested(.cattails),
+    .nested(.flowers),
+    .nested(.cliff_vines),
+    .heading("Mushrooms", .mushroom_cluster),
     .nested(.mushroom_cluster),
     .nested(.puffballs),
     .nested(.shelf_fungus),
-    .place(.small_rocks),
-    .place(.crystal_growth),
-    .place(.floor_crystals),
-    .place(.wall_crystals),
-    .heading(.bedroll, .decor, camp_heading),
+    .heading("Rocks", .small_rocks),
+    .nested(.small_rocks),
+    .heading("Crystals", .crystal_growth),
+    .nested(.crystal_growth),
+    .nested(.floor_crystals),
+    .nested(.wall_crystals),
+    .heading("Camp", .bedroll),
     .nested(.bedroll),
-    .heading(.debris, .decor, null),
+    .heading("Debris", .plank),
     .nested(.plank),
     .nested(.floating_plank),
     .nested(.floating_crate),
     .nested(.floating_barrel),
-    .{ .armed = .none, .model = .ruins },
-    .nested(.arch),
-    .nested(.pier),
-    .nested(.wall),
-    .place(.brazier),
+    .heading("Terrain", .floor),
+    .tool(.{ .cover = .base }),
+    .tool(.ground),
+    .nested(.ramp),
+    .tool(.eraser),
+    .heading("Water", .floor),
+    .tool(.{ .water = .clear }),
+    .tool(.{ .water = .murkwater }),
+    .tool(.{ .water = .fungal_soup }),
+    .tool(.{ .water = .lava }),
+    .tool(.{ .shallows = .clear }),
+    .tool(.{ .shallows = .murkwater }),
+    .tool(.{ .shallows = .fungal_soup }),
+    .tool(.{ .shallows = .lava }),
+    .heading("Map", .floor),
+    .tool(.floor),
+    .tool(.skybox),
+    .nested(.location),
+    .tool(.area_border),
+    .heading("Rest and loot", .crystal),
+    .nested(.crystal),
+    .{ .armed = .none, .model = .crystalline_bud, .indent = true },
+    .nested(.chest),
+    .nested(.cracked_fragment),
+    .heading("Doors", .cave),
+    .nested(.cave),
+    .nested(.iron_gate),
+    .nested(.fog_door),
+    .heading("Crossings", .ladder),
+    .nested(.ladder),
+    .nested(.trunk_bridge),
+    .nested(.snag_bridge),
+    .nested(.hook_pole),
+    .heading("Fire and arrows", .brazier),
+    .nested(.brazier),
     .nested(.standing_torch),
     .nested(.wall_torch),
-    .{ .armed = .floor, .model = .floor },
-    .{ .armed = .skybox, .model = .floor },
-    .{ .armed = .{ .cover = .base }, .model = .floor },
-    .{ .armed = .eraser, .model = .floor, .indent = true },
-    .{ .armed = .ground, .model = .floor, .indent = true },
-    .{ .armed = .{ .water = .clear }, .model = .floor, .indent = true },
-    .{ .armed = .{ .water = .murkwater }, .model = .floor, .indent = true },
-    .{ .armed = .{ .water = .fungal_soup }, .model = .floor, .indent = true },
-    .{ .armed = .{ .water = .lava }, .model = .floor, .indent = true },
-    .{ .armed = .{ .shallows = .clear }, .model = .floor, .indent = true },
-    .{ .armed = .{ .shallows = .murkwater }, .model = .floor, .indent = true },
-    .{ .armed = .{ .shallows = .fungal_soup }, .model = .floor, .indent = true },
-    .{ .armed = .{ .shallows = .lava }, .model = .floor, .indent = true },
-    .nested(.ramp),
-    .nested(.ladder),
-    .nested(.cave),
-    .nested(.cliff_vines),
-    .nested(.location),
-    .{ .armed = .area_border, .model = .floor, .indent = true },
-    .place(.chest),
-    .place(.iron_gate),
-    .place(.fog_door),
-    .place(.crystal),
-    .place(.cracked_fragment),
-    .{ .armed = .none, .model = .crystalline_bud },
+    .nested(.frost_bowl),
+    .nested(.ricochet_stone),
 };
 
 const Group = Model.Group;
@@ -1444,10 +1454,10 @@ pub const Panel = struct {
             button(font, groupTab(g), ui.tagTitle(g), ui.railColors(on), Size.small);
             hover.offer(groupTab(g), switch (g) {
                 .units => "Place the hero start, enemies, wildlife and fireflies.",
-                .props => "Place solid scenery, bridges, ruins and lights.",
+                .props => "Place solid scenery, bridges, ruins and camp furniture.",
                 .decor => "Add ground cover and small details the hero can walk through.",
-                .ground => "Paint terrain, shape ponds and cliffs, or mark locations and areas.",
-                .interactables => "Place loot, gates, fog doors and crystals.",
+                .ground => "Paint terrain, shape ponds and slopes, or mark locations and areas.",
+                .interactables => "Place crystals, loot, doors, crossings and fires.",
             });
         }
         button(font, railTab(favorites_tab), "Favorites", ui.railColors(p.favorites), Size.small);
@@ -1457,7 +1467,7 @@ pub const Panel = struct {
         if (p.favorites) drawFavorites(e, font, layout, hover) else for (palette, 0..) |entry, i| {
             const box = layout.row(i) orelse continue;
             const armed = if (entry.preview()) look.model == entry.model else entry.lit(e.armed);
-            const category = entry.armed == .none and !entry.preview();
+            const category = entry.headed();
             const colors = if (category) ui.category_row else ui.railColors(armed);
             ui.labeledTile(font, box, entry.text(), if (category) 4 else 10, colors, Size.small);
             if (hover.over(box)) hover.offer(box, entry.tip());

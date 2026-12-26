@@ -180,17 +180,10 @@ fn leap(f: *Foe, hero: V, before: f32, t: f32, area: *arena.Arena) void {
     f.pos.y += toad.leapHeight(t) * size;
 }
 
-fn kickUp(at: V, dir: V, strength: f32, effects: *fx.Effects, area: *arena.Arena) void {
-    if (!fx.splashAt(effects, at, area, 5, 1.4 * strength)) effects.burstScaled(.landing_dust, at, dir, 5, 1.55 * strength, 1.45 * strength);
-}
+const clods = ai.Dust{ .count = 5, .splash = 1.4, .speed = 1.55, .size = 1.45 };
 
 pub fn impact(at: V, reach: f32, effects: *fx.Effects, area: *arena.Arena) void {
-    for (0..18) |i| {
-        const dir = calc.heading(@as(f32, @floatFromInt(i)) * std.math.tau / 18, 0);
-        const rim = area.walkingPoint(calc.offsetXZ(at, dir, reach * 0.88));
-        if (!combat.sameLevel(at, rim) or !combat.clearTorso(at, rim, area)) continue;
-        kickUp(rim, dir, 1, effects, area);
-    }
+    clods.ring(at, 0.88 * reach, 18, 1, effects, area);
 }
 
 pub fn thrash(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) ?ai.Hit {
@@ -203,7 +196,7 @@ pub fn thrash(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
         if (t >= beat.end()) {
             const foot = area.walkingPoint(side[side.len - 1]);
             if (combat.sameLevel(f.pos, foot) and combat.clearTorso(f.pos, foot, area))
-                kickUp(foot, outward, 0.55, effects, area);
+                clods.kick(foot, outward, 0.55, effects, area);
         }
         if (f.landed or !prey.vulnerable or !combat.sameLevel(f.pos, prey.pos)) return null;
         if (calc.dotXZ(outward, prey.pos.subtract(f.pos)) < 0.85 * f.girth()) return null;
@@ -254,7 +247,7 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             if (t >= beat.end) {
                 const palm = area.walkingPoint(f.toadPose(false).slapEdge(beat.side)[0]);
                 if (combat.sameLevel(f.pos, palm) and combat.clearTorso(f.pos, palm, area))
-                    kickUp(palm, calc.leftXZ(f.face).scale(-beat.side), 0.62, effects, area);
+                    clods.kick(palm, calc.leftXZ(f.face).scale(-beat.side), 0.62, effects, area);
             }
             if (f.landed or !prey.vulnerable or !combat.sameLevel(f.pos, prey.pos)) return .{};
             const pose = f.toadPose(false);

@@ -93,7 +93,7 @@ test "fog doors block sight and combat both ways, seal on entry and clear only f
     const before = area.sightRevision();
     try std.testing.expect(!g.vision.canSee(near, far, area));
     try std.testing.expectEqual(@as(f32, 0), area.sight().sightCoverage(far, near));
-    try std.testing.expect(!lantern_ai.seesHero(&g.foes[1], near, area));
+    try std.testing.expect(!lantern_ai.inView(&g.foes[1], near, area));
     try std.testing.expect(!clearTorso(near, far, area) and !clearTorso(far, near, area));
     try std.testing.expect(area.move(near, far).x < 0 and area.move(far, near).x > 0);
     try std.testing.expect(g.reachable(area).? == .fog_door);
@@ -349,6 +349,43 @@ fn checkBubbles(kind: terrain.WaterKind) !void {
         }
     }
     try std.testing.expectEqual(fx.Belch.Liquid.of(kind) != null, risen > 0);
+}
+
+test "a deep fall throws spray and mist off the water that catches it in every liquid" {
+    for (std.enums.values(terrain.WaterKind)) |kind| {
+        var map = world_file.World{ .floor_w = 24, .floor_d = 24, .start = .{ .x = 0, .z = 6 } };
+        defer map.deinit();
+        terrain.paint(&map, -5, 5, -6, 0, 1);
+        terrain.paint(&map, -3, 3, -4, 0, 0);
+        terrain.paint(&map, -3, 3, 0, 3, -1);
+        for (&map.terrain.levels, &map.terrain.water, 0..) |level, *water, c| {
+            const x, const z = terrain.center(c);
+            if (@abs(x) < 3 and z > -4 and z < 3) water.* = kind.store(level + 1);
+        }
+        const area = try loadedArena(&map);
+        defer area.destroy();
+        var g = Game.fresh(area);
+        defer g.deinit();
+        const pool = arena.floor_y + terrain.waterRise(0);
+        var seen = std.EnumSet(fx.Kind).initEmpty();
+        for (0..ticksOf(4)) |_| {
+            advance(&g, 1, .{}, area);
+            for (&g.fx.particles) |*p| {
+                if (p.life <= 0) continue;
+                seen.insert(p.kind);
+                if (p.life < p.max_life - 1.5 * tick) continue;
+                try std.testing.expect(@abs(p.pos.x) < 3.3 and p.pos.z > 0 and p.pos.z < terrain.cell);
+                try std.testing.expect(p.pos.y >= pool and p.pos.y < pool + 0.3);
+            }
+        }
+        const thrown: std.EnumSet(fx.Kind) = switch (kind) {
+            .clear => .initMany(&.{ .splash, .fall_mist }),
+            .murkwater => .initMany(&.{ .murk_splash, .murk_gas }),
+            .fungal_soup => .initMany(&.{ .soup_splash, .soup_gas }),
+            .lava => .initOne(.cinder),
+        };
+        try std.testing.expect(seen.supersetOf(thrown));
+    }
 }
 
 test "lava contact hurts before ignition and only burning follows the hero onto land" {

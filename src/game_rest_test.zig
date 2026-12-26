@@ -222,7 +222,7 @@ test "ranged hits wake night sleepers and restart pursuit beyond normal sight ra
     f.* = .spawn(.pib, v(0, 0, 8));
     for (0..ticksOf(1)) |_| game_foes.advanceFoe(&g, f, area);
     try std.testing.expectEqual(@as(f32, 1), f.sleep_weight);
-    g.aimBow();
+    g.aimBow(&quick_shot, area);
     game_projectiles.fireArrow(&g, &quick_shot, area);
     for (0..ticksOf(0.5)) |_| game_projectiles.advanceArrows(&g, area, true);
     try std.testing.expectEqual(8, f.max_hp - f.hp);
@@ -296,7 +296,7 @@ test "a Crystalline Bud returns fragments once on interact without interrupting 
     g.pos = fallen;
     g.traveler.fragments = 40;
     g.traveler.hp = 1;
-    game_harm.receiveHit(&g, null, 1, v(1, 0, 0), true, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 1, .away = v(1, 0, 0), .crushing = true }, area);
     try std.testing.expectEqual(fallen, game_rest.localBud(&g).?.pos);
     try std.testing.expectEqual(@as(u16, 0), g.traveler.fragments);
     game_rest.rise(&g, area);
@@ -653,7 +653,7 @@ test "the first damage popup waits through the hit reaction, then pauses once" {
     const initial_hp = g.traveler.hp;
     game_harm.loseHealth(&g, 0);
     try std.testing.expect(!g.traveler.tips.damage.active and !g.traveler.tips.damage.seen);
-    game_harm.receiveHit(&g, null, 2, zero, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 2, .away = zero, .crushing = false }, area);
     try std.testing.expectEqual(initial_hp - 2, g.traveler.hp);
     try std.testing.expect(!g.traveler.tips.damage.active and !g.tutorialPauses());
 
@@ -691,11 +691,11 @@ test "the first damage popup waits for a second stagger to finish" {
     defer area.destroy();
     var g = Game.fresh(area);
     g.clearFoes();
-    game_harm.receiveHit(&g, null, 75, zero, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 75, .away = zero, .crushing = false }, area);
     try std.testing.expectEqual(Action.stagger, g.current.action);
     advance(&g, ticksOf(hurt_flash) + 1, .{}, area);
     try std.testing.expect(game_harm.vulnerable(&g) and !g.tutorialPauses());
-    game_harm.receiveHit(&g, null, 75, zero, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 75, .away = zero, .crushing = false }, area);
     advance(&g, damage_tip_delay - ticksOf(hurt_flash), .{}, area);
     try std.testing.expect(g.current.action == .stagger and !g.tutorialPauses());
     advance(&g, damage_tip_delay, .{}, area);
@@ -726,14 +726,14 @@ test "dying before the first damage popup leaves it available after respawn" {
     defer area.destroy();
     var g = Game.fresh(area);
     g.traveler.hp = 2;
-    game_harm.receiveHit(&g, null, 1, zero, false, .{}, area);
-    game_harm.receiveHit(&g, null, 1, zero, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 1, .away = zero, .crushing = false }, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 1, .away = zero, .crushing = false }, area);
     try std.testing.expect(g.state == .dead);
     game_rest.rise(&g, area);
     g.clearFoes();
     advance(&g, damage_tip_delay + 1, .{}, area);
     try std.testing.expect(!g.tutorialPauses() and !g.traveler.tips.damage.seen);
-    game_harm.receiveHit(&g, null, 1, zero, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 1, .away = zero, .crushing = false }, area);
     advance(&g, damage_tip_delay, .{}, area);
     try std.testing.expect(g.tutorialPauses() and g.traveler.tips.damage.seen);
 }

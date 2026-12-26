@@ -36,6 +36,8 @@ const game_bodies = @import("game_bodies.zig");
 const game_foes = @import("game_foes.zig");
 const game_harm = @import("game_harm.zig");
 const game_hero = @import("game_hero.zig");
+const game_hook = @import("game_hook.zig");
+const hookshot = @import("hookshot.zig");
 const game_projectiles = @import("game_projectiles.zig");
 const game_rest = @import("game_rest.zig");
 const game_surroundings = @import("game_surroundings.zig");
@@ -49,6 +51,8 @@ const GasCloud = ailment_model.GasCloud;
 const roll_radius = hero_action.roll_radius;
 const Stats = hero_action.Stats;
 const charged_shot = hero_action.charged_shot;
+const course_rise: f32 = 0.35;
+const course_fade: f32 = 0.12;
 const Input = hero_action.Input;
 const Action = hero_action.Action;
 const Weapon = hero_action.Weapon;
@@ -266,6 +270,8 @@ pub const CurrentAction = struct {
     struck: std.StaticBitSet(foe_slots) = .initEmpty(),
     struck_vines: std.StaticBitSet(cave_capacity) = .initEmpty(),
     bridge_chop: ?usize = null,
+    hook_pole: ?usize = null,
+    borrowed: bool = false,
 };
 
 pub const Traveler = struct {
@@ -352,11 +358,14 @@ pub const Game = struct {
     held_main: HeldItem = hero_action.starting_items.main,
     held_off: HeldItem = hero_action.starting_items.off,
     bow_direction: V = v(0, 0, -1),
+    course_shown: f32 = 0,
+    hook_direction: V = v(0, 0, -1),
+    hook: ?hookshot.Hook = null,
     firebolts: std.BoundedArray(Firebolt, Firebolt.capacity) = .{},
     arcs: std.BoundedArray(arc.Bolt, arc.capacity) = .{},
     state: enum { playing, dead } = .playing,
     death_age: f32 = 0,
-    chop_equip: f32 = 0,
+    borrowed: struct { item: Weapon = .sword, weight: f32 = 0 } = .{},
     compact_body: bool = false,
     time: f32 = 0,
     guard: bool = false,
@@ -406,13 +415,17 @@ pub const Game = struct {
     }
 
     pub fn canInteract(g: *const Game) bool {
-        return g.state == .playing and g.resting == null and g.crossing == null and g.cave_request == null and
+        return g.state == .playing and g.resting == null and !g.carried() and g.cave_request == null and
             g.climb == null and g.grabber() == null and !g.hazards.rooted();
     }
 
     pub fn reachable(g: *const Game, area: *arena.Arena) ?Reach {
         if (!g.canInteract()) return null;
-        return interaction.reachable(&.{
+        return interaction.reachable(&g.interactionView(), area);
+    }
+
+    pub fn interactionView(g: *const Game) interaction.View {
+        return .{
             .pos = g.pos,
             .face = g.face,
             .time = g.time,
@@ -425,7 +438,8 @@ pub const Game = struct {
             .bud = game_rest.localBud(g),
             .action = g.current.action,
             .fall = g.fall,
-        }, area);
+            .vision = &g.vision,
+        };
     }
 
     pub fn sight(g: *const Game) targeting.View {
@@ -459,7 +473,7 @@ pub const Game = struct {
         g.pending_loadout = null;
         g.holdForScript();
         g.sprint_denied = false;
-        g.chop_equip = 0;
+        g.borrowed.weight = 0;
         g.current.timer = 0;
         g.current.duration = 0;
         g.current.roots = null;
@@ -490,8 +504,17 @@ pub const Game = struct {
         return g.traveler.loadout.canGuard();
     }
 
+    pub fn pull(g: *const Game) ?*const hookshot.Pull {
+        const hook = if (g.hook) |*thrown| thrown else return null;
+        return if (hook.phase == .pulling) &hook.phase.pulling else null;
+    }
+
+    pub fn carried(g: *const Game) bool {
+        return g.crossing != null or g.pull() != null;
+    }
+
     pub fn canSwapEquipment(g: *const Game) bool {
-        return g.current.action == .idle and g.climb == null and g.crossing == null;
+        return g.current.action == .idle and g.climb == null and !g.carried();
     }
 
     pub fn configuredLoadout(g: *const Game) progression.Loadout {
@@ -554,13 +577,15 @@ pub const Game = struct {
     fn updateHeldItems(g: *Game) void {
         const items = hero_action.posedItems(g.traveler.loadout);
         const swap_step = tick / 0.16;
-        const chopping = g.current.bridge_chop != null and g.current.weapon != g.weapon() and g.actionProgress() < melee.heavy_end;
-        g.chop_equip = calc.fadeToward(g.chop_equip, chopping, 2 * swap_step);
+        const borrowing = g.current.borrowed and (g.hook != null or g.actionProgress() < @as(f32, if (g.current.action == .hook) hero_action.hook_shot.contact else melee.heavy_end));
+        if (borrowing) g.borrowed.item = g.current.weapon;
+        g.borrowed.weight = calc.fadeToward(g.borrowed.weight, borrowing, 2 * swap_step);
         const ready_at: f32 = switch (g.current.action) {
             .swing => melee.light_start,
             .heavy => melee.heavy_start,
             .quick_shot, .charged_shot => g.current.action.shot().?.weight.contact * hero_action.bow_ready_share,
             .cast => hero_action.cast_release,
+            .hook => hero_action.hook_shot.contact * hero_action.bow_ready_share,
             .parry => hero_action.parry_open,
             .idle, .roll, .drink, .stagger => 0,
         };
@@ -596,6 +621,8 @@ pub const Game = struct {
         g.current.grabbed_by = null;
         g.drinking = null;
         g.current.bridge_chop = null;
+        g.current.hook_pole = null;
+        g.current.borrowed = false;
         g.current.charge = null;
     }
 
@@ -638,6 +665,7 @@ pub const Game = struct {
         area.resetFogDoors();
         area.resetLadders();
         area.resetBoulders();
+        area.resetFires();
         g.enterLoadedMap(area);
     }
 
@@ -762,6 +790,17 @@ pub const Game = struct {
         return calc.window(g.actionProgress(), 0, contact * hero_action.bow_ready_share, contact + 0.03, 1);
     }
 
+    pub fn hookRaise(g: *const Game) f32 {
+        if (g.pull() != null) return 1;
+        if (g.current.action != .hook) return 0;
+        const contact = hero_action.hook_shot.contact;
+        return calc.window(g.actionProgress(), 0, contact * hero_action.bow_ready_share, contact + 0.05, 1);
+    }
+
+    pub fn pullWeight(g: *const Game) f32 {
+        return if (g.pull()) |drawn| drawn.weight() else 0;
+    }
+
     pub fn holdsCharge(g: *const Game) bool {
         const charge = g.current.charge orelse return false;
         return charge.phase != .committed;
@@ -784,8 +823,12 @@ pub const Game = struct {
         return if (rl.math.vector3LengthSqr(dir) == 0) g.face else rl.math.vector3Normalize(dir);
     }
 
-    pub fn aimBow(g: *Game) void {
-        g.bow_direction = g.aimProjectile(g.bowShelf(), -0.11);
+    pub fn aimBow(g: *Game, shot: *const projectiles.BowShot, area: *arena.Arena) void {
+        const shelf = g.bowShelf();
+        g.bow_direction = if (g.target != null)
+            g.aimProjectile(shelf, 0)
+        else
+            projectiles.loft(shelf, g.face, shot.reach * g.traveler.stats.factor(.bow_reach), .{ .arrow = null }, &g.foes, area);
     }
 
     pub fn nearestPart(g: *const Game, foe: *const Foe) V {
@@ -909,7 +952,7 @@ pub const Game = struct {
             g.finishMotion(&step, area);
             g.camera_lift.follow(g.pos.y - step.before.y, tick);
             g.finishLock(&step, area);
-            g.vision.climbing = g.climb != null;
+            g.vision.climbing = g.climb != null or g.pull() != null;
         }
         if (g.climb != null) g.velocity = zero;
         g.time += tick;
@@ -918,7 +961,7 @@ pub const Game = struct {
         if (g.canSwapEquipment()) if (g.pending_loadout) |loadout| g.editLoadout(loadout);
         game_surroundings.landImpacts(g, landings, area);
         g.feel.expireFeedback();
-        if (g.crossing == null) drift(&g.pos, &g.velocity, 10, area, g);
+        if (!g.carried()) drift(&g.pos, &g.velocity, 10, area, g);
         game_foes.settleFoes(g, area);
         countDown(&g.fog_grace);
         if (g.crossing) |*pass| {
@@ -926,16 +969,18 @@ pub const Game = struct {
             const duration = distXZ(pass.from, pass.to) / 2.65;
             g.pos = rl.math.vector3Lerp(pass.from, pass.to, calc.ease(pass.age, 0, duration));
             step.walking = true;
-            game_harm.advanceAilments(g);
-            game_surroundings.advanceGas(g, area, true);
-            game_projectiles.advanceProjectiles(g, step.before, area, true);
-            game_foes.advanceFoes(g, area);
+            g.advanceWhileCarried(&step, area);
             if (pass.age >= duration) {
                 const mist = area.gates()[pass.gate].fog.?.mist;
                 if (mist.boss) |boss| area.sealDoors(boss);
                 g.crossing = null;
                 g.fog_grace = 0.35;
             }
+            return;
+        }
+        if (g.pull() != null) {
+            game_hook.advancePull(g, &g.hook.?.phase.pulling);
+            g.advanceWhileCarried(&step, area);
             return;
         }
 
@@ -969,6 +1014,13 @@ pub const Game = struct {
         game_foes.advanceFoes(g, area);
     }
 
+    fn advanceWhileCarried(g: *Game, step: *const Step, area: *arena.Arena) void {
+        game_harm.advanceAilments(g);
+        game_surroundings.advanceGas(g, area, true);
+        game_projectiles.advanceProjectiles(g, step.before, area, true);
+        game_foes.advanceFoes(g, area);
+    }
+
     fn recordAttackRoot(g: *Game) void {
         if (g.current.action.strike() == null) return;
         if (g.current.roots) |*roots| {
@@ -978,14 +1030,14 @@ pub const Game = struct {
     }
 
     fn finishMotion(g: *Game, step: *const Step, area: *arena.Arena) void {
-        if (g.climb == null and g.crossing == null) {
+        if (g.climb == null and !g.carried()) {
             area.settle(&g.pos, &g.fall, tick);
             game_bodies.restoreBody(g, area);
         }
         const gait_before = g.motion.gait;
         const roll_arch = if (g.current.action == .roll) calc.arch(g.actionProgress()) else 0;
         g.motion.step(v(g.pos.x - step.before.x, 0, g.pos.z - step.before.z), g.face, step.heading, .{ .walking = step.walking, .guarding = g.guard }, roll_arch, g.time, tick);
-        if (g.climb == null and g.state == .playing and g.resting == null) {
+        if (g.climb == null and g.pull() == null and g.state == .playing and g.resting == null) {
             if (g.motion.footfall(gait_before) != null) area.bridgeFootfall(g.pos);
             game_surroundings.heroWade(g, step.before, gait_before, area);
         }
@@ -1003,6 +1055,8 @@ pub const Game = struct {
 
     fn fadeReactions(g: *Game, held: bool) void {
         g.feel.fade();
+        const drawing = g.current.action == .charged_shot and g.current.charge != null and g.target == null and g.traveler.arrows > 0;
+        g.course_shown = calc.approach(g.course_shown, if (drawing) 1 else 0, tick / course_fade, tick / course_rise);
         g.traveler.poise.advance();
         countDown(&g.traveler.last_stand_grace);
         if (!held) sim_time.countDownBy(&g.startled, 3);

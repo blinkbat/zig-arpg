@@ -6,6 +6,7 @@ const model = @import("creature_figure.zig");
 const calc = @import("calc.zig");
 const gen = @import("generation.zig");
 const goods = @import("goods.zig");
+const hook_pole = @import("hook_pole.zig");
 const masonry = @import("masonry.zig");
 const placement = @import("placement.zig");
 const scenery = @import("scenery.zig");
@@ -17,7 +18,7 @@ const lerp = std.math.lerp;
 const tau = std.math.tau;
 const sides = [_]f32{ -1, 1 };
 
-pub const Piece = enum { luido, wunda, wolf, wagon, tent, campfire, lantern_post, log_seat, sack, weapon_rack, goods_table, bedroll };
+pub const Piece = enum { luido, wunda, wolf, wagon, tent, campfire, lantern_post, log_seat, sack, weapon_rack, goods_table, bedroll, hook_pole };
 
 pub fn pieceOf(kind: placement.Kind) ?Piece {
     return placement.sameTag(Piece, kind);
@@ -37,6 +38,7 @@ pub fn extents(piece: Piece) scenery.Extents {
         .weapon_rack => .{ .height = 1.85, .reach = 0.95 },
         .goods_table => .{ .height = 1.4, .reach = 0.95 },
         .bedroll => .{ .height = 0.45, .reach = 0.95 },
+        .hook_pole => .{ .height = 1.85, .reach = 0.42 },
     };
 }
 
@@ -46,13 +48,14 @@ pub fn solid(piece: Piece) ?scenery.Solid {
         .wunda => .{ .half = 0.3, .height = 1.9 },
         .wolf => .{ .half = 0.27, .depth = 0.88, .height = 1.4 },
         .wagon => .{ .half = 0.7, .depth = 0.92, .height = 1.8 },
-        .tent => .{ .half = 0.42, .depth = 1.16, .height = 1.45 },
+        .tent => .{ .half = 0.42, .depth = tent_depth, .height = 1.45 },
         .campfire => .{ .half = 0.44, .height = 0.3 },
         .lantern_post => .{ .half = 0.06, .height = 1.6 },
         .log_seat => .{ .half = 0.16, .height = 0.28 },
         .sack => .{ .half = 0.19, .height = 0.4 },
         .weapon_rack => .{ .half = 0.72, .depth = 0.22, .height = 1.15 },
         .goods_table => .{ .half = 0.7, .depth = 0.34, .height = 0.75 },
+        .hook_pole => .{ .half = hook_pole.post_half, .height = 1.38 },
         .bedroll => null,
     };
 }
@@ -61,6 +64,8 @@ pub fn hidesSight(piece: Piece) bool {
     return piece == .wagon or piece == .tent;
 }
 
+const tent_depth: f32 = 1.16;
+
 // The canvas slopes, so only the tent's ridge reaches eye height. Its eaves stop bodies.
 pub fn eaves(p: placement.Placement) [2]masonry.Block {
     var blocks: [2]masonry.Block = undefined;
@@ -68,7 +73,7 @@ pub fn eaves(p: placement.Placement) [2]masonry.Block {
     const bottom = masonry.floor_y + p.lift;
     for (&blocks, sides) |*block, s| {
         const at = turn.apply(s * 0.72 * p.scale, 0);
-        block.* = .{ .x = p.x + at.x, .z = p.z + at.y, .w = 0.32 * p.scale, .d = 1.16 * p.scale, .bottom = bottom, .top = bottom + 0.72 * p.scale, .turn = turn };
+        block.* = scenery.leaned(p, .{ .x = p.x + at.x, .z = p.z + at.y, .w = 0.32 * p.scale, .d = tent_depth * p.scale, .bottom = bottom, .top = bottom + 0.72 * p.scale, .turn = turn }).box;
     }
     return blocks;
 }
@@ -105,6 +110,7 @@ pub fn build(piece: Piece, seed: u64, recipes: gen.Recipes, sink: anytype) void 
                 .weapon_rack => goods.weaponRack(p, recipe),
                 .goods_table => goods.goodsTable(p, recipe),
                 .bedroll => bedroll(p, recipe),
+                .hook_pole => hook_pole.build(p, recipe),
             }
         },
     }
@@ -519,20 +525,27 @@ fn lanternPost(p: Figure, r: gen.LanternPost) void {
         wood.tube(3, low, high, 0.021, 0.019, 0.9);
         if (r.brace == .bound) for ([_]V{ low, high }) |at| cord.tube(5, at.add(v(0, -0.035, 0)), at.add(v(0, 0.035, 0)), 0.056, 0.056, 1);
     }
-    if (r.footing == .stones) for (0..4) |i| {
-        const angle = tau * @as(f32, @floatFromInt(i)) / 4 + 0.5 * p.map.noise(30 + i);
-        const size = 0.075 + 0.03 * p.map.noise(40 + i);
-        const at = v(0.13 * @cos(angle), 0, 0.13 * @sin(angle));
-        const base = paper.ring(5, at.add(v(0, -0.02, 0)), size, size * 0.9);
-        const crown = paper.ring(5, at.add(v(0, size * 0.8, 0)), size * 0.6, size * 0.55);
-        cord.join(&base, &crown, p.map.worn(50 + i, 0.3));
-        cord.cap(&crown, p.map.worn(60 + i, 0.3));
-    };
+    if (r.footing == .stones) footingStones(p, .lantern_post_cord, .{ .count = 4, .out = 0.13, .size = 0.075, .vary = 0.03, .rise = 0.8, .crown = 0.6, .seed = 30 });
     lantern(p, post_hook, .lantern_post_iron, switch (r.lantern) {
         .slim => .{ .radius = 0.056, .bars = 3 },
         .broad => .{ .radius = 0.074, .bars = 4 },
         .caged => .{ .radius = 0.074, .bars = 4, .hoop = true },
     });
+}
+
+pub const Footing = struct { count: usize, out: f32, size: f32, vary: f32, rise: f32, crown: f32, seed: usize };
+
+pub fn footingStones(p: Figure, part: Part, f: Footing) void {
+    const stone = ink(p, part);
+    for (0..f.count) |i| {
+        const angle = tau * calc.number(i) / calc.number(f.count) + 0.5 * p.map.noise(f.seed + i);
+        const size = f.size + f.vary * p.map.noise(f.seed + 10 + i);
+        const at = v(f.out * @cos(angle), 0, f.out * @sin(angle));
+        const base = paper.ring(5, at.add(v(0, -0.02, 0)), size, size * 0.9);
+        const crown = paper.ring(5, at.add(v(0, size * f.rise, 0)), size * f.crown, size * 0.55);
+        stone.join(&base, &crown, p.map.worn(f.seed + 20 + i, 0.3));
+        stone.cap(&crown, p.map.worn(f.seed + 30 + i, 0.3));
+    }
 }
 
 fn logSeat(p: Figure, r: gen.LogSeat) void {
@@ -651,7 +664,7 @@ pub fn triangleLimit(piece: Piece) usize {
         .campfire => 280,
         .lantern_post => 200,
         .sack => 200,
-        .weapon_rack, .goods_table => 320,
+        .weapon_rack, .goods_table, .hook_pole => 320,
         .log_seat, .bedroll => 96,
     };
 }

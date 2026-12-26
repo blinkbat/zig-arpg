@@ -354,28 +354,28 @@ border: 307 inherit*202 natural*108 inherit*202
 border: 308 inherit*202 natural*108 inherit*202
 border: 309 inherit*202 natural*74 inherit*2 natural*32 inherit*202
 at: fungal_warden -4.220007 -4.491768 45 1 seed=12705331 cap=squat spots=dense eyes=small neck=long torso=towering arms=heavy legs=flared
-at: crystal_spire 5.1189237 -14.195881 85 0.98911417 lean=3.4438941 leanDir=206 seed=876083651 spar.saturation=102
-at: crystal_spire -1.8946459 -16.935223 338 1.2576975 lean=0.23469442 leanDir=305 seed=213500465 spar.saturation=102
-at: crystal_spire -10.927885 -12.650574 243 0.7203459 lean=1.2716727 leanDir=102 seed=3407033264 spar.saturation=102
-at: crystal_spire -15.860922 -2.4657764 198 0.76505506 lean=4.0547223 leanDir=65 seed=3117822446 spar.saturation=102
-at: crystal_crown -16.77445 -3.2735443 312 0.9103044 lean=2.4422708 leanDir=295 seed=1870258655 spar.saturation=102
-at: crystal_crown -1.0096114 -17.918598 278 1.1092111 lean=3.6471012 leanDir=138 seed=670500645 spar.saturation=102
-at: crystal_crown 4.2888336 -14.86314 66 0.70433164 lean=3.4222295 leanDir=337 seed=1746776271 spar.saturation=102
-at: crystal_crown -10.301469 -13.669056 97 0.8408054 lean=0.79626286 leanDir=116 seed=1912361156 spar.saturation=102
-at: crystal_crown -15.365008 -4.678343 42 1.3160641 lean=1.4616137 leanDir=274 seed=2135998927 spar.saturation=102
-at: crystal_crown -11.84141 -14.898266 294 1.247252 lean=3.8954444 leanDir=87 seed=885009918 spar.saturation=102
-at: crystal_crown 1.2611525 -17.602512 131 1.3408012 lean=1.3392189 leanDir=89 seed=2876086941 spar.saturation=102
-at: crystal_crown 6.4290934 -14.090515 13 0.95656186 lean=3.2651758 leanDir=252 seed=99312388 spar.saturation=102
-at: crystal_cluster -12.102418 -12.580334 201 1.2445335 lean=1.0007383 leanDir=132 seed=3855096874 spar.saturation=102
-at: crystal_cluster -17.58357 -4.9593086 349 1.2817383 lean=3.4195428 leanDir=329 seed=1807954702 spar.saturation=102
-at: crystal_cluster 5.907081 -16.478664 292 1.1406522 lean=0.45734677 leanDir=204 seed=1556520166 spar.saturation=102
-at: crystal_cluster -2.8366606 -18.656113 280 0.9695672 lean=1.6340988 leanDir=26 seed=1138187711 spar.saturation=102
-at: crystal_ridge -16.367977 -8.215435 258 1.52 lean=4.7169003 leanDir=51 seed=2805566995 spar.saturation=102
-at: crystal_ridge 8.386647 -13.493462 125 1.0532466 lean=1.3298099 leanDir=172 seed=1191220147 spar.saturation=102
-at: crystal_ridge -9.126936 -15.95187 14 1.1748087 lean=1.401243 leanDir=292 seed=890928737 spar.saturation=102
-at: crystal_ridge -13.433555 -14.020298 311 0.8378888 lean=4.019416 leanDir=143 seed=419879330 spar.saturation=102
-at: crystal_ridge 9.300174 -11.316017 305 1.3068686 lean=1.3439704 leanDir=256 seed=1196023026 spar.saturation=102
-at: crystal_ridge -4.5332084 -17.286423 184 1.172051 lean=2.5517082 leanDir=254 seed=591118612 spar.saturation=102
+at: crystal_spire 5.1189237 -14.195881 85 0.98911417 lean=3.4438941 leanDir=206 seed=876083651 spar.saturation=67
+at: crystal_spire -1.8946459 -16.935223 338 1.2576975 lean=0.23469442 leanDir=305 seed=213500465 spar.saturation=67
+at: crystal_spire -10.927885 -12.650574 243 0.7203459 lean=1.2716727 leanDir=102 seed=3407033264 spar.saturation=67
+at: crystal_spire -15.860922 -2.4657764 198 0.76505506 lean=4.0547223 leanDir=65 seed=3117822446 spar.saturation=67
+at: crystal_crown -16.77445 -3.2735443 312 0.9103044 lean=2.4422708 leanDir=295 seed=1870258655 spar.saturation=67
+at: crystal_crown -1.0096114 -17.918598 278 1.1092111 lean=3.6471012 leanDir=138 seed=670500645 spar.saturation=67
+at: crystal_crown 4.2888336 -14.86314 66 0.70433164 lean=3.4222295 leanDir=337 seed=1746776271 spar.saturation=67
+at: crystal_crown -10.301469 -13.669056 97 0.8408054 lean=0.79626286 leanDir=116 seed=1912361156 spar.saturation=67
+at: crystal_crown -15.365008 -4.678343 42 1.3160641 lean=1.4616137 leanDir=274 seed=2135998927 spar.saturation=67
+at: crystal_crown -11.84141 -14.898266 294 1.247252 lean=3.8954444 leanDir=87 seed=885009918 spar.saturation=67
+at: crystal_crown 1.2611525 -17.602512 131 1.3408012 lean=1.3392189 leanDir=89 seed=2876086941 spar.saturation=67
+at: crystal_crown 6.4290934 -14.090515 13 0.95656186 lean=3.2651758 leanDir=252 seed=99312388 spar.saturation=67
+at: crystal_cluster -12.102418 -12.580334 201 1.2445335 lean=1.0007383 leanDir=132 seed=3855096874 spar.saturation=67
+at: crystal_cluster -17.58357 -4.9593086 349 1.2817383 lean=3.4195428 leanDir=329 seed=1807954702 spar.saturation=67
+at: crystal_cluster 5.907081 -16.478664 292 1.1406522 lean=0.45734677 leanDir=204 seed=1556520166 spar.saturation=67
+at: crystal_cluster -2.8366606 -18.656113 280 0.9695672 lean=1.6340988 leanDir=26 seed=1138187711 spar.saturation=67
+at: crystal_ridge -16.367977 -8.215435 258 1.52 lean=4.7169003 leanDir=51 seed=2805566995 spar.saturation=67
+at: crystal_ridge 8.386647 -13.493462 125 1.0532466 lean=1.3298099 leanDir=172 seed=1191220147 spar.saturation=67
+at: crystal_ridge -9.126936 -15.95187 14 1.1748087 lean=1.401243 leanDir=292 seed=890928737 spar.saturation=67
+at: crystal_ridge -13.433555 -14.020298 311 0.8378888 lean=4.019416 leanDir=143 seed=419879330 spar.saturation=67
+at: crystal_ridge 9.300174 -11.316017 305 1.3068686 lean=1.3439704 leanDir=256 seed=1196023026 spar.saturation=67
+at: crystal_ridge -4.5332084 -17.286423 184 1.172051 lean=2.5517082 leanDir=254 seed=591118612 spar.saturation=67
 at: crystal_growth -13.590158 -12.510109 20 1.095268 lean=1.5267767 leanDir=176 seed=1940367790
 at: crystal_growth -10.275367 -17.18108 300 1.0416315 lean=0.2718051 leanDir=46 seed=212152494
 at: floor_crystals -17.60967 -6.680174 120 0.99665594 seed=1578719683
@@ -395,14 +395,14 @@ at: floor_crystals -5.520231 -15.946835 302 0.9106455 seed=3548562612
 at: floor_crystals 3.7716236 -12.821163 314 1.1017368 seed=678418864
 at: floor_crystals -13.76806 -3.9183998 282 0.90375835 seed=2545810172
 at: floor_crystals 11.987449 -8.381718 21 1.0822053 seed=2098207128
-at: crystal_spire -17.309912 -8.377781 13 2.62 lean=3.3485796 leanDir=6 seed=3674269459 spar.hue=91 spar.saturation=102 spar.contrast=109 spar.brightness=133
-at: crystal_spire -4.2480283 -19.194525 275.5 2.62 lean=3.3485796 leanDir=6 seed=3674269459 spar.hue=108 spar.saturation=102 spar.brightness=143
-at: crystal_spire 11.408411 -11.14953 13 2.62 lean=3.3485796 leanDir=6 seed=3674269459 spar.hue=151 spar.saturation=102 spar.brightness=136
-at: crystal_crown 13.879372 -9.771494 13 2.1 lean=3.2651758 leanDir=252 seed=99342303 spar.saturation=102
-at: crystal_crown -15.549081 3.4333277 5.5 2.1 lean=3.2651758 leanDir=252 seed=99342303 spar.saturation=102
-at: crystal_crown -15.671164 -12.7827635 219 1.247252 lean=3.8954444 leanDir=87 seed=885009918 spar.saturation=102
-at: crystal_ridge -7.1720986 -18.343718 201.5 1.1748087 lean=1.401243 leanDir=292 seed=890928737 spar.saturation=102
-at: crystal_ridge 7.0795345 -16.534775 321.5 1.1748087 lean=1.401243 leanDir=292 seed=890928737 spar.saturation=102
+at: crystal_spire -17.309912 -8.377781 13 2.62 lean=3.3485796 leanDir=6 seed=3674269459 spar.hue=91 spar.saturation=80 spar.contrast=109 spar.brightness=133
+at: crystal_spire -4.2480283 -19.194525 275.5 2.62 lean=3.3485796 leanDir=6 seed=3674269459 spar.hue=108 spar.saturation=61 spar.brightness=143
+at: crystal_spire 11.408411 -11.14953 13 2.62 lean=3.3485796 leanDir=6 seed=3674269459 spar.hue=151 spar.saturation=61 spar.brightness=136
+at: crystal_crown 13.879372 -9.771494 13 2.1 lean=3.2651758 leanDir=252 seed=99342303 spar.saturation=67
+at: crystal_crown -15.549081 3.4333277 5.5 2.1 lean=3.2651758 leanDir=252 seed=99342303 spar.saturation=67
+at: crystal_crown -15.671164 -12.7827635 219 1.247252 lean=3.8954444 leanDir=87 seed=885009918 spar.saturation=67
+at: crystal_ridge -7.1720986 -18.343718 201.5 1.1748087 lean=1.401243 leanDir=292 seed=890928737 spar.saturation=67
+at: crystal_ridge 7.0795345 -16.534775 321.5 1.1748087 lean=1.401243 leanDir=292 seed=890928737 spar.saturation=67
 at: floor_crystals 3.6362834 -17.372448 103 1.0494595 seed=1740054914
 at: floor_crystals -15.693877 -11.648714 193 1.0494595 seed=1740054914
 at: location -1.2594223 -4.830328 0 w=24.707863 d=22.918243 light=61 lightTint=6 lightSight=1 path=-0.6907288,-1:1,-0.669029:0.870854,0.99246025:-0.3193273,1:-1,0.36441898
@@ -422,7 +422,7 @@ at: mushroom_cluster 12.300335 14.577181 315.5 1.1000489 lean=4.7343326 leanDir=
 at: bellcap 13.16888 15.001371 276.5 0.45000017 lean=0.9390117 leanDir=268 seed=1454736180 capShape=natural capWidth=medium stemShape=stout stemBend=bowed gillDepth=medium fungusCap.hue=103
 at: mushroom_cluster 6.902168 14.915865 234 1.2246945 lean=7.5329914 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=16 fungusCap.brightness=108
 at: puffballs 6.191688 13.560322 149.5 0.78999996 lean=1.5925257 leanDir=116 seed=1912382823 fungusCap.hue=102 fungusCap.saturation=59 fungusCap.brightness=103
-at: mushroom_cluster 7.274524 15.757013 301.5 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: mushroom_cluster 7.274524 15.757013 301.5 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=37 fungusCap.brightness=111
 at: bellcap 16.348127 22.538265 21.5 0.73000026 lean=0.9390117 leanDir=268 seed=1454736180 capShape=pointed capWidth=wide stemShape=stout stemBend=bowed gillDepth=shallow fungusCap.hue=206
 at: mushroom_cluster 15.319877 21.96055 90.5 1.1000489 lean=4.7343326 leanDir=166 seed=3225716812
 at: mushroom_cluster 24.235016 14.149677 234 1.2246945 lean=7.5329914 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=16 fungusCap.brightness=108
@@ -433,4 +433,4 @@ at: mushroom_cluster 10.4631 22.260777 210.5 1.1000489 lean=4.7343326 leanDir=16
 at: bellcap 9.603379 20.354235 344 0.45000017 lean=0.9390117 leanDir=268 seed=1454736180 capShape=natural capWidth=medium stemShape=stout stemBend=bowed gillDepth=medium fungusCap.hue=103
 at: puffballs 8.699716 22.848604 2 0.963801 lean=3.925917 leanDir=12 seed=2324781781
 at: puffballs 14.673298 23.231592 40 0.9856527 lean=2.8118663 leanDir=233 seed=3587610455
-at: puffballs 11.318318 12.362701 111 1.1828946 lean=0.63851744 leanDir=314 seed=678418864 fungusCap.saturation=59 fungusCap.brightness=101
+at: puffballs 11.318318 12.362701 111 1.1828946 lean=0.63851744 leanDir=314 seed=678418864 fungusCap.saturation=52 fungusCap.brightness=101

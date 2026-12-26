@@ -22,7 +22,11 @@ const V = rl.Vector3;
 // Large bubbles per square metre of bubbling liquid per second.
 const belch_rate: f32 = 1.0 / 400.0;
 const belch_reach: f32 = 9;
+// Splashes per second along each cell of a fall's foot.
+const plunge_rate: f32 = 9;
+const plunge_reach: f32 = 11;
 const distXZ = calc.distXZ;
+const waterfall = @import("waterfall.zig");
 const environmental_poison = ailment_model.environmental_poison;
 const foe_slots = foe_kind.slots;
 const splash_spacing: f32 = 0.4;
@@ -48,12 +52,13 @@ pub fn boulderOccupants(g: *const Game, area: *const arena.Arena, mending: bool)
     return .{
         .hero = if (g.state == .playing) g.pos else null,
         .ladders = occupied_ladders,
-        .defer_mending = g.crossing != null or g.fall != 0 or leaving_ledge,
+        .defer_mending = g.carried() or g.fall != 0 or leaving_ledge,
     };
 }
 
 pub fn advanceSurroundings(g: *Game, area: *arena.Arena) Landings {
     area.advanceGates(tick);
+    area.advanceFires(tick);
     _ = area.advanceLadders(tick);
     const bridge_landings = area.advanceBridges(tick);
     const before_boulders = area.version();
@@ -75,6 +80,7 @@ pub fn advanceSurroundings(g: *Game, area: *arena.Arena) Landings {
     for (g.campers.slice()) |*camper| camper.update(g.vision.night_weight > 0, tick);
     for (g.schools.slice()) |*school| school.update(area.groundMap());
     stirBubbles(&g.fx, g.bubble_stir.random(), g.pos, area);
+    stirFalls(&g.fx, g.bubble_stir.random(), g.pos, area.groundMap());
     g.fx.update(tick, area);
     return .{ .bridges = bridge_landings, .boulders = boulder_landings };
 }
@@ -169,6 +175,24 @@ fn stirBubbles(effects: *fx.Effects, rng: std.Random, hero: V, area: *const aren
         if (!std.meta.eql(edge, surface)) return;
     }
     effects.belch(v(x, arena.floor_y + surface.height, z), surface.liquid);
+}
+
+fn stirFalls(effects: *fx.Effects, rng: std.Random, hero: V, ground: *const terrain.Ground) void {
+    if (!ground.pouring) return;
+    var cells = terrain.Window.around(hero.x, hero.z, plunge_reach, plunge_reach).clip(ground.floorWindow()).cells();
+    while (cells.next()) |c| {
+        const lower = &ground.cells[c];
+        if (!lower.wet) continue;
+        for (terrain.grid_steps) |d| {
+            const upper = &ground.cells[terrain.neighbor(c, d[0], d[1]) orelse continue];
+            if (!upper.pours(lower.*) or rng.float(f32) >= plunge_rate * tick) continue;
+            const out = v(@floatFromInt(-d[0]), 0, @floatFromInt(-d[1]));
+            const x, const z = terrain.center(c);
+            const along = calc.leftXZ(out).scale(terrain.cell * (rng.float(f32) - 0.5));
+            const foot = v(x, arena.floor_y + lower.water, z).add(out.scale(waterfall.reach - terrain.cell / 2)).add(along);
+            effects.plunge(foot, out, upper.water_kind);
+        }
+    }
 }
 
 pub fn releaseGas(gas: *[game.gas_slots]GasCloud, random: std.Random, kind: GasCloud.Kind, at: V, area: *arena.Arena) void {

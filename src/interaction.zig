@@ -6,6 +6,7 @@ const cave_model = @import("cave.zig");
 const chest_model = @import("chest.zig");
 const combat = @import("combat.zig");
 const crystal_model = @import("crystal.zig");
+const hookshot = @import("hookshot.zig");
 const loot = @import("loot.zig");
 const crystalline_bud = @import("crystalline_bud.zig");
 
@@ -18,7 +19,9 @@ const dot = calc.dotXZ;
 const sameLevel = combat.sameLevel;
 const clearTorso = combat.clearTorso;
 
-pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, mimic: usize, crystal: usize, crystalline_bud, cave: usize, inspect_vines, bridge: usize, gate: usize, fog_door: struct { gate: usize, to: V }, inspect_gate, ladder: arena.Climb, drop_ladder: usize };
+const touch_reach: f32 = arena.actor_radius + 0.65;
+
+pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, mimic: usize, crystal: usize, crystalline_bud, cave: usize, inspect_vines, bridge: usize, hook_pole: usize, gate: usize, fog_door: struct { gate: usize, to: V }, inspect_gate, inspect_ricochet_stone, inspect_brazier, inspect_torch, ladder: arena.Climb, drop_ladder: usize };
 
 pub const View = struct {
     pos: V,
@@ -33,6 +36,7 @@ pub const View = struct {
     bud: ?crystalline_bud.Bud,
     action: @import("hero_action.zig").Action,
     fall: f32,
+    vision: *const @import("vision.zig").Vision,
 };
 
 pub fn nearbyItem(pos: V, items: []const loot.GroundPickup, area: *arena.Arena) ?usize {
@@ -136,21 +140,46 @@ pub fn nearbyBridge(pos: V, face: V, area: *arena.Arena, strike_arc: ?f32) ?usiz
     return nearest;
 }
 
-fn passageOccupied(g: *const View, to: V) bool {
-    for (g.foes) |*foe| {
+pub fn landingOpen(foes: *const [foe_slots]Foe, at: V) bool {
+    return passageOpen(foes, at, at);
+}
+
+fn passageOpen(foes: *const [foe_slots]Foe, from: V, to: V) bool {
+    for (foes) |*foe| {
         if (foe.hp == 0) continue;
         var contacts = foe.contactsFor(.hard);
         while (contacts.next()) |body| {
             if (!sameLevel(to, body.pos) or !body.withinBodyAt(to.y)) continue;
-            if (calc.segmentCrossesXZ(g.pos, to, body.pos, body.radius + arena.actor_radius)) return true;
+            if (calc.segmentCrossesXZ(from, to, body.pos, body.radius + arena.actor_radius)) return false;
         }
     }
-    return false;
+    return true;
+}
+
+// Interact offers a pole only where walking straight there fails.
+pub fn poleAhead(g: *const View, offer: enum { aimed, beyond_gap }, area: *arena.Arena) ?usize {
+    var nearest: ?usize = null;
+    var best: f32 = switch (offer) {
+        .aimed => 0.97,
+        .beyond_gap => 0.6,
+    };
+    for (area.hookPoles(), 0..) |*pole, i| {
+        const toward = calc.dirXZ(g.pos, pole.foot);
+        const alignment = dot(g.face, toward);
+        if (alignment <= best) continue;
+        const held = hookshot.grip(g.pos, toward, false);
+        if (held.distance(pole.ring) > hookshot.reach or !area.clearStrike(held, pole.ring) or !g.vision.canSee(g.pos, pole.foot, area)) continue;
+        const pull = hookshot.landing(pole, g.pos, area, g.foes, landingOpen) orelse continue;
+        if (offer == .beyond_gap and distXZ(area.move(g.pos, pull.to), pull.to) < arena.actor_radius) continue;
+        nearest = i;
+        best = alignment;
+    }
+    return nearest;
 }
 
 fn nearbyGate(g: *const View, area: *arena.Arena) ?Reach {
     var nearest: ?Reach = null;
-    var best: f32 = arena.actor_radius + 0.65;
+    var best: f32 = touch_reach;
     for (area.gates(), 0..) |gate, i| {
         if (gate.lift != null or !levelWith(g.pos, gate.y)) continue;
         const panel = gate.panel() orelse continue;
@@ -168,10 +197,35 @@ fn nearbyGate(g: *const View, area: *arena.Arena) ?Reach {
                 if (g.pending_foes.isSet(slot) or g.foes[slot].hp == 0) continue;
             }
             const to = area.fogLanding(i, g.pos) orelse continue;
-            if (passageOccupied(g, to)) continue;
+            if (!passageOpen(g.foes, g.pos, to)) continue;
             nearest = .{ .fog_door = .{ .gate = i, .to = to } };
         } else nearest = if (can_open) .{ .gate = i } else .inspect_gate;
         best = depth;
+    }
+    return nearest;
+}
+
+fn nearbyPuzzle(pos: V, area: *arena.Arena) ?Reach {
+    var nearest: ?Reach = null;
+    var best: f32 = touch_reach;
+    for (area.ricochetStones()) |box| {
+        if (!levelWith(pos, box.bottom)) continue;
+        const l = box.local(pos.x, pos.z);
+        const edge = box.world(std.math.clamp(l.x, -box.w, box.w), std.math.clamp(l.y, -box.d, box.d));
+        const face = v(edge.x, pos.y, edge.y);
+        const gap = distXZ(pos, face);
+        if (gap > best or !clearTorso(pos, face.add(calc.dirXZ(face, pos).scale(arena.touch_eps)), area)) continue;
+        nearest = .inspect_ricochet_stone;
+        best = gap;
+    }
+    for (area.braziers()) |fire| {
+        if (!fire.unlit() or !fire.besideBody(pos.y)) continue;
+        const gap = distXZ(pos, fire.contact) - fire.radius;
+        if (gap > best) continue;
+        const heart = fire.catches().?.heart();
+        if (!area.clearStrike(v(pos.x, heart.y, pos.z), heart)) continue;
+        nearest = if (fire.bowled()) .inspect_brazier else .inspect_torch;
+        best = gap;
     }
     return nearest;
 }
@@ -193,6 +247,8 @@ pub fn reachable(g: *const View, area: *arena.Arena) ?Reach {
         if (area.ladderToDrop(g.pos)) |i| return .{ .drop_ladder = i };
     }
     if (nearbyItem(g.pos, g.items, area)) |i| return .{ .item = i };
+    if (g.action == .idle and g.fall == 0) if (nearbyPuzzle(g.pos, area)) |puzzle| return puzzle;
+    if (g.action == .idle and g.fall == 0) if (poleAhead(g, .beyond_gap, area)) |i| return .{ .hook_pole = i };
     return null;
 }
 
@@ -215,6 +271,7 @@ test "a reachable bud takes priority over drinking and collecting nearby items" 
         .bud = .{ .pos = pos, .fragments = 1 },
         .action = .drink,
         .fall = 0,
+        .vision = &.{},
     };
     try std.testing.expect(reachable(&view, area).? == .crystalline_bud);
     view.bud = null;

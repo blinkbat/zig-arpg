@@ -174,7 +174,7 @@ pub fn reactToHit(g: *Game, damage: u16, away: V, shove: f32) void {
 }
 
 pub fn protected(g: *const Game) bool {
-    return g.crossing != null or g.fog_grace > 0 or g.grabber() != null;
+    return g.carried() or g.fog_grace > 0 or g.grabber() != null;
 }
 
 pub fn vulnerable(g: *const Game) bool {
@@ -194,32 +194,32 @@ pub fn receive(g: *Game, f: *Foe, damage: u16, area: *arena.Arena) void {
     game_foes.receiveFoeHit(g, f, hit, area);
 }
 
-pub fn receiveHit(g: *Game, attacker: ?*Foe, damage: u16, away: V, crushing: bool, afflictions: foe_model.Afflictions, area: *arena.Arena) void {
+pub fn receiveHit(g: *Game, attacker: ?*Foe, hit: foe_ai.Hit, area: *arena.Arena) void {
     if (g.traveler.last_stand_grace > 0 or g.grabber() != null) return;
-    const facing = dot(g.face, away) <= -0.05;
+    const facing = dot(g.face, hit.away) <= -0.05;
     const front = g.guard and facing;
     const guard_cost = block_cost * g.traveler.stats.factor(.guard_cost);
-    if (facing and !crushing and parryActive(g)) {
+    if (facing and !hit.crushing and parryActive(g)) {
         g.current.parry_spent = true;
         g.traveler.stamina = @min(g.traveler.stats.maxStamina(), g.traveler.stamina + hero_action.parry_refund * g.traveler.stats.factor(.parry_refund));
         if (attacker) |f| {
             f.state = .stagger;
             f.timer = hero_action.parry_reel;
-            if (f.tune().knockback_scale != 0) f.velocity = offset(zero, away, -4.25);
+            if (f.tune().knockback_scale != 0) f.velocity = offset(zero, hit.away, -4.25);
             game_foes.dazeFoe(&g.traveler.passives, f, hero_action.parry_stun);
         }
         g.fx.burst(.spark, offset(g.pos, g.face, 0.45), g.face, 30, 1.45);
         impact(&g.feel, .parry);
-    } else if (front and !crushing and g.traveler.stamina >= guard_cost) {
+    } else if (front and !hit.crushing and g.traveler.stamina >= guard_cost) {
         g.traveler.stamina -= guard_cost;
         g.traveler.rest = if (g.traveler.stamina == 0) 0 else block_rest;
-        g.velocity = offset(g.velocity, away, 3.3);
-        g.fx.burst(.spark, offset(g.pos, g.face, 0.4), away, 14, 0.8);
+        g.velocity = offset(g.velocity, hit.away, 3.3);
+        g.fx.burst(.spark, offset(g.pos, g.face, 0.4), hit.away, 14, 0.8);
         g.motion.react(.block);
         impact(&g.feel, .block);
     } else {
         defer {
-            if (front and !crushing) g.traveler.rest = 0;
+            if (front and !hit.crushing) g.traveler.rest = 0;
         }
         if (front) {
             g.guard = false;
@@ -227,19 +227,17 @@ pub fn receiveHit(g: *Game, attacker: ?*Foe, damage: u16, away: V, crushing: boo
             game_hero.warnStamina(&g.feel);
         }
         const before = g.traveler.hp;
-        damageHealth(g, damage, .hit);
+        damageHealth(g, hit.damage, .hit);
         if (g.traveler.last_stand_grace > 0) return;
         g.hazards.tear();
-        if (afflictions.poison) |poison| addPoison(&g.traveler, poison, hit_buildup);
-        if (afflictions.burning) ignite(&g.traveler, hit_buildup);
-        if (afflictions.bleed) |bleed| g.traveler.ailments.bleed.add(bleed, g.traveler.stats.ailmentBuildup(.bleed_resist, hit_buildup));
-        const struck: ?foe_model.Blow = if (attacker) |f| f.attack() else null;
-        g.feel.flashFor(if (struck) |b| b.hurt_flash orelse hurt_flash else hurt_flash);
-        const shove = if (struck) |b| b.shove else null;
-        const force = if (shove != null and (shove.?.through_guard or !front)) shove.?.force else if (front) guard_break_shove else hurt_shove;
-        reactToHit(g, before - g.traveler.hp, away, force);
-        g.fx.burst(.blood, g.pos, away, 3, 0.65);
-        g.fx.stain(g.pos, away, 0.065, .blood, area);
+        if (hit.afflictions.poison) |poison| addPoison(&g.traveler, poison, hit_buildup);
+        if (hit.afflictions.burning) ignite(&g.traveler, hit_buildup);
+        if (hit.afflictions.bleed) |bleed| g.traveler.ailments.bleed.add(bleed, g.traveler.stats.ailmentBuildup(.bleed_resist, hit_buildup));
+        g.feel.flashFor(hit.hurt_flash orelse hurt_flash);
+        const force = if (hit.shove != null and (hit.shove.?.through_guard or !front)) hit.shove.?.force else if (front) guard_break_shove else hurt_shove;
+        reactToHit(g, before - g.traveler.hp, hit.away, force);
+        g.fx.burst(.blood, g.pos, hit.away, 3, 0.65);
+        g.fx.stain(g.pos, hit.away, 0.065, .blood, area);
         impact(&g.feel, if (front) .break_guard else .hurt);
         if (g.traveler.hp == 0) die(g, area);
     }

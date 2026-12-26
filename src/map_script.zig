@@ -112,7 +112,10 @@ fn thought(comptime text: []const u8) Line {
 }
 
 pub const bridge_thought = thought("I bet I could fell this tree with a weapon...");
+pub const hook_thought = thought("This looks sturdy, like something could hook into it.");
 pub const vines_thought = thought("Dense vines block the way. Hmm...");
+pub const ricochet_thought = thought("I bet an arrow from the right angle would bounce right off this.");
+pub const unlit_thought = thought("Seems like a fire source would light this up.");
 pub const gate_thought = thought("This won't open from this side.");
 
 pub const Event = enum {
@@ -588,5 +591,5 @@ pub const Script = struct {
 };
 
 pub fn label(value: []const u8) Label {
-    return Label.fromSlice(value) catch unreachable;
+    return Label.fromSlice(std.mem.trim(u8, value, " ")) catch unreachable;
 }

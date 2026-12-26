@@ -8,7 +8,6 @@ const lighting = @import("lighting.zig");
 const map_bundle = @import("map_bundle.zig");
 const placement = @import("placement.zig");
 const play_camera = @import("play_camera.zig");
-const sim = @import("game.zig");
 const shot_scene = @import("shot_scene.zig");
 const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");

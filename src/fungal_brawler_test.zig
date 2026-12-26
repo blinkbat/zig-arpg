@@ -279,6 +279,37 @@ test "Neruj's legs shoulder brawlers aside instead of passing through them" {
     }
 }
 
+test "a brawler climbing out beside a Neruj of any size has the room it is pushed to" {
+    var y = try Yard.open();
+    defer y.close();
+    for ([_]f32{ 0.7, 1, 1.4 }) |size| {
+        const f = y.meet(.fungal_warden, v(0, 0, 8));
+        f.fungal_build.size = size;
+        f.initMotion(y.area);
+        const other = &y.g.foes[1];
+        const room = warden_ai.skirt(f) + foe_ai.foeSpacing(0, brawler.girth) + brawler.berth;
+        for ([_]f32{ room + 0.01, room - 0.1 }) |out| {
+            other.* = .spawn(.fungal_brawler, v(0, 0, -out));
+            other.initMotion(y.area);
+            var blockers = @import("game_bodies.zig").Blockers{ .mode = .solid };
+            game_foes.spaceFoe(&y.g, 1, y.area, &blockers);
+            try expectEqual(out < room, calc.distXZ(other.pos, v(0, 0, -out)) > 0.001);
+        }
+    }
+}
+
+test "Neruj waits out the whole cooldown even if his last brawler falls while he walks home" {
+    var y = try Yard.open();
+    defer y.close();
+    const f = y.summon();
+    f.recharge = @splat(0);
+    f.state = .returning;
+    for (&y.g.foes) |*other| if (other.kind == .fungal_brawler) game_foes.defeat(&y.g, other, y.area);
+    warden_ai.muster(f, 0);
+    try expectEqual(warden_ai.blow(.summon).cooldown, f.wait(fungal.Move, .summon).*);
+    try expect(!f.fungal_motion.?.riled);
+}
+
 test "two brawlers after the same hero keep their caps apart" {
     var y = try Yard.open();
     defer y.close();

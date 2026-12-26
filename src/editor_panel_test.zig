@@ -154,6 +154,11 @@ test "crowded palettes scroll over the list and dispatch the last visible tool" 
     var e = editor.Editor.init(null);
     defer e.deinit();
     var draft = wardrobe.Looks{};
+    const last = comptime last: {
+        var i = palette.len - 1;
+        while (palette[i].group() != .props) i -= 1;
+        break :last palette[i].armed;
+    };
     for ([_]rl.Vector2{ @import("menu.zig").min_window, hud.View.reference, v2(1920, 1080) }) |size| {
         var panel = Panel{};
         defer panel.deinit();
@@ -164,7 +169,7 @@ test "crowded palettes scroll over the list and dispatch the last visible tool" 
         const top = panel.railLayout(&e, &look, view);
         try std.testing.expect(top.count > top.rows);
         const index = for (palette, 0..) |entry, i| {
-            if (std.meta.eql(entry.armed, editor.Armed{ .kind = .wall_torch })) break i;
+            if (std.meta.eql(entry.armed, last)) break i;
         } else unreachable;
         try std.testing.expect(top.row(index) == null);
         const over = inside(view, railItem(0));
@@ -178,7 +183,7 @@ test "crowded palettes scroll over the list and dispatch the last visible tool" 
         const box = bottom.row(index).?;
         try std.testing.expect(box.y + box.height < fileButton(view, .new).y);
         _ = try panel.update(&e, &look, &draft, .{ .pointer = inside(view, box), .menu = .{ .mouse_pressed = true } }, size, 0, area);
-        try std.testing.expectEqual(Kind.wall_torch, e.armed.kind);
+        try std.testing.expectEqual(last, e.armed);
         _ = try panel.update(&e, &look, &draft, .{ .pointer = over, .wheel = 40 }, size, 0, area);
         try std.testing.expectEqual(0, panel.palette_focus.first);
     }
@@ -1402,7 +1407,7 @@ test "editor tooltip distinguishes placement rules and spawn schedules" {
     }
     const spawn = Gauge{ .field = .spawn_time };
     try std.testing.expect(!std.mem.eql(u8, spawn.tip(.fireflies).?, spawn.tip(.pib).?));
-    try std.testing.expect(Entry.place(.grass).tip() == null);
+    try std.testing.expect(Entry.nested(.grass).tip() == null);
 }
 
 test "a Look key during another control's gesture leaves that gesture open to cancel" {
@@ -1490,7 +1495,10 @@ test "the map's Look tab edits the selection's own look, and its defaults button
 
 test "every palette heading stands directly above a model in its own section" {
     for (editor_panel.palette, 0..) |entry, i| {
-        if (entry.heads == null) continue;
+        if (!entry.headed()) {
+            try std.testing.expect(entry.indent or entry.armed == .start);
+            continue;
+        }
         try std.testing.expect(i + 1 < editor_panel.palette.len);
         try std.testing.expect(editor_panel.palette[i + 1].indent);
         try std.testing.expectEqual(entry.group(), editor_panel.palette[i + 1].group());

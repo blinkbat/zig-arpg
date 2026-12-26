@@ -492,7 +492,7 @@ const FireLines = struct {
         lines.active.len = 0;
         for (geometry.area.braziers(), 0..) |brazier, i| {
             const fire = brazier.pos;
-            if (!fireCanReachObserver(observer, fire)) continue;
+            if (brazier.heat == 0 or !fireCanReachObserver(observer, fire)) continue;
             const near_columns = CellRange.cover(fire.x - fire_reach, fire.x + fire_reach);
             const near_rows = CellRange.cover(fire.z - fire_reach, fire.z + fire_reach);
             const visible_columns = near_columns.intersection(columns) orelse continue;
@@ -730,7 +730,7 @@ fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer: ?*const Visio
         while (candidates.next()) |i| {
             const fire = braziers[i].pos;
             const fire_d2 = withinFireReach(fire, at) orelse continue;
-            const power = limit * falloff(@sqrt(fire_d2), fire_reach);
+            const power = limit * falloff(@sqrt(fire_d2), fire_reach) * braziers[i].sightShare();
             if (power <= @min(ground_light, object_light)) continue;
             const lamp = if (grid) |g| g.fires.coverage(g.fire_row, i, fire, at, g.column) else area.sight().sightTransmissionFrom(fire, at, .{ .brazier = i });
             ground_light = @max(ground_light, power * lamp.ground);
@@ -806,10 +806,11 @@ pub const Vision = struct {
     revealed_reach: f32 = day_radius,
     revealed_radius: f32 = 0,
     revealed_revision: arena.Arena.SightRevision = .{},
+    revealed_fires: u64 = 0,
     everything: bool = false,
 
     pub const sight_fields = [_][]const u8{ "pixels", "everything", "reach", "night_weight", "blindness", "climbing" };
-    pub const cache_fields = [_][]const u8{ "bounds", "row_versions", "row_changes", "observer", "observer_eye", "revealed_reach", "revealed_night", "revealed_radius", "revealed_revision" };
+    pub const cache_fields = [_][]const u8{ "bounds", "row_versions", "row_changes", "observer", "observer_eye", "revealed_reach", "revealed_night", "revealed_radius", "revealed_revision", "revealed_fires" };
 
     comptime {
         if (sight_fields.len + cache_fields.len != std.meta.fields(Vision).len) @compileError("Vision fields must each be listed once in sight_fields or cache_fields");
@@ -888,13 +889,18 @@ pub const Vision = struct {
                 @abs(self.observer_eye - eye) < cell_size * 0.5
             else
                 distance > 0 or self.observer_eye == eye;
-            if (same_eye and distance < cell_size * cell_size and self.revealedCurrent(area.sightRevision())) return;
+            if (same_eye and distance < cell_size * cell_size and self.revealedCurrent(area)) return;
         }
         self.reveal(pos, area);
     }
 
-    fn revealedCurrent(self: *const Vision, revision: anytype) bool {
-        return self.revealed_revision.eql(revision) and self.night_weight == self.revealed_night and @abs(self.revealed_reach - self.reach) < reach_tolerance;
+    fn revealedCurrent(self: *const Vision, area: *const arena.Arena) bool {
+        return self.revealed_revision.eql(area.sightRevision()) and self.firesCurrent(area) and self.night_weight == self.revealed_night and @abs(self.revealed_reach - self.reach) < reach_tolerance;
+    }
+
+    // Fires add nothing to full daylight sight.
+    fn firesCurrent(self: *const Vision, area: *const arena.Arena) bool {
+        return self.reach >= day_radius or self.revealed_fires == area.fire_version;
     }
 
     pub fn reveal(self: *Vision, pos: V, area: *arena.Arena) void {
@@ -903,7 +909,7 @@ pub const Vision = struct {
         const eye = self.eyeHeight(pos, area);
         const revision = area.sightRevision();
         const stationary = self.observer != null and last.x == pos.x and last.z == pos.z and self.observer_eye == eye;
-        if (stationary and self.revealedCurrent(revision)) return;
+        if (stationary and self.revealedCurrent(area)) return;
         var pools = std.BoundedArray(*const arena.LocationLight, arena.PlacementCap.locations.drawn()){};
         var radius = self.reach;
         var night = false;
@@ -920,7 +926,7 @@ pub const Vision = struct {
                 radius = day_radius;
             }
             for (area.braziers()) |b| {
-                if (!fireCanReachObserver(pos, b.pos)) continue;
+                if (b.heat == 0 or !fireCanReachObserver(pos, b.pos)) continue;
                 night = true;
                 const outer = calc.distXZ(pos, b.pos) + fire_reach + cell_size;
                 radius = @max(radius, @min(day_radius, outer));
@@ -928,11 +934,12 @@ pub const Vision = struct {
             }
         }
         self.revealed_night = self.night_weight;
-        if (stationary and !night_pool and self.revealed_reach == self.reach and self.revealed_revision.eql(revision)) return;
+        if (stationary and !night_pool and self.revealed_reach == self.reach and self.revealed_revision.eql(revision) and self.firesCurrent(area)) return;
         self.observer = pos;
         self.observer_eye = eye;
         self.revealed_reach = self.reach;
         self.revealed_revision = revision;
+        self.revealed_fires = area.fire_version;
         const swept_radius = @max(radius, self.revealed_radius);
         self.revealed_radius = radius;
         // Only the previous and current sight footprints can change live visibility.
@@ -1695,7 +1702,7 @@ test "night sight follows the lit outline, hours, obstacles and blindness" {
     try std.testing.expect(!fog.canSee(origin, inside, area) and fog.groundVisibility(inside) == 0);
     fog.night_weight = 0;
     fog.track(origin, area);
-    try std.testing.expect(fog.revealedCurrent(area.sightRevision()));
+    try std.testing.expect(fog.revealedCurrent(area));
     map.get(id).?.light_sight = 1;
     try area.load(&map);
     fog.reveal(origin, area);

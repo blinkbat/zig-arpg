@@ -35,6 +35,10 @@ pub const Rect = struct {
         return .{ .x0 = r.x0 - pad_x, .x1 = r.x1 + pad_x, .z0 = r.z0 - pad_z, .z1 = r.z1 + pad_z };
     }
 
+    pub fn covering(a: Rect, b: Rect) Rect {
+        return .{ .x0 = @min(a.x0, b.x0), .x1 = @max(a.x1, b.x1), .z0 = @min(a.z0, b.z0), .z1 = @max(a.z1, b.z1) };
+    }
+
     pub fn overlaps(a: Rect, b: Rect) bool {
         return a.x0 <= b.x1 and b.x0 <= a.x1 and a.z0 <= b.z1 and b.z0 <= a.z1;
     }

@@ -15,6 +15,7 @@ pub fn height(p: V, y: f32) V {
 const Recording = struct {
     vertices: *std.ArrayListUnmanaged(paper.Vertex),
     uv: rl.Vector2 = .init(0, 0),
+    anchor: [3]f32 = .{ 0, 0, 0 },
     failed: bool = false,
 };
 var recording: ?*Recording = null;
@@ -34,7 +35,10 @@ pub const Pen = struct {
         if (recording) |capture| {
             paper.appendTri(capture.vertices, a, b, c, color, capture.uv) catch {
                 capture.failed = true;
+                return;
             };
+            const list = capture.vertices.items;
+            for (list[list.len - 3 ..]) |*vertex| vertex.anchor = capture.anchor;
         } else rl.drawTriangle3D(a, b, c, color);
     }
 };
@@ -47,8 +51,25 @@ pub fn tri(a: V, b: V, c: V, color: Color) void {
 pub fn texCoord(u: f32, w: f32) void {
     if (recording) |capture| capture.uv = rl.Vector2.init(u, w) else rl.gl.rlTexCoord2f(u, w);
 }
+
+// Immediate drawing has no anchor attribute.
+pub fn setAnchor(at: [3]f32) void {
+    if (recording) |capture| capture.anchor = at;
+}
+
 pub fn quad(a: V, b: V, c: V, d: V, color: Color) void {
     paper.quad(pen, a, b, c, d, color);
+}
+
+pub fn faced(a: V, b: V, c: V, d: V, toward: V) [4]V {
+    const first = paper.triNormal(a, b, c).dotProduct(toward);
+    const facing_amount = if (first != 0) first else paper.triNormal(a, c, d).dotProduct(toward);
+    return if (facing_amount >= 0) .{ a, b, c, d } else .{ d, c, b, a };
+}
+
+pub fn facing(a: V, b: V, c: V, d: V, toward: V, color: Color) void {
+    const face = faced(a, b, c, d, toward);
+    quad(face[0], face[1], face[2], face[3], color);
 }
 
 test "a failed canvas recording releases its destination and UV" {

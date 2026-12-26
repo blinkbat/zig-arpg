@@ -517,14 +517,14 @@ float fireStrength(vec3 delta, float power) {
     return lightAttenuation(power * lightWindow(d2, fireRange), d2);
 }
 
-vec3 firelight(vec3 source, vec3 n, float power, bool shadowed, vec3 receiverNormal) {
+vec3 firelight(vec3 hue, vec3 source, vec3 n, float power, bool shadowed, vec3 receiverNormal) {
     vec3 delta = source - position;
     float d2 = dot(delta,delta);
     if (d2 >= fireRange*fireRange) return vec3(0);
     float incidence = max(dot(n, delta * inversesqrt(max(d2, 0.001))), 0.0);
     if (incidence == 0.0) return vec3(0);
     float visibility = shadowed ? lanternVisibility(-delta, receiverNormal, incidence) : 1.0;
-    return fireColor * incidence * fireStrength(delta, power) * visibility;
+    return hue * incidence * fireStrength(delta, power) * visibility;
 }
 
 bool fireReaches(vec3 source) {
@@ -532,11 +532,13 @@ bool fireReaches(vec3 source) {
     return dot(delta, delta) < fireRange*fireRange;
 }
 
+// Frost bowls store their power below zero and burn without flicker.
+const vec3 frostColor = vec3(0.34, 0.66, 1.0);
+
 float brazierIntensity(vec3 source) {
     return brazierPower * fireFlicker(source);
 }
 
-const float standardGravity = 9.81;
 const float rippleTimeScale = 0.125;
 const int waveTrains = 5;
 // Direction (xy), wavenumber (z), steepness (w). Trains alternate chop fields.
@@ -550,18 +552,18 @@ const vec3 skyHorizon = vec3(0.74, 0.83, 0.92), skyZenith = vec3(0.22, 0.44, 0.7
 const int shoreRidges = 3;
 const float ridgeSpacing = 0.3, ridgeSpeed = 0.05, ridgeWidth = 0.045, ridgeFoam = 0.3;
 const float waterAbsorption = 0.55;
-const int clearLiquid = 0, murkLiquid = 1, soupLiquid = 2;
+const int clearLiquid = 0, murkLiquid = 1, soupLiquid = 2, moltenTorrent = 3;
 // Indexed by liquid. Thin water clears at the shore.
-const vec3 thinning = vec3(0.8, 0.7, 0.3), shoreOpacity = vec3(0.78, 0.995, 0.995);
+const vec3 thinning = vec3(0.8, 0.7, 0.7), shoreOpacity = vec3(0.78, 0.995, 0.995);
 const vec3 waveScale = vec3(1.0, 0.0, 0.0), reflectionGain = vec3(0.85, 0.50, 0.30), mirror = vec3(0.28, 0.32, 0.20);
-const vec3 spillSpeed = vec3(0.84, 0.57, 0.46), spillBody = vec3(0.58, 0.70, 0.88);
+const vec3 spillSpeed = vec3(0.84, 0.57, 0.46), spillBody = vec3(0.58, 0.70, 0.60);
 const float murkOpacity = 0.985, murkPatchOpacity = 0.995;
 const vec3 murkScum = vec3(0.70, 0.75, 0.43);
-const vec3 murkMud = vec3(0.22, 0.29, 0.17);
-const vec3 soupSkin = vec3(0.98, 0.90, 0.72);
-const vec3 soupCream = vec3(0.91, 0.76, 0.53);
-const vec3 soupBroth = vec3(0.76, 0.55, 0.36);
-const vec3 soupFat = vec3(0.93, 0.66, 0.29);
+const vec3 murkMud = vec3(0.22, 0.29, 0.17), murkSilt = vec3(0.39, 0.48, 0.25);
+const vec3 soupSkin = vec3(0.79, 0.67, 0.49);
+const vec3 soupCream = vec3(0.67, 0.53, 0.35);
+const vec3 soupBroth = vec3(0.54, 0.37, 0.23);
+const vec3 soupFat = vec3(0.74, 0.49, 0.20);
 
 vec3 scumOf(int liquid) {
     return liquid == soupLiquid ? soupSkin : liquid == murkLiquid ? murkScum : foamColor;
@@ -594,6 +596,14 @@ vec3 soupColor(vec2 p, float bank, float footprint) {
     return mix(mix(body, soupFat, 0.85 * fat), soupSkin, 0.6 * skin);
 }
 
+vec3 lavaCrust(float heat) {
+    return mix(vec3(0.16, 0.12, 0.15), vec3(0.43, 0.165, 0.105), heat);
+}
+
+vec3 lavaMelt(float heat) {
+    return mix(vec3(0.64, 0.20, 0.09), vec3(0.90, 0.43, 0.16), heat);
+}
+
 vec3 lavaColor(vec2 p, float bank, float thickness, float footprint) {
     vec2 drift = vec2(0.017, -0.012) * time;
     vec2 flow = p + drift;
@@ -618,11 +628,13 @@ vec3 lavaColor(vec2 p, float bank, float thickness, float footprint) {
     float vein = 1.0 - smoothstep(0.0, spread, edge);
     float ember = 1.0 - smoothstep(0.0, 0.52, edge);
     float cooling = mix(0.52, 1.0, bank);
-    vec3 crust = mix(vec3(0.16, 0.12, 0.15), vec3(0.43, 0.165, 0.105), 0.55 * heat + 0.45 * grain);
-    vec3 melt = mix(vec3(0.64, 0.20, 0.09), vec3(0.90, 0.43, 0.16), heat);
+    vec3 crust = lavaCrust(0.55 * heat + 0.45 * grain);
+    vec3 melt = lavaMelt(heat);
     float cracks = 0.27 * ember + (0.27 + 0.58 * split) * vein + 0.22 * (1.0 - thickness);
     return mix(crust, melt, cooling * min(1.0, cracks) * (0.67 + 0.33 * heat));
 }
+
+const vec3 spillFroth = mix(foamColor, vec3(0.73, 0.84, 0.83), 0.68);
 
 vec3 spillColor(vec3 bank, vec2 outside, int liquid) {
     vec4 lower = groundSurface(outside);
@@ -637,11 +649,102 @@ vec3 spillColor(vec3 bank, vec2 outside, int liquid) {
     float crest = 1.0 - smoothstep(0.0, 0.06 + 0.10 * phase, fall);
     float bubbles = smoothstep(0.57, 0.86, run);
     vec3 body = liquid == soupLiquid ? mix(soupBroth, soupCream, 0.5 * lane + 0.5 * run)
-              : liquid == murkLiquid ? mix(murkMud, vec3(0.39, 0.48, 0.25), lane)
+              : liquid == murkLiquid ? mix(murkMud, murkSilt, lane)
                                      : mix(deepWater, shallowWater, 0.14 + 0.45 * lane + 0.41 * run);
     vec3 sheet = mix(bank, body, spillBody[liquid]);
-    vec3 froth = liquid == clearLiquid ? mix(foamColor, vec3(0.73, 0.84, 0.83), 0.68) : scumOf(liquid);
+    vec3 froth = liquid == clearLiquid ? spillFroth : scumOf(liquid);
     return mix(sheet, froth, max(max(0.58 * churn, 0.20 * crest), bubbles * 0.32));
+}
+
+// Noise across the ground plane that also flows along a third axis.
+float streamNoise(vec2 across, float along) {
+    float slice = floor(along);
+    float t = along - slice;
+    vec2 near = vec2(17.0, 31.0) * mod(slice, 64.0), far = vec2(17.0, 31.0) * mod(slice + 1.0, 64.0);
+    return mix(smoothNoise(across + near), smoothNoise(across + far), t * t * (3.0 - 2.0 * t));
+}
+
+// Indexed by the liquids above, with lava last.
+const vec4 torrentSpeed = vec4(0.92, 0.68, 0.44, 0.17), torrentGrain = vec4(1.0, 0.86, 0.60, 0.72);
+
+vec2 torrentStrands(vec2 p, float air, float grain) {
+    float ropes = streamNoise(p * 4.6 * grain, 6.5 * air * grain);
+    float strands = streamNoise(p * 13.0 * grain + 7.0, 15.0 * air * grain);
+    return vec2(ropes, strands);
+}
+
+vec3 torrentColor(int liquid, float lip, float pool, float footprint, inout vec3 n) {
+    float drop = max(0.0, lip - position.y), above = max(0.0, position.y - pool);
+    float grain = torrentGrain[liquid];
+    float air = sqrt(0.035 + 2.0 * drop / standardGravity) - time * torrentSpeed[liquid];
+    vec2 p = position.xz;
+    vec2 side = normalize(vec2(-n.z, n.x) + vec2(0.0001, 0.0));
+    const float stride = 0.035;
+    vec2 flow = torrentStrands(p, air, grain);
+    vec2 beside = torrentStrands(p + side * stride, air, grain);
+    float resolved = 1.0 - smoothstep(0.02, 0.08, footprint);
+    float relief = dot(flow - beside, vec2(0.62, 0.38 * resolved));
+    float body = smoothstep(0.02, 0.35, drop);
+    n = normalize(n + vec3(side.x, 0.0, side.y) * clamp(2.6 * relief, -0.7, 0.7) * body);
+    float broken = 0.58 * flow.x + 0.42 * mix(0.5, flow.y, resolved);
+    float boil = streamNoise(p * 5.2, time * 2.3 * grain);
+    float churn = 1.0 - smoothstep(0.03, 0.14 + 0.62 * boil * boil + 0.16 * flow.x, above);
+    float aeration = smoothstep(0.1, 2.1, drop);
+    if (liquid == moltenTorrent) {
+        float rafts = smoothstep(0.46, 0.62, broken + 0.07 * aeration) * (1.0 - 0.8 * churn);
+        vec3 melt = lavaMelt(clamp(1.35 * flow.y - 0.12 + 0.5 * churn, 0.0, 1.0));
+        return mix(melt, lavaCrust(flow.x * 0.8), 0.86 * rafts);
+    }
+    vec3 deep = liquid == soupLiquid ? soupBroth : liquid == murkLiquid ? murkMud : deepWater;
+    vec3 thin = liquid == soupLiquid ? soupCream : liquid == murkLiquid ? murkSilt : shallowWater;
+    vec3 froth = liquid == clearLiquid ? spillFroth : scumOf(liquid);
+    vec3 sheet = mix(deep, thin, smoothstep(0.22, 0.78, 0.7 * flow.x + 0.3 * flow.y) * mix(0.55, 1.0, aeration));
+    float white = smoothstep(mix(0.70, 0.40, aeration), mix(0.88, 0.70, aeration), broken);
+    return mix(sheet, froth, max(0.92 * churn, white * mix(0.38, 0.86, aeration)));
+}
+
+const float surgeReach = 2.0 * groundCell, torrentDepth = 0.5 * pondDepth;
+
+// Distance to deep water pouring in from above (x) and to lower water this sheet pours into (y).
+vec2 torrentEdges(vec2 p, float level, float depth) {
+    vec2 edges = vec2(surgeReach);
+    ivec2 home = groundCellOf(p);
+    for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) {
+        ivec2 m = home + ivec2(i, j);
+        vec2 centre = groundCellCentre(m);
+        vec2 local = p - centre;
+        vec2 nearest = clamp(local, -groundHalfCell, groundHalfCell);
+        vec2 toward = local - nearest;
+        float d = length(toward);
+        if (d >= max(edges.x, edges.y)) continue;
+        vec4 k = groundCellData(m);
+        float rise = cellWater(k) - level;
+        if (!wetCell(k) || abs(rise) < 0.01 || (!hasCorners(k) && any(notEqual(cellSlope(k), vec2(0.0))))) continue;
+        bool source = rise > 0.0;
+        if ((source ? cellWater(k) - cellLevel(k) : depth) < torrentDepth || d >= (source ? edges.x : edges.y)) continue;
+        vec2 rim = d > 0.02 ? centre + nearest + toward * (0.02 / d) : p;
+        if (abs(cellWater(groundCellData(groundCellOf(rim))) - level) > 0.01) continue;
+        if (source) edges.x = d; else edges.y = d;
+    }
+    return edges;
+}
+
+float plungeSurge(vec2 p, float plunge) {
+    float face = max(0.0, plunge - torrentReach);
+    float boil = streamNoise(p * 4.4, time * 1.9);
+    float swirl = smoothNoise(p * 3.1 - 9.0);
+    float lace = smoothNoise(vec2(face * 9.0 - time * 2.4, swirl * 5.0));
+    float churn = 1.0 - smoothstep(0.02, 0.10 + 0.42 * boil, face);
+    float spent = 1.0 - smoothstep(0.10, surgeReach - torrentReach, face);
+    return max(churn * (0.52 + 0.34 * boil), 0.62 * spent * smoothstep(0.50, 0.74, lace));
+}
+
+// Streaks that stretch and quicken toward the lip.
+float brinkRace(vec2 p, float brink) {
+    float pull = 1.0 - smoothstep(0.0, surgeReach, brink);
+    float lane = smoothNoise(p * 5.3 + 3.0);
+    float streak = smoothNoise(vec2(lane * 4.0, 4.2 * sqrt(brink + 0.04) + time * 1.35));
+    return 0.46 * pull * smoothstep(0.52, 0.80, streak);
 }
 
 // Caps the channels that would wash out the hue and gives their light to the one that carries it.
@@ -1125,11 +1228,13 @@ void shade() {
     bool landform = terrainPass && paperUV.x == 0.0 && paperUV.y < groundTag + landTagTolerance;
     bool cliff = landform && landTagged(cliffTag);
     bool lava = landform && landTagged(lavaTag);
-    bool lavaSpill = landform && landTagged(lavaSpillTag);
-    bool spill = lavaSpill || (landform && (landTagged(spillTag) || landTagged(murkSpillTag) || landTagged(soupSpillTag)));
+    bool lavaTorrent = landform && landTagged(lavaTorrentTag);
+    bool lavaSpill = lavaTorrent || (landform && landTagged(lavaSpillTag));
+    bool torrent = lavaTorrent || (landform && (landTagged(torrentTag) || landTagged(murkTorrentTag) || landTagged(soupTorrentTag)));
+    bool spill = lavaSpill || torrent || (landform && (landTagged(spillTag) || landTagged(murkSpillTag) || landTagged(soupSpillTag)));
     int liquid = !landform ? clearLiquid
-               : landTagged(murkwaterTag) || landTagged(murkSpillTag) ? murkLiquid
-               : landTagged(soupTag) || landTagged(soupSpillTag) ? soupLiquid : clearLiquid;
+               : landTagged(murkwaterTag) || landTagged(murkSpillTag) || landTagged(murkTorrentTag) ? murkLiquid
+               : landTagged(soupTag) || landTagged(soupSpillTag) || landTagged(soupTorrentTag) ? soupLiquid : clearLiquid;
     bool thick = liquid != clearLiquid;
     bool water = landform && (landTagged(waterTag) || landTagged(murkwaterTag) || landTagged(soupTag));
     bool sheet = water || lava;
@@ -1301,7 +1406,8 @@ void shade() {
         vec3 sealedBase = pigment.rgb * (partDye[fogSealedPart].rgb / partDye[fogMistPart].rgb);
         base = mix(base, dyedMaterial(sealedBase, patternUV, fogSealedPart, sealedMaterial, vec2(0)), anchor.y);
     }
-    if (spill && !lavaSpill) base = spillColor(base, fogAt, liquid);
+    if (torrent) base = torrentColor(lavaTorrent ? moltenTorrent : liquid, anchor.x, anchor.y, footprint, n);
+    else if (spill && !lavaSpill) base = spillColor(base, fogAt, liquid);
     if (ground && rain[rain_strength] > 0.0 && submerged <= 0.0) base *=1.0 - rain[rain_strength] * (wetShade + spatterShade * rainSpatter(position.xz, footprint));
     if (boulderOpacity > 0.0) ditherCoverage(boulderOpacity);
     if (actorDither) ditherCoverage(pigment.a * (terrainPass ? 1.0 : sight));
@@ -1314,9 +1420,14 @@ void shade() {
     float bubble = 0.0;
     float swell = 0.0;
     float margin = smoothstep(0.0, 0.42, shore);
+    vec2 edges = sheet && groundPouring ? torrentEdges(position.xz, position.y - floorY, depth) : vec2(surgeReach);
+    float surge = 0.0;
+    if (edges.x < surgeReach) surge = plungeSurge(position.xz, edges.x);
+    if (edges.y < surgeReach) surge = max(surge, brinkRace(position.xz, edges.y));
     if (lava) {
         base = lavaColor(position.xz, margin, smoothstep(0.18, 0.55, depth), footprint);
-    } else if (lavaSpill) {
+        base = mix(base, lavaMelt(surge), min(1.0, 1.2 * surge));
+    } else if (lavaSpill && !lavaTorrent) {
         vec2 flow = vec2(1.55 * (position.x + position.z), position.y * 0.31 + time * 0.13);
         base = lavaColor(flow, 0.85, 0.0, footprint);
     } else if (water) {
@@ -1358,9 +1469,10 @@ void shade() {
         if (impact < groundCell) {
             float spray = smoothNoise(p * 5.0 + vec2(0.0, impact * 3.0 - time * 1.3));
             float reach = 0.06 + 0.23 * spray;
-            float surge = 1.0 - smoothstep(0.0, reach, impact);
-            foam = max(foam, surge * (0.32 + 0.30 * spray));
+            float lapping = 1.0 - smoothstep(0.0, reach, impact);
+            foam = max(foam, lapping * (0.32 + 0.30 * spray));
         }
+        foam = max(foam, surge);
         float full = thick ? mix(murkOpacity, murkPatchOpacity, murkiness) : waterOpacity();
         full *= mix(shoreOpacity[liquid], 1.0, margin);
         alpha = 1.0 - pow(1.0 - min(full, 0.999), pow(thickness / pondDepth, thinning[liquid]));
@@ -1392,18 +1504,20 @@ void shade() {
         lighting += flash * (0.035 + 0.14 * overhead + 0.15 * strike) + flash * (1.95 * strike * strikeVisibility * focus);
     }
     lighting += itemColor * itemLight + crystalColor * crystalLight + fireflyColor * fireflyLight + glow;
-    if (lanternEnabled) lighting += firelight(lantern, n, lanternPower, true, facet);
+    if (lanternEnabled) lighting += firelight(fireColor, lantern, n, lanternPower, true, facet);
     float reflection = water ? reflectionGain[liquid] * waterReflection() * (thick ? 1.0 - 0.8 * murkiness : 1.0) : 0.0;
     vec3 glints = vec3(0.0);
     ivec2 fires = tileFires(position.xz);
     for (int k = fires.x; k < fires.x + fires.y; ++k) {
         vec4 source = brazierAt(binnedEntry(k));
         if (!fireReaches(source.xyz)) continue;
-        float power = brazierIntensity(source.xyz) * source.w;
-        lighting += firelight(source.xyz, n, power, false, facet);
+        bool cold = source.w < 0.0;
+        vec3 hue = cold ? frostColor : fireColor;
+        float power = cold ? -brazierPower * source.w : brazierIntensity(source.xyz) * source.w;
+        lighting += firelight(hue, source.xyz, n, power, false, facet);
         if (reflection <= 0.0) continue;
         vec3 fire = source.xyz - position;
-        glints += waterGlint(normalize(fire), n, reflected, fireColor * fireStrength(fire, power));
+        glints += waterGlint(normalize(fire), n, reflected, hue * fireStrength(fire, power));
     }
     vec3 albedo = pow(base * (sheet || spill ? 1.0 : 0.50 + 0.50 * paperGrain(texture0, grain, grainDx, grainDy)), vec3(displayGamma));
     albedo = mix(albedo, vec3(dot(albedo, gradeLuma)), 0.20 * overcast);
@@ -1448,7 +1562,8 @@ void shade() {
             glints *= reflection * (1.0 - foam);
         }
         alpha = max(alpha, foam);
-        linear = mix(linear, pow(scumOf(liquid), vec3(displayGamma)) * max(lighting, 0.0), foam);
+        vec3 froth = liquid == clearLiquid ? mix(foamColor, spillFroth, min(1.0, 1.6 * surge)) : scumOf(liquid);
+        linear = mix(linear, pow(froth, vec3(displayGamma)) * max(lighting, 0.0), foam);
     }
     float peak = max(linear.r, max(linear.g,linear.b));
     float excess = max(peak - 0.58, 0.0);
@@ -1488,7 +1603,8 @@ void shade() {
         lit = mix(murk, mix(memory, lit, sight), known);
     }
     finalColor = overBackdrop(lit, terrainPass || actorDither ? alpha : alpha * sight, water, backdrop);
-    if (water && thick) finalColor.rgb = keepHue(finalColor.rgb, thickBody * known * sight, liquid);
+    if (torrent && thick) thickBody = 1.0;
+    if (thick && (water || torrent)) finalColor.rgb = keepHue(finalColor.rgb, thickBody * known * sight, liquid);
 }
 
 void main() {

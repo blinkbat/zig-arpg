@@ -13,7 +13,8 @@ pub const Item = enum(u4) {
     staff = 5,
     buckler = 6,
     spear = 7,
-    empty = 8,
+    hookshot = 8,
+    empty = 9,
 
     pub fn name(item: Item) [:0]const u8 {
         return switch (item) {
@@ -25,6 +26,7 @@ pub const Item = enum(u4) {
             .staff => "Staff",
             .buckler => "Buckler",
             .spear => "Spear",
+            .hookshot => "Hookshot",
             .empty => "Empty",
         };
     }
@@ -32,12 +34,12 @@ pub const Item = enum(u4) {
     pub fn twoHanded(item: Item) bool {
         return switch (item) {
             .bow, .poleaxe, .staff, .spear => true,
-            .sword, .mace, .wand, .buckler, .empty => false,
+            .sword, .mace, .wand, .buckler, .hookshot, .empty => false,
         };
     }
 
     pub const Attack = struct {
-        kind: enum { melee, bow, spell },
+        kind: enum { melee, bow, spell, hook },
         scaling: Attribute,
     };
 
@@ -47,6 +49,7 @@ pub const Item = enum(u4) {
             .mace, .poleaxe => .{ .kind = .melee, .scaling = .strength },
             .bow => .{ .kind = .bow, .scaling = .dexterity },
             .wand, .staff => .{ .kind = .spell, .scaling = .intelligence },
+            .hookshot => .{ .kind = .hook, .scaling = .dexterity },
             .buckler, .empty => null,
         };
     }
@@ -146,6 +149,11 @@ pub const Loadout = struct {
 
     pub fn leftHeavy(l: Loadout) ?Item {
         return if (l.wielded(.left) == .sword) .sword else null;
+    }
+
+    pub fn handHolding(l: Loadout, gear: Item) ?Hand {
+        for (hands) |hand| if (l.wielded(hand) == gear) return hand;
+        return null;
     }
 
     pub fn canGuard(l: Loadout) bool {
@@ -391,20 +399,28 @@ pub const Character = struct {
     flask_life: u8 = default_life_flasks,
 };
 
-pub const GearAccess = enum(u8) {
+pub const GearAccess = enum(u16) {
     unarmed = 0,
     sword = equipmentBit(.sword),
-    all = std.math.maxInt(u8),
+    all = every: {
+        var bits: Bits = 0;
+        for (std.enums.values(Item)) |item| {
+            if (item != .empty) bits |= equipmentBit(item);
+        }
+        break :every bits;
+    },
     _,
 
-    comptime {
-        for (std.enums.values(Item)) |item| {
-            if (item != .empty and @intFromEnum(item) >= @bitSizeOf(u8)) @compileError("GearAccess has no bit for " ++ @tagName(item));
-        }
+    const Bits = u16;
+    // Before the hookshot, eight items filled a byte and all of them meant full access.
+    const full_before_hookshot: Bits = std.math.maxInt(u8);
+
+    pub fn fromBeforeHookshot(saved: GearAccess) GearAccess {
+        return if (@intFromEnum(saved) == full_before_hookshot) .all else saved;
     }
 
-    fn equipmentBit(item: Item) u8 {
-        return @as(u8, 1) << @as(std.math.Log2Int(u8), @intCast(@intFromEnum(item)));
+    fn equipmentBit(item: Item) Bits {
+        return @as(Bits, 1) << @intFromEnum(item);
     }
 
     pub fn allows(access: GearAccess, item: Item) bool {

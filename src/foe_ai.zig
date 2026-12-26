@@ -59,6 +59,8 @@ pub const Hit = struct {
     crushing: bool,
     afflictions: foes.Afflictions = .{},
     delivery: enum { impact, swarm } = .impact,
+    shove: ?foes.Shove = null,
+    hurt_flash: ?f32 = null,
 };
 pub const Tremor = struct { at: V, strength: f32, duration: f32 = combat.quake_during };
 pub const Strike = struct { hit: ?Hit = null, tremor: ?Tremor = null };
@@ -67,6 +69,25 @@ pub const pib_trip_stun: f32 = 0.25;
 
 pub const aggro_range: f32 = 4.85;
 const asleep_range_scale: f32 = 0.32;
+
+pub const Dust = struct {
+    count: usize,
+    splash: f32,
+    speed: f32,
+    size: f32,
+
+    pub fn kick(d: Dust, at: V, dir: V, strength: f32, effects: *fx.Effects, area: *arena.Arena) void {
+        if (!fx.splashAt(effects, at, area, d.count, d.splash * strength)) effects.burstScaled(.landing_dust, at, dir, d.count, d.speed * strength, d.size * strength);
+    }
+
+    pub fn ring(d: Dust, at: V, radius: f32, points: usize, strength: f32, effects: *fx.Effects, area: *arena.Arena) void {
+        for (0..points) |i| {
+            const dir = calc.heading(@as(f32, @floatFromInt(i)) * std.math.tau / @as(f32, @floatFromInt(points)), 0);
+            const rim = area.walkingPoint(offset(at, dir, radius));
+            if (sameLevel(at, rim) and clearTorso(at, rim, area)) d.kick(rim, dir, strength, effects, area);
+        }
+    }
+};
 pub const leash_radius: f32 = 18;
 pub const leash_grace: f32 = 2;
 pub const return_timeout: f32 = 20;

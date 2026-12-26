@@ -127,7 +127,7 @@ pub fn swipeReach(item: Item, sword_reach: f32) f32 {
         .mace => mace_head_end - blade_base_offset,
         .poleaxe => poleaxe_head_end - blade_base_offset + poleaxe_swipe_allowance,
         .spear => spear_tip - blade_base_offset,
-        .sword, .bow, .wand, .staff, .buckler, .empty => sword_reach,
+        .sword, .bow, .wand, .staff, .buckler, .hookshot, .empty => sword_reach,
     };
 }
 

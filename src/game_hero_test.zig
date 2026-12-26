@@ -103,7 +103,7 @@ test "light stagger uses max health on both sides and clears only the broken met
     game_attack.start(&g, .heavy);
     g.queue.action = .roll;
     g.queue.time = hero_action.queue_window;
-    game_harm.receiveHit(&g, null, 70, zero, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 70, .away = zero, .crushing = false }, area);
     game_attack.landWeaponHit(&g, 0, light_strike.hit, 25, f.ownBody(), g.face, .hit, area);
     try std.testing.expect(g.current.action == .heavy and g.queue.action == .roll);
     try std.testing.expect(f.state == .windup and f.hp == 75);
@@ -115,7 +115,7 @@ test "light stagger uses max health on both sides and clears only the broken met
     try std.testing.expectEqual(70, g.traveler.poise.active_damage);
     advance(&g, ticksOf(hurt_flash) + 1, .{}, area);
     try std.testing.expect(game_harm.vulnerable(&g) and f.state != .stagger);
-    game_harm.receiveHit(&g, null, 5, zero, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 5, .away = zero, .crushing = false }, area);
     try std.testing.expect(g.current.action == .stagger and g.queue.action == .idle);
     try std.testing.expectEqual(stagger_time, g.current.duration);
     advance(&g, ticksOf(stagger_time), .{}, area);
@@ -129,12 +129,12 @@ test "expired hits cannot interrupt a later action and a full stun wins on the s
     defer g.deinit();
     const f = &g.foes[0];
     g.traveler.tips.damage.seen = true;
-    game_harm.receiveHit(&g, null, 70, zero, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 70, .away = zero, .crushing = false }, area);
     game_attack.landWeaponHit(&g, 0, light_strike.hit, 25, f.ownBody(), g.face, .hit, area);
     advance(&g, combat.Poise.duration, .{}, area);
     f.windUp(0);
     game_attack.start(&g, .swing);
-    game_harm.receiveHit(&g, null, 5, zero, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 5, .away = zero, .crushing = false }, area);
     game_attack.landWeaponHit(&g, 0, light_strike.hit, 5, f.ownBody(), g.face, .hit, area);
     try std.testing.expect(g.current.action == .swing and f.state == .windup);
     f.stun = f.stunThreshold() - heavy_strike.hit.stun;
@@ -184,7 +184,7 @@ test "bow arrows keep bow scaling after a weapon swap and stop at the closest ta
         g.foes[0] = .spawn(.golem, v(0, 0, 6));
         g.foes[1] = .spawn(.golem, v(0, 0, 4));
         game_attack.start(&g, .charged_shot);
-        g.aimBow();
+        g.aimBow(&charged_shot, area);
         game_projectiles.fireArrow(&g, &charged_shot, area);
         g.traveler.loadout.put(.right, 1, .mace);
         var stopped = false;
@@ -211,7 +211,7 @@ test "bow at full draw points the nocked shaft through a locked foe above the he
     g.target = 0;
     game_attack.start(&g, .charged_shot);
     g.current.timer = charged_shot.weight.time * (1 - charged_shot.weight.contact);
-    g.aimBow();
+    g.aimBow(&charged_shot, area);
     try std.testing.expect(g.bow_direction.y > 0);
     const pose = @import("art.zig").Actors.init(&g, area);
     const at = g.bowShelf().add(g.bow_direction.scale(bow.arrow_length - charged_shot.pull));
@@ -230,7 +230,7 @@ test "locked arrows and Firebolts hit a bloat directly overhead" {
     g.foes[0] = .spawn(.bloat, zero);
     g.foes[0].pos.y = 4;
     g.target = 0;
-    g.aimBow();
+    g.aimBow(&charged_shot, area);
     game_projectiles.fireArrow(&g, &charged_shot, area);
     for (0..ticksOf(0.5)) |_| game_projectiles.advanceArrows(&g, area, true);
     try std.testing.expectEqual(@as(u8, 0), g.foes[0].hp);
@@ -388,12 +388,12 @@ test "a flask survives a small hit but rolling or breaking poise interrupts it w
     try std.testing.expectEqual(starting_life_flasks, g.traveler.life_flasks);
 
     g.update(.{ .drink_flask = true }, area);
-    game_harm.receiveHit(&g, null, 10, zero, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 10, .away = zero, .crushing = false }, area);
     try std.testing.expect(g.current.action == .drink and g.drinking == .life);
     try std.testing.expectEqual(@as(u8, @intCast(damage_tip_delay)), g.traveler.tips.damage.delay_ticks.?);
     advance(&g, ticksOf(hurt_flash) + 1, .{}, area);
     try std.testing.expect(game_harm.vulnerable(&g) and g.current.action == .drink);
-    game_harm.receiveHit(&g, null, 65, zero, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 65, .away = zero, .crushing = false }, area);
     try std.testing.expectEqual(Action.stagger, g.current.action);
     try std.testing.expect(g.drinking == null);
     advance(&g, ticksOf(drink_time), .{}, area);
@@ -409,12 +409,12 @@ test "Evergreen capstone recovers a quarter of hit damage over time alongside li
     g.clearFoes();
     try withNodes(&g, &.{.evergreen});
     const initial = g.traveler.hp;
-    game_harm.receiveHit(&g, null, 200, v(1, 0, 0), false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 200, .away = v(1, 0, 0), .crushing = false }, area);
     try std.testing.expectEqual(initial - 200, g.traveler.hp);
     const ordinary_per_second: u16 = @intFromFloat(g.traveler.stats.modifier(.life_regen));
     advance(&g, ticksOf(1.5), .{}, area);
     try std.testing.expect(g.traveler.hp > initial - 200 + ordinary_per_second);
-    game_harm.receiveHit(&g, null, 100, v(1, 0, 0), false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 100, .away = v(1, 0, 0), .crushing = false }, area);
     advance(&g, ticksOf(1.5) + 1, .{}, area);
     try std.testing.expectEqual(@as(u32, 100), g.traveler.evergreen.active_damage);
     try std.testing.expectEqual(initial - 300 + 3 * ordinary_per_second + 62, g.traveler.hp);
@@ -457,13 +457,13 @@ test "Bastion and Last Stand capstones use a held guard and replenish at a cryst
     try std.testing.expectApproxEqAbs(50 + g.traveler.stats.staminaRegen(false) * tick, g.traveler.stamina, 0.0001);
 
     const away = g.face.negate();
-    game_harm.receiveHit(&g, null, 5, away, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 5, .away = away, .crushing = false }, area);
     try std.testing.expect(g.traveler.rest > 0);
     g.traveler.hp = 2;
     g.traveler.stamina = 4;
     g.foes[0] = .spawn(.golem, offset(g.pos, g.face, 5));
     g.setTarget(0);
-    game_harm.receiveHit(&g, null, 5, away, false, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 5, .away = away, .crushing = false }, area);
     try std.testing.expectEqual(@as(?usize, 0), g.target);
     g.clearFoes();
     try std.testing.expectEqual(@as(u16, 1), g.traveler.hp);
@@ -474,7 +474,7 @@ test "Bastion and Last Stand capstones use a held guard and replenish at a cryst
     try std.testing.expectEqual(@as(u16, 1), g.traveler.hp);
     advance(&g, ticksOf(Capstone.last_stand_seconds) + 1, .{}, area);
     try std.testing.expect(game_harm.vulnerable(&g));
-    game_harm.receiveHit(&g, null, 25, v(1, 0, 0), true, .{}, area);
+    game_harm.receiveHit(&g, null, .{ .damage = 25, .away = v(1, 0, 0), .crushing = true }, area);
     try std.testing.expectEqual(.dead, g.state);
     game_rest.rise(&g, area);
     try std.testing.expect(g.traveler.last_stand_spent);

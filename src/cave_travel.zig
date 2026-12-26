@@ -486,6 +486,7 @@ pub const Travel = struct {
         g.standAt(pos, face, false);
         g.climb = null;
         g.crossing = null;
+        g.hook = null;
         g.fog_grace = 0;
         g.fall = 0;
     }
