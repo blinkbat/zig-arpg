@@ -122,7 +122,9 @@ The hero’s active ailments and timed foe indicators share the same marks. Pois
 
 ![Fungal Brawler sketch: a squat body with a mushroom head, heavy arms and big fists](../concept-art/neruj-brawler.png)
 
-[Neruj](FUNGAL_WARDEN.md) raises these in his second phase. **Units → Fungal Brawler** places one anywhere. The head is a one-sided oyster fan or a chanterelle trumpet. Summoned brawlers get either at random. A placed one takes its head and proportions from **Object → Generator**. Each cap, the gills and the flesh have separate Look controls.
+[Neruj](FUNGAL_WARDEN.md) raises these in his second phase. Summoned brawlers get a one-sided oyster fan or a chanterelle trumpet at random.
+
+Under **Units → Foes**, choose **Oyster Brawler** or **Chanterelle Brawler** to place that head shape. **Fungal Brawler** follows the shared head setting. Change a placed brawler’s head and proportions in **Object → Generator**. Each cap, the gills and the flesh have separate Look controls.
 
 The [brawler](../src/fungal_brawler.zig) stands a little over the hero, slow and easily staggered. It walks up with its fists raised and throws a hook that leads into a cross from the other arm. Both can be guarded or parried. For a pound it lifts both fists over its head and slams the ground in front of it, which breaks through a guard. It is open for a moment afterwards. On death it falls on its back and wilts.
 

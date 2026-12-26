@@ -93,9 +93,7 @@ pub const Library = struct {
     }
 
     fn read(l: *Library, root: ?std.fs.Dir) !void {
-        var dir = try world_store.storeDir(root, looks_store.asset_dir, false);
-        defer dir.close();
-        const data = try dir.readFileAlloc(gpa, file_name, max_bytes);
+        const data = try looks_store.readAsset(gpa, root, file_name, max_bytes);
         defer gpa.free(data);
         const parsed = try std.json.parseFromSlice(Saved, gpa, data, .{});
         defer parsed.deinit();

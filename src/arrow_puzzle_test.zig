@@ -337,6 +337,36 @@ test "a ricochet leaves the stone at the angle it came in and never lengthens th
     }
 }
 
+test "an arrow that catches fire as it bounces turns toward a cold fire at once" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .ricochet_stone, .x = 0, .z = -3, .yaw = 45, .seed = 4 });
+    _ = try map.add(.{ .kind = .standing_torch, .x = 0, .z = -3 });
+    for ([_]f32{ -4, 4 }) |x| _ = try map.add(.{ .kind = .brazier, .x = x, .z = -3, .unlit = true });
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    const flame = fireAt(area, 0, -3).catches().?;
+    const height = flame.heart().y;
+    const bounce = area.bounceOff(v(0, height, 0), v(0, height, -3)).?;
+    const face = -3 * bounce.fraction;
+    try testing.expect(face < flame.heart().z + flame.radius);
+    var g = Game.with(.{ .pos = calc.zero, .face = north }, area);
+    defer g.deinit();
+    g.clearFoes();
+    const outside = flame.heart().z + flame.radius + 0.02;
+    try testing.expect(outside - face < quick_shot.speed * tick);
+    g.shots.appendAssumeCapacity(arrowAt(v(0, height, outside), north));
+    game_projectiles.advanceArrows(&g, area, true);
+    const arrow = g.shots.slice()[0];
+    try testing.expect(arrow.burning() and @abs(arrow.flight.headingXZ().x) > 0.9);
+    var level = arrow;
+    level.charge = null;
+    level.steer(&g.foes, area);
+    try testing.expect(@abs(level.flight.dir.y - arrow.flight.dir.y) > 0.01);
+    fly(&g, area);
+    try testing.expect(fireAt(area, -4, -3).burning or fireAt(area, 4, -3).burning);
+}
+
 test "arrows caught between facing stones stop on time" {
     var map = world.World{};
     defer map.deinit();

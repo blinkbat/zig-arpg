@@ -120,8 +120,8 @@ pub const surface_fragment = blk: {
         \\int binnedEntry(int k) {{ return int(texelFetch(mapData, binTexel({d} * runTexels + k / 4), 0)[k % 4]); }}
         \\
     , .{ lighting_map.map_count_names, @intFromEnum(MapRow.footprint), @intFromEnum(MapRow.span), @intFromEnum(MapRow.axis), @intFromEnum(MapRow.sight_footprint), @intFromEnum(MapRow.sight_axis), @intFromEnum(MapRow.trunk), @intFromEnum(MapRow.brazier), lighting_map.bin_tile, bin_tiles, lighting_map.run_texels, lighting_map.map_rows, @intFromEnum(BinTable.stones), @intFromEnum(BinTable.fires), @intFromEnum(BinTable.shadows), lighting_map.bin_tables }) ++
-        std.fmt.comptimePrint("const float sightSourceRadius = {d}, groundFeather = {d}, featherRatio = {d}, featherCap = {d}, dayReach = {d}, lanternReach = {d}, blindReach = {d}, fireReach = {d}, falloffFraction = {d}, murkReach = {d};\n", .{
-            arena.visibility.sight_source_radius, arena.visibility.ground_feather, arena.visibility.feather_ratio, arena.visibility.feather_cap, vision.day_radius, vision.lantern_radius, vision.blind_radius, vision.fire_reach, vision.falloff_fraction, vision.murk_reach,
+        std.fmt.comptimePrint("const float sightSourceRadius = {d}, groundFeather = {d}, featherRatio = {d}, featherCap = {d}, dayReach = {d}, lanternReach = {d}, blindReach = {d}, fireReach = {d}, dimmestFire = {d}, falloffFraction = {d}, murkReach = {d};\n", .{
+            arena.visibility.sight_source_radius, arena.visibility.ground_feather, arena.visibility.feather_ratio, arena.visibility.feather_cap, vision.day_radius, vision.lantern_radius, vision.blind_radius, vision.fire_reach, arena.Brazier.dimmest_light, vision.falloff_fraction, vision.murk_reach,
         });
     const layout = std.fmt.comptimePrint("#define ATLAS_COLUMNS {d}\nconst float floorY = {d}, {s};\n", .{ atlas_columns, arena.floor_y, ground_art.tags_glsl }) ++ std.fmt.comptimePrint("const vec3 deepWater = {s}, shallowWater = {s}, foamColor = {s};\n", .{
         render_target.glslVec(hexRgb(ground_art.deep_water)),

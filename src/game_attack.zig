@@ -134,6 +134,7 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
         walking.* = input.moving();
     }
     const before = g.actionProgress();
+    const left = g.current.timer;
     countDown(&g.current.timer);
     const progress = g.actionProgress();
     switch (g.current.action) {
@@ -229,13 +230,12 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
         },
         .hook => {
             const contact = hero_action.hook_shot.contact;
-            if (before < contact and g.hook == null) {
+            if (g.hook != null) {
+                g.current.timer = left;
+                g.traveler.rest = @max(g.traveler.rest, left + action_recovery_delay);
+            } else if (before < contact) {
                 game_hook.aim(g, area);
                 if (progress >= contact) game_hook.fire(g, area);
-            }
-            if (g.hook != null) {
-                g.current.timer = g.current.duration * (1 - contact);
-                g.traveler.rest = @max(g.traveler.rest, g.current.timer + action_recovery_delay);
             }
         },
         .drink => if (g.current.timer == 0) {

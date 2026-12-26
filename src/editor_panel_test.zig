@@ -201,6 +201,51 @@ test "the palette lists one cave door and each other placeable kind once" {
     }
 }
 
+test "Units places each brawler head repeatedly and keeps the shared choice separate" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    var panel = Panel{ .palette_group = .units };
+    defer panel.deinit();
+    var look = editor_look.Look{};
+    look.selectModel(.fungal_brawler);
+    var draft = wardrobe.Looks{};
+    const size = @import("menu.zig").min_window;
+    const view = ui.view(size);
+    const heads = std.enums.values(gen.FungalBrawler.Head);
+    for (heads, 0..) |head, i| {
+        const row = for (palette, 0..) |entry, j| {
+            if (entry.armed == .brawler and entry.armed.brawler == head) break j;
+        } else return error.MissingBrawler;
+        panel.palette_focus.first = row;
+        const box = panel.railLayout(&e, &look, view).row(row).?;
+        _ = try panel.update(&e, &look, &draft, .{ .pointer = inside(view, box), .menu = .{ .mouse_pressed = true } }, size, 0, area);
+        try std.testing.expect(palette[row].lit(e.armed));
+        try std.testing.expectEqual(Kind.fungal_brawler, e.armedKind().?);
+        e.rollGhost(if (i == 0) -4 else 4, 2);
+        try std.testing.expectEqual(head, e.ghost.?.style.?.fungal_brawler.head.?);
+        const id = (try e.placeGhost()).?;
+        try std.testing.expectEqual(head, e.ghost.?.style.?.fungal_brawler.head.?);
+        _ = try e.undo();
+        _ = try e.redo();
+        try std.testing.expectEqual(head, e.map.get(id).?.style.?.fungal_brawler.head.?);
+    }
+    e.arm(.{ .kind = .fungal_brawler });
+    e.rollGhost(0, 2);
+    try std.testing.expect(e.ghost.?.style == null);
+    var text = std.ArrayList(u8).init(std.testing.allocator);
+    defer text.deinit();
+    try map_format.write(&e.map, text.writer());
+    var loaded = try map_format.parse(text.items);
+    defer loaded.deinit();
+    try area.loadPlayable(&loaded, null);
+    var game = @import("game.zig").Game{};
+    defer game.deinit();
+    game.placeFoes(area.spawns(), area);
+    for (heads, 0..) |head, i| try std.testing.expectEqual(head, game.foes[i].brawler_build.recipe.head);
+}
+
 test "a kind uses the Object tab's detail rows for at most one purpose" {
     for (std.enums.values(map_placement.Kind)) |kind| {
         const count = @as(usize, @intFromBool(kind.holdsItem())) + @intFromBool(kind.styled() != null) + @intFromBool(kind.has(.destination)) + @intFromBool(kind == .crystal);

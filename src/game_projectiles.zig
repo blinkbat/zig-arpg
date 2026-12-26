@@ -150,8 +150,7 @@ pub fn advanceArrows(g: *Game, area: *arena.Arena, can_hit: bool) void {
         const from = arrow.flight.tip;
         const outcome = arrow.advance(foes, area);
         const passage = passFires(g, from, arrow.flight.tip, arrow.seeker(), area);
-        arrow.take(passage.carries());
-        if (passage.changed and outcome == .clear) arrow.steer(foes, area);
+        arrow.crossed(&passage, foes, area);
         trailCharge(g, arrow);
         switch (outcome) {
             .clear => {},

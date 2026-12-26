@@ -72,7 +72,7 @@ The stack setting in [build.zig](../build.zig) reserves address space. The Linux
 
 ## Render checks in CI
 
-After Windows tests, CI extracts the Linux playtest archive outside the checkout and runs `--check-render` under Xvfb. This also runs on pull requests and branch pushes without uploading a build. The job requires Mesa llvmpipe, successful process exit and the completion message. The [checks](../src/shot_check.zig) compare water depth, reflected color, explored ground, cover and lens effects within one run. They leave no screenshots behind.
+After Windows tests, CI extracts the Linux playtest archive outside the checkout and runs `--check-render` under Xvfb. This also runs on pull requests and branch pushes without uploading a build. The job requires Mesa llvmpipe, successful process exit and the completion message. The [checks](../src/shot_check.zig) compare water depth, reflected color, explored ground, sight beside a fire, cover and lens effects within one run. They leave no screenshots behind.
 
 To reproduce on Ubuntu with the extracted archive, install `libgl1-mesa-dri libglx-mesa0 xvfb xauth` and run this in the extracted folder.
 

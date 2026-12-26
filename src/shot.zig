@@ -29,6 +29,7 @@ pub fn checkRender(renderer: *lighting.Renderer, area: *arena.Arena) !void {
     try step(checkReflection, .{ renderer, area, .murkwater, .pond });
     try step(shot_check.checkLavaTargets, .{ renderer, area });
     try step(shot_check.checkExploration, .{ renderer, area });
+    try step(shot_check.checkFireSight, .{ renderer, area });
     try step(shot_check.checkCoverVeil, .{ renderer, area });
     try step(shot_check.checkLensEffects, .{});
     std.debug.print("Render checks passed\n", .{});
@@ -131,6 +132,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_foes.captureBloat, .{ renderer, font, play, area });
     try step(shot_check.checkSceneMaterials, .{ renderer, area });
     try step(shot_check.checkExploration, .{ renderer, area });
+    try step(shot_check.checkFireSight, .{ renderer, area });
     try step(shot_check.checkCanopyFog, .{ renderer, area });
     try step(shot_check.checkCanopyOverRuin, .{ renderer, area });
     try step(shot_ground.captureRaisedCasters, .{ renderer, looks, area });

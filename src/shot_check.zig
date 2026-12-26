@@ -50,8 +50,9 @@ pub fn checkBridgeMemory(renderer: *lighting.Renderer, g: *sim.Game, camera: rl.
     g.vision.everything = false;
     g.vision.setPhase(vision.midnight, null);
     var dyed = looks;
-    wardrobe.material(&dyed, .bark).red ^= 255;
-    wardrobe.material(&dyed, .heartwood).red ^= 255;
+    for ([_]wardrobe.Model{ .trunk_bridge, .snag_bridge }) |model| for (model.parts()) |part| {
+        wardrobe.material(&dyed, part).red ^= 255;
+    };
     for ([_]bool{ true, false }) |explored| {
         const known: u8 = if (explored) 255 else 0;
         g.vision.fillRows(0, vision.side, .init(known, 0, known, 0));
@@ -89,6 +90,39 @@ pub fn checkCrystalLight(renderer: *lighting.Renderer, g: *sim.Game, area: *aren
         std.log.err("Crystal ground lighting gave red {d} and blue {d}, with kindled blue {d}", .{ red, blue, @as(i16, kindled.b) - dark.b });
         return error.CrystalMissingBlueLight;
     }
+}
+
+pub fn checkFireSight(renderer: *lighting.Renderer, area: *arena.Arena) !void {
+    defer reloadFixture(renderer, area);
+    const bare = try fireSightAt(renderer, null);
+    const cold = try fireSightAt(renderer, 0);
+    const kindling = try fireSightAt(renderer, 0.1);
+    const lit = try fireSightAt(renderer, 1);
+    if (@abs(cold - bare) > 0.01 or cold >= kindling or kindling >= lit) {
+        std.log.err("Ground beside a fire shows {d:.4} without it, {d:.4} cold, {d:.4} kindling and {d:.4} lit", .{ bare, cold, kindling, lit });
+        return error.FireSightIgnoresHeat;
+    }
+}
+
+fn fireSightAt(renderer: *lighting.Renderer, heat: ?f32) !f32 {
+    var map = world.World{};
+    defer map.deinit();
+    if (heat != null) _ = try map.add(.{ .kind = .brazier, .x = 0, .z = 0 });
+    const site = try arena.Arena.loaded(&map);
+    defer site.destroy();
+    var g = try sceneOn(renderer, &map, site, false);
+    defer g.deinit();
+    for (site.loaded_layout.braziers.slice()) |*fire| {
+        fire.heat = heat.?;
+        fire.burning = fire.heat > 0;
+    }
+    g.vision.setPhase(vision.midnight, null);
+    g.pos = v(0, 0, 0.7 * g.vision.reach);
+    g.vision.reveal(g.pos, site);
+    const camera = play_camera.at(calc.zero, 10);
+    const frame = try shot_scene.captureSceneAt(renderer, &g, camera, vision.midnight, 0, .{}, site);
+    defer rl.unloadImage(frame);
+    return render_target.luma(colorAt(frame, capturePoint(v(1.6, arena.floor_y, 0), camera)));
 }
 
 pub fn checkFinish(probe: anytype, part: wardrobe.Part) !void {

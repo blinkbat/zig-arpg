@@ -243,6 +243,11 @@ pub const Arrow = struct {
         if (a.carries() != element) a.charge = if (element) |taken| .{ .element = taken } else null;
     }
 
+    pub fn crossed(a: *Arrow, passage: *const arena.Arena.Passage, foes: []const Foe, area: *arena.Arena) void {
+        a.take(passage.carries());
+        if (passage.changed and a.flight.stopped == null) a.steer(foes, area);
+    }
+
     pub fn steer(a: *Arrow, foes: []const Foe, area: *arena.Arena) void {
         if (!a.aimed) a.flight.dir = loft(a.flight.tip, a.flight.headingXZ(), a.reach() - a.flight.distance, a.seeker(), foes, area);
     }
@@ -293,8 +298,7 @@ pub const Arrow = struct {
                 .cover, .foe => return out,
                 .clear => {},
             }
-            a.take(passage.carries());
-            if (passage.changed and outcome == .clear) a.steer(foes, area);
+            a.crossed(&passage, foes, area);
         }
         return out;
     }

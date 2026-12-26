@@ -51,7 +51,6 @@ pub const Layout = struct {
     }
 };
 
-// Dims the map behind and paints the surface shared by the full-screen workspaces.
 // Holds clicks back from a board that a modal covers and returns the click for `uncover`.
 pub fn cover(l: Layout, p: anytype, covered: bool) bool {
     const click = p.click;
@@ -66,6 +65,7 @@ pub fn uncover(p: anytype, covered: bool, click: bool) void {
     p.blocked = false;
 }
 
+// Dims the map behind and paints the surface shared by the full-screen workspaces.
 fn frame(l: Layout, p: anytype) void {
     if (p.font == null) return;
     ui.dim(p.view);

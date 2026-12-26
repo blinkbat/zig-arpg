@@ -77,7 +77,7 @@ pub fn paintPoint(e: *Editor, x: f32, z: f32, erase: bool) void {
         .eraser => return,
         .cover => |cover| e.paintLayer(.cover, @intFromEnum(if (erase) terrain.Cover.base else cover), x, z, erase),
         .shallows => |kind| e.paintLayer(.water, if (erase) terrain.dry else kind.storeShallow(), x, z, erase),
-        .none, .kind, .favorite, .start, .floor, .skybox, .ground, .water, .area_border => e.paintHeight(x, z, erase),
+        .none, .kind, .brawler, .favorite, .start, .floor, .skybox, .ground, .water, .area_border => e.paintHeight(x, z, erase),
     }
 }
 

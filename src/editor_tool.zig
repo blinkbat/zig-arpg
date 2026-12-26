@@ -304,7 +304,7 @@ pub const Tool = struct {
         } else if (in.pressed and !in.over_ui) {
             try t.endWheel(e);
             switch (e.armed) {
-                .kind, .favorite => if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, e.armedKind().?),
+                .kind, .brawler, .favorite => if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, e.armedKind().?),
                 .ground, .cover, .shallows, .eraser => if (hit) |h| {
                     try e.beginStroke();
                     t.painting = true;

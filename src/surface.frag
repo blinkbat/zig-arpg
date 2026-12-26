@@ -132,9 +132,9 @@ float sightRange(vec2 at, bool testFireObstacles) {
         if (locationCount > 0 && limit > power) power = max(power, limit * locationLight(at, true).a);
         ivec2 run = tileFires(at);
         for (int k = run.x; k < run.x + run.y; ++k) {
-            vec2 fire = brazierAt(binnedEntry(k)).xz;
-            float lamp = limit * sightPower(distance(at, fire), fireReach);
-            if (lamp > power) power = max(power, lamp * (testFireObstacles ? groundTransmission(fire, at) : 1.0));
+            vec4 fire = brazierAt(binnedEntry(k));
+            float lamp = limit * sightPower(distance(at, fire.xz), fireReach) * min(1.0, abs(fire.w) / dimmestFire);
+            if (lamp > power) power = max(power, lamp * (testFireObstacles ? groundTransmission(fire.xz, at) : 1.0));
         }
     }
     return power;

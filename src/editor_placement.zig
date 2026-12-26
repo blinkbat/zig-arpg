@@ -374,11 +374,8 @@ fn editFieldsIndexed(e: *Editor, context: anytype, comptime edit: fn (@TypeOf(co
 }
 
 pub fn armedKind(e: *const Editor) ?Kind {
-    return switch (e.armed) {
-        .kind => |k| k,
-        .favorite => |i| e.favorites.items()[i].placement.kind,
-        else => null,
-    };
+    if (e.armed == .favorite) return e.favorites.items()[e.armed.favorite].placement.kind;
+    return e.armed.paletteKind();
 }
 
 pub fn rollGhost(e: *Editor, x: f32, z: f32) void {
@@ -398,6 +395,7 @@ pub fn rollGhost(e: *Editor, x: f32, z: f32) void {
     e.ghost_ground_serial = ground_serial;
     if (fresh) {
         e.ghost = if (e.armed == .favorite) e.favorites.items()[e.armed.favorite].placement else jitter.roll(kind, e.prng.random(), px, pz);
+        if (e.armed.paletteStyle()) |style| e.ghost.?.style = style;
         e.ghost_rolled_yaw = e.ghost.?.yaw;
     }
     const g = &e.ghost.?;

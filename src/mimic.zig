@@ -48,7 +48,7 @@ const burst_start = 0.67;
 pub const burst_at = 0.72;
 const burst_peak = 0.84;
 const shut_at = 0.65;
-const triangle_budget = 1120;
+const triangle_budget = 900;
 const close_time = 0.64;
 pub const crush_at = 0.55;
 pub const let_go = 0.84;
@@ -504,28 +504,30 @@ fn sucker(p: Pen, center: V, axis: V, normal: V, radius: f32) void {
     const across = normal.crossProduct(axis);
     const base = center.add(normal.scale(0.68 * radius));
     const top = center.add(normal.scale(1.16 * radius));
-    const rim = paper.section(5, top, axis, across, radius * 0.61, radius * 0.57);
-    p.join(&paper.section(5, base, axis, across, radius * 0.68, radius * 0.64), &rim, 0xb45b82);
+    const rim = paper.section(4, top, axis, across, radius * 0.61, radius * 0.57);
+    p.join(&paper.section(4, base, axis, across, radius * 0.68, radius * 0.64), &rim, 0xb45b82);
     p.fan(center.add(normal.scale(0.87 * radius)), &rim, 0x581c4b);
 }
 
-fn tentacle(p: Pen, path: []const V, width: f32, motion: Flex) void {
-    var previous: [4]V = undefined;
+fn tentacle(p: Pen, comptime front: bool, path: *const [if (front) nodes else rear_nodes]V, width: f32, motion: Flex) void {
+    const colors = if (front) [_]u24{ 0x582473, 0x431658, 0x32113f, 0x882d61 } else [_]u24{ 0x582473, 0x32113f, 0x882d61 };
+    var previous: [colors.len]V = undefined;
     var up = v(0, 1, 0);
     for (path, 0..) |center, i| {
-        const delta = path[@min(i + 1, path.len - 1)].subtract(path[i -| 1]);
+        if (i == path.len - 1) return p.fan(center, &previous, colors[0]);
+        const delta = path[i + 1].subtract(path[i -| 1]);
         if (delta.length() < 0.00001) break;
         const axis = delta.normalize();
         const basis = paper.basis(axis, up, 0.98);
         up = basis.y;
         const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(path.len - 1));
         const radius = motion.radius(t) * width;
-        const ring = paper.section(4, center, basis.x, basis.y, radius, radius);
-        if (path.len == nodes and i >= 2 and i <= 6) {
+        const ring = paper.section(colors.len, center, basis.x, basis.y, radius, radius);
+        if (front and i >= 2 and i <= 5) {
             sucker(p, center, axis, up, radius);
         }
         if (i != 0) {
-            for ([_]u24{ 0x582473, 0x431658, 0x32113f, 0x882d61 }, 0..) |color, j| {
+            for (colors, 0..) |color, j| {
                 const k = (j + 1) % ring.len;
                 p.quad(previous[j], previous[k], ring[k], ring[j], color);
             }
@@ -538,7 +540,7 @@ fn wart(p: Pen, at: V, b: V, c: V, radius: f32) void {
     const x = b.subtract(at).normalize();
     var out = x.crossProduct(c.subtract(at)).normalize();
     if (out.z < 0) out = out.negate();
-    const edge = paper.section(5, at, x, out.crossProduct(x), radius, radius * 0.85);
+    const edge = paper.section(4, at, x, out.crossProduct(x), radius, radius * 0.85);
     p.fan(at.add(out.scale(radius * 0.64)), &edge, 0x612457);
 }
 
@@ -572,7 +574,6 @@ const Maw = struct {
         if (m.flare > 0.18) {
             const cheek = panel[1].lerp(panel[2], if (s > 0) 0.32 else 0.59);
             wart(p, cheek.lerp(socket[2], 0.3), panel[1], panel[2], 0.032 * m.flare);
-            wart(p, cheek.lerp(socket[2], 0.63), panel[1], panel[2], 0.016 * m.flare);
         }
         p.join(&socket, &slit, 0x1c0929);
         const center = m.at(s * 0.206, 0.781 + tilt, 0.097);
@@ -587,8 +588,8 @@ const Maw = struct {
         const tip = gum.add(v(hook, m.rise * length, -0.049 * m.flare));
         const x = v(0.82, 0, 0.57 * m.flare);
         const z = v(-0.57, 0, 0.82 * m.flare);
-        const base = paper.section(5, root, x, z, radius, radius);
-        const mid = paper.section(5, bend, x, z, radius * 0.59, radius * 0.53);
+        const base = paper.section(4, root, x, z, radius, radius);
+        const mid = paper.section(4, bend, x, z, radius * 0.59, radius * 0.53);
         p.join(&base, &mid, 0xc5ab7d);
         p.fan(tip, &mid, 0xf3dfa8);
     }
@@ -650,7 +651,6 @@ fn face(p: Pen, pose: Pose, lid: chest.Pose) void {
                 if (i == 2 and m.flare > 0.18) {
                     const flank = last[0].lerp(last[1], 0.55);
                     wart(p, flank.lerp(fold[1], 0.51), last[0], last[1], 0.041 * m.flare);
-                    wart(p, flank.lerp(fold[1], 0.23), last[0], last[1], 0.023 * m.flare);
                 }
             }
             last = fold;
@@ -732,8 +732,8 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     if (pose.warp > 0) cracks(p, lid);
     if (pose.reveal > 0) face(p, pose, lid);
     const width = ease(pose.unfurl, 0, 0.35);
-    for (sides) |side| tentacle(p, &pose.arm(side), width, pose.flex(side));
-    for (0..pose.rearCount()) |index| tentacle(p, &pose.tendril(index), 0.95 * width, .{});
+    for (sides) |side| tentacle(p, true, &pose.arm(side), width, pose.flex(side));
+    for (0..pose.rearCount()) |index| tentacle(p, false, &pose.tendril(index), 0.95 * width, .{});
 }
 
 test "mimic uses the shut chest mesh and keeps its feet, eyes and strike edges on the rig" {
@@ -749,6 +749,8 @@ test "mimic uses the shut chest mesh and keeps its feet, eyes and strike edges o
     expected.append(plain.start());
     try std.testing.expectEqualDeep(plain.vertices.items, body.vertices.items);
     try std.testing.expectEqual(closed, Pose.of(&f, 13));
+    f.mimic_seed = 1;
+    try std.testing.expectEqual(4, Pose.of(&f, 0).rearCount());
     for (std.enums.values(Move)) |move| {
         f.windUpMove(Move, move);
         for (0..41) |i| {

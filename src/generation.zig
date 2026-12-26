@@ -121,8 +121,10 @@ pub const FungalWarden = struct {
 };
 
 pub const FungalBrawler = struct {
+    pub const Head = enum { oyster, chanterelle };
+
     pose: enum { rest, guard, hook, pound } = .rest,
-    head: enum { oyster, chanterelle } = .oyster,
+    head: Head = .oyster,
     build: enum { lean, stout, heavy } = .stout,
     cap: enum { small, broad, huge } = .broad,
     frill: enum { smooth, wavy, ragged } = .wavy,

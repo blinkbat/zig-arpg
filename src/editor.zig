@@ -93,6 +93,7 @@ pub fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
 pub const Armed = union(enum) {
     none,
     kind: Kind,
+    brawler: @import("generation.zig").FungalBrawler.Head,
     favorite: usize,
     start,
     floor,
@@ -114,6 +115,21 @@ pub const Armed = union(enum) {
 
     pub fn drawsLocation(a: Armed) bool {
         return a == .kind and a.kind == .location;
+    }
+
+    pub fn paletteKind(a: Armed) ?Kind {
+        return switch (a) {
+            .kind => |kind| kind,
+            .brawler => .fungal_brawler,
+            else => null,
+        };
+    }
+
+    pub fn paletteStyle(a: Armed) ?@import("generation.zig").Style {
+        return switch (a) {
+            .brawler => |head| .{ .fungal_brawler = .{ .head = head } },
+            else => null,
+        };
     }
 
     pub fn drivesPanel(a: Armed) bool {

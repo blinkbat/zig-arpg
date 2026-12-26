@@ -332,7 +332,7 @@ pub const Brazier = struct {
     pub fn smoulder(b: *Brazier, dt: f32) bool {
         const goal: f32 = if (b.burning) 1 else 0;
         if (b.heat == goal) return false;
-        b.heat = if (b.burning) @min(1, b.heat + dt / kindle_time) else @max(0, b.heat - dt / snuff_time);
+        b.heat = calc.approach(b.heat, goal, dt / snuff_time, dt / kindle_time);
         return true;
     }
 

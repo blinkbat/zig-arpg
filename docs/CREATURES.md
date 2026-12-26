@@ -64,7 +64,7 @@ Keep foes of similar size at comparable triangle counts. Before building or revi
 | Fungal Brawler, chanterelle head | 2.62 | 996 |
 | Mud Golem | 3.24 | 996 |
 | [Skeleton Warrior](../src/skeleton_warrior.zig) | 2.22 | 1,023 |
-| Mimic, awake | 1.97 | 1,008 |
+| Mimic, awake | 1.97 | 829 |
 | Twinned Centipede, surfaced | 0.54 | 1,328 |
 | Caustic Bloat | 1.49 | 1,638 |
 | Murkwater Corruptor | 3.44 | 2,033 |
@@ -73,6 +73,8 @@ Keep foes of similar size at comparable triangle counts. Before building or revi
 | Great Twinned Toad | 2.65 | 10,562 |
 
 Use several peers to set a target. Height alone misses the breadth of the Toad and the low, wide Slime. If a model costs substantially more than its peers, simplify hidden ends, repeated small parts and subdivisions inside flat faces first. Check the silhouette, face and pose again at play zoom. Keep extra triangles only where the difference shows and record the comparison when reviewing the model.
+
+The awake Mimic is close to the Fire Imp in size and triangle count. Its rear tendrils use triangular sections along the full bend. The default seed gives it three rear tendrils. With four it reaches 892 triangles, including the chest and both striking arms.
 
 The Skeleton Warrior’s skull stands about 20% above the idle hero’s hat. The axe rises slightly higher. Its open rib cage, separate jaw, axe and shield bring the total close to the Mud Golem’s. Its mesh test checks the complete figure against a budget of 1,024 triangles.
 

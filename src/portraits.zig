@@ -414,9 +414,7 @@ pub const Shelf = struct {
     }
 
     fn read(root: ?std.fs.Dir) !Library {
-        var dir = try world_store.storeDir(root, looks_store.asset_dir, false);
-        defer dir.close();
-        const data = try dir.readFileAlloc(gpa, file_name, max_bytes);
+        const data = try looks_store.readAsset(gpa, root, file_name, max_bytes);
         defer gpa.free(data);
         return Library.parse(data);
     }

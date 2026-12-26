@@ -258,6 +258,23 @@ test "an interrupted shot retracts instead of pulling" {
     try expect(g.hook == null and g.pos.x < -3);
 }
 
+test "a hook called while an interrupted one is still returning waits for it and then pulls" {
+    var site = try Site.init();
+    defer site.deinit();
+    var g = site.hero(v(-4, 0, -1), v(4.6, 0, 0), equipped);
+    defer g.deinit();
+    g.update(.{ .attack = true }, site.area);
+    while (g.hook == null) g.update(.{}, site.area);
+    while (g.hook.?.flight.distance < 0.5 * hookshot.reach) g.update(.{}, site.area);
+    const game_attack = @import("game_attack.zig");
+    game_attack.beginAction(&g, .stagger, .sword, false, null);
+    g.update(.{}, site.area);
+    try expect(g.hook != null);
+    game_attack.beginAction(&g, .hook, .hookshot, false, null);
+    try finish(&g, site.area);
+    try expect(g.pos.x > 3);
+}
+
 test "a scene that takes over ends a hook in flight" {
     var site = try Site.init();
     defer site.deinit();

@@ -226,6 +226,10 @@ fn settings(list: []const Setting) Gauges {
 fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
     return switch (armed) {
         .kind => |kind| editor.kindLabel(kind),
+        .brawler => |head| switch (head) {
+            .oyster => "Oyster Brawler",
+            .chanterelle => "Chanterelle Brawler",
+        },
         .cover => "Paint terrain",
         .start => "Hero start",
         .floor => "Floor dimensions",
@@ -321,6 +325,10 @@ pub const Entry = struct {
             },
             .area_border => "Click three corners to name an area. Start on a map edge to split the floor instead.",
             .favorite => null,
+            .brawler => |head| switch (head) {
+                .oyster => "Place a Fungal Brawler with a one-sided oyster cap.",
+                .chanterelle => "Place a Fungal Brawler with a trumpet-shaped chanterelle cap.",
+            },
             .kind => |kind| switch (kind) {
                 .pib => "A sword fighter that charges across open ground.",
                 .slime => "Lunges, spreads poison and can split into smaller slimes.",
@@ -331,7 +339,7 @@ pub const Entry = struct {
                 .fire_imp => "Slashes with its claws, breathes fire and throws bouncing fireballs.",
                 .corruptor => "Stays rooted and releases rings of poisonous gas.",
                 .fungal_warden => "A boss with a long stride. Link fog doors to him with Set boss.",
-                .fungal_brawler => "A tough fighter that swings both fists and pounds the ground.",
+                .fungal_brawler => "Place a Fungal Brawler that follows the shared head setting.",
                 .mimic => "Hides in a chest. Hops, slaps, bites and grabs when opened.",
                 .golem => "A heavy melee fighter with wide sweeps and a rushing punch.",
                 .spine_spitter => "Fires spines at range and leaves a trail of mucus.",
@@ -488,6 +496,8 @@ pub const foe_entries = entries: {
 };
 
 pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Foes", .pib) } ++ foe_entries ++ [_]Entry{
+    .{ .armed = .{ .brawler = .oyster }, .model = .fungal_brawler, .indent = true },
+    .{ .armed = .{ .brawler = .chanterelle }, .model = .fungal_brawler, .indent = true },
     .heading("Wildlife", .bird),
     .nested(.bird),
     .nested(.fish),
@@ -803,7 +813,7 @@ fn unselected(armed: editor.Armed) Unselected {
         .eraser => .{ .heading = "Eraser", .settings = &cover_settings, .hint = .{ "Erase textures, borders,", "shallows and scenery." } },
         .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
         .area_border => .{ .heading = armedLabel(armed).?, .hint = .{ "Click three corners", "to name an area." } },
-        .kind => |kind| .{ .heading = armedLabel(armed).?, .hint = if (kind == .location)
+        .kind, .brawler => .{ .heading = armedLabel(armed).?, .hint = if (armed.drawsLocation())
             .{ "Click to add corners.", "Click the first to close." }
         else
             .{ "Click to place a copy.", esc ++ " Stop placing" } },
@@ -964,7 +974,7 @@ pub const Request = union(enum) { none, opened, renamed: MapRename, save: Save, 
 fn objectOpponent(e: *const editor.Editor) ?foes.Kind {
     if (e.selection.items.len > 1) return null;
     if (e.lead() != null) return (e.leadKind() orelse return null).spawnKind();
-    return if (e.armed == .kind) e.armed.kind.spawnKind() else null;
+    return (e.armed.paletteKind() orelse return null).spawnKind();
 }
 
 pub const Panel = struct {
@@ -1775,7 +1785,7 @@ const Hint = struct { [:0]const u8, [:0]const u8 };
 fn mapAction(e: *const editor.Editor, tool: *const editor_tool.Tool) []const Hint {
     return switch (e.armed) {
         .none, .floor, .skybox => &.{ .{ left, "Select or drag" }, .{ shifted, "Toggle selection" } },
-        .kind => |kind| if (kind == .location) &.{.{ left, "Start a location or drag a rectangle" }} else &.{.{ left, "Place" }},
+        .kind, .brawler => if (e.armed.drawsLocation()) &.{.{ left, "Start a location or drag a rectangle" }} else &.{.{ left, "Place" }},
         .favorite => &.{.{ left, "Place favorite" }},
         .start => &.{.{ left, "Move hero start" }},
         .cover => comptime &.{ .{ left, "Paint" }, .{ shifted, "Restore " ++ wardrobe.Part.ofCover(Cover.base).name() } },

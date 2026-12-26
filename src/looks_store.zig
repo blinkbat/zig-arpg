@@ -106,6 +106,12 @@ comptime {
     _ = @embedFile(marker_source);
 }
 
+pub fn readAsset(gpa: std.mem.Allocator, root: ?std.fs.Dir, name: []const u8, max_bytes: usize) ![]u8 {
+    var dir = try world_store.storeDir(root, asset_dir, false);
+    defer dir.close();
+    return dir.readFileAlloc(gpa, name, max_bytes);
+}
+
 fn isProject(dir: std.fs.Dir) bool {
     for (project_markers) |marker| dir.access(marker, .{}) catch return false;
     return true;

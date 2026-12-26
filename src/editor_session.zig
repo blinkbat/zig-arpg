@@ -276,7 +276,7 @@ test "editor fight can start with every placeable enemy including bosses" {
     const area = try arena.testArena();
     defer area.destroy();
     for (@import("foe_kind.zig").placeable) |kind| {
-        const fight = try Fight.create(kind, null);
+        const fight = try Fight.create(kind, null, .none);
         defer fight.destroy();
         try area.loadPlayable(&fight.map, null);
         var g = sim.Game{};
@@ -285,6 +285,21 @@ test "editor fight can start with every placeable enemy including bosses" {
         try std.testing.expectEqual(kind, g.foes[0].kind);
         try std.testing.expect(g.foes[0].state == .chase and g.foes[0].hp > 0);
     }
+}
+
+test "editor fight uses the armed brawler head before placement" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var s = Session.init(null);
+    defer s.deinit();
+    var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(&s.editor.map, s.draft.generators, &.{}));
+    defer renderer.grove.deinit();
+    try s.view.adopt(&s.editor, &renderer, area);
+    s.editor.arm(.{ .brawler = .chanterelle });
+    try s.startFight(.fungal_brawler, &renderer, area);
+    try std.testing.expectEqual(.chanterelle, s.playtest.?.foes[0].brawler_build.recipe.head);
+    try s.endPlaytest(&renderer, 0, area);
+    try std.testing.expectEqual(0, s.editor.map.placements.items.len);
 }
 
 test "editor fight retries a lone foe and returns to the same preview, selection and undo" {
@@ -520,12 +535,12 @@ const Fight = struct {
         fight.parked = null;
     }
 
-    fn create(kind: foe_kind.Kind, selected: ?placement.Placement) !*Fight {
+    fn create(kind: foe_kind.Kind, selected: ?placement.Placement, armed: editor.Armed) !*Fight {
         const fight = try std.heap.page_allocator.create(Fight);
         fight.* = .{};
         errdefer fight.destroy();
         const unit = placement.sameTag(placement.Kind, kind) orelse return error.InvalidOpponent;
-        const bare = placement.Placement{ .kind = unit, .x = 0, .z = 0 };
+        const bare = placement.Placement{ .kind = unit, .x = 0, .z = 0, .style = if (armed.paletteKind() == unit) armed.paletteStyle() else null };
         var p = if (selected) |source| (if (source.kind == unit) try source.detached() else bare) else bare;
         p.z = -distance;
         p.yaw = 0;
@@ -768,7 +783,10 @@ pub const Session = struct {
     fn startFight(s: *Session, kind: foe_kind.Kind, renderer: *lighting.Renderer, area: *arena.Arena) !void {
         try s.cancelInteraction();
         if (!s.flushEditor(renderer, area)) return;
-        const fight = try Fight.create(kind, if (s.look.isolated) null else s.editor.firstPlacement());
+        const fight = if (s.look.isolated)
+            try Fight.create(kind, null, .none)
+        else
+            try Fight.create(kind, s.editor.firstPlacement(), s.editor.armed);
         errdefer fight.destroy();
         fight.park(renderer, area);
         errdefer fight.unpark(renderer, area);
