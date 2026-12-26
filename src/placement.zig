@@ -119,6 +119,7 @@ pub const Kind = enum(u8) {
     frost_bowl,
     ricochet_stone,
     hook_pole,
+    explosive_barrel,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
@@ -135,7 +136,7 @@ pub const Kind = enum(u8) {
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
             .location => .location,
-            .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .ricochet_stone, .hook_pole => .prop,
+            .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .ricochet_stone, .hook_pole, .explosive_barrel => .prop,
             .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll => .decor,
             .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge => .bridge,
             inline else => |kind| if (comptime kind.spawnKind() != null) .foe else @compileError("missing placement group for " ++ @tagName(kind)),
@@ -254,7 +255,7 @@ pub const Kind = enum(u8) {
             .standing_torch, .wall_torch, .frost_bowl => .brazier,
             .floating_plank => .plank,
             .floating_crate => .crate,
-            .floating_barrel => .barrel,
+            .floating_barrel, .explosive_barrel => .barrel,
             else => k,
         };
     }
@@ -575,7 +576,7 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .cracked_fragment, .chest => &.{.item},
         .bird, .fireflies => &.{ .lift, .seed, .spawn_time },
         .rat, .fish, .mimic => &.{ .seed, .spawn_time },
-        .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
+        .shipwreck, .plank, .crate, .barrel, .explosive_barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
         .crystal => &.{ .seed, .crystal_name },
         .cliff_vines => &.{.seed},
         .cave, .vine_cave, .cave_exit => &.{ .seed, .destination, .door_name, .target_door },

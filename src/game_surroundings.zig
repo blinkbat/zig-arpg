@@ -13,6 +13,7 @@ const crystalline_bud = @import("crystalline_bud.zig");
 const foe_kind = @import("foe_kind.zig");
 const fx = @import("fx.zig");
 const golem_model = @import("golem.zig");
+const Blast = @import("keg.zig").Blast;
 const sim_time = @import("sim_time.zig");
 
 const Game = game.Game;
@@ -38,6 +39,7 @@ const zero = calc.zero;
 pub const Landings = struct {
     bridges: std.StaticBitSet(arena.max_bridges),
     boulders: std.StaticBitSet(arena.max_props),
+    kegs: std.StaticBitSet(arena.max_props),
 };
 
 pub fn boulderOccupants(g: *const Game, area: *const arena.Arena, mending: bool) arena.Arena.Occupants {
@@ -63,6 +65,7 @@ pub fn advanceSurroundings(g: *Game, area: *arena.Arena) Landings {
     const bridge_landings = area.advanceBridges(tick);
     const before_boulders = area.version();
     const boulder_landings = area.advanceBouldersWithClimbers(boulderOccupants(g, area, false), tick);
+    const kegs_blown = area.advanceKegs(tick);
     if (g.traveler.bud) |*bud| {
         const retry = bud.waiting and g.time - bud.born >= crystalline_bud.grow_time;
         if (retry or area.version() != before_boulders or bridge_landings.count() != 0) game_rest.seatBud(g, area);
@@ -82,7 +85,7 @@ pub fn advanceSurroundings(g: *Game, area: *arena.Arena) Landings {
     stirBubbles(&g.fx, g.bubble_stir.random(), g.pos, area);
     stirFalls(&g.fx, g.bubble_stir.random(), g.pos, area.groundMap());
     g.fx.update(tick, area);
-    return .{ .bridges = bridge_landings, .boulders = boulder_landings };
+    return .{ .bridges = bridge_landings, .boulders = boulder_landings, .kegs = kegs_blown };
 }
 
 pub fn landImpacts(g: *Game, landings: Landings, area: *arena.Arena) void {
@@ -114,6 +117,35 @@ pub fn landImpacts(g: *Game, landings: Landings, area: *arena.Arena) void {
             game_harm.groundImpact(g, .{ .at = at, .strength = 0.82 });
         }
     }
+    var kegs_blown = landings.kegs.iterator(.{});
+    while (kegs_blown.next()) |i| blowKeg(g, i, area);
+}
+
+fn blowKeg(g: *Game, i: usize, area: *arena.Arena) void {
+    const keg = &area.kegs()[i];
+    const blast = Blast{ .at = keg.foot() };
+    const heart = keg.heart();
+    for (area.kegs(), 0..) |*other, j| {
+        if (!other.stands() or !combat.radialReach(blast.at, other.foot(), Blast.chain_reach, area)) continue;
+        area.lightKeg(j, Blast.chainDelay(distXZ(blast.at, other.foot())));
+    }
+    g.fx.cinders(heart, zero, 30, 2.7);
+    g.fx.burstAt(.spark, heart, zero, 24, 1.9);
+    g.fx.burstAt(.splinter, heart, zero, 22, 1.7);
+    g.fx.burstScaled(.landing_dust, blast.at, zero, 14, 1.5, 1.4);
+    g.fx.burstScaled(.cave_smoke, heart, zero, 9, 1.2, 1.3);
+    game_harm.groundImpact(g, .{ .at = blast.at, .strength = 2.1, .duration = 0.42 });
+    hurtFoesIn(g, .{ .blast = blast }, Blast.foe_damage, area);
+    if (g.state != .playing or g.resting != null or !game_harm.vulnerable(g)) return;
+    const radius = g.bodyRadius();
+    if (!combat.radialReach(blast.at, g.pos, Blast.reach + radius, area)) return;
+    game_harm.receiveHit(g, null, .{
+        .damage = Blast.dealt(Blast.hero_damage, distXZ(blast.at, g.pos) - radius),
+        .away = calc.faceToward(blast.at, g.pos, g.face.negate()),
+        .crushing = true,
+        .afflictions = .{ .burning = true },
+        .shove = .{ .force = Blast.shove, .through_guard = true },
+    }, area);
 }
 
 pub fn heroWade(g: *Game, before: V, gait_before: f32, area: *const arena.Arena) void {
@@ -221,7 +253,7 @@ pub fn advanceGas(g: *Game, area: *arena.Arena, can_hit: bool) void {
         }
         if (!can_hit or cloud.remaining == 0 or cloud.remaining % GasCloud.interval != 0) continue;
         if (g.traveler.hp != 0 and !game_harm.protected(g) and cloud.covers(g.pos, area)) {
-            game_harm.hurt(g, GasCloud.damage, area);
+            game_harm.hurt(g, GasCloud.damage, .exposure, area);
             game_harm.addPoison(&g.traveler, environmental_poison, GasCloud.poison_dose);
         }
         hurtFoesIn(g, .{ .gas = cloud }, GasCloud.foe_damage, area);
@@ -235,6 +267,7 @@ pub fn advanceGas(g: *Game, area: *arena.Arena, can_hit: bool) void {
 pub const AreaHit = union(enum) {
     gas: *const GasCloud,
     slam: struct { source: *const Foe, impact: *const golem_model.SlamImpact },
+    blast: Blast,
 };
 
 pub fn hurtFoesIn(g: *Game, hit: AreaHit, damage: u16, area: *arena.Arena) void {
@@ -242,24 +275,30 @@ pub fn hurtFoesIn(g: *Game, hit: AreaHit, damage: u16, area: *arena.Arena) void 
     const origin = switch (hit) {
         .gas => |cloud| cloud.pos,
         .slam => |slam| slam.source.pos,
+        .blast => |blast| blast.at,
     };
     const reach = switch (hit) {
         .gas => |cloud| if (cloud.remaining == 0) return else cloud.radius(),
         .slam => |slam| slam.impact.reachFrom(origin),
+        .blast => Blast.reach,
     };
     for (&g.foes, 0..) |*foe, i| {
         if (foe.hp == 0 or newborn.isSet(i) or (hit == .slam and foe == hit.slam.source)) continue;
         if (!foe.contactsNear(origin, origin, reach)) continue;
+        const hovers = foe.tune().gait == .float;
         var bodies = foe.contacts();
         while (bodies.next()) |body| {
             if (!body.withinBodyAt(origin.y)) continue;
+            const out = (if (hovers) origin.distance(body.pos) else distXZ(origin, body.pos)) - body.radius;
             const reaches = switch (hit) {
                 .gas => combat.radialReach(origin, body.pos, reach, area),
                 .slam => |slam| game_foes.slamReaches(slam.impact, origin, body.pos, body.radius, area),
+                .blast => (hovers or combat.sameLevel(origin, body.pos)) and out <= reach and combat.clearTorso(origin, body.pos, area),
             };
             if (!reaches) continue;
             if (hit == .gas) foe.indicators.show(.poison, GasCloud.pulse_time + ailment_model.Indicators.fade_time);
-            if (game_foes.hurtFoeFrom(g, i, damage, origin, hit == .slam, area)) |child| newborn.set(child);
+            const dealt = if (hit == .blast) Blast.dealt(damage, out) else damage;
+            if (game_foes.hurtFoeFrom(g, i, dealt, origin, hit != .gas, area)) |child| newborn.set(child);
             break;
         }
     }

@@ -4,6 +4,7 @@ const grid_data = @import("terrain_grid.zig");
 const placement = @import("placement.zig");
 const world = @import("world.zig");
 const masonry = @import("masonry.zig");
+const wardrobe = @import("wardrobe.zig");
 const Vector3 = @import("raylib").Vector3;
 
 const Ground = terrain.Ground;
@@ -197,10 +198,12 @@ pub const Ladder = struct {
     raised: bool = false,
     // Progress of a raised ladder's slide to the ground, null until it is dropped.
     drop: ?f32 = null,
-    look: @import("wardrobe.zig").Tailor = .{},
+    look: wardrobe.Tailor = .{},
 
-    pub const hang_rise: f32 = 2.1;
-    pub const drop_time: f32 = 0.8;
+    pub const stow_depth: f32 = 0.65;
+    pub const section_rungs = 3;
+    pub const drop_pull: f32 = 6.5;
+    pub const lip_rise: f32 = 0.35;
     pub const rung_spacing: f32 = 0.30;
     pub const first_rung: f32 = 0.28;
     pub const rung_thickness: f32 = 0.05;
@@ -209,6 +212,24 @@ pub const Ladder = struct {
     pub const foot_standoff = terrain.actor_radius + 0.02;
     pub const top_standoff = terrain.actor_radius + 0.05;
     pub const grip_reach = foot_standoff - rail_inset;
+
+    pub fn of(p: placement.Placement, g: *const Ground) ?Ladder {
+        const site = cliffCells(p, g.hx, g.hz) orelse return null;
+        const x, const z = site.midpoint();
+        return .{
+            .x = x,
+            .z = z,
+            .dx = site.dx,
+            .dz = site.dz,
+            .low = g.cells[site.foot].y,
+            .high = g.cells[site.top].y,
+            .foot = @intCast(site.foot),
+            .top = @intCast(site.top),
+            .id = p.id,
+            .raised = p.raised,
+            .look = p.tailoring.of(partOf(p.raised)),
+        };
+    }
 
     pub fn endpoint(l: Ladder, end: enum { foot, top }) Vector3 {
         const at = l.back(if (end == .foot) foot_standoff else -top_standoff);
@@ -219,6 +240,14 @@ pub const Ladder = struct {
         return .{ l.x - l.dx * distance, l.z - l.dz * distance };
     }
 
+    pub fn partOf(raised: bool) wardrobe.Part {
+        return if (raised) .ladder_iron else .ladder_wood;
+    }
+
+    pub fn part(l: Ladder) wardrobe.Part {
+        return partOf(l.raised);
+    }
+
     pub fn down(l: Ladder) bool {
         return !l.raised or l.drop == 1;
     }
@@ -227,14 +256,51 @@ pub const Ladder = struct {
         return l.raised and l.drop == null and l.terrain_usable;
     }
 
+    // Sections nest at the lip and fall together until each locks below the one above.
+    pub const Stack = struct {
+        low: f32 = 0,
+        rungs: usize = 0,
+        fallen: f32 = 0,
+
+        pub fn sections(s: Stack) usize {
+            return 1 + (std.math.divCeil(usize, s.rungs, section_rungs) catch unreachable);
+        }
+
+        pub fn reach(s: Stack) f32 {
+            return rungRise(s.rungs);
+        }
+
+        pub fn foot(s: Stack, section: usize) f32 {
+            return s.low + rungRise(s.rungs -| section * section_rungs);
+        }
+
+        pub fn lift(s: Stack, section: usize) f32 {
+            return @max(0, rungRise(@min(s.rungs, section * section_rungs)) - s.fallen);
+        }
+
+        fn rungRise(rungs: usize) f32 {
+            return @as(f32, @floatFromInt(rungs)) * rung_spacing;
+        }
+    };
+
+    pub fn stack(l: Ladder) Stack {
+        var s = Stack{ .low = l.low, .rungs = @intFromFloat(@max(0, @round((l.high - stow_depth - l.low) / rung_spacing))) };
+        const p = if (l.raised) l.drop orelse 0 else 1;
+        s.fallen = s.reach() * p * p;
+        return s;
+    }
+
     pub fn hang(l: Ladder) f32 {
-        if (!l.raised) return 0;
-        const p = l.drop orelse return hang_rise;
-        return hang_rise * (1 - p * p);
+        const s = l.stack();
+        return s.reach() - s.fallen;
+    }
+
+    pub fn dropTime(l: Ladder) f32 {
+        return @sqrt(2 * l.stack().reach() / drop_pull);
     }
 
     pub fn advance(l: *Ladder, dt: f32) bool {
-        return advanceProgress(&l.drop, dt, drop_time) == .arrived;
+        return advanceProgress(&l.drop, dt, l.dropTime()) == .arrived;
     }
 };
 

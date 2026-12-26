@@ -679,7 +679,8 @@ test "a raised ladder drops from its top, then carries climbers and routes and s
     const below = v(-3, 0, fixture.cliff_ladder.z);
     const above = v(3, terrain.step, fixture.cliff_ladder.z);
     try std.testing.expectEqual(placed, ladder.id);
-    try std.testing.expectEqual(terrain.Ladder.hang_rise, ladder.hang());
+    const stowed = ladder.hang();
+    try std.testing.expect(stowed > terrain.Ladder.first_rung + terrain.Ladder.section_rungs * terrain.Ladder.rung_spacing);
     try std.testing.expect(area.ladderReach(foot) == null and area.ladderReach(top) == null);
     try std.testing.expect(area.ladderToDrop(foot) == null);
     try std.testing.expectEqual(@as(?usize, 0), area.ladderToDrop(top));
@@ -687,10 +688,10 @@ test "a raised ladder drops from its top, then carries climbers and routes and s
 
     area.dropLadder(0);
     try std.testing.expect(area.ladderToDrop(top) == null);
-    try std.testing.expect(!area.advanceLadders(terrain.Ladder.drop_time / 2));
-    try std.testing.expectApproxEqAbs(terrain.Ladder.hang_rise * 0.75, area.groundMap().ladders.constSlice()[0].hang(), 1e-5);
+    try std.testing.expect(!area.advanceLadders(ladder.dropTime() / 2));
+    try std.testing.expectApproxEqAbs(stowed * 0.75, area.groundMap().ladders.constSlice()[0].hang(), 1e-5);
     try std.testing.expect(area.ladderReach(foot) == null);
-    try std.testing.expect(area.advanceLadders(terrain.Ladder.drop_time / 2));
+    try std.testing.expect(area.advanceLadders(ladder.dropTime() / 2));
     try std.testing.expectEqual(@as(f32, 0), area.groundMap().ladders.constSlice()[0].hang());
     try std.testing.expect(area.ladderReach(foot) != null and area.ladderReach(top) != null);
     try std.testing.expect(!std.meta.eql(below, area.pursuitTarget(below, above, true, null)));
@@ -704,6 +705,54 @@ test "a raised ladder drops from its top, then carries climbers and routes and s
     area.resetLadders();
     try std.testing.expect(area.ladderReach(foot) == null);
     try std.testing.expectEqual(@as(?usize, 0), area.ladderToDrop(top));
+}
+
+test "a raised ladder folds at the lip, reaches the ground and carries a climber at every cliff height" {
+    const fixture = @import("game_fixture.zig");
+    const area = try Arena.create();
+    defer area.destroy();
+    var previous_time: f32 = 0;
+    for (1..terrain.level_count) |levels| {
+        var map = world.World{};
+        defer map.deinit();
+        _ = try fixture.ladderCliff(&map, true);
+        const base = terrain.min_level;
+        const plateau = base + @as(i8, @intCast(levels));
+        for (&map.terrain.levels) |*level| level.* = if (level.* == 0) base else plateau;
+        try area.load(&map);
+        const ladder = area.groundMap().ladders.constSlice()[0];
+        const stack = ladder.stack();
+        const last = stack.sections() - 1;
+        try std.testing.expectApproxEqAbs(calc.number(levels) * terrain.step, ladder.high - ladder.low, 1e-3);
+        try std.testing.expectApproxEqAbs(terrain.Ladder.stow_depth, ladder.high - (ladder.low + ladder.hang()), terrain.Ladder.rung_spacing / 2 + 1e-3);
+        try std.testing.expectEqual(ladder.low, stack.foot(last));
+        for (0..last + 1) |i| try std.testing.expectApproxEqAbs(stack.foot(0), stack.foot(i) + stack.lift(i), 1e-3);
+        try std.testing.expect(ladder.dropTime() > previous_time);
+        previous_time = ladder.dropTime();
+
+        area.dropLadder(0);
+        for (0..8) |step| {
+            const landed = area.advanceLadders(ladder.dropTime() / 8);
+            const falling = area.groundMap().ladders.constSlice()[0].stack();
+            for (1..last + 1) |i| {
+                const gap = falling.foot(i - 1) + falling.lift(i - 1) - falling.foot(i) - falling.lift(i);
+                try std.testing.expect(gap >= -1e-3 and gap <= terrain.Ladder.section_rungs * terrain.Ladder.rung_spacing + 1e-3);
+            }
+            if (landed) break;
+            try std.testing.expect(step < 7);
+        }
+        const down = area.groundMap().ladders.constSlice()[0].stack();
+        for (0..last + 1) |i| try std.testing.expectEqual(@as(f32, 0), down.lift(i));
+
+        var pos = ladder.endpoint(.foot);
+        var face = v(ladder.dx, 0, ladder.dz);
+        var climb = area.ladderReach(pos).?;
+        const dt = 1.0 / 60.0;
+        var elapsed: f32 = 0;
+        while (!area.climbStep(&climb, &pos, &face, dt)) elapsed += dt;
+        try std.testing.expectEqual(ladder.endpoint(.top), pos);
+        try std.testing.expectApproxEqAbs((ladder.high - ladder.low) / terrain.climb_speed, elapsed, 4 * dt);
+    }
 }
 
 test "a prop at a cliff foot blocks the low side and leaves the rim above it open" {

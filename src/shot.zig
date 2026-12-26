@@ -9,6 +9,7 @@ const shot_scene = @import("shot_scene.zig");
 const shot_check = @import("shot_check.zig");
 const shot_ground = @import("shot_ground.zig");
 const play_view = @import("play_view.zig");
+const shot_barrels = @import("shot_barrels.zig");
 const shot_bosses = @import("shot_bosses.zig");
 const shot_foes = @import("shot_foes.zig");
 const shot_fungal = @import("shot_fungal.zig");
@@ -40,6 +41,7 @@ pub fn runUI(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks
     try step(shot_portraits.capture, .{ renderer, viewer, font, looks, area });
     try step(shot_bosses.captureBosses, .{ renderer, font, looks, area, false });
     try step(shot_ui.captureProgression, .{ renderer, font, looks, area });
+    try step(shot_ui.captureItems, .{ renderer, font, looks, area });
     try step(shot_ui.captureMenus, .{ renderer, font, looks, area });
     try step(shot_ui.captureWarp, .{font});
     try step(shot_ui.captureCombatTips, .{ renderer, font, looks, area });
@@ -49,6 +51,7 @@ pub fn runUI(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks
 
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(shot_barrels.capture, .{ renderer, viewer, font, looks, area });
     try step(shot_hookshot.captureHookshot, .{ renderer, viewer, font, looks, area });
     try step(shot_npcs.captureNpcs, .{ renderer, viewer, font, looks, area });
     try step(shot_fungal.captureBrawlers, .{ renderer, looks, area });
@@ -111,6 +114,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_world.captureBridges, .{ renderer, viewer, font, looks, area });
     try step(shot_ui.captureBow, .{ renderer, font, play, area });
     try step(shot_ui.captureProgression, .{ renderer, font, looks, area });
+    try step(shot_ui.captureItems, .{ renderer, font, looks, area });
     try step(shot_world.captureCaves, .{ renderer, viewer, font, looks, area });
     try step(shot_ui.captureCoordinates, .{ renderer, font, play, area });
     try step(shot_ui.captureMenuMotion, .{ renderer, font, looks, area });

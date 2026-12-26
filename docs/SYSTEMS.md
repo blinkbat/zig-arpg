@@ -6,11 +6,13 @@ Aiming or locking on changes sideways movement to a hop from trailing boot to le
 
 ## Equipment and attributes
 
-In **Tome → Equipment**, the top row pairs two slots per hand. The frame marks focus. Head, chest, boots and Ring I through Ring IV are inspection only until armor and rings are available.
+In **Tome → Equipment**, the top row pairs two slots per hand. The frame marks focus. Head, chest and boots each hold one piece of found armor. Ring I through Ring IV are inspection only until rings are available.
 
-Choose a hand slot to preview unlocked gear and damage with your attributes and memorized spell. Confirm to equip or remove, or use Back to cancel. Moving a unique weapon frees its previous slot. Actions in progress finish with the original weapon. [Controls](../README.md#controls) · [Review cases](UI_REVIEW.md)
+Choosing a slot opens a grid of the gear that fits it, starting on the piece you have on. Equipped pieces name their slot. The details compare damage with your attributes and memorized spell, with gains in blue and losses in red. Confirm to equip, or confirm the equipped piece to take it off. From the slots, **Remove** takes a piece off directly. Back cancels. Moving a unique weapon frees its previous slot. Actions in progress finish with the original weapon. [Controls](../README.md#controls) · [Review cases](UI_REVIEW.md)
 
 During play, switch weapons independently in each hand. Switching skips empty slots. A left-hand sword takes priority over a buckler in the other hand. The guard and parry buttons then perform light and heavy sword strikes. Bows, poleaxes, spears and staves require both hands. If each hand has a single two-handed weapon, switch to the hand whose weapon you want to draw. [Equipment](../src/equipment_view.zig)
+
+Armor slots open the same grid with the pieces found for them. The screen shows each piece's armor and the total before and after. Added armor always softens a hit, but each point adds a little less than the last. Armor covers blows, projectiles and squeezes. Ailments, gas, lava and acid pools ignore it, and a landed hit always costs some health. Armor stays through death and saves with the character. The hero model does not show it. [Armor](../src/armor.zig)
 
 | Attribute | Affects |
 | --- | --- |
@@ -30,6 +32,12 @@ Equipment shows damage to the nearest tenth. Each foe keeps fractional damage fr
 | Firebolt | Flies until it meets a foe or solid cover. | Holds the bolt until you release it. |
 | Arc | Strikes the nearest foe ahead, or your locked target, then jumps to one more nearby. Shorter reach than Firebolt. | Hits harder for extra mana. If the first strike hits a wading foe or open water, it shocks everyone wading nearby in that pool, including you. |
 
+### Items
+
+**Tome → Items** lists what you carry as stacks. Choose a stack, then **Use** one or **Use several** to pick an amount. In the selector, a press past either end wraps around, so the whole stack is one press away. It shows the Fragments gained and the new total.
+
+A **Cracked Fragment** gives Fragments only when used. Unused ones stay with you through death and save with the character. The selector offers only as many as your Fragment total can hold. [Items](../src/consumables.zig) · [Screen](../src/items_view.zig) · [Shared grid](../src/item_grid.zig)
+
 ### Hookshot
 
 A one-handed ranged weapon. Its hook deals little damage and builds more stun than a heavy strike, then returns on its chain. The traveler can't attack again until it is back. Cover and full reach also turn it around, and a stagger cancels the shot.
@@ -46,7 +54,9 @@ An arrow catches fire when it passes through an open flame and turns cold when i
 
 Ricochet stones turn arrows off either broad face at the angle they came in. Their ends and top stop a shot. A bounce never adds reach. Inspecting a stone or an unlit fire always gives the same thought. [Arrow flight](../src/projectile.zig)
 
-Facing aims a free shot, so `loft` settles its height on the next flame, frost bowl or ricochet stone that would react. The arrow falls as usual when a foe stands nearer, cover blocks the way or the climb is too steep. Locked shots fly straight at their target until a bounce. Free Firebolts rise or dip the same way, but only toward cold fires, and settle on the next one after lighting each. They leave the chest, so a fire at arm’s length still catches.
+Explosive barrels blow up when a Firebolt, a burning arrow, an imp's fireball or breath, or another barrel's blast reaches them. Plain and cold arrows stop against the wood. The blast hurts the hero and foes alike, hardest within a step of the barrel and less toward `Blast.reach`. It sets the hero alight and throws them back through a raised guard. Solid cover shelters everyone behind it, and the start of a roll slips through. Free fire shots dip toward a barrel ahead. Lock-on takes a barrel when no foe is in range, and switching targets includes barrels. The lock never moves to a barrel by itself. A blown barrel stays gone until the hero rests or dies. [Barrel state and blast tuning](../src/keg.zig)
+
+Facing aims a free shot, so `loft` settles its height on the next flame, frost bowl, ricochet stone or explosive barrel that would react. The arrow falls as usual when a foe stands nearer, cover blocks the way or the climb is too steep. Locked shots fly straight at their target until a bounce. Free Firebolts rise or dip the same way, but only toward cold fires and explosive barrels, and settle on the next one after lighting each fire. They leave the chest, so a fire at arm’s length still catches.
 
 Charging a free bow shot shows faint motes along the arrow's path. They end at the first thing it strikes, lights or puts out, or a short way past the first bounce. `Arrow.course` runs the real flight, so change the two together.
 

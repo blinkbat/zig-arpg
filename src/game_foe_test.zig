@@ -10,6 +10,7 @@ const game_harm = @import("game_harm.zig");
 const game_projectiles = @import("game_projectiles.zig");
 const game_rest = @import("game_rest.zig");
 const foe_model = @import("foe.zig");
+const targeting = @import("targeting.zig");
 const fungal = @import("fungal_warden.zig");
 const projectiles = @import("projectile.zig");
 const ailment_model = @import("ailments.zig");
@@ -576,7 +577,7 @@ test "twinned centipede waits buried, erupts under a close hero and surfaces int
         between = between or (shown > 0 and shown < 1);
     }
     try std.testing.expect(between and !f.buried() and f.marksShown() == 1);
-    try std.testing.expectEqual(@as(?usize, 0), g.sight().nearestTarget(area));
+    try std.testing.expectEqual(targeting.Target{ .foe = 0 }, g.sight().nearestTarget(area).?);
     try std.testing.expectEqual(ticksOf(10), c.burrow_wait);
     try std.testing.expectEqual(Centipede.mend_limit, c.mends_left);
     f.hp = 1;
@@ -990,6 +991,30 @@ test "defeating one Mother Lantern leaves the other's spit and silk active" {
     game_foes.defeat(&g, &g.foes[1], area);
     try std.testing.expect(!g.hazards.rooted());
     try std.testing.expect(!g.hazards.puddles.constSlice()[0].burns());
+}
+
+test "a Mother Lantern giving up leaves a neighbor's brood alive" {
+    var map = world_file.World{};
+    defer map.deinit();
+    for ([_]f32{ -5, 5 }) |x| _ = try map.add(.{ .kind = .mother_lantern, .x = x, .z = -7 });
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.pos = v(0, 0, 5);
+    for (g.foes[0..2]) |*mother| game_foes.bear(&g, mother, 2, area);
+    const Brood = struct {
+        fn living(foes: []const Foe, slot: usize) usize {
+            var n: usize = 0;
+            for (foes) |*foe| n += @intFromBool(foe.hp > 0 and foe.summoner == slot);
+            return n;
+        }
+    };
+    const kept = Brood.living(&g.foes, 1);
+    try std.testing.expect(kept > 0 and Brood.living(&g.foes, 0) > 0);
+    game_foes.forsake(&g, &g.foes[0], false, area);
+    try std.testing.expectEqual(0, Brood.living(&g.foes, 0));
+    try std.testing.expectEqual(kept, Brood.living(&g.foes, 1));
 }
 
 test "bloat gas settles on the bridge when the burst is above the deck" {

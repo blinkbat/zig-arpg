@@ -179,6 +179,8 @@ pub const Rig = struct {
     lid_bias: f32 = 0,
     flex: f32 = 0,
     flare: f32 = 0,
+    // Bends of the left and right antenna: outward, tip forward, whole stalk forward.
+    feelers: [2]V = @splat(v(0, 0, 0)),
     breath: f32 = 0,
     brace: f32 = 0,
     slack: f32 = 0,
@@ -412,6 +414,27 @@ fn shudder(t: f32) f32 {
     return calc.window(t, 0, 0.09, 0.09, 0.72) * @sin(33 * t);
 }
 
+const flick_life: f32 = 0.52;
+const flick_gap: f32 = 0.18;
+const whip_lag: f32 = 0.06;
+
+fn flick(t: f32) f32 {
+    return calc.window(t, 0, 0.06, 0.08, 0.27) - 0.34 * calc.window(t, 0.19, 0.31, 0.33, flick_life);
+}
+
+fn feeling(clock: f32, side: f32) V {
+    const i = sideIndex(side);
+    const period = ([_]f32{ 1.55, 2.05 })[i];
+    const luck = @mod(@floor(clock / period) * calc.golden_angle / std.math.tau + 0.37 * calc.number(i), 1);
+    const t = @mod(clock, period) - luck * (period - flick_gap - whip_lag - flick_life);
+    const twice: f32 = if (luck > 0.42) 1 else 0;
+    const snap = flick(t) + 0.8 * twice * flick(t - flick_gap);
+    const whip = flick(t - whip_lag) + 0.8 * twice * flick(t - flick_gap - whip_lag);
+    const outward: f32 = if (@mod(luck * 5, 1) > 0.5) 0.5 else -0.32;
+    const grope = 1.3 * clock + 0.6 * @sin(0.47 * clock) + 2.4 * calc.number(i);
+    return v(0.17 * @sin(grope) + outward * snap, 0.38 * whip, 0.24 * @sin(0.71 * grope + 1.1) + 0.52 * snap);
+}
+
 fn poised(cue: Cue) Rig {
     const t = cue.clock;
     const phase = 1.85 * t + 0.32 * @sin(0.94 * t);
@@ -431,6 +454,7 @@ fn poised(cue: Cue) Rig {
         .roll = 0.26 * s + 0.055 * sway + 0.09 * chin,
         .breath = breath,
         .flare = 0.17 * follow + 0.32 * chin,
+        .feelers = .{ feeling(t, -1), feeling(t, 1) },
     };
     const braced = sideIndex(-s);
     const free = sideIndex(s);
@@ -457,6 +481,8 @@ fn drawnClaw(cue: Cue) Rig {
     r.thorax = v(-0.2 * s, 2.35, 0.45);
     r.head = v(-0.75 * s, 2.95, 1.5);
     r.twist = 0.22 * s;
+    r.feelers[i] = v(0.25, -0.35, -0.75);
+    r.feelers[1 - i] = v(-0.2, 0.3, 0.6);
     return r;
 }
 
@@ -471,6 +497,7 @@ fn snapped(cue: Cue) Rig {
     r.head = v(0, 2.8, 1.0);
     r.pitch = 0.42;
     r.twist = -0.42 * s;
+    r.feelers = @splat(v(0.15, -0.5, -0.65));
     return r;
 }
 
@@ -487,6 +514,7 @@ fn sweeping(cue: Cue, turn: f32) Rig {
     r.head = v(0, 2.35, 1.48 + 0.6 * lean);
     r.pitch = 0.3;
     r.brace = 1;
+    for (&r.feelers, eye_sides) |*at, side| at.* = v(0.6 * s * side, -0.4, -0.35);
     return r;
 }
 
@@ -498,6 +526,7 @@ fn cocked(cue: Cue) Rig {
     r.twist *= 0.42;
     r.head = v(-0.55 * cue.claw, 2.7, 0.95);
     r.roll = -0.2 * cue.claw;
+    for (&r.feelers, eye_sides) |*at, side| at.* = v(-0.5 * cue.claw * side, 0.3, 0.35);
     return r;
 }
 
@@ -526,6 +555,7 @@ fn overhead(cue: Cue) Rig {
     r.head = v(-0.3 * cue.tail, 3.0, 0.25);
     r.pitch = 0.05;
     r.thorax.z = -0.15;
+    r.feelers = @splat(v(-0.15, 0.55, 0.45));
     r.glow = 0.62;
     r.brace = 0.5;
     return r;
@@ -543,6 +573,7 @@ fn stuck(cue: Cue) Rig {
     r.head = v(-0.35 * cue.tail, 2.8, 0.45);
     r.pitch = 0.34;
     r.thorax.y -= 0.2;
+    r.feelers = @splat(v(0.3, -0.45, -0.55));
     r.glow = 0.5;
     r.brace = 0.5;
     return r;
@@ -562,6 +593,7 @@ fn swelling(cue: Cue, t: f32) Rig {
         v(tremble * @sin(cue.clock * 47), 5.7 + tremble * @sin(cue.clock * 39), -0.95),
     };
     r.aim = v(0, -0.22, 1);
+    for (&r.feelers, eye_sides) |*at, side| at.* = at.add(v(tremble * @sin(cue.clock * 41 + side), 2 * tremble * @sin(cue.clock * 49 + side), 0));
     r.swell = swell;
     r.glow = 0.45 + 0.55 * swell;
     return r;
@@ -586,6 +618,7 @@ fn scrunched(cue: Cue) Rig {
     r.lids = 1;
     r.lid_bias = 0;
     r.flare = -0.7;
+    r.feelers = @splat(v(-0.2, -0.4, -0.85));
     r.brace = -0.8;
     return r;
 }
@@ -605,6 +638,7 @@ fn softened(cue: Cue) Rig {
     r.lid_bias = 0.14;
     r.slack = 1;
     r.flare = -0.5;
+    for (&r.feelers) |*at| at.* = at.scale(0.45).add(v(0.3, 0.3, 0.4));
     return r;
 }
 
@@ -624,6 +658,7 @@ fn gulping(cue: Cue, t: f32) Rig {
     r.gulp = calc.window(t, 0.08, 0.28, 0.55, 0.79);
     r.throat = calc.ease(t, 0.20, 0.8);
     r.eyes = 1 + 0.3 * r.throat;
+    r.feelers = @splat(v(0.2, 4 * swallow - 0.2, -0.6));
     return r;
 }
 
@@ -638,6 +673,7 @@ fn spat(cue: Cue) Rig {
     r.elbows = .{ v(-1, 0.9, -0.5), v(1, 0.9, -0.5) };
     r.brace = 0.6;
     r.throat = 0.68;
+    r.feelers = @splat(v(-0.1, 0.6, 0.45));
     return r;
 }
 
@@ -646,6 +682,7 @@ fn recoil(cue: Cue, t: f32) Rig {
     const kick = calc.window(t, 0.03, 0.16, 0.18, 0.52);
     r.head = r.head.add(v(0, 0.24 * kick, -0.49 * kick));
     r.pitch -= 0.32 * kick;
+    for (&r.feelers) |*at| at.* = at.add(v(0, -0.5, -0.8).scale(kick));
     r.thorax.z -= 0.23 * calc.window(t, 0.05, 0.23, 0.26, 0.56);
     r.flex = 0.32 * calc.window(t, 0.08, 0.25, 0.27, 0.61);
     r.throat *= 1 - calc.ease(t, 0, 0.095);
@@ -668,6 +705,7 @@ fn birthing(cue: Cue, t: f32) Rig {
     r.tail[1].y += 0.3 * push;
     r.glow = 0.35 + 0.6 * push;
     r.flare = -0.5;
+    for (&r.feelers, eye_sides) |*at, side| at.* = v(0.5 * push, 0.18 * @sin(cue.clock * 29 + side), 0.3 - 0.65 * push);
     r.lids = 0.5;
     r.brace = 0.9;
     return r;
@@ -686,6 +724,10 @@ fn beckoning(cue: Cue, t: f32) Rig {
     r.elbows = .{ v(-1, 0.2, -0.1), v(1, 0.2, -0.1) };
     r.tail[2] = r.tail[2].add(v(0.3 * s, 0.9, -0.3));
     r.flare = 1;
+    for (&r.feelers, eye_sides) |*at, side| {
+        const wave = 6.5 * cue.clock + 1.3 * side;
+        at.* = v(0.38 * @sin(wave), 0.34 * @sin(wave - 0.9), 0.38 * @cos(wave));
+    }
     r.eyes = 1.5;
     r.glow = 0.55 + 0.25 * @sin(cue.clock * 9);
     return r;
@@ -706,6 +748,10 @@ fn heaving(cue: Cue, t: f32) Rig {
     r.tail[2] = r.tail[2].add(v(shiver, 0.7 * strain, 0));
     r.lids = 1 - strain;
     r.flare = strain;
+    for (&r.feelers, eye_sides) |*at, side| {
+        const thrash = 13 * cue.clock + 1.7 * side;
+        at.* = at.lerp(v(0.45 * @sin(thrash), 0.4 * @sin(thrash - 0.8), 0.35 * @cos(thrash) - 0.2), strain);
+    }
     r.brace = 1;
     r.eyes = 1 + 0.8 * strain;
     r.glow = 0.45 + 0.55 * strain;
@@ -717,6 +763,7 @@ fn reeling(cue: Cue) Rig {
     r.thorax = v(0, 2.6, -0.3);
     r.head = v(0, 3.2, -0.05);
     r.pitch = -0.28;
+    r.feelers = @splat(v(0.35, -0.6, -0.8));
     r.claws = .{ v(-2.5, 3.5, 0.4), v(2.5, 3.5, 0.4) };
     r.brace = 1;
     return r;
@@ -736,6 +783,7 @@ fn stunned(cue: Cue) Rig {
     r.eyes = 0.5;
     r.slack = 0.7;
     r.flare = -0.4;
+    for (&r.feelers, eye_sides) |*at, side| at.* = v(0.3 + 0.25 * side * roll, 0.4, 0.35 + 0.15 * @sin(cue.clock * 3.2 - 0.8));
     return r;
 }
 
@@ -951,14 +999,12 @@ pub const Pose = struct {
         const r = p.rigged();
         const center = v(0, 2.6, 0);
         var radius: f32 = 4.6;
-        const far = [_]V{ r.tail[0], r.tail[1], r.point()[1], r.bulb(1), r.claws[0], r.claws[1], r.headFrame().point(v(-1.2, 3.2, 0)), r.headFrame().point(v(1.2, 3.4, 0)) };
+        const far = [_]V{ r.tail[0], r.tail[1], r.point()[1], r.bulb(1), r.claws[0], r.claws[1] };
         for (far) |at| radius = @max(radius, rl.math.vector3Distance(at, center) + 1.1);
-        if (r.droop > 0) {
-            const head = fittedHead(r, p.look);
-            for (eye_sides) |side| {
-                const antenna = Antenna.of(side, r, p.look, p.clock);
-                for (antenna.stalk()) |at| radius = @max(radius, head.point(antenna.point(at)).distance(center) + 1.1);
-            }
+        const head = fittedHead(r, p.look);
+        for (eye_sides) |side| {
+            const antenna = Antenna.of(side, r, p.look, p.clock);
+            for (antenna.stalk()) |at| radius = @max(radius, head.point(antenna.point(at)).distance(center) + 1.1);
         }
         return .{ .center = p.pos.add(center), .radius = radius };
     }
@@ -1223,11 +1269,12 @@ const Antenna = struct {
     clock: f32,
     droop: f32,
     flex: f32,
+    bend: V,
     head: paper.Frame,
     const scale: f32 = 0.76;
 
     fn of(side: f32, r: Rig, look: Look, clock: f32) Antenna {
-        return .{ .root = v(0.66 * side, if (side < 0) 1.24 else 1.28, 0.10), .side = side, .flare = r.flare, .clock = clock, .droop = r.droop, .flex = r.flex, .head = fittedHead(r, look) };
+        return .{ .root = v(0.66 * side, if (side < 0) 1.24 else 1.28, 0.10), .side = side, .flare = r.flare, .clock = clock, .droop = r.droop, .flex = r.flex, .bend = r.feelers[sideIndex(side)].scale(1 - r.droop), .head = fittedHead(r, look) };
     }
 
     fn stalk(a: Antenna) []const [2]f32 {
@@ -1240,7 +1287,11 @@ const Antenna = struct {
         const sag = a.droop * reach;
         const x = at[0] * (1 + 0.28 * a.flare) + drift + 0.68 * sag;
         const z = (a.flex - 0.16) * reach * reach + 0.5 * drift - 0.10 * @abs(at[0]);
-        var point_at = a.root.add(v(x * a.side, at[1] * (1 + 0.06 * a.flare - 0.27 * sag), z).scale(scale));
+        const y = at[1] * (1 + 0.06 * a.flare - 0.27 * sag);
+        const lean = calc.Rotation.of((a.bend.z + a.bend.y * reach) * reach);
+        const splay = calc.Rotation.of(a.bend.x * reach);
+        const raised = y * lean.c - z * lean.s;
+        var point_at = a.root.add(v((x * splay.c + raised * splay.s) * a.side, raised * splay.c - x * splay.s, y * lean.s + z * lean.c).scale(scale));
         if (a.droop > 0) {
             const lower = a.droop * calc.ease(reach, 0, 0.88);
             point_at.z += lower * (a.head.point(point_at).y - 0.09) / @max(0.45, -a.head.z.y);
@@ -1907,6 +1958,63 @@ test "Mother Lantern's drooped antennae stay above the ground with every head" {
     }
 }
 
+test "Mother Lantern's antennae flick on their own at rest, take part in every attack and never jump or touch the ground" {
+    const expect = std.testing.expect;
+    const Tips = [2]V;
+    const tipsOf = struct {
+        fn at(r: Rig, clock: f32) !Tips {
+            const head = fittedHead(r, .{});
+            var out: Tips = undefined;
+            for (&out, eye_sides) |*tip, side| {
+                const antenna = Antenna.of(side, r, .{}, clock);
+                for (antenna.stalk()) |spot| {
+                    tip.* = head.point(antenna.point(spot));
+                    if (spot[1] > 0) try expect(tip.y > 0.3);
+                }
+            }
+            return out;
+        }
+    }.at;
+    const tick = @import("sim_time.zig").tick;
+    var flicks = [2]usize{ 0, 0 };
+    var together: usize = 0;
+    var last: ?[2]V = null;
+    var quick = [2]bool{ false, false };
+    for (0..@import("sim_time.zig").ticksOf(20)) |i| {
+        const clock = @as(f32, @floatFromInt(i)) * tick;
+        const now = [2]V{ feeling(clock, -1), feeling(clock, 1) };
+        _ = try tipsOf(rest(.{ .clock = clock }), clock);
+        if (last) |before| {
+            var moving: usize = 0;
+            for (now, before, &quick, &flicks) |a, b, *was, *count| {
+                const speed = a.distance(b) / tick;
+                try expect(speed < 40);
+                const fast = speed > 4;
+                if (fast and !was.*) count.* += 1;
+                was.* = fast;
+                moving += @intFromBool(fast);
+            }
+            together += @intFromBool(moving == 2);
+        }
+        last = now;
+    }
+    for (flicks) |count| try expect(count >= 8);
+    try expect(together < 60);
+    for (std.enums.values(Move)) |move| {
+        const clock = 2.3;
+        var swing: f32 = 0;
+        for (0..11) |k| {
+            const t = @as(f32, @floatFromInt(k)) / 10;
+            for ([_]Beat{ .{ .windup = .{ .move = move, .t = t } }, .{ .recover = .{ .move = move, .t = t } } }) |beat| {
+                const r = posed(.{ .clock = clock, .beat = beat }, rest(.{}));
+                _ = try tipsOf(r, clock);
+                for (r.feelers, rest(.{ .clock = clock }).feelers) |a, b| swing = @max(swing, a.distance(b));
+            }
+        }
+        try expect(swing > 0.35);
+    }
+}
+
 test "Mother Lantern's eye glows keep their distance from the eyes with every head" {
     var pose = testPose(.rest);
     var gaps: [eye_sides.len]?V = @splat(null);
@@ -1943,6 +2051,7 @@ test "each attack starts and ends where the pose beside it leaves off" {
         for (a.claws ++ a.tail ++ .{ a.head, a.thorax }, b.claws ++ b.tail ++ .{ b.head, b.thorax }) |x, y| {
             try std.testing.expect(rl.math.vector3Distance(x, y) < 0.001);
         }
+        for (a.feelers, b.feelers) |x, y| try std.testing.expect(x.distance(y) < 0.001);
         try std.testing.expectApproxEqAbs(a.swell, b.swell, 0.001);
         try std.testing.expectApproxEqAbs(a.glow, b.glow, 0.001);
         after.beat = .{ .recover = .{ .move = move, .t = 1 } };

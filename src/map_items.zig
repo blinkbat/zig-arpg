@@ -1,4 +1,18 @@
 const std = @import("std");
+const armor = @import("armor.zig");
+const Consumable = @import("consumables.zig").Consumable;
+const progression = @import("progression.zig");
+
+pub const Gear = union(enum) {
+    weapon: progression.Item,
+    armor: armor.Piece,
+
+    fn name(gear: Gear) [:0]const u8 {
+        return switch (gear) {
+            inline else => |item| item.name(),
+        };
+    }
+};
 
 pub fn migratedLootTag(text: []const u8) ?[]const u8 {
     return if (std.mem.eql(u8, text, "cracked_soul")) @tagName(Item.cracked_fragment) else null;
@@ -20,29 +34,37 @@ pub const Item = enum {
     spear,
     arrows,
     hookshot,
+    patched_cap,
+    padded_vest,
+    worn_boots,
 
     pub fn name(i: Item) [:0]const u8 {
         return switch (i) {
-            .cracked_fragment => "Cracked Fragment",
+            .cracked_fragment => Consumable.cracked_fragment.name(),
             .arrows => "Arrows",
-            inline else => |gear| (comptime gear.equipment().?).name(),
+            inline else => |item| (comptime item.gear().?).name(),
         };
     }
 
-    pub fn equipment(i: Item) ?@import("progression.zig").Item {
+    pub fn gear(i: Item) ?Gear {
         return switch (i) {
             .cracked_fragment, .arrows => null,
-            inline else => |gear| @field(@import("progression.zig").Item, @tagName(gear)),
+            inline else => |item| if (@hasField(armor.Piece, @tagName(item)))
+                .{ .armor = @field(armor.Piece, @tagName(item)) }
+            else
+                .{ .weapon = @field(progression.Item, @tagName(item)) },
         };
     }
 };
 
 comptime {
-    for (std.enums.values(@import("progression.zig").Item)) |gear| {
-        if (gear != .empty and !@hasField(Item, @tagName(gear))) {
-            @compileError("equipment has no map loot tag: " ++ @tagName(gear));
-        }
-    }
+    for (std.enums.values(progression.Item)) |weapon| if (weapon != .empty) requireTag(@tagName(weapon));
+    for (std.enums.values(armor.Piece)) |piece| requireTag(@tagName(piece));
+    for (std.enums.values(Consumable)) |item| requireTag(@tagName(item));
+}
+
+fn requireTag(comptime name: []const u8) void {
+    if (!@hasField(Item, name)) @compileError("item has no map loot tag: " ++ name);
 }
 
 pub const Loot = struct {

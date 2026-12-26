@@ -122,11 +122,14 @@ The hero’s active ailments and timed foe indicators share the same marks. Pois
 
 ![Fungal Brawler sketch: a squat body with a mushroom head, heavy arms and big fists](../concept-art/neruj-brawler.png)
 
-[Neruj](FUNGAL_WARDEN.md) raises these in his second phase. Summoned brawlers get a one-sided oyster fan or a chanterelle trumpet at random.
+[Neruj](FUNGAL_WARDEN.md) raises these in his second phase. Each pair has one of each kind, told apart by head, size and arms.
 
 Under **Units → Foes**, choose **Oyster Brawler** or **Chanterelle Brawler** to place that head shape. **Fungal Brawler** follows the shared head setting. Change a placed brawler’s head and proportions in **Object → Generator**. Each cap, the gills and the flesh have separate Look controls.
 
-The [brawler](../src/fungal_brawler.zig) stands a little over the hero, slow and easily staggered. It walks up with its fists raised and throws a hook that leads into a cross from the other arm. Both can be guarded or parried. For a pound it lifts both fists over its head and slams the ground in front of it, which breaks through a guard. It is open for a moment afterwards. On death it falls on its back and wilts.
+- **Chanterelle, quick.** Small with short arms. It hurries in and throws four light punches from alternating arms, the last a little slower and harder. Each can be guarded or parried, and it pauses after the fourth.
+- **Oyster, slow.** Tall and broad with long, heavy arms. It trudges in and winds up far back for a haymaker, which can be guarded or parried. For a pound it lifts both fists over its head and slams the ground in front of it, which breaks through a guard. It never chains and is open for a while after either.
+
+Both stagger easily, fall on their backs in death and wilt. `physique` in the [brawler](../src/fungal_brawler.zig) sets size, arm size and speed by head.
 
 `fungal_brawler.advance` checks contact against the posed fists. `game_foes.raise` brings up both these and the Mother Lantern's larvae, and `Foe.summoner` ties each one to its caller.
 

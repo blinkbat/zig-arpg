@@ -814,6 +814,44 @@ test "his shins, torso and cap can be struck from every side" {
     }
 }
 
+test "a blow or shot anywhere among his legs lands, gaps included, without blocking the hero" {
+    var y = try Yard.open();
+    defer y.close();
+    const f = y.boss();
+    const projectile = @import("projectile.zig");
+    for ([_]f32{ 0.7, 1, 1.4 }) |size| {
+        y.meet(12);
+        f.fungal_build.size = size;
+        f.initMotion(y.area);
+        const across = fungal.stance * size;
+        for (0..fixture.compass_points) |i| {
+            const angle = fixture.compassAngle(i);
+            const out = calc.heading(angle, 0).scale(5 * size);
+            const beside = calc.heading(angle + std.math.pi / 2.0, 0);
+            for ([_]f32{ -1, -0.5, 0, 0.5, 1 }) |aside| for ([_]f32{ 0.3, 1.2, 2.6, 3.8 }) |high| {
+                const at = beside.scale(aside * across).add(v(0, high * size, 0));
+                try expect(projectile.foeContact(at.add(out), at.subtract(out), f, y.area) != null);
+            };
+            const past = beside.scale(across + 1.2 * size).add(v(0, 1.2 * size, 0));
+            try std.testing.expectEqual(null, projectile.foeContact(past.add(out), past.subtract(out), f, y.area));
+        }
+        var solid = f.contactsFor(.solid);
+        var stops: usize = 0;
+        while (solid.next()) |_| stops += 1;
+        try std.testing.expectEqual(fungal.leg_count, stops);
+    }
+    for (0..fixture.compass_points) |i| {
+        y.meet(12);
+        const way = calc.heading(fixture.compassAngle(i), 0);
+        y.g.pos = way.scale(fungal.stance + hero.strikeReach(.sword) - 0.05);
+        y.g.face = way.negate();
+        f.recharge = @splat(60);
+        y.g.update(.{ .attack = true }, y.area);
+        for (0..ticksOf(hero.light_strike.time)) |_| y.step();
+        try expect(f.hp < f.max_hp);
+    }
+}
+
 test "his map loads him with fog doors able to bind to him" {
     var map = try map_bundle.loadBundled(map_bundle.fungal_fixture);
     defer map.deinit();

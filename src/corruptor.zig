@@ -634,7 +634,7 @@ test "corruptor ring hits once at its moving edge, respects cover and stops when
     for (seated.seats) |height| try std.testing.expectApproxEqAbs(arena.terrain.shallow_depth, height, 0.001);
     try expect(f.kind == .corruptor and area.groundMap().waterKindAt(start.x, start.z) == .murkwater);
     g.update(.{ .toggle_lock = true }, area);
-    try expect(g.target == 0);
+    try expect(g.lockedFoe() == 0);
     run(&g, sim_time.ticksOf(pulse.tell + 0.30), .{}, area);
     try expect(f.state == .recover and g.traveler.hp == hp);
     try expect(Pose.of(f, g.time, false).ring.?.opacity() > 0);

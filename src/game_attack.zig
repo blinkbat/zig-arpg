@@ -361,7 +361,7 @@ pub fn spellDamage(g: *const Game, spell: *const hero_action.SpellTuning) f64 {
 }
 
 pub fn arcCaster(g: *const Game) arc.Caster {
-    return .{ .pos = g.pos, .face = g.face, .foes = &g.foes, .target = g.target, .target_tail = g.target_tail };
+    return .{ .pos = g.pos, .face = g.face, .foes = &g.foes, .target = g.lockedFoe(), .target_tail = g.target_tail };
 }
 
 pub fn dischargeArc(g: *Game, charged: bool, area: *arena.Arena) void {

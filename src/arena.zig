@@ -51,6 +51,7 @@ pub const Crystal = arena_props.Crystal;
 pub const crystalOf = arena_props.crystalOf;
 pub const DropBoulder = arena_props.DropBoulder;
 pub const propOf = arena_props.propOf;
+pub const Keg = @import("keg.zig").Keg;
 pub const chestOf = arena_props.chestOf;
 pub const siteOf = arena_props.siteOf;
 pub const treeOf = arena_props.treeOf;
@@ -126,6 +127,7 @@ pub const max_items = 512;
 pub const BridgeFalls = std.BoundedArray(?f32, PlacementCap.limit(.bridges));
 pub const GateLifts = std.BoundedArray(?f32, max_gates);
 pub const BoulderStates = std.BoundedArray(arena_props.BoulderState, max_props);
+pub const BlownKegs = std.BoundedArray(u32, max_props);
 pub const LadderDrop = struct { id: u32, drop: f32 };
 pub const LadderDrops = std.BoundedArray(LadderDrop, terrain.max_ladders);
 pub const LayoutProgress = struct {
@@ -133,6 +135,7 @@ pub const LayoutProgress = struct {
     gates: GateLifts = .{},
     fog_doors: [max_gates]?Gate.Mist = @splat(null),
     boulders: BoulderStates = .{},
+    kegs: BlownKegs = .{},
     ladders: LadderDrops = .{},
 };
 pub const OccupiedLadders = std.StaticBitSet(terrain.max_ladders);
@@ -696,6 +699,15 @@ pub const Arena = struct {
             along = ahead;
             mark = v(from.x + heading.x * ahead, std.math.clamp(from.y, box.bottom + mark_edge, box.top - mark_edge), from.z + heading.z * ahead);
         };
+        if (seeker.carries() == .fire) for (self.kegs()) |*keg| {
+            if (!keg.stands()) continue;
+            var t = Interval{};
+            if (!t.footprint(from, end, keg.box, Keg.brush, Keg.brush)) continue;
+            const ahead = t.low * reach;
+            if (ahead < mark_near or ahead >= along) continue;
+            along = ahead;
+            mark = v(from.x + heading.x * ahead, keg.mark(), from.z + heading.z * ahead);
+        };
         return mark;
     }
 
@@ -726,6 +738,50 @@ pub const Arena = struct {
             ladder.drop = null;
         }
         if (changed) self.refreshLadders();
+    }
+
+    pub fn kegs(self: *const Arena) []const Keg {
+        return self.loaded_layout.kegs.constSlice();
+    }
+
+    pub fn kegPlaced(self: *const Arena, id: u32) ?*const Keg {
+        for (self.kegs()) |*keg| if (keg.id == id) return keg;
+        return null;
+    }
+
+    pub fn kindleKegs(self: *Arena, from: V, to: V, reach: f32) void {
+        for (self.loaded_layout.kegs.slice()) |*keg| if (keg.brushes(from, to, reach)) keg.light(0);
+    }
+
+    pub fn lightKeg(self: *Arena, i: usize, delay: f32) void {
+        self.loaded_layout.kegs.slice()[i].light(delay);
+    }
+
+    pub fn advanceKegs(self: *Arena, dt: f32) std.StaticBitSet(max_props) {
+        var blown = std.StaticBitSet(max_props).initEmpty();
+        var opened = false;
+        for (self.loaded_layout.kegs.slice(), 0..) |*keg, i| {
+            if (!keg.advance(dt)) continue;
+            blown.set(i);
+            opened = opened or keg.solid;
+        }
+        if (opened) self.updateBreakableCollision();
+        return blown;
+    }
+
+    pub fn resetKegs(self: *Arena) void {
+        var changed = false;
+        for (self.loaded_layout.kegs.slice()) |*keg| {
+            changed = changed or (keg.solid and !keg.stands());
+            keg.state = .standing;
+        }
+        if (changed) self.updateBreakableCollision();
+    }
+
+    fn blownKegs(self: *const Arena) BlownKegs {
+        var blown: BlownKegs = .{};
+        for (self.kegs()) |*keg| if (keg.state != .standing) blown.appendAssumeCapacity(keg.id);
+        return blown;
     }
 
     pub fn dropBoulders(self: *const Arena) []const DropBoulder {
@@ -837,7 +893,7 @@ pub const Arena = struct {
             landings.set(i);
             collision_changed = collision_changed or b.solid;
         }
-        if (collision_changed) self.updateBoulderCollision();
+        if (collision_changed) self.updateBreakableCollision();
         return landings;
     }
 
@@ -850,7 +906,7 @@ pub const Arena = struct {
             b.presence = 1;
             changed = changed or (b.solid and stood != b.stands());
         }
-        if (changed) self.updateBoulderCollision();
+        if (changed) self.updateBreakableCollision();
     }
 
     pub fn crackBoulder(self: *Arena, i: usize) arena_props.Breakage {
@@ -860,7 +916,7 @@ pub const Arena = struct {
     pub fn crackBoulderFrom(self: *Arena, i: usize, source: @import("lantern_hazards.zig").Source) arena_props.Breakage {
         const boulder = &self.loaded_layout.drop_boulders.slice()[i];
         const breakage = boulder.crack(source);
-        if (breakage == .broke and boulder.solid) self.updateBoulderCollision();
+        if (breakage == .broke and boulder.solid) self.updateBreakableCollision();
         return breakage;
     }
 
@@ -879,12 +935,12 @@ pub const Arena = struct {
             changed = changed or (b.solid and b.broken());
             b.mend();
         }
-        if (changed) self.updateBoulderCollision();
+        if (changed) self.updateBreakableCollision();
         return changed;
     }
 
-    fn updateBoulderCollision(self: *Arena) void {
-        self.loaded_layout.syncBoulders();
+    fn updateBreakableCollision(self: *Arena) void {
+        self.loaded_layout.syncBreakables();
         self.obstaclesChanged();
     }
 
@@ -1102,7 +1158,7 @@ pub const Arena = struct {
     };
 
     pub fn layoutProgress(self: *const Arena) LayoutProgress {
-        var progress = LayoutProgress{ .bridges = self.bridgeFalls(), .gates = self.gateLifts(), .boulders = self.boulderStates(), .ladders = self.ladderDrops() };
+        var progress = LayoutProgress{ .bridges = self.bridgeFalls(), .gates = self.gateLifts(), .boulders = self.boulderStates(), .kegs = self.blownKegs(), .ladders = self.ladderDrops() };
         for (self.gates(), 0..) |gate, i| progress.fog_doors[i] = if (gate.fog) |door| door.mist else null;
         return progress;
     }
@@ -1143,8 +1199,11 @@ pub const Arena = struct {
                     break;
                 }
             }
-            staged.syncBoulders();
         }
+        for (staged.kegs.slice()) |*keg| {
+            if (std.mem.indexOfScalar(u32, progress.kegs.constSlice(), keg.id) != null) keg.blow();
+        }
+        if (progress.boulders.len != 0 or progress.kegs.len != 0) staged.syncBreakables();
         if (progress.bridges.len != 0) {
             std.debug.assert(staged.bridges.len == progress.bridges.len);
             _ = staged.restoreBridgeFalls(progress.bridges.constSlice());
@@ -1162,7 +1221,7 @@ pub const Arena = struct {
                 break;
             }
         }
-        if (progress.boulders.len != 0 or progress.bridges.len != 0 or progress.gates.len != 0 or progress.ladders.len != 0) {
+        if (progress.boulders.len != 0 or progress.kegs.len != 0 or progress.bridges.len != 0 or progress.gates.len != 0 or progress.ladders.len != 0) {
             _ = closeLadders(ground, staged);
         }
     }
@@ -1293,9 +1352,11 @@ pub const Arena = struct {
                 .schools => next.schools.append(p) catch return error.TooManySchools,
                 .fireflies => next.fireflies.append(.of(p)) catch return error.TooManyFireflyGroups,
                 .campers, .props => {
-                    if (next.props.len + next.drop_boulders.len == max_props) return error.TooManyProps;
+                    if (next.propCount() == max_props) return error.TooManyProps;
                     if (cap == .campers) next.campers.append(p) catch return error.TooManyCampers;
-                    if (!raw.isLooseBoulder()) {
+                    if (p.kind == .explosive_barrel) {
+                        next.kegs.appendAssumeCapacity(.of(p, ground));
+                    } else if (!raw.isLooseBoulder()) {
                         const prop = propOf(p);
                         next.props.appendAssumeCapacity(prop);
                         if (p.kind == .ricochet_stone) next.mirrors.appendAssumeCapacity(prop.box);
@@ -1357,7 +1418,7 @@ pub const Arena = struct {
         }
         next.static_props = next.props.len;
         next.static_blocks = next.blocks.len;
-        next.syncBoulders();
+        next.syncBreakables();
         for (next.braziers.constSlice()) |b| next.solids_front = @max(next.solids_front, b.contact.z + b.radius);
         for (next.blocks.constSlice()) |box| next.solids_front = @max(next.solids_front, box.z + box.extentZ());
         next.indexScenery();

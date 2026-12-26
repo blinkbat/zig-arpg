@@ -33,7 +33,7 @@ A slow, heavy stomp is an addition to his strides, for a hero who stays close. I
 
 **Spore balls.** His head rocks back once, then nods for each of three balls. The first flies at the hero and the others land to either side. The gas builds [confusion](SYSTEMS.md).
 
-**Brawlers.** He throws both arms up, drives them into the ground and heaves. Two brawlers climb out on the hero's side of him but never past a wall or fog door, and cannot be hit until they are mostly out of the ground. He calls them the moment he falls to half health. His legs shoulder them aside.
+**Brawlers.** He throws both arms up, drives them into the ground and heaves. One quick brawler and one slow one climb out on the hero's side of him but never past a wall or fog door, and cannot be hit until they are mostly out of the ground. He calls them the moment he falls to half health. His legs shoulder them aside.
 
 While either stands he keeps back and never follows the hero. He only spits spore balls, and now and then raises shrooms. He backs away slower than the hero walks, slants along walls and stays near home, so the hero can run him down or deal with the brawlers first. His footfalls still hurt.
 
@@ -43,7 +43,7 @@ When the last one falls he rears up, flails both arms and stamps each foot in tu
 
 **Choosing.** He picks among the attacks that reach the hero and leans toward whichever he has gone longest without. Past a set wait, the most neglected one goes next. If the hero stands too close for a neglected attack, he strides back to make room for it. If they keep out of reach, he holds his ranged attacks for a while and hunts them with longer, quicker strides. He gains on a walking hero, but not on a sprinting one.
 
-Melee reaches his shins. Arrows and Firebolts also hit his body and cap. Pushes and blows do not move him.
+Melee lands anywhere around his legs, from the ground up to his trunk, including the gap between them. The hero can still walk through that gap. Arrows and Firebolts also hit his body and cap. Pushes and blows do not move him.
 
 ## Death (Agreed)
 

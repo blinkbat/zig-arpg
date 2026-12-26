@@ -120,7 +120,22 @@ pub fn loseHealth(g: *Game, damage: u16) void {
     damageHealth(g, damage, .ongoing);
 }
 
-pub fn damageHealth(g: *Game, damage: u16, source: enum { ongoing, hit, squeeze }) void {
+const Harm = enum {
+    ongoing,
+    exposure,
+    hit,
+    squeeze,
+
+    fn meetsArmor(source: Harm) bool {
+        return switch (source) {
+            .ongoing, .exposure => false,
+            .hit, .squeeze => true,
+        };
+    }
+};
+
+pub fn damageHealth(g: *Game, dealt: u16, source: Harm) void {
+    const damage = if (source.meetsArmor()) g.traveler.outfit.soften(dealt) else dealt;
     if (damage == 0 or g.traveler.hp == 0 or g.traveler.last_stand_grace > 0 or (source != .squeeze and protected(g))) return;
     if (damage >= g.traveler.hp and !g.traveler.last_stand_spent and g.traveler.passives.hasCapstone(.last_stand)) {
         g.traveler.hp = 1;
@@ -135,8 +150,8 @@ pub fn damageHealth(g: *Game, damage: u16, source: enum { ongoing, hit, squeeze 
     if (!g.traveler.tips.damage.seen and g.traveler.tips.damage.delay_ticks == null) g.traveler.tips.damage.delay_ticks = damage_tip_delay;
 }
 
-pub fn hurt(g: *Game, damage: u16, area: *const arena.Arena) void {
-    damageHealth(g, damage, .hit);
+pub fn hurt(g: *Game, damage: u16, source: Harm, area: *const arena.Arena) void {
+    damageHealth(g, damage, source);
     if (g.traveler.hp == 0) die(g, area);
 }
 

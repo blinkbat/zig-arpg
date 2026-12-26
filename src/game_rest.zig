@@ -114,7 +114,7 @@ pub fn replenish(hero: *Traveler) void {
 }
 
 pub fn character(g: *const Game) progression.Character {
-    return .{ .fragments = g.traveler.fragments, .loadout = g.configuredLoadout(), .tree = g.traveler.passives, .memorized = g.traveler.memorized, .gear_access = g.traveler.gear_access, .flask_life = g.traveler.flask_life };
+    return .{ .fragments = g.traveler.fragments, .loadout = g.configuredLoadout(), .tree = g.traveler.passives, .memorized = g.traveler.memorized, .gear_access = g.traveler.gear_access, .outfit = g.traveler.outfit, .pouch = g.traveler.pouch, .flask_life = g.traveler.flask_life };
 }
 
 pub fn restoreCharacter(g: *Game, saved: progression.Character) void {
@@ -122,6 +122,8 @@ pub fn restoreCharacter(g: *Game, saved: progression.Character) void {
     g.traveler.loadout = saved.loadout;
     g.pending_loadout = null;
     g.traveler.gear_access = saved.gear_access;
+    g.traveler.outfit = saved.outfit;
+    g.traveler.pouch = saved.pouch;
     g.traveler.passives = saved.tree;
     g.traveler.memorized = saved.memorized;
     g.traveler.flask_life = @min(saved.flask_life, progression.flask_pool);
@@ -158,6 +160,7 @@ pub fn resetEncounterObstacles(area: *arena.Arena) void {
     area.resetFogDoors();
     area.resetFires();
     _ = area.mendBoulders(null);
+    area.resetKegs();
 }
 
 pub fn repairCrystalSeat(g: *Game, area: *arena.Arena) void {
@@ -247,7 +250,7 @@ pub fn seatBud(g: *Game, area: *const arena.Arena) void {
 
 pub const persists_death = [_]FieldOf(Game){ .traveler, .items, .chests, .crystals, .caves, .respawn, .map_name, .fading_bud, .drop_luck, .birds, .rats, .campers, .schools, .pending_birds, .pending_rats, .pending_schools, .luck, .vision, .time, .weather, .local_weather, .fx, .script };
 
-pub const traveler_persists_death = [_]FieldOf(Traveler){ .bud, .loot_notices, .tips, .arrows, .loadout, .gear_access, .lantern, .selected_flask, .passives, .memorized, .stats, .flask_life, .last_stand_spent };
+pub const traveler_persists_death = [_]FieldOf(Traveler){ .bud, .loot_notices, .tips, .arrows, .loadout, .gear_access, .outfit, .pouch, .lantern, .selected_flask, .passives, .memorized, .stats, .flask_life, .last_stand_spent };
 
 pub fn FieldOf(comptime T: type) type {
     @setEvalBranchQuota(10_000);

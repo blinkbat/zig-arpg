@@ -172,6 +172,7 @@ pub const Mesh = struct {
     grass: Batch = .{},
     floating: Batch = .{},
     falling: Batch = .{},
+    kegs: Batch = .{},
     recipes: gen.Recipes = .{},
     cuts: wardrobe.Cuts,
     world: World,
@@ -259,7 +260,7 @@ pub const Mesh = struct {
 
     fn generateBatch(mesh: *const Mesh, ground: *const terrain.Ground, recipes: gen.Recipes, comptime kind: BatchKind) !Batch {
         const emit = comptime switch (kind) {
-            .ruins, .falling => ruinItem,
+            .ruins, .falling, .kegs => ruinItem,
             .trees => treeItem,
             .grass => tuftItem,
             .floating => floatingItem,
@@ -466,7 +467,7 @@ pub const Mesh = struct {
     pub fn draw(m: *const Mesh, shader: rl.Shader, view: View, pass: Pass) void {
         var list: std.BoundedArray(*const Batch, batch_kinds.len) = .{};
         inline for (batch_kinds) |kind| {
-            if (comptime kind == .falling) continue;
+            if (comptime kind == .falling or kind == .kegs) continue;
             const batch = &@field(m, @tagName(kind));
             if (pass == .scene or (kind.shadowPass() == pass and (pass != .moving_shadows or batch.array != null))) {
                 list.appendAssumeCapacity(batch);
@@ -475,7 +476,7 @@ pub const Mesh = struct {
         if (list.len != 0) drawBatches(shader, view, list.constSlice(), {});
     }
 
-    pub const BoulderPose = struct {
+    pub const LoosePose = struct {
         id: u32 = 0,
         transform: ?rl.Matrix = null,
         radius_scale: f32 = 1,
@@ -483,22 +484,28 @@ pub const Mesh = struct {
         rolling: bool = false,
         cracks: u8 = 0,
 
-        pub fn bounds(pose: BoulderPose, item: Item, model: rl.Matrix) Item {
+        pub fn bounds(pose: LoosePose, item: Item, model: rl.Matrix) Item {
             var moved = item;
             moved.center = vec.vector3Transform(item.center, model);
             moved.radius *= pose.radius_scale;
             return moved;
         }
     };
-    pub const BoulderPass = union(enum) { surface: struct { model: i32, opacity: i32 }, shadow: art.ShadowUniforms };
+    pub const LoosePass = union(enum) { surface: struct { model: i32, opacity: i32 }, shadow: art.ShadowUniforms };
 
-    pub fn drawMovingShadows(m: *const Mesh, shader: rl.Shader, view: View, poses: []const BoulderPose, uniforms: art.ShadowUniforms) void {
+    pub fn drawMovingShadows(m: *const Mesh, shader: rl.Shader, view: View, poses: LoosePoses, uniforms: art.ShadowUniforms) void {
         m.draw(shader, view, .moving_shadows);
-        m.drawBoulders(shader, view, poses, .{ .shadow = uniforms });
+        m.drawLoose(shader, view, poses, .{ .shadow = uniforms });
     }
 
-    pub fn drawBoulders(m: *const Mesh, shader: rl.Shader, view: View, poses: []const BoulderPose, pass: BoulderPass) void {
-        const batch = &m.falling;
+    pub const LoosePoses = struct { boulders: []const LoosePose, kegs: []const LoosePose };
+
+    pub fn drawLoose(m: *const Mesh, shader: rl.Shader, view: View, poses: LoosePoses, pass: LoosePass) void {
+        drawPosed(&m.falling, shader, view, poses.boulders, rl.math.matrixTranslate(0, arena.DropBoulder.height, 0), pass);
+        drawPosed(&m.kegs, shader, view, poses.kegs, rl.math.matrixIdentity(), pass);
+    }
+
+    fn drawPosed(batch: *const Batch, shader: rl.Shader, view: View, poses: []const LoosePose, unposed: rl.Matrix, pass: LoosePass) void {
         const array = batch.array orelse return;
         const projection = paper.beginVertexArrays(shader, gl.rlGetTextureIdDefault());
         defer paper.endVertexArrays();
@@ -511,9 +518,9 @@ pub const Mesh = struct {
         var next: usize = 0;
         for (batch.items) |*item| {
             while (next < poses.len and poses[next].id < item.id) next += 1;
-            const pose = if (next < poses.len and poses[next].id == item.id) poses[next] else BoulderPose{};
+            const pose = if (next < poses.len and poses[next].id == item.id) poses[next] else LoosePose{};
             if (item.hidden or item.cracks != pose.cracks or ((pass == .shadow or pose.rolling) and pose.opacity == 0)) continue;
-            const model = pose.transform orelse rl.math.matrixTranslate(0, arena.DropBoulder.height, 0);
+            const model = pose.transform orelse unposed;
             if (!view.sees(pose.bounds(item.*, model))) continue;
             switch (pass) {
                 .surface => |uniforms| {
@@ -535,6 +542,7 @@ const BatchKind = enum {
     grass,
     floating,
     falling,
+    kegs,
 
     fn sameRecipes(kind: BatchKind, a: gen.Recipes, b: gen.Recipes) bool {
         var recipes = batch_recipes.get(kind).iterator();
@@ -545,7 +553,7 @@ const BatchKind = enum {
     fn shadowPass(kind: BatchKind) ?Mesh.Pass {
         return switch (kind) {
             .ruins, .trees => .static_shadows,
-            .floating => .moving_shadows,
+            .floating, .kegs => .moving_shadows,
             .grass, .falling => null,
         };
     }
@@ -565,6 +573,7 @@ pub const BatchSet = std.EnumSet(BatchKind);
 
 fn batchOf(kind: placement.Kind) ?BatchKind {
     if (kind.floating()) return .floating;
+    if (kind == .explosive_barrel) return .kegs;
     if (kind.debris()) return .ruins;
     return switch (kind.group()) {
         .ruin => .ruins,
@@ -1418,7 +1427,7 @@ pub fn localBatch(p: placement.Placement, recipes: gen.Recipes, fitting: wardrob
     var parts = TreeParts{};
     switch (batchOf(p.kind) orelse unreachable) {
         .trees => parts = b.treeParts(arena.treeOf(local)),
-        .ruins, .grass, .floating, .falling => {
+        .ruins, .grass, .floating, .falling, .kegs => {
             if (p.kind.ruin()) try b.ruin(local) else if (p.kind.tuft()) placeTuft(&b, local) else placeScenery(&b, local, .local);
             b.finishPart(&parts, 0, .whole);
         },

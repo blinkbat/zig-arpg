@@ -18,6 +18,7 @@ pub const mushroom_fixture = fixtureName("mushrooms");
 pub const camp_fixture = fixtureName("camp");
 pub const arrow_fixture = fixtureName("arrow_puzzles");
 pub const hookshot_fixture = fixtureName("hookshot");
+pub const barrel_fixture = fixtureName("explosive_barrels");
 pub const terrain_fixture = fixtureName("terrain");
 pub const shore_fixture = fixtureName("shore");
 pub const cliffs_fixture = fixtureName("cliffs");

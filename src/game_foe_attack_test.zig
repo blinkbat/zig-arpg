@@ -850,7 +850,7 @@ test "mimic squeezes once while nearby foes step back and all other damage is bl
     other.state = .chase;
     game_harm.receiveHit(&g, other, .{ .damage = 50, .away = other.face, .crushing = true }, area);
     game_harm.loseHealth(&g, 35);
-    game_harm.hurt(&g, 25, area);
+    game_harm.hurt(&g, 25, .hit, area);
     for (0..ticksOf(grab.recover * 0.46)) |_| g.update(.{ .interact = true, .move = v(1, 0, 0) }, area);
     try std.testing.expectEqual(hp, g.traveler.hp);
     try std.testing.expectEqual(zero, g.pos);

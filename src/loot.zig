@@ -10,7 +10,6 @@ const V = rl.Vector3;
 const Item = map_items.Item;
 const Loot = map_items.Loot;
 
-pub const cracked_fragment_value = 20;
 pub const collect_fade = @import("vision.zig").TerrainFade.seconds;
 
 fn leaving(collected: ?f32, time: f32) f32 {
@@ -76,7 +75,6 @@ pub const LootNotices = struct {
         fade_at: f32,
         expires: f32,
         count: u16 = 1,
-        fragments: u32 = 0,
         dismissed: ?f32 = null,
         fade_from: f32 = 0,
 
@@ -100,10 +98,9 @@ pub const LootNotices = struct {
     popups: std.BoundedArray(Entry, item_count) = .{},
     toasts: std.BoundedArray(Entry, item_count) = .{},
 
-    pub fn gain(n: *LootNotices, item: Item, count: u16, fragments: u16) void {
+    pub fn gain(n: *LootNotices, item: Item, count: u16) void {
         var entry = Entry.init(item, n.time);
         entry.count = count;
-        entry.fragments = fragments;
         if (!n.seen.contains(item)) {
             n.seen.insert(item);
             n.popups.appendAssumeCapacity(entry);
@@ -152,10 +149,10 @@ pub const LootNotices = struct {
 
 test "repeat pickups extend a visible toast without replaying its entrance" {
     var notices = LootNotices{};
-    notices.gain(.cracked_fragment, 1, cracked_fragment_value);
-    notices.gain(.cracked_fragment, 1, cracked_fragment_value);
+    notices.gain(.cracked_fragment, 1);
+    notices.gain(.cracked_fragment, 1);
     notices.advance(1);
-    notices.gain(.cracked_fragment, 1, cracked_fragment_value);
+    notices.gain(.cracked_fragment, 1);
     const toast = notices.toasts.constSlice()[0];
     try std.testing.expectEqual(@as(u16, 2), toast.count);
     try std.testing.expectEqual(@as(f32, 0), toast.at);
@@ -168,12 +165,12 @@ test "repeat pickups extend a visible toast without replaying its entrance" {
 
 test "confirm leaves repeat pickups visible and counting until they expire" {
     var notices = LootNotices{ .seen = .initFull() };
-    notices.gain(.arrows, 2, 0);
-    notices.gain(.cracked_fragment, 1, cracked_fragment_value);
+    notices.gain(.arrows, 2);
+    notices.gain(.cracked_fragment, 1);
     notices.advance(1);
     notices.dismissPopup();
     notices.advance(LootNotices.fade / 2);
-    notices.gain(.arrows, 3, 0);
+    notices.gain(.arrows, 3);
     notices.dismissPopup();
     const toasts = notices.toasts.constSlice();
     try std.testing.expectEqual(@as(u16, 5), toasts[0].count);
@@ -186,12 +183,12 @@ test "confirm leaves repeat pickups visible and counting until they expire" {
 
 test "a toast renewed during its exit fades back from its current opacity" {
     var notices = LootNotices{};
-    notices.gain(.cracked_fragment, 1, cracked_fragment_value);
-    notices.gain(.cracked_fragment, 1, cracked_fragment_value);
+    notices.gain(.cracked_fragment, 1);
+    notices.gain(.cracked_fragment, 1);
     notices.advance(LootNotices.duration - LootNotices.fade / 2);
     const fading = notices.toasts.constSlice()[0].opacity(notices.time);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), fading, 0.001);
-    notices.gain(.cracked_fragment, 1, cracked_fragment_value);
+    notices.gain(.cracked_fragment, 1);
     const revived = notices.toasts.constSlice()[0];
     try std.testing.expectApproxEqAbs(fading, revived.opacity(notices.time), 0.001);
     try std.testing.expectEqual(@as(f32, 0), revived.at);

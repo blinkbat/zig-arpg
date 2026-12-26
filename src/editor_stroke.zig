@@ -5,6 +5,7 @@ const rl = @import("raylib");
 const arena = @import("arena.zig");
 const editor_history = @import("editor_history.zig");
 const editor = @import("editor.zig");
+const wardrobe = @import("wardrobe.zig");
 
 const Record = editor_history.Record;
 const CellEdit = editor_history.CellEdit;
@@ -82,10 +83,10 @@ pub fn paintPoint(e: *Editor, x: f32, z: f32, erase: bool) void {
 }
 
 pub fn erasable(p: *const Placement) bool {
-    if (camp.pieceOf(p.kind) != null) return false;
+    if (camp.pieceOf(p.kind) != null or wardrobe.Model.of(p.kind).group() == .interactables) return false;
     return switch (p.kind.group()) {
         .trunk, .tuft, .decor => true,
-        .prop => p.kind != .shipwreck and p.kind != .ricochet_stone and !p.isLooseBoulder(),
+        .prop => p.kind != .shipwreck and !p.isLooseBoulder(),
         .cliff => p.kind == .cliff_vines,
         else => false,
     };

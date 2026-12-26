@@ -42,7 +42,7 @@ const Stats = hero_action.Stats;
 const Weapon = hero_action.Weapon;
 const action_recovery_delay = hero_action.action_recovery_delay;
 const advance = game_fixture.advance;
-const cracked_fragment_value = loot_model.cracked_fragment_value;
+const cracked_fragment_value = @import("consumables.zig").Consumable.cracked_fragment.fragments();
 const crystalTestWorld = game_fixture.crystalTestWorld;
 const damage_tip_delay = game_harm.damage_tip_delay;
 const distXZ = calc.distXZ;
@@ -135,7 +135,7 @@ test "first pickups stack, repeat toasts stack by item and both expire independe
     game_hero.acquire(&g.traveler, .one(.sword));
     game_hero.acquire(&g.traveler, .one(.cracked_fragment));
     try std.testing.expect(!g.traveler.tips.sword.active);
-    try std.testing.expectEqual(3 * cracked_fragment_value, g.traveler.fragments);
+    try std.testing.expectEqual(@as(u16, 3), g.traveler.pouch.count(.cracked_fragment));
     try std.testing.expectEqual(@as(usize, 2), g.traveler.loot_notices.toasts.len);
     try std.testing.expectEqual(@as(u16, 2), g.traveler.loot_notices.toasts.constSlice()[0].count);
     try std.testing.expectEqual(@as(u16, 1), g.traveler.loot_notices.toasts.constSlice()[1].count);
@@ -152,14 +152,21 @@ test "first pickups stack, repeat toasts stack by item and both expire independe
     try std.testing.expect(g.traveler.loot_notices.popups.len == 0 and g.traveler.loot_notices.toasts.len == 1);
 }
 
-test "a fragment loot notice records only the credit that fits in the wallet" {
-    var g = Game{ .traveler = .{ .fragments = std.math.maxInt(u16) - 5 } };
+test "a full pouch leaves no loot notice and a full purse keeps the item" {
+    const most = std.math.maxInt(u16);
+    var g = Game{};
     defer g.deinit();
+    g.traveler.pouch.counts.cracked_fragment = most - 1;
     game_hero.acquire(&g.traveler, .one(.cracked_fragment));
-    try std.testing.expectEqual(std.math.maxInt(u16), g.traveler.fragments);
-    try std.testing.expectEqual(@as(u32, 5), g.traveler.loot_notices.popups.constSlice()[0].fragments);
+    try std.testing.expectEqual(@as(u16, 1), g.traveler.loot_notices.popups.constSlice()[0].count);
     game_hero.acquire(&g.traveler, .one(.cracked_fragment));
     try std.testing.expectEqual(@as(usize, 0), g.traveler.loot_notices.toasts.len);
+    g.traveler.fragments = most - cracked_fragment_value;
+    try std.testing.expect(!g.traveler.useItems(.cracked_fragment, 2));
+    try std.testing.expect(g.traveler.useItems(.cracked_fragment, 1));
+    try std.testing.expect(!g.traveler.useItems(.cracked_fragment, 1));
+    try std.testing.expectEqual(most, g.traveler.fragments);
+    try std.testing.expectEqual(@as(u16, most - 1), g.traveler.pouch.count(.cracked_fragment));
 }
 
 test "the traveler crosses maps whole with a waiting gear swap applied" {
@@ -217,7 +224,7 @@ test "ranged hits wake night sleepers and restart pursuit beyond normal sight ra
     var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1) }, area);
     defer g.deinit();
     g.vision.setPhase(vision.midnight, null);
-    g.target = 0;
+    g.target = .{ .foe = 0 };
     const f = &g.foes[0];
     f.* = .spawn(.pib, v(0, 0, 8));
     for (0..ticksOf(1)) |_| game_foes.advanceFoe(&g, f, area);
@@ -274,9 +281,11 @@ test "crystal gains, spells and loadout survive death while carried fragments go
     try std.testing.expect(game_rest.memorize(&g, .firebolt));
     try std.testing.expect(game_rest.allotFlasks(&g, 1));
     g.traveler.loadout.put(.right, 0, .mace);
+    g.traveler.pouch.counts.cracked_fragment = 6;
     game_harm.die(&g, area);
     try std.testing.expectEqual(@as(u16, 0), game_rest.character(&g).fragments);
     game_rest.rise(&g, area);
+    try std.testing.expectEqual(@as(u16, 6), g.traveler.pouch.count(.cracked_fragment));
     try std.testing.expectEqual(@as(u16, spare), game_rest.localBud(&g).?.fragments);
     try std.testing.expectEqual(Weapon.mace, g.weapon());
     try std.testing.expectEqual(progression.Spell.firebolt, g.traveler.memorized.?);

@@ -71,8 +71,17 @@ const Yard = struct {
         return @as(u32, hero.max_hp) - y.g.traveler.hp;
     }
 
-    fn strike(y: *Yard, move: Move, at: V, input: hero.Input) u32 {
+    fn brawl(y: *Yard, head: brawler.Head, at: V) *foes.Foe {
         const f = y.meet(.fungal_brawler, at);
+        f.* = .spawn(.fungal_brawler, calc.zero);
+        f.brawler_build.style = .{ .fungal_brawler = .{ .head = head } };
+        f.initMotion(y.area);
+        f.state = .chase;
+        return f;
+    }
+
+    fn strike(y: *Yard, head: brawler.Head, move: Move, at: V, input: hero.Input) u32 {
+        const f = y.brawl(head, at);
         f.recharge = @splat(60);
         f.windUpMove(Move, move);
         while (f.state == .windup) y.g.update(input, y.area);
@@ -134,76 +143,134 @@ fn fits(pose: brawler.Pose, mesh: *paper.Mesh) !void {
         try expect(std.math.isFinite(vertex.p.x + vertex.p.y + vertex.p.z) and box.contains(vertex.p));
         lowest = @min(lowest, vertex.p.y);
     }
-    try expect(lowest >= 0 and lowest < 0.05 * brawler.scale);
+    try expect(lowest >= 0 and lowest < 0.05 * pose.build.frame().scale);
 }
 
 test "each planted foot holds its spot while a brawler walks" {
-    var f = foes.Foe.spawn(.fungal_brawler, calc.zero);
-    f.state = .chase;
-    f.idle_weight = 0;
-    f.pace = 1;
-    var spot: [2]?V = .{ null, null };
-    var steps: usize = 0;
-    for (0..ticksOf(3)) |_| {
-        f.pos.z += brawler.chase_speed * tick;
-        f.stride += brawler.cadence * tick;
-        for (brawler.Pose.of(&f, 0).soles(), &spot) |sole, *held| {
-            if (sole.y > 0.001) {
-                held.* = null;
-                continue;
-            }
-            if (held.*) |at| try expect(calc.distXZ(at, sole) < 0.01) else {
-                held.* = sole;
-                steps += 1;
+    for (std.enums.values(brawler.Head)) |head| {
+        const frame = brawler.physique(head);
+        var f = foes.Foe.spawn(.fungal_brawler, calc.zero);
+        f.brawler_build.recipe.head = head;
+        f.state = .chase;
+        f.idle_weight = 0;
+        f.pace = 1;
+        var spot: [2]?V = .{ null, null };
+        var steps: usize = 0;
+        for (0..ticksOf(4)) |_| {
+            f.pos.z += frame.speed * tick;
+            f.stride += frame.cadence() * tick;
+            for (brawler.Pose.of(&f, 0).soles(), &spot) |sole, *held| {
+                if (sole.y > 0.001) {
+                    held.* = null;
+                    continue;
+                }
+                if (held.*) |at| try expect(calc.distXZ(at, sole) < 0.01) else {
+                    held.* = sole;
+                    steps += 1;
+                }
             }
         }
+        try expect(steps >= 6);
     }
-    try expect(steps >= 6);
 }
 
-test "a hook leads into a cross, and both land on a hero who stands there" {
+test "the quick brawler lands four blows on a hero who stands there, and a guard or a step back beats the first" {
     var y = try Yard.open();
     defer y.close();
+    const reach = brawler.physique(.chanterelle).armReach();
+    const blows = foes.brawler_blows.get(.chanterelle);
     for ([_]f32{ 0.6, 0.8, 0.95 }) |distance| {
-        try expectEqual(foes.brawler_blows.get(.hook).damage, y.strike(.hook, v(0, 0, distance * brawler.arm_reach), .{}));
+        try expectEqual(blows.get(.hook).damage, y.strike(.chanterelle, .hook, v(0, 0, distance * reach), .{}));
+        const f = &y.g.foes[0];
+        for ([_]Move{ .cross, .second_hook, .second_cross }) |move| {
+            while (f.state == .recover) y.step();
+            try expect(f.state == .windup and f.using(Move, move));
+            y.heal();
+            y.g.pos = v(f.pos.x, 0, f.pos.z).add(f.face.scale(distance * reach));
+            y.g.feel.flash = 0;
+            while (f.state == .windup) y.step();
+            try expect(y.lost() >= blows.get(move).damage);
+        }
+        while (f.state == .recover) y.step();
+        try expect(f.state != .windup);
+    }
+    try expectEqual(0, y.strike(.chanterelle, .hook, v(0, 0, 0.9 * reach), .{ .guard = true }));
+    try expectEqual(0, y.strike(.chanterelle, .hook, v(0, 0, 1.7 * reach), .{}));
+}
+
+test "the slow brawler's haymaker lands once, never chains and can be guarded" {
+    var y = try Yard.open();
+    defer y.close();
+    const reach = brawler.physique(.oyster).armReach();
+    for ([_]f32{ 0.6, 0.8, 0.95 }) |distance| {
+        try expect(y.strike(.oyster, .haymaker, v(0, 0, distance * reach), .{}) >= foes.brawler_blows.get(.oyster).get(.haymaker).damage);
         const f = &y.g.foes[0];
         while (f.state == .recover) y.step();
-        try expect(f.state == .windup and f.using(Move, .cross));
-        y.heal();
-        y.g.pos = v(f.pos.x, 0, f.pos.z).add(f.face.scale(distance * brawler.arm_reach));
-        y.g.feel.flash = 0;
-        while (f.state == .windup) y.step();
-        try expect(y.lost() >= foes.brawler_blows.get(.cross).damage);
+        try expect(f.state != .windup);
     }
-    try expectEqual(0, y.strike(.hook, v(0, 0, 1.4), .{ .guard = true }));
-    try expectEqual(0, y.strike(.hook, v(0, 0, 1.7 * brawler.arm_reach), .{}));
+    try expectEqual(0, y.strike(.oyster, .haymaker, v(0, 0, 0.8 * reach), .{ .guard = true }));
+}
+
+fn favoured(head: brawler.Head) std.EnumSet(Move) {
+    var out = std.EnumSet(Move).initEmpty();
+    for (std.enums.values(Move)) |move| {
+        const blow = foes.brawler_blows.get(head).get(move);
+        if (blow.trigger == 0) continue;
+        out.insert(move);
+        var after = move.next();
+        while (after) |m| : (after = m.next()) out.insert(m);
+    }
+    return out;
+}
+
+test "the quick brawler is small, short in the arm and light in the fist, and the slow one the reverse" {
+    const quick = brawler.physique(.chanterelle);
+    const slow = brawler.physique(.oyster);
+    try expect(quick.scale < 0.8 * slow.scale and quick.arm < 0.7 * slow.arm and quick.speed > 1.4 * slow.speed);
+    const combo = favoured(.chanterelle);
+    const heavy = favoured(.oyster);
+    try expect(combo.count() == 4 and heavy.count() == 2 and combo.intersectWith(heavy).count() == 0);
+    var jabs = combo.iterator();
+    while (jabs.next()) |a| {
+        const jab = foes.brawler_blows.get(.chanterelle).get(a);
+        var hits = heavy.iterator();
+        while (hits.next()) |b| {
+            const hit = foes.brawler_blows.get(.oyster).get(b);
+            try expect(2 * jab.tell < hit.tell and 2 * jab.damage < hit.damage);
+        }
+    }
 }
 
 test "a pound breaks through a guard in front of a brawler and misses a hero behind it" {
     var y = try Yard.open();
     defer y.close();
-    try expect(y.strike(.pound, v(0, 0, 1.5), .{}) >= foes.brawler_blows.get(.pound).damage);
-    try expect(y.strike(.pound, v(0, 0, 1.5), .{ .guard = true }) > 0);
-    const f = y.meet(.fungal_brawler, v(0, 0, 1.5));
+    const size = brawler.physique(.oyster).scale;
+    try expect(y.strike(.oyster, .pound, v(0, 0, 1.5), .{}) >= foes.brawler_blows.get(.oyster).get(.pound).damage);
+    try expect(y.strike(.oyster, .pound, v(0, 0, 1.5), .{ .guard = true }) > 0);
+    const f = y.brawl(.oyster, v(0, 0, 1.5));
     f.recharge = @splat(60);
     f.windUpMove(Move, .pound);
     while (f.attackProgress() < Move.pound.commit()) y.step();
-    y.g.pos = f.pos.subtract(f.face.scale(brawler.Pound.out));
+    y.g.pos = f.pos.subtract(f.face.scale(brawler.Pound.out * size));
     while (f.state == .windup) y.step();
     try expectEqual(0, y.lost());
-    for (brawler.Pose.of(f, 0).fists()) |fist| try expect(fist.y < 0.45 * brawler.scale);
+    for (brawler.Pose.of(f, 0).fists()) |fist| try expect(fist.y < 0.45 * size);
 }
 
 test "a brawler is middling fodder: tougher than a Pib, softer and gentler than a Skeleton Warrior" {
-    const own = foes.tuning(.fungal_brawler);
     const warrior = foes.tuning(.skeleton_warrior);
-    try expect(own.hp > foes.tuning(.pib).hp and own.hp < warrior.hp);
-    try expect(brawler.marks.bar < foes.Foe.spawn(.golem, calc.zero).marks().bar);
-    var heaviest: [2]u16 = .{ 0, 0 };
-    for ([_]*const foes.Tuning{ own, warrior }, &heaviest) |tuning, *most| for (tuning.blows) |blow| {
-        most.* = @max(most.*, blow.damage);
-    };
-    try expect(heaviest[0] < heaviest[1]);
+    for (std.enums.values(brawler.Head)) |head| {
+        var f = foes.Foe.spawn(.fungal_brawler, calc.zero);
+        f.brawler_build.recipe.head = head;
+        const own = f.tune();
+        try expect(own.hp > foes.tuning(.pib).hp and own.hp < warrior.hp);
+        try expect(f.marks().bar < foes.Foe.spawn(.golem, calc.zero).marks().bar);
+        var heaviest: [2]u16 = .{ 0, 0 };
+        for ([_]*const foes.Tuning{ own, warrior }, &heaviest) |tuning, *most| for (tuning.blows) |blow| {
+            most.* = @max(most.*, blow.damage);
+        };
+        try expect(heaviest[0] < heaviest[1]);
+    }
 }
 
 test "Neruj calls brawlers only below half health and never has more than two" {
@@ -287,7 +354,8 @@ test "a brawler climbing out beside a Neruj of any size has the room it is pushe
         f.fungal_build.size = size;
         f.initMotion(y.area);
         const other = &y.g.foes[1];
-        const room = warden_ai.skirt(f) + foe_ai.foeSpacing(0, brawler.girth) + brawler.berth;
+        const frame = (brawler.Build{}).frame();
+        const room = warden_ai.skirt(f) + foe_ai.foeSpacing(0, frame.girth()) + frame.berth();
         for ([_]f32{ room + 0.01, room - 0.1 }) |out| {
             other.* = .spawn(.fungal_brawler, v(0, 0, -out));
             other.initMotion(y.area);
@@ -462,15 +530,17 @@ test "brawlers go down with Neruj, and calling more never pays" {
     for (&y.g.foes) |*other| if (other.kind == .fungal_brawler) try expectEqual(0, other.bodyShown());
 }
 
-test "called brawlers come with either head" {
+test "Neruj calls one quick brawler and one slow one" {
     var y = try Yard.open();
     defer y.close();
-    var seen = std.EnumSet(@FieldType(brawler.Recipe, "head")).initEmpty();
-    for (0..8) |_| {
+    for (0..4) |_| {
         _ = y.summon();
-        for (&y.g.foes) |*other| if (other.kind == .fungal_brawler and other.hp > 0) seen.insert(other.brawler_build.recipe.head);
+        var seen = std.EnumArray(brawler.Head, usize).initFill(0);
+        for (&y.g.foes) |*other| if (other.kind == .fungal_brawler and other.hp > 0) {
+            seen.getPtr(other.brawler_build.recipe.head).* += 1;
+        };
+        for (seen.values) |count| try expectEqual(1, count);
     }
-    try expectEqual(2, seen.count());
 }
 
 test "a placed brawler keeps its own shape and seed" {

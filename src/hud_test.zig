@@ -276,13 +276,12 @@ test "the equipment cross staggers four frames that never overlap" {
     try std.testing.expectEqual(hud_margin.x, equipmentArea(size.y).x);
 }
 
-test "loot shows the actual Fragment credit even with one space left" {
+test "loot names a usable item and counts a stack" {
     var buf: hud_loot.ItemGain = undefined;
     var entry = loot_model.LootNotices.Entry.init(.cracked_fragment, 0);
-    entry.fragments = 1;
-    try std.testing.expectEqualStrings("+1 Fragment", itemGain(entry, &buf));
-    entry.fragments = 20;
-    try std.testing.expectEqualStrings("+20 Fragments", itemGain(entry, &buf));
+    try std.testing.expectEqualStrings("Item", itemGain(entry, &buf));
+    entry.count = 3;
+    try std.testing.expectEqualStrings("Item x3", itemGain(entry, &buf));
 }
 
 test "the title rule emerges from the sides and is brightest at the middle when fully visible" {
@@ -512,7 +511,7 @@ test "Toad meter fades with pursuit and distance without moving the lock" {
     var g = sim.Game{ .state = .playing };
     const f = &g.foes[0];
     f.* = .spawn(.great_twinned_toad, g.pos);
-    g.target = 0;
+    g.target = .{ .foe = 0 };
     var bar = BossMeter{};
     try std.testing.expectEqual(@as(f32, 0), bar.update(&g));
     f.state = .chase;
@@ -528,7 +527,7 @@ test "Toad meter fades with pursuit and distance without moving the lock" {
     f.headHome();
     g.time += ui_fade;
     try std.testing.expectEqual(@as(f32, 0), bar.update(&g));
-    try std.testing.expect(g.target == 0);
+    try std.testing.expect(g.lockedFoe() == 0);
 }
 
 test "an earlier idle or slain boss does not hide the engaged boss meter" {

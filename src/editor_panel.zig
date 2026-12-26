@@ -3,7 +3,7 @@ const map_names = @import("map_names.zig");
 const map_placement = @import("placement.zig");
 const terrain_grid = @import("terrain_grid.zig");
 const prompts = @import("prompt_text.zig");
-const loot_model = @import("loot.zig");
+const Consumable = @import("consumables.zig").Consumable;
 const editor_fields = @import("editor_fields.zig");
 const Icon = prompts.Icon;
 const arena = @import("arena.zig");
@@ -326,8 +326,8 @@ pub const Entry = struct {
             .area_border => "Click three corners to name an area. Start on a map edge to split the floor instead.",
             .favorite => null,
             .brawler => |head| switch (head) {
-                .oyster => "Place a Fungal Brawler with a one-sided oyster cap.",
-                .chanterelle => "Place a Fungal Brawler with a trumpet-shaped chanterelle cap.",
+                .oyster => "Place the big, slow Fungal Brawler with a one-sided oyster cap.",
+                .chanterelle => "Place the small, quick Fungal Brawler with a trumpet-shaped chanterelle cap.",
             },
             .kind => |kind| switch (kind) {
                 .pib => "A sword fighter that charges across open ground.",
@@ -368,6 +368,7 @@ pub const Entry = struct {
                 .bedroll => "Lay it flat or roll it up in Generator. It allows passage.",
                 .brazier, .standing_torch => "Lights the ground. Use Put out fire to start it cold for a burning arrow to light.",
                 .frost_bowl => "Arrows that pass over the ice turn cold and put out fires.",
+                .explosive_barrel => "Fire sets it off. The blast hurts everyone near it and sets off other explosive barrels.",
                 .ricochet_stone => "Turn it to aim the bounce. Arrows glance off both broad faces.",
                 .crate, .barrel => "Blocks movement on land. Find the floating version in Decor.",
                 .floating_plank, .floating_crate, .floating_barrel => "Place on water. The hero can pass through floating debris.",
@@ -381,7 +382,7 @@ pub const Entry = struct {
                 .floor_crystals => "Set a shallow vein of crystals into the floor.",
                 .wall_crystals => "Place at a cliff foot, wall or pier. Adjust Lift to move the crystals up or down.",
                 .wall_torch => "Mount on a wall or pier. The torch turns to face away from the surface.",
-                .ladder => "Use Raise ladder to make it reachable only from the top until dropped.",
+                .ladder => "Joins a cliff foot to its top at any height. Use Raise ladder for an iron ladder that starts folded at the top.",
                 .cave => "Place at a cliff foot. Name the door so other entrances can lead here.",
                 .cliff_vines => "Decorate a cliff. Use Add door vines on a cave door to block an entrance.",
                 .location => "Mark a region for light, weather or triggers. Drag a rectangle or click the corners of a polygon.",
@@ -405,7 +406,7 @@ pub fn actionTip(action: editor.Action) ?[]const u8 {
         .duplicate => "Make copies with fresh variations. Copy and paste to keep the original settings.",
         .reroll => "Roll a new seed and vary the angle, lean and size where supported.",
         .new_seed => "Change the generated variation without changing the angle, lean or size.",
-        .raise_ladder => "The hero must drop this ladder from above before anyone can climb it.",
+        .raise_ladder => "Fold an iron ladder at the cliff top. The hero must drop it from above before anyone can climb it.",
         .put_out_fire => "Start this fire cold. Flame lights it during play, and resting puts it out again.",
         .light_fire => "Start this fire burning. Cold puts it out during play, and resting lights it again.",
         .add_door_vines => "Block this entrance until the vines are cut.",
@@ -537,9 +538,6 @@ pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Fo
     .nested(.arch),
     .nested(.pier),
     .nested(.wall),
-    .heading("Bridges", .rope_bridge),
-    .nested(.rope_bridge),
-    .nested(.wood_bridge),
     .heading("Camp", .wagon),
     .nested(.wagon),
     .nested(.tent),
@@ -608,6 +606,8 @@ pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Fo
     .nested(.ladder),
     .nested(.trunk_bridge),
     .nested(.snag_bridge),
+    .nested(.rope_bridge),
+    .nested(.wood_bridge),
     .nested(.hook_pole),
     .heading("Fire and arrows", .brazier),
     .nested(.brazier),
@@ -615,6 +615,7 @@ pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Fo
     .nested(.wall_torch),
     .nested(.frost_bowl),
     .nested(.ricochet_stone),
+    .nested(.explosive_barrel),
 };
 
 const Group = Model.Group;
@@ -1464,7 +1465,7 @@ pub const Panel = struct {
             button(font, groupTab(g), ui.tagTitle(g), ui.railColors(on), Size.small);
             hover.offer(groupTab(g), switch (g) {
                 .units => "Place the hero start, enemies, wildlife and fireflies.",
-                .props => "Place solid scenery, bridges, ruins and camp furniture.",
+                .props => "Place solid scenery, ruins and camp furniture.",
                 .decor => "Add ground cover and small details the hero can walk through.",
                 .ground => "Paint terrain, shape ponds and slopes, or mark locations and areas.",
                 .interactables => "Place crystals, loot, doors, crossings and fires.",
@@ -1651,7 +1652,7 @@ pub const Panel = struct {
                 button(font, first, action.label(), ui.rowColors(false), Size.body);
                 hover.offer(first, actionTip(action));
                 if (at.kind == .cracked_fragment and at.loot.eql(.default)) {
-                    const reward = std.fmt.comptimePrint("Grants {d} Fragments", .{loot_model.cracked_fragment_value});
+                    const reward = std.fmt.comptimePrint("Grants {d} Fragments when used", .{comptime Consumable.cracked_fragment.fragments()});
                     text(font, reward, x, first.y + first.height + 8, Size.body, pen);
                 }
             },

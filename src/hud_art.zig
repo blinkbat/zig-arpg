@@ -175,7 +175,7 @@ pub fn deinit() void {
     rl.unloadTexture(small);
 }
 
-pub const Icon = enum { shield, sword, bow, mace, poleaxe, wand, staff, spear, hookshot, firebolt, arc, fragment, arrows };
+pub const Icon = enum { shield, sword, bow, mace, poleaxe, wand, staff, spear, hookshot, firebolt, arc, fragment, arrows, patched_cap, padded_vest, worn_boots };
 
 pub fn withAlpha(c: C, alpha: u8) C {
     return C.init(c.r, c.g, c.b, alpha);
@@ -208,6 +208,9 @@ fn glyphOf(which: Icon) [9]*const [9]u8 {
         .arc => .{ "....####.", "...####..", "..####...", ".#######.", "....###..", "...###...", "...##....", "..##.....", "..#......" },
         .fragment => .{ "....#....", "....#....", "...###...", "..#####..", "#########", "..#####..", "...###...", "....#....", "....#...." },
         .arrows => .{ ".....####", "......###", "......#.#", ".....#..#", "....#....", "..##.....", ".##......", ".###.....", "#........" },
+        .patched_cap => .{ ".........", "...###...", "..####.#.", ".####.##.", ".###.###.", ".#######.", "#########", ".........", "........." },
+        .padded_vest => .{ ".........", ".##...##.", ".###.###.", "..##.##..", "..##.##..", "..##.##..", "..##.##..", "..##.##..", "........." },
+        .worn_boots => .{ "..####...", "..####...", ".........", "..###....", "..###....", "..#####..", "..######.", ".........", "..######." },
     };
 }
 

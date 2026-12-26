@@ -469,7 +469,7 @@ test "Mother Lantern keeps the selected lock point as the tail rises and falls" 
     const f = p.boss();
     p.begin(.stab);
     p.g.update(.{ .toggle_lock = true }, p.area);
-    try std.testing.expect(p.g.target == 0 and !p.g.target_tail);
+    try std.testing.expect(p.g.lockedFoe() == 0 and !p.g.target_tail);
     while (f.attackProgress() < lantern.stab_lock) p.g.update(.{}, p.area);
     p.g.update(.{ .switch_part = true }, p.area);
     try std.testing.expect(p.g.target_tail and f.aimPoint(true).y > f.pos.y + 5);
@@ -478,12 +478,12 @@ test "Mother Lantern keeps the selected lock point as the tail rises and falls" 
         if (body.part == .weak) try std.testing.expect(!body.withinBodyAt(p.g.pos.y));
     }
     while (f.state == .windup) p.g.update(.{}, p.area);
-    try std.testing.expect(p.g.target == 0 and p.g.target_tail and f.weakness() > 1);
+    try std.testing.expect(p.g.lockedFoe() == 0 and p.g.target_tail and f.weakness() > 1);
     p.g.hazards.root = 1;
     p.g.update(.{ .switch_part = true }, p.area);
     try std.testing.expect(!p.g.target_tail and f.weakness() > 1);
     while (f.state == .recover) p.g.update(.{}, p.area);
-    try std.testing.expect(p.g.target == 0 and !p.g.target_tail);
+    try std.testing.expect(p.g.lockedFoe() == 0 and !p.g.target_tail);
 }
 
 test "ground gas reaches the fallen lantern but passes under the raised tail" {
@@ -542,7 +542,7 @@ test "locked Arc follows the chosen part even when the tail drops" {
     defer p.close();
     p.face(p.at(0, 3.4));
     p.open_lantern(.flash);
-    p.g.target = 0;
+    p.g.target = .{ .foe = 0 };
     p.g.target_tail = true;
     p.g.face = calc.dirXZ(p.g.pos, p.boss().aimPoint(true));
     const tip = p.g.castPoint();

@@ -479,7 +479,9 @@ pub const Actors = struct {
     bridges: [bridge_capacity]?BridgePose = @splat(null),
     iron_gates: [arena.max_drawn_gates]?IronGate = @splat(null),
     fog_doors: [arena.max_drawn_gates]?FogDoor = @splat(null),
-    boulders: std.BoundedArray(grove_mesh.Mesh.BoulderPose, arena.max_props) = .{},
+    loose: std.BoundedArray(grove_mesh.Mesh.LoosePose, arena.max_props) = .{},
+    boulder_count: usize = 0,
+    blasts: std.BoundedArray(effects_art.ShownBlast, effects_art.ShownBlast.capacity) = .{},
     ladders: ground_art.Hanging = .{},
     mouths: [game.cave_capacity]?cave.Pose = @splat(null),
     vines: [game.cave_capacity]?cave.Pose = @splat(null),
@@ -610,8 +612,10 @@ pub const Actors = struct {
         }
         result.ladders = .of(ground);
         const boulders = area.dropBoulders();
-        result.boulders.resize(boulders.len) catch unreachable;
-        for (boulders, result.boulders.slice()) |*b, *pose| {
+        const kegs = area.kegs();
+        result.boulder_count = boulders.len;
+        result.loose.resize(boulders.len + kegs.len) catch unreachable;
+        for (boulders, result.loose.slice()[0..boulders.len]) |*b, *pose| {
             const motion = b.pose(area.groundMap());
             var sight = b.impactPoint();
             if (b.roll != null) {
@@ -630,6 +634,18 @@ pub const Actors = struct {
                 .cracks = @min(b.cracks, b.brittle -| 1),
                 .opacity = b.presence * if (preview == null) g.vision.renderOpacity(g.pos, sight.subtract(v(0, arena.floor_y, 0)), fade, area) else 1,
             };
+        }
+        for (kegs, result.loose.slice()[boulders.len..]) |*k, *pose| {
+            const seen = if (preview == null) g.vision.renderOpacity(g.pos, k.foot(), fade, area) else 1;
+            pose.* = .{
+                .id = k.id,
+                .transform = k.transform(),
+                .radius_scale = k.stretch(),
+                .rolling = k.presence() < 1,
+                .opacity = k.presence() * seen,
+            };
+            const spent = k.flare() orelse continue;
+            if (seen > 0) result.blasts.append(.{ .at = k.heart(), .ground = k.box.bottom, .spent = spent, .seed = k.seed, .shown = seen }) catch {};
         }
         for (g.caves.constSlice(), 0..) |c, i| {
             const sight = g.vision.renderOpacity(g.pos, c.at.target(), fade, area);
@@ -685,16 +701,20 @@ pub const Actors = struct {
         return a.rig.lampCenter();
     }
 
-    pub fn boulderPoses(a: *const Actors) []const grove_mesh.Mesh.BoulderPose {
-        return a.boulders.constSlice();
+    pub fn boulderPoses(a: *const Actors) []const grove_mesh.Mesh.LoosePose {
+        return a.loose.constSlice()[0..a.boulder_count];
+    }
+
+    pub fn loosePoses(a: *const Actors) grove_mesh.Mesh.LoosePoses {
+        return .{ .boulders = a.boulderPoses(), .kegs = a.loose.constSlice()[a.boulder_count..] };
     }
 
     pub fn sameCasters(a: *const Actors, b: *const Actors) bool {
         inline for (std.meta.fields(Actors)) |field| {
-            if (comptime std.mem.eql(u8, field.name, "boulders") or std.mem.eql(u8, field.name, "fireballs")) continue;
+            if (comptime std.mem.eql(u8, field.name, "loose") or std.mem.eql(u8, field.name, "fireballs") or std.mem.eql(u8, field.name, "blasts")) continue;
             if (!std.meta.eql(@field(a, field.name), @field(b, field.name))) return false;
         }
-        return calc.sameItems(grove_mesh.Mesh.BoulderPose, a.boulderPoses(), b.boulderPoses());
+        return calc.sameItems(grove_mesh.Mesh.LoosePose, a.loose.constSlice(), b.loose.constSlice());
     }
 
     pub fn castShadows(a: *const Actors, figures: *const Figures, view: grove_mesh.View, shader: rl.Shader, uniforms: ShadowUniforms) void {
@@ -750,7 +770,7 @@ pub const Actors = struct {
     pub fn castLamp(a: *const Actors, grove: *const grove_mesh.Mesh, figures: *const Figures, face: LampFace, shader: rl.Shader, uniforms: ShadowUniforms, scene: Props) void {
         const view: grove_mesh.View = .{ .lamp = face };
         drawWorldCasters(grove, view, true, shader, scene);
-        grove.drawMovingShadows(shader, view, a.boulderPoses(), uniforms);
+        grove.drawMovingShadows(shader, view, a.loosePoses(), uniforms);
         a.castShadows(figures, view, shader, uniforms);
     }
 };
@@ -1126,20 +1146,20 @@ test "a passing flock leaves the shadow casters untouched" {
     try std.testing.expect(clear.sameCasters(&Actors.init(&g, area)));
 }
 
-test "shadow casters compare only active boulder poses" {
+test "shadow casters compare only active loose poses" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = game.Game.with(.{}, area);
     defer g.deinit();
     var a = Actors.init(&g, area);
-    a.boulders = .{};
-    try a.boulders.append(.{ .id = 1 });
+    a.loose = .{};
+    try a.loose.append(.{ .id = 1 });
     var b = a;
-    try b.boulders.append(.{ .id = 2 });
+    try b.loose.append(.{ .id = 2 });
     try std.testing.expect(!a.sameCasters(&b));
-    _ = b.boulders.pop();
+    _ = b.loose.pop();
     try std.testing.expect(a.sameCasters(&b));
-    b.boulders.slice()[0].opacity = 0.5;
+    b.loose.slice()[0].opacity = 0.5;
     try std.testing.expect(!a.sameCasters(&b));
 }
 

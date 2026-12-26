@@ -700,6 +700,56 @@ const particle_art = std.EnumArray(fx.Kind, ParticleArt).init(.{
 
 pub const ShownFire = struct { index: usize, shown: f32 };
 
+pub const ShownBlast = struct {
+    at: V,
+    ground: f32,
+    spent: f32,
+    seed: u64,
+    shown: f32,
+
+    pub const capacity = 8;
+    const span: f32 = 2.4;
+    const tongues = 7;
+
+    pub fn power(b: ShownBlast) f32 {
+        return calc.ease(b.spent, 0, 0.09) * (1 - calc.ease(b.spent, 0.25, 1));
+    }
+
+    // Slides a puff toward the eye until its lower edge clears the ground, so the ground never slices it.
+    fn clear(b: ShownBlast, at: V, radius: f32, view: anytype) V {
+        const low = at.y - fire_corona * radius * view.up.y;
+        return if (low >= b.ground or view.forward.y >= 0) at else at.add(view.forward.scale((b.ground - low) / view.forward.y));
+    }
+
+    fn puff(b: ShownBlast, offset: V, radius: f32, spent: f32, opacity: f32, view: anytype) void {
+        fireSprite(b.clear(b.at.add(offset), radius, view), view.right.scale(radius), view.up.scale(radius), spent, opacity);
+    }
+};
+
+pub fn drawBlasts(camera: rl.Camera3D, blasts: []const ShownBlast, region: ?*const Region) void {
+    if (blasts.len == 0) return;
+    const view = render_target.cameraBasis(camera);
+    rl.gl.rlBegin(rl.gl.rl_quads);
+    for (blasts) |blast| {
+        if (!reachesRegion(region, .{ .center = blast.at, .radius = ShownBlast.span })) continue;
+        const opacity = blast.shown * calc.ramp(blast.spent, 0, 0.09);
+        const grown = calc.ease(blast.spent, 0, 0.4);
+        const phase = f(blast.seed % 97);
+        for (0..ShownBlast.tongues) |i| {
+            const turn = calc.goldenTurn(phase, i);
+            const lift = f(i) / ShownBlast.tongues;
+            const out = v(@cos(turn), 0.25 + 0.85 * lift, @sin(turn)).scale(0.95 * grown);
+            const radius = (0.3 + 0.42 * grown) * (1.12 - 0.42 * lift);
+            const spent = calc.ramp(blast.spent, 0.06 * f(i % 3), 1);
+            blast.puff(out, radius, spent, opacity, view);
+        }
+        const core = 0.45 + 0.75 * grown;
+        blast.puff(v(0, 0.3 * grown, 0), core, blast.spent, opacity, view);
+    }
+    rl.gl.rlEnd();
+    texCoord(0, 0);
+}
+
 pub const EffectLayers = struct {
     const Effects = fx.Effects;
     pub const puffs_per_fire = 6;
@@ -1414,9 +1464,12 @@ fn emitFlame(corners: [flame_uvs.len]V, seed: u8, opacity: f32, mode: wardrobe.F
 
 const Fireball = @import("projectile.zig").Fireball;
 
+const fire_corona: f32 = 2;
+
 fn fireSprite(at: V, right: V, up: V, spent: ?f32, opacity: f32) void {
     flameVertexColor(if (spent != null) .orb else .coal, calc.toByte(spent orelse 0), 0, opacity);
-    for ([_][2]f32{ .{ -2, -2 }, .{ 2, -2 }, .{ 2, 2 }, .{ -2, 2 } }) |uv| {
+    for ([_][2]f32{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ -1, 1 } }) |corner| {
+        const uv = [2]f32{ fire_corona * corner[0], fire_corona * corner[1] };
         const point = at.add(right.scale(uv[0])).add(up.scale(uv[1]));
         rl.gl.rlTexCoord2f(uv[0], uv[1]);
         rl.gl.rlVertex3f(point.x, point.y, point.z);

@@ -622,6 +622,7 @@ fn decode(bytes: []const u8) !Checkpoint {
     if (!state.character.tree.valid()) return error.InvalidPassiveTree;
     if (state.character.flask_life > progression.flask_pool) return error.InvalidFlaskAllotment;
     if (!state.character.loadout.allowedBy(state.character.gear_access)) return error.InvalidLoadout;
+    if (!state.character.outfit.valid()) return error.InvalidOutfit;
     if (!map_names.validName(state.map)) return error.InvalidCheckpointMap;
     if (state.display_area) |name| if (!validArea(name)) {
         state.display_area = null;
@@ -772,13 +773,26 @@ test "checkpoint equipment respects unique weapons and full access" {
     try write(tmp.dir, .one, &state, .create);
     try std.testing.expectError(error.InvalidLoadout, read(tmp.dir, .one));
     for (map_items.Loot.items) |item| {
-        if (item.equipment()) |gear| state.character.gear_access = state.character.gear_access.unlock(gear);
+        const gear = item.gear() orelse continue;
+        switch (gear) {
+            .weapon => |weapon| state.character.gear_access = state.character.gear_access.unlock(weapon),
+            .armor => |piece| {
+                state.character.outfit.wear(piece.slot(), piece);
+                try std.testing.expectEqual(null, state.character.outfit.at(piece.slot()));
+                state.character.outfit.collect(piece);
+                state.character.outfit.wear(piece.slot(), piece);
+            },
+        }
     }
     try std.testing.expectEqual(.all, state.character.gear_access);
     try write(tmp.dir, .one, &state, .replace);
     const restored = try read(tmp.dir, .one);
     defer restored.deinit();
     try std.testing.expectEqual(state.character.loadout, restored.character.loadout);
+    try std.testing.expectEqual(state.character.outfit, restored.character.outfit);
+    state.character.outfit.owned = .{};
+    try write(tmp.dir, .one, &state, .replace);
+    try std.testing.expectError(error.InvalidOutfit, read(tmp.dir, .one));
 }
 
 test "a save from before the hookshot keeps its full access and no later save gains one" {
@@ -1018,7 +1032,7 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     try std.testing.expect(g.traveler.gear_access.allows(.buckler) and g.traveler.gear_access.allows(.spear));
     try std.testing.expect(!g.traveler.gear_access.allows(.sword));
     try std.testing.expectEqual(@as(u8, 32), g.traveler.arrows);
-    try std.testing.expectEqual(@as(u16, 3 * loot_model.cracked_fragment_value), g.traveler.fragments);
+    try std.testing.expectEqual(@as(u16, 3), g.traveler.pouch.count(.cracked_fragment));
     try std.testing.expect(g.traveler.loot_notices.seen.contains(.buckler) and g.traveler.loot_notices.seen.contains(.spear));
     try std.testing.expectEqual(@as(u16, 20), g.traveler.loot_notices.toasts.constSlice()[0].count);
 
@@ -1033,6 +1047,7 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     try std.testing.expect(g.items.constSlice()[0].collected != null);
     try std.testing.expect(g.chests.constSlice()[0].collected != null);
     try std.testing.expectEqual(@as(u8, 32), g.traveler.arrows);
+    try std.testing.expectEqual(@as(u16, 3), g.traveler.pouch.count(.cracked_fragment));
     map.get(pickup).?.loot.set(.arrows, 13);
     try area.loadPlayable(&map, saved.spawn.pos);
     saved.restore(&g, &map, &routes, area);
@@ -1501,7 +1516,7 @@ test "a checkpoint keeps a dropped ladder down and leaves a moved one raised" {
     defer g.deinit();
     area.dropLadder(0);
     area.dropLadder(1);
-    _ = area.advanceLadders(arena.terrain.Ladder.drop_time);
+    _ = area.advanceLadders(area.groundMap().ladders.constSlice()[0].dropTime());
     g.respawn = .{ .pos = below, .face = g.face };
     var routes = travel.Travel{};
     defer routes.deinit();

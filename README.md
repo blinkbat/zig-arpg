@@ -33,7 +33,8 @@ Choose **New Game**, pick a slot and press a button to wake beside the shipwreck
 | Interact | E | Y |
 | Game menu | Esc | Select |
 | Tome | F2 | Start |
-| Next Tome page | Tab | RB / R1 |
+| Switch Tome page | Q / E, or Tab for the next | LB / RB (L1 / R1) |
+| Remove equipped gear in the Tome | R | X |
 | Choose slot / Confirm item | Enter / Left click | A |
 | Choose a dialogue response | Up / Down then Enter or E, click a response, or press 1–4 | Left stick or D-pad up / down, then A or Y |
 | Scroll dialogue | Wheel over the dialogue, Page Up / Page Down or Left / Right | Left stick or D-pad left / right |
@@ -53,7 +54,7 @@ Movement sets your facing unless you aim or lock on. Lock-on holds briefly if yo
 
 The first time you find a bow or buckler, a tip shows how to use it and where to equip it. Quick and charged shots each use one arrow. Hold the heavy action to charge a bow shot or spell, then release to fire. Use the left-hand action for an off-hand wand. [Weapons, attributes and spells](docs/SYSTEMS.md)
 
-Walk up ramps, drop from ledges or **Interact** with a ladder and hold up or down to climb. Drop raised ladders from above with **Interact**. Deep water and deep lava block walking. You can wade through shallows, where murkwater builds poison and lava drains health while filling the burn meter. Remembered terrain stays dim and unexplored ground fades to black.
+Walk up ramps, drop from ledges or **Interact** with a ladder and hold up or down to climb. Drop folded iron ladders from above with **Interact**. Deep water and deep lava block walking. You can wade through shallows, where murkwater builds poison and lava drains health while filling the burn meter. Remembered terrain stays dim and unexplored ground fades to black.
 
 Stand at the latch and use **Interact** to open a chest. Once the lid is up, use **Interact** again to take the contents. The same action picks up ground loot, enters caves and lets you rest at crystals. At the marked bank, strike a bridge trunk in melee or **Interact** with a melee weapon, bow, wand or staff equipped. You can inspect a vine-covered door before cutting the vines from the front with any melee weapon.
 
@@ -77,7 +78,7 @@ Use **Interact** at the Crystalline Bud where you died to recover your Fragments
 | Fire Imp | Slashes three times and can leap back. Lifts its orb to breathe fire or draws it back to throw a bouncing fireball. Both build burning. |
 | Skeleton Warrior | Swings twice in quick succession. His shield can block or shove. Once it breaks, watch for a two-handed leaping chop. |
 | Mud Golem | Give its sweep room and watch for a dash followed by a punch. Dodge the leaping slam, which breaks guard and parry. |
-| Fungal Brawler | Slow and sturdy. A hook leads into a cross. Step away when both fists go up, because the pound breaks a guard. |
+| Fungal Brawler | The small chanterelle one is quick and throws four light punches in a row. The big oyster one is slow and hits hard. Step away when both its fists go up, because the pound breaks a guard. |
 | Murkwater Corruptor | Its bulbs swell and brighten before a ring of gas rolls out. The ring hurts and builds up poison. |
 | Spine Spitter | Sleeps inside its shell at night. Gapes before firing a spine and leaves a mucus trail. |
 | Twinned Centipede | Watch for raised, open pincers before a bite and a crouch before a charge. Bites can cause bleeding. A dust ring signals where it will erupt. |
@@ -128,7 +129,7 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | [Terrain](docs/MAP_EDITOR.md#editor-interaction) and [ponds](docs/WATER.md#editing) | In **Ground**, choose **Sculpt height** or **Paint terrain**. Shift restores level ground or moss. **Eraser** clears textures, borders, shallows and scenery. Use **Stroke border**, **Preview & edit tile** and **Floor dimensions** for edges, materials and size. |
 | [Placement](docs/MAP_EDITOR.md#placement) | Place **Fish** in any liquid except lava and mount a **Wall torch** on a wall or pier. Use **Fell from this end** for trunk bridges. |
 | [Cave formations](docs/MAP_EDITOR.md#cave-formations) | Find stalagmites, rock shelves, interlocking basalt and solid crystals in **Props** and walk-through crystals in **Decor**. Use **Ground** for lava pools and shallows. |
-| [Plank bridges](docs/MAP_EDITOR.md#plank-bridges) | Under **Props → Bridges**, choose **Rope bridge** or **Wood bridge**. Set **Yaw**, **Length** and **Width** in **Object**. **Ricketiness** controls plank spacing and sway. |
+| [Plank bridges](docs/MAP_EDITOR.md#plank-bridges) | Under **Interactables → Crossings**, choose **Rope bridge** or **Wood bridge**. Set **Yaw**, **Length** and **Width** in **Object**. **Ricketiness** controls plank spacing and sway. |
 | [Foe behavior](docs/MAP_EDITOR.md#foe-ai) | Place a foe from **Units**. Where available, use **Object → AI** to set how it waits. Choose **Fight** to face it in a practice arena. |
 | [Spawn times](docs/MAP_EDITOR.md#spawn-times) | **Units → Fireflies** places a group. **Object → Spawn time** also applies to foes, birds, rats and fish. |
 | [Ladders, gates and loot](docs/MAP_EDITOR.md#other-props-and-fixtures) | **Raise ladder** or **Lower ladder** in **Object**. Right-click an **Iron gate**, **Pickup** or **Chest** to set the opening side or contents. |

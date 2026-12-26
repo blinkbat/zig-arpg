@@ -240,7 +240,7 @@ pub const jet_samples = [_]f32{ 0.29, 0.78 };
 
 pub const foe_glow_capacity = foe_kind.slots * @as(usize, @max(mother_lantern.glow_count, fungal.Pose.glow_count, 1 + jet_samples.len));
 
-pub const glow_light_capacity = foe_glow_capacity + game.fireball_slots + projectile.Arrow.capacity + hazard_art.max_glows + fungal_art.max_glows + bud_light_capacity;
+pub const glow_light_capacity = foe_glow_capacity + game.fireball_slots + projectile.Arrow.capacity + hazard_art.max_glows + fungal_art.max_glows + bud_light_capacity + effects_art.ShownBlast.capacity;
 
 pub const pickup_light_reach: f32 = 1.85;
 
@@ -632,6 +632,10 @@ pub const PlacedLights = struct {
         for (actors.fireballs.constSlice()) |fire| {
             const ball = g.fireballs.constSlice()[fire.index];
             lights.glows.appendAssumeCapacity(.of(.{ .at = ball.flight.tip, .power = 3.85 * ball.flare(), .reach = 3.25, .color = orb_light, .halo = 0, .casts = true }, fire.shown));
+        }
+        for (actors.blasts.constSlice()) |blast| {
+            const power = 15 * blast.power();
+            if (power > 0) lights.glows.appendAssumeCapacity(.of(.{ .at = blast.at.add(v(0, 0.55, 0)), .power = power, .reach = 6.5, .color = orb_light, .halo = 0, .casts = true }, blast.shown));
         }
         for (g.shots.constSlice()) |arrow| {
             const charge = arrow.charge orelse continue;

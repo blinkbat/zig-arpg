@@ -40,7 +40,7 @@ pub fn solid(kind: Kind) ?Solid {
         .crystal_ridge => .{ .half = 1.02, .depth = 0.22, .height = 0.95 },
         .stump => .{ .half = 0.27, .height = 0.7 },
         .crate => .{ .half = 0.27, .height = 0.54 },
-        .barrel => .{ .half = 0.19, .height = 0.66 },
+        .barrel, .explosive_barrel => .{ .half = 0.19, .height = 0.66 },
         .ricochet_stone => ricochet.solid,
         else => if (camp.pieceOf(kind)) |piece| camp.solid(piece) else mushroom.foot(kind),
     };
@@ -127,7 +127,7 @@ pub fn extents(kind: Kind) Extents {
 pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zig").Recipes, sink: anytype) void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
-    if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, wardrobe.Model.mainPart(kind), r, sink);
+    if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, wardrobe.Model.of(kind).parts(), r, sink);
     if (mushroom.grows(kind)) return mushroom.build(kind, seed, recipes, sink);
     if (camp.pieceOf(kind)) |piece| return camp.build(piece, seed, recipes, sink);
     switch (kind.base()) {

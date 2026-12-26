@@ -217,7 +217,7 @@ pub fn startScript(g: *sim.Game, map: *const world.World, area: *arena.Arena) vo
 }
 
 pub fn initialCharacter(map_name: []const u8) progression.Character {
-    return if (map_bundle.isTutorialMap(map_name)) .new_game else .{};
+    return if (map_bundle.isTutorialMap(map_name)) .new_game else .everything;
 }
 
 pub fn restoreStartingCharacter(g: *sim.Game, character: progression.Character) void {
@@ -860,7 +860,7 @@ test "a stationary roll uses the target acquired in the same tick" {
     defer g.deinit();
     g.foes[0].pos = v(2, 0, 0);
     d.advance(&g, sim_time.tick, .{ .toggle_lock = true, .roll = true }, null, area);
-    try std.testing.expect(g.target == 0 and g.current.action == .roll and g.current.roll_heading.x > 0.99);
+    try std.testing.expect(g.lockedFoe() == 0 and g.current.action == .roll and g.current.roll_heading.x > 0.99);
 }
 
 test "confusion preserves explicit attack aim and idle facing" {
@@ -895,7 +895,7 @@ test "confusion reverses a moving dodge equally for direct and buffered presses"
     const area = try arena.testArena();
     defer area.destroy();
     for ([_]bool{ true, false }) |buffered| {
-        var g = sim.Game.with(.{ .target = 0 }, area);
+        var g = sim.Game.with(.{ .target = @import("targeting.zig").Target{ .foe = 0 } }, area);
         defer g.deinit();
         g.traveler.ailments.confused.remaining = 1;
         const input = hero_action.Input{ .roll = true, .move = v(1, 0, 0) };
@@ -913,7 +913,7 @@ test "a sub-tick sideways dodge keeps its direction under lock" {
     const area = try arena.testArena();
     defer area.destroy();
     var d = Driver{};
-    var g = sim.Game.with(.{ .target = 0 }, area);
+    var g = sim.Game.with(.{ .target = @import("targeting.zig").Target{ .foe = 0 } }, area);
     defer g.deinit();
     d.advance(&g, sim_time.tick * 0.4, .{ .roll = true, .move = v(1, 0, 0) }, null, area);
     d.advance(&g, sim_time.tick * 0.7, .{}, null, area);

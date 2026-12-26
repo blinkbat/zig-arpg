@@ -320,7 +320,7 @@ pub const split_reel: f32 = 0.4;
 
 pub fn openSlot(g: *const Game, splitting: *const Foe, faded: bool, area: *const arena.Arena) ?usize {
     for (&g.foes, 0..) |*other, i| {
-        if (other.hp != 0 or other == splitting or g.target == i or g.pending_foes.isSet(i) or area.guardsBoss(i)) continue;
+        if (other.hp != 0 or other == splitting or g.lockedFoe() == i or g.pending_foes.isSet(i) or area.guardsBoss(i)) continue;
         if (other.slain != null and (faded or other.tune().keeps_corpse)) continue;
         return i;
     }
@@ -373,6 +373,7 @@ pub fn advanceFoe(g: *Game, f: *Foe, area: *arena.Arena) void {
 
 pub fn impAttack(g: *Game, f: *Foe, area: *arena.Arena) void {
     defer f.finishWindupIfDone();
+    defer if (f.using(imp.Move, .breath) and area.kegs().len != 0) if (imp.Pose.of(f, g.time, area).jet) |jet| scorchKegs(&jet, area);
     switch (imp.advance(f, prey(g), g.time, area, &g.fx)) {
         .none => {},
         .hit => |hit| receiveFoeHit(g, f, hit, area),
@@ -388,6 +389,16 @@ pub fn impAttack(g: *Game, f: *Foe, area: *arena.Arena) void {
     }
 }
 
+fn scorchKegs(jet: *const imp.Jet, area: *arena.Arena) void {
+    for (area.kegs(), 0..) |*keg, i| {
+        const along = calc.dotXZ(keg.heart().subtract(jet.start), jet.dir);
+        if (along < 0) continue;
+        const reached = @min(along, jet.length);
+        const at = jet.at(reached);
+        if (keg.brushes(at, at, imp.Jet.radius(reached) + arena.Keg.brush)) area.lightKeg(i, 0);
+    }
+}
+
 pub fn fungalAttack(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peers) void {
     defer f.finishWindupIfDone();
     const outcome = fungal_ai.strike(f, prey(g), area, &g.fx);
@@ -396,7 +407,7 @@ pub fn fungalAttack(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peers)
     const source = hazardSource(&g.foes, f);
     if (outcome.spit) |spit| g.fungi.spit(spit.from, spit.aim, calc.between(g.luck.random(), 0, std.math.tau), source);
     if (outcome.summons != 0) {
-        raise(g, f, .{ .kind = .fungal_brawler, .count = outcome.summons, .out = fungal_ai.skirt(f) + foe_ai.foeSpacing(0, brawler.girth) + brawler.berth, .berths = 8, .lag = brawler.rise_lag }, area);
+        raise(g, f, .{ .kind = .fungal_brawler, .count = outcome.summons, .out = fungal_ai.skirt(f) + brawler_room, .berths = 8, .lag = brawler.rise_lag }, area);
         peers.invalidate();
     }
     if (outcome.sprouts != 0) g.fungi.sprout(f.pos, fungal_ai.sproutReach(f), g.pos, outcome.sprouts, source, area, g.luck.random());
@@ -641,7 +652,7 @@ fn recover(g: *Game, f: *Foe, area: *arena.Arena) bool {
 
 fn advanceCorruptor(g: *Game, f: *Foe, area: *arena.Arena) void {
     if (!corruptor.advance(f, prey(g), area, &g.fx)) return;
-    game_harm.hurt(g, corruptor.pulse.damage, area);
+    game_harm.hurt(g, corruptor.pulse.damage, .hit, area);
     game_harm.addPoison(&g.traveler, environmental_poison, corruptor.poison_dose);
 }
 
@@ -687,9 +698,19 @@ pub fn bear(g: *Game, mother: *const Foe, count: u8, area: *arena.Arena) void {
 
 const Litter = struct { kind: foe_model.FoeKind, count: u8, out: f32, berths: usize, lag: f32 };
 
+const brawler_room = room: {
+    var most: f32 = 0;
+    for (std.enums.values(brawler.Head)) |head| {
+        const frame = brawler.physique(head);
+        most = @max(most, foe_ai.foeSpacing(0, frame.girth()) + frame.berth());
+    }
+    break :room most;
+};
+
 // Calls foes out of the ground around `parent`, starting on the hero's side.
 fn raise(g: *Game, parent: *const Foe, litter: Litter, area: *arena.Arena) void {
-    const girth = tuning(litter.kind).girth;
+    const heads = std.enums.values(brawler.Head);
+    const first_head = g.luck.random().uintLessThan(usize, heads.len);
     const toward = calc.dirXZ(parent.pos, g.pos);
     const middle = calc.yawOf(toward) + calc.between(g.luck.random(), -0.2, 0.2);
     var left = litter.count;
@@ -699,32 +720,37 @@ fn raise(g: *Game, parent: *const Foe, litter: Litter, area: *arena.Arena) void 
         const angle = middle + std.math.tau / calc.number(litter.berths) * (if (i % 2 == 0) aside else -aside);
         const out = calc.heading(angle, 0);
         const at = area.walkingPoint(offset(parent.pos, out, litter.out));
+        var foe: Foe = .spawn(litter.kind, at);
+        if (litter.kind == .fungal_brawler) {
+            foe.brawler_build = .{ .seed = g.luck.random().int(u32), .style = .{ .fungal_brawler = .{ .head = heads[(first_head + left) % heads.len] } } };
+            foe.initMotion(area);
+        }
+        const girth = foe.girth();
         if (!area.fitsAt(at, girth) or distXZ(at, g.pos) < girth + arena.actor_radius + 0.3) continue;
         if (!combat.sameLevel(parent.pos, at) or !combat.clearTorso(parent.pos, at, area) or combat.acrossMist(parent.pos, at, area)) continue;
         const slot = vacantSlot(g, parent, area) orelse return;
-        var foe: Foe = .spawn(litter.kind, at);
         foe.face = out;
         foe.state = .chase;
         foe.hatch = tuning(litter.kind).hatch + litter.lag * calc.number(litter.count - left);
         foe.summoner = foeSlot(&g.foes, parent);
-        if (litter.kind == .fungal_brawler) {
-            foe.brawler_build = .{ .seed = g.luck.random().int(u32), .style = .{ .fungal_brawler = .{ .head = if (g.luck.random().boolean()) .oyster else .chanterelle } } };
-            foe.initMotion(area);
-        }
         fillSlot(g, slot, foe);
         g.current.struck.unset(slot);
         left -= 1;
     }
 }
 
+fn serves(foe: *const Foe, slot: usize) bool {
+    return foe.hp > 0 and foe.summoner == slot;
+}
+
 fn company(g: *const Game, slot: usize) u8 {
     var living: u8 = 0;
-    for (&g.foes) |*other| living += @intFromBool(other.hp > 0 and other.summoner == slot);
+    for (&g.foes) |*other| living += @intFromBool(serves(other, slot));
     return living;
 }
 
 fn dismiss(g: *Game, slot: usize, area: *arena.Arena) void {
-    for (&g.foes) |*other| if (other.hp > 0 and other.summoner == slot) killFoe(g, other, area);
+    for (&g.foes) |*other| if (serves(other, slot)) killFoe(g, other, area);
 }
 
 pub fn forsake(g: *Game, mother: *const Foe, dead: bool, area: *arena.Arena) void {
@@ -732,7 +758,7 @@ pub fn forsake(g: *Game, mother: *const Foe, dead: bool, area: *arena.Arena) voi
     g.hazards.quench(slot);
     if (!dead and area.mendBoulders(.{ .slot = slot, .occupied = game_surroundings.boulderOccupants(g, area, true) })) game_rest.seatBud(g, area);
     for (&g.foes) |*other| {
-        if (!lantern_ai.tends(mother, other) or !(dead or other.summoner != null)) continue;
+        if (!(if (dead) lantern_ai.tends(mother, other) else serves(other, slot))) continue;
         killFoe(g, other, area);
         other.slain = -0.09 * distXZ(mother.pos, other.pos);
     }
@@ -772,7 +798,7 @@ pub fn sufferFlash(g: *Game, f: *const Foe, area: *arena.Arena) void {
     if (!seen) return;
     g.hazards.tear();
     const before = g.traveler.hp;
-    game_harm.hurt(g, f.attack().damage, area);
+    game_harm.hurt(g, f.attack().damage, .hit, area);
     if (g.traveler.hp == 0) return;
     g.feel.flashFor(hurt_flash);
     g.traveler.ailments.blinded.add(ailment_model.blindness, g.traveler.stats.ailmentBuildup(null, ailment_model.flash_dose));
@@ -787,7 +813,7 @@ pub fn prey(g: *const Game) foe_ai.Prey {
 pub fn receiveFoeHit(g: *Game, f: *Foe, hit: foe_ai.Hit, area: *arena.Arena) void {
     if (hit.delivery == .swarm) {
         const dose = @as(u32, g.traveler.stats.maxHp()) * hit.damage;
-        game_harm.hurt(g, @intCast((dose + max_hp - 1) / max_hp), area);
+        game_harm.hurt(g, @intCast((dose + max_hp - 1) / max_hp), .hit, area);
         g.fx.burst(.blood, g.pos, hit.away, 2, 0.45);
         game_harm.jolt(&g.feel, .{ .shake = 0.23, .high = 0.51 });
         return;

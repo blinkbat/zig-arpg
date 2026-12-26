@@ -1,5 +1,4 @@
 const std = @import("std");
-const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const combat = @import("combat.zig");
@@ -15,7 +14,6 @@ const projectiles = @import("projectile.zig");
 const tick = @import("sim_time.zig").tick;
 
 const Game = game.Game;
-const V = rl.Vector3;
 const sparks = game_projectiles.Sparks{ .count = 7, .power = 0.55 };
 const level_pitch: f32 = -0.05;
 

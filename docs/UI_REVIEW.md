@@ -16,7 +16,7 @@ Cycling equipment applied every preview. Passing over a unique sword could empty
 
 - [`State.updateCharacter`](../src/menu.zig) gives Escape to a nested choice first. Only closing the Tome with Escape sets the pause menu as return destination.
 - Group hand pairs with a wider gap between hands. Keep headings closer to their own tiles, picker spacing even and hit rectangles identical to drawn ones. Use large silhouettes with distinct grips and heads. Enlarging HUD glyphs lost detail.
-- Show weapon names on tiles and grip in details. Preview a unique weapon’s source slot and compare equipped and proposed damage to the nearest tenth. Use the word `to` between values. In the data font an arrow looked like a greater-than sign. [Check moves](../src/equipment_view.zig) against `withWeapon` and `damage`, especially left sword priority over guard.
+- Show weapon names on slot tiles and grip in details. The [item grid](../src/item_grid.zig) shows icons alone, with the name in the details. Open it on the equipped piece and rest focus only on filled cells. Preview a unique weapon’s source slot and compare equipped and proposed damage to the nearest tenth. Use the word `to` between values. In the data font an arrow looked like a greater-than sign. [Check moves](../src/equipment_view.zig) against `withWeapon` and `damage`, especially left sword priority over guard.
 - The character panel replaces the playtest HUD. [Script preview](../src/editor_script.zig) must restore choice arrows in `Workspace.update` after the editor filters movement keys.
 - Reserve [`commandBar`](../src/editor_ui.zig) space apart from status measurements. Exclude it from map clicks, clamp context menus above it and keep branch labels clear of its separator.
 
@@ -29,7 +29,7 @@ Cycling equipment applied every preview. Passing over a unique sword could empty
 
 ## Performance findings
 
-- Eleven equipment slots and nine picker entries fit without a cache that would need invalidation at each unlock. The command row measures entries in order without heap allocation.
+- Eleven equipment slots and a grid of twenty cells fit without a cache that would need invalidation at each unlock. The command row measures entries in order without heap allocation.
 - Separate [death and area title targets](../src/lighting.zig) avoid framebuffer replacement during overlapping fades. [`drawLootNotices`](../src/hud_loot.zig) skips empty queues. Compute the passive action once for both label and footer.
 - Up to 262,144 cells can be selected. [`trackCells`](../src/editor.zig) hashes on change. Reuse ordered box results. For uncurved orthographic views, narrow rows by screen X before projection. Keep the full scan for curved views.
 - Skip idle [Script picker](../src/editor_script.zig) input lists. Compare [Look drafts](../src/editor_session.zig) only for gestures that can change them.
@@ -42,6 +42,7 @@ Cycling equipment applied every preview. Passing over a unique sword could empty
 | [Cancel a preview](../src/menu.zig), test "canceling an equipment preview with Escape preserves the Tome return screen" | Escape, then closing the Tome, returns to play. |
 | [Change gear during a charge](../src/character_view.zig), test "an equipment edit keeps a drawn bow equipped through release" | The shot finishes with the bow. |
 | [Edit one weapon](../src/equipment_view.zig), test "choosing a slot edits that weapon without switching hands" | Editing the second right-hand slot leaves both held weapons alone. |
+| [Wear armor](../src/equipment_view.zig), test "found armor goes on and comes off through its own slot, and the preview matches the result" | Each slot offers only its own pieces and the previewed total is the one you get. |
 | [Preview damage](../src/equipment_view.zig), test "equipment previews use the same damage as each attack" | Check both attacks against the combat calculation before rounding for display. |
 | [Change the left hand](../src/equipment_view.zig), test "off-hand damage comparisons reflect the heavy attack available on each loadout" | Compare only attacks available with the selected gear. |
 | [Inspect the grid](../src/equipment_view.zig), test "hand pairs have a wider gap and headings clear the previous row" | Hand pairs, row headings and ring numerals stay legible. |

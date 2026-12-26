@@ -87,7 +87,7 @@ test "the crystal close-up wears its own film and play returns to the chosen fil
 test "the camera centers the hero at the rim, under lock-on and during impacts" {
     const area = try arena.testArena();
     defer area.destroy();
-    var g = sim.Game.with(.{ .target = 0, .feel = sim.Feel{ .shake = 1 } }, area);
+    var g = sim.Game.with(.{ .target = @import("targeting.zig").Target{ .foe = 0 }, .feel = sim.Feel{ .shake = 1 } }, area);
     for ([_]V{ v(-26, 0, 1), v(0, 0, 0), v(20, 0, 15) }) |pos| {
         g.pos = pos;
         const camera = heroCamera(&g, 16.0 / 9.0);

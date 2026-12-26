@@ -248,7 +248,7 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
                 break :blk infront(bowl.pos.x, bowl.pos.z);
             },
             .hero, .grass, .floor, .bird, .fish, .rat => area.heroStart(),
-            .bush, .arch, .pier, .wall, .gate, .standing_torch, .frost_bowl, .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .crate, .barrel, .plank, .floating_crate, .floating_barrel, .floating_plank, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .fungal_snag, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole => {
+            .bush, .arch, .pier, .wall, .gate, .standing_torch, .frost_bowl, .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .crate, .barrel, .explosive_barrel, .plank, .floating_crate, .floating_barrel, .floating_plank, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .fungal_snag, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole => {
                 try checkSceneryParts(renderer, area, model);
                 continue;
             },
@@ -308,6 +308,7 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
     var map = try map_bundle.loadBundled(map_bundle.cave_fixture);
     defer map.deinit();
     _ = try map.add(.{ .kind = .ladder, .x = 2.25, .z = 0.25, .yaw = 180 });
+    _ = try map.add(.{ .kind = .ladder, .x = 1.75, .z = 0.25, .yaw = 180, .raised = true });
     _ = try map.add(.{ .kind = .chest, .x = -6, .z = 4 });
     _ = try map.add(.{ .kind = .cracked_fragment, .x = -2, .z = 4 });
     _ = try map.add(.{ .kind = .crystal, .x = 2, .z = 4 });
@@ -330,7 +331,7 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
         .{ .model = .cave, .target = v(0, 1, 0.25), .size = 3.5 },
         .{ .model = .cliff_vines, .target = v(3.15, 1.1, 0.25), .size = 3 },
         .{ .model = .wall_torch, .target = v(-10, 1.2, 4.3), .size = 2.3 },
-        .{ .model = .ladder, .target = v(2.25, 0.7, 0.25), .size = 2.3 },
+        .{ .model = .ladder, .target = v(2, 1.6, 0.25), .size = 3.6 },
         .{ .model = .crystalline_bud, .target = v(0, 0.96, 2.5), .size = 2.65 },
     };
     for (samples) |sample| {
@@ -348,6 +349,7 @@ fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wa
         .hook_pole => map_bundle.hookshot_fixture,
         .shipwreck, .crate, .barrel, .plank, .floating_crate, .floating_barrel, .floating_plank => map_bundle.wreck_fixture,
         .ricochet_stone => map_bundle.arrow_fixture,
+        .explosive_barrel => map_bundle.barrel_fixture,
         .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .fungal_snag => map_bundle.mushroom_fixture,
         else => map_bundle.fixture_map,
     };

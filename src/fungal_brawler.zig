@@ -24,16 +24,60 @@ const tone = paper.tintHex;
 const up = v(0, 1, 0);
 
 pub const Recipe = generation.FungalBrawler;
-pub const Build = struct { seed: u64 = 0, style: ?generation.Style = null, recipe: Recipe = .{} };
+pub const Head = generation.FungalBrawler.Head;
+pub const Build = struct {
+    seed: u64 = 0,
+    style: ?generation.Style = null,
+    recipe: Recipe = .{},
 
-// World units per model unit. The body below is measured in model units.
-pub const scale: f32 = 0.95;
-pub const marks = paper.Marks{ .bar = 2.95 * scale, .lock = 1.3 * scale };
-pub const girth: f32 = 0.52 * scale;
-pub const berth: f32 = 0.7 * scale;
-pub const arm_reach: f32 = 1.75 * scale;
-pub const chase_speed: f32 = 1.6;
-pub const cadence: f32 = tau * chase_speed / (cycle * scale);
+    pub fn frame(b: Build) Physique {
+        return physique(b.recipe.head);
+    }
+};
+
+pub const Physique = struct {
+    // World units per model unit. The body below is measured in model units.
+    scale: f32,
+    arm: f32,
+    speed: f32,
+
+    pub fn marks(p: Physique) paper.Marks {
+        return (paper.Marks{ .bar = 2.95, .lock = 1.3 }).scaled(p.scale);
+    }
+
+    pub fn girth(p: Physique) f32 {
+        return 0.52 * p.scale;
+    }
+
+    pub fn berth(p: Physique) f32 {
+        return 0.7 * p.scale;
+    }
+
+    pub fn armReach(p: Physique) f32 {
+        return 1.75 * p.scale;
+    }
+
+    pub fn cadence(p: Physique) f32 {
+        return tau * p.speed / (cycle * p.scale);
+    }
+
+    fn fist(p: Physique) f32 {
+        return fist_size * p.arm * p.scale;
+    }
+};
+
+pub fn physique(head: Head) Physique {
+    return switch (head) {
+        .oyster => .{ .scale = 1.14, .arm = 1.42, .speed = 1.25 },
+        .chanterelle => .{ .scale = 0.78, .arm = 0.78, .speed = 2.1 },
+    };
+}
+
+pub const largest: f32 = size: {
+    var most: f32 = 0;
+    for (std.enums.values(Head)) |head| most = @max(most, physique(head).scale);
+    break :size most;
+};
 pub const rise_time: f32 = 1.7;
 pub const rise_lag: f32 = 0.3;
 pub const corpse_hold: f32 = 2.4;
@@ -59,52 +103,73 @@ const tall: f32 = 2.75;
 pub const Move = enum {
     hook,
     cross,
+    second_hook,
+    second_cross,
+    haymaker,
     pound,
 
     pub fn commit(m: Move) f32 {
         return switch (m) {
-            .hook, .cross => 0.64,
-            .pound => 0.80,
+            .hook, .cross, .second_hook, .second_cross => 0.64,
+            .haymaker, .pound => 0.80,
+        };
+    }
+
+    pub fn next(m: Move) ?Move {
+        return switch (m) {
+            .hook => .cross,
+            .cross => .second_hook,
+            .second_hook => .second_cross,
+            .second_cross, .haymaker, .pound => null,
+        };
+    }
+
+    pub fn heavy(m: Move) bool {
+        return switch (m) {
+            .haymaker, .pound => true,
+            .hook, .cross, .second_hook, .second_cross => false,
         };
     }
 
     // The arm that swings, or null for both.
     fn side(m: Move) ?usize {
         return switch (m) {
-            .hook => 1,
-            .cross => 0,
+            .hook, .second_hook, .haymaker => 1,
+            .cross, .second_cross => 0,
             .pound => null,
         };
     }
 };
 
 pub const Pound = struct {
-    pub const out: f32 = 1.05 * scale;
-    pub const reach: f32 = 0.95 * scale;
+    pub const out: f32 = 1.05;
+    pub const reach: f32 = 0.95;
 };
 
 pub fn followUp(f: *Foe) bool {
-    if (f.timer > 0 or !f.using(Move, .hook)) return false;
-    f.windUpMove(Move, .cross);
+    if (f.timer > 0) return false;
+    f.windUpMove(Move, f.currentMove(Move).next() orelse return false);
     return true;
 }
 
 pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) ai.Strike {
     const move = f.currentMove(Move);
     const attack = f.attack();
+    const body_frame = f.brawler_build.frame();
+    const scale = body_frame.scale;
     const before = f.attackProgress();
     const old = Pose.of(f, 0).fists();
     f.timer -= tick;
     const t = f.attackProgress();
-    if (before < move.commit()) f.turnTo(prey.pos, if (move == .pound) 2.6 else 4.2);
+    if (before < move.commit()) f.turnTo(prey.pos, if (move.heavy()) 2.6 else 4.2);
     const drive = calc.ease(t, 0.35, 0.95) - calc.ease(before, 0.35, 0.95);
-    const room = @max(0, calc.distXZ(f.pos, prey.pos) - girth - prey.radius);
+    const room = @max(0, calc.distXZ(f.pos, prey.pos) - body_frame.girth() - prey.radius);
     f.pos = area.moveAlong(f.pos, f.face, @min(room, 0.55 * scale * drive));
     if (move == .pound) {
         if (f.timer > 0) return .{};
-        const at = area.walkingPoint(calc.offsetXZ(f.pos, f.face, Pound.out));
+        const at = area.walkingPoint(calc.offsetXZ(f.pos, f.face, Pound.out * scale));
         if (!fx.splashAt(effects, at, area, 12, scale)) effects.burstScaled(.landing_dust, at, calc.zero, 10, scale, scale);
-        const caught = prey.vulnerable and combat.radialReach(at, prey.pos, Pound.reach + prey.radius, area);
+        const caught = prey.vulnerable and combat.radialReach(at, prey.pos, Pound.reach * scale + prey.radius, area);
         return .{
             .tremor = .{ .at = at, .strength = 0.45 },
             .hit = if (caught) f.hitOf(attack, calc.faceToward(f.pos, prey.pos, f.face)) else null,
@@ -114,7 +179,7 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
     if (!combat.torsoStrike(f.pos, f.face, prey.pos, attack.reach, attack.zone.arc, area)) return .{};
     const arm = move.side().?;
     const now = Pose.of(f, 0).fists()[arm];
-    if (!prey.touchedBy(old[arm], now, fist_size * scale)) return .{};
+    if (!prey.touchedBy(old[arm], now, body_frame.fist())) return .{};
     f.landed = true;
     return .{ .hit = f.hitOf(attack, calc.faceToward(f.pos, prey.pos, f.face)) };
 }
@@ -123,6 +188,7 @@ const breaks_at = 0.08;
 const steps_out_at = 0.86;
 
 pub fn shedRising(f: *const Foe, before: f32, after: f32, effects: *fx.Effects) void {
+    const scale = f.brawler_build.frame().scale;
     if (before < breaks_at and after >= breaks_at) effects.burstScaled(.landing_dust, f.pos, calc.zero, 12, scale, scale);
     for ([_]f32{ 0.2, 0.36, 0.52 }, 0..) |at, i| {
         if (before < at and after >= at) effects.burst(.mud, f.pos, calc.heading(2.1 * number(i), 0), 7, 1.1);
@@ -142,7 +208,7 @@ const Shape = struct {
             .wide = generation.sized(r.build, 0.84, 1.16),
             .cap = generation.sized(r.cap, 0.80, 1.18),
             .frill = generation.sized(r.frill, 0.35, 1.9),
-            .arm = generation.sized(r.arms, 0.84, 1.24),
+            .arm = physique(r.head).arm * generation.sized(r.arms, 0.84, 1.24),
             .leg = generation.sized(r.legs, 0.84, 1.22),
         };
     }
@@ -181,17 +247,20 @@ const Rig = struct {
         return out;
     }
 
-    fn swing(r: *Rig, side: usize, t: f32) void {
+    fn swing(r: *Rig, side: usize, move: Move, t: f32) void {
         const s = sides[side];
+        const wide = move.heavy();
         const draw = calc.ease(t, 0, 0.5);
-        const u = calc.ramp(t, Move.hook.commit(), 1);
-        const yaw = lerp(lerp(0.5, 2.0, draw), -0.80, calc.ease(u, 0, 1));
+        const u = calc.ramp(t, move.commit(), 1);
+        const yaw = lerp(lerp(0.5, @as(f32, if (wide) 2.45 else 2.0), draw), -0.80, calc.ease(u, 0, 1));
         const reach = lerp(0.72, 0.86, calc.ease(u, 0, 0.4));
         const hand = v(s * (0.30 + reach * @sin(yaw)), lerp(1.24, 1.0, u), 0.15 + reach * @cos(yaw));
         r.hands[side] = r.hands[side].lerp(hand, draw);
-        r.twist = s * lerp(0.55 * draw, -0.62, calc.ease(u, 0, 1));
-        r.roll = -0.10 * s * draw * (1 - u);
-        r.lean = lerp(lerp(r.lean, 0.08, draw), 0.34, u);
+        const wound = lerp(@as(f32, if (wide) 0.95 else 0.55) * draw, @as(f32, if (wide) -0.85 else -0.62), calc.ease(u, 0, 1));
+        r.twist = s * wound;
+        r.roll = @as(f32, if (wide) -0.20 else -0.10) * s * draw * (1 - u);
+        r.lean = lerp(lerp(r.lean, @as(f32, if (wide) -0.08 else 0.08), draw), @as(f32, if (wide) 0.50 else 0.34), u);
+        if (wide) r.drop = lerp(r.drop, 0.14, draw);
     }
 
     fn hammer(r: *Rig, t: f32) void {
@@ -207,7 +276,7 @@ const Rig = struct {
     }
 
     fn attack(r: *Rig, move: Move, t: f32) void {
-        if (move.side()) |side| r.swing(side, t) else r.hammer(t);
+        if (move.side()) |side| r.swing(side, move, t) else r.hammer(t);
     }
 };
 
@@ -243,7 +312,7 @@ pub const Pose = struct {
                 const move = f.currentMove(Move);
                 var spent = p.rig;
                 spent.attack(move, 1);
-                p.rig = spent.mix(p.rig, calc.ease(f.recoverProgress(), if (move == .pound) 0.42 else 0.25, 1));
+                p.rig = spent.mix(p.rig, calc.ease(f.recoverProgress(), if (move.heavy()) 0.42 else 0.25, 1));
             },
             .stagger => p.rig = Rig{ .lean = -0.20, .nod = -0.18, .drop = 0.06, .twist = 0.2, .hands = .{ v(-0.72, 0.95, 0.30), v(0.68, 1.08, 0.22) } },
             .stunned => {
@@ -292,7 +361,7 @@ pub const Pose = struct {
             .guard => p.rig = guard,
             .hook => {
                 p.rig = guard;
-                p.rig.attack(.hook, 0.80);
+                p.rig.attack(if (p.build.recipe.head == .oyster) .haymaker else .hook, 0.80);
             },
             .pound => {
                 p.rig = guard;
@@ -311,6 +380,7 @@ pub const Pose = struct {
     }
 
     fn world(p: Pose) Frame {
+        const scale = p.build.frame().scale;
         return model.frameOf(p.pos.subtract(up.scale(scale * p.depth())), p.face).scaled(scale);
     }
 
@@ -401,14 +471,14 @@ pub const Pose = struct {
             if (move.side()) |side| if (side != i) continue;
             const a = p.arm(i);
             const along = a.fist.subtract(a.elbow).normalize();
-            out.appendAssumeCapacity(.{ outer.point(a.fist.subtract(along.scale(0.16))), outer.point(a.fist.add(along.scale(fist_size))) });
+            out.appendAssumeCapacity(.{ outer.point(a.fist.subtract(along.scale(0.16))), outer.point(a.fist.add(along.scale(fist_size * p.build.frame().arm))) });
         }
         return out;
     }
 
     pub fn bounds(p: Pose) paper.Bounds {
         const center = p.world().point(v(0, 1.25 - 0.6 * p.rig.back, -0.7 * p.rig.back));
-        return .{ .center = center, .radius = 2.35 * scale };
+        return .{ .center = center, .radius = 2.35 * p.build.frame().scale };
     }
 };
 

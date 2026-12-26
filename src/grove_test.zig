@@ -530,7 +530,7 @@ test "a collapsing boulder and its fissures stay inside their moving bounds" {
     try std.testing.expect(mesh.falling.items.len > 1);
     while (rock.presence > 0) : (rock.weather(@import("sim_time.zig").tick)) {
         const motion = rock.pose(ground);
-        const pose = Mesh.BoulderPose{ .radius_scale = motion.radius_scale };
+        const pose = Mesh.LoosePose{ .radius_scale = motion.radius_scale };
         for (mesh.falling.items) |item| {
             const bounds = pose.bounds(item, motion.transform);
             for (mesh.falling.vertices[item.first..][0..item.count]) |vertex| {

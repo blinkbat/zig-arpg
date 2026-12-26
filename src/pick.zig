@@ -33,6 +33,11 @@ pub fn sitedBound(p: Placement, ground: *const terrain.Ground) ?Bounds {
         const mid = span.deck(0, 0.5);
         return .{ .center = v(mid.x, mid.y + arena.floor_y, mid.z), .radius = span.run / 2 };
     }
+    if (p.kind == .ladder and p.raised) if (terrain.Ladder.of(p, ground)) |ladder| {
+        const low = ladder.low + ladder.hang();
+        const high = ladder.high + terrain.Ladder.lip_rise;
+        return .{ .center = v(ladder.x, arena.floor_y + (low + high) / 2, ladder.z), .radius = (high - low) / 2 };
+    };
     if (p.kind.cliff()) if (cave.site(p, ground)) |at| {
         return .{ .center = at.point(0, arena.floor_y + cave.height / 2, cave_pick_out), .radius = @max(at.half, cave_pick_radius) };
     };
@@ -120,6 +125,24 @@ test "sphere picking preserves the forward ray and includes tangent hits" {
     try std.testing.expectEqual(@as(?f32, 1), rayHitsSphere(.{ .position = v(1, -2, 0), .direction = direction }, center, 1));
     try std.testing.expectEqual(@as(?f32, 1), rayHitsSphere(.{ .position = v(1, -2, 0.0003), .direction = direction }, center, 1));
     try std.testing.expectEqual(@as(?f32, 0), rayHitsSphere(.{ .position = v(0, -2, 0), .direction = direction }, center, 1));
+}
+
+test "a folded ladder is picked at the lip where it hangs" {
+    var map = world.World{};
+    defer map.deinit();
+    const id = try @import("game_fixture.zig").ladderCliff(&map, true);
+    const ground = try std.heap.page_allocator.create(terrain.Ground);
+    defer std.heap.page_allocator.destroy(ground);
+    ground.buildEditorSurface(&map);
+    const p = map.get(id).?;
+    const ladder = ground.ladders.get(0);
+    const lip = v(ladder.x, arena.floor_y + ladder.high, ladder.z);
+    const folded = groundedBound(p.*, ground);
+    try std.testing.expect(folded.center.distance(lip) < folded.radius);
+    try std.testing.expect(folded.center.y - folded.radius > arena.floor_y + ladder.low + terrain.climb);
+    p.raised = false;
+    const lowered = groundedBound(p.*, ground);
+    try std.testing.expect(lowered.center.y < folded.center.y);
 }
 
 test "a boulder can be picked on the exposed mesh beyond its collision width" {

@@ -113,7 +113,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .cracked_fragment => .{ .target_y = 0.55, .height = 1.8, .width = 2.1 },
         .chest => .{ .target_y = 0.42, .height = 1.5, .width = 1.9, .pitch = 0.32 },
         .fungal_warden => .{ .target_y = 5.1, .height = 11.8, .width = 7.4, .pitch = 0.16 },
-        .fungal_brawler => .{ .target_y = 1.35 * brawler.scale, .height = 3.4 * brawler.scale, .width = 3.0 * brawler.scale, .pitch = 0.2 },
+        .fungal_brawler => .{ .target_y = 1.35 * brawler.largest, .height = 3.4 * brawler.largest, .width = 3.0 * brawler.largest, .pitch = 0.2 },
         .corruptor => .{ .target_y = 1.62, .height = 4.3, .width = 4.5, .pitch = 0.38 },
         .mimic => .{ .target_y = 0.75, .height = 2.1, .width = 3.0, .pitch = 0.32 },
         .iron_gate => .{ .target_y = arena.Gate.iron_post_height / 2, .height = 5, .width = 3.6, .pitch = 0.19 },
@@ -121,7 +121,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .crystal => .{ .target_y = 0.85 * crystal_model.size, .height = 2.1 * crystal_model.size, .width = 2.0 * crystal_model.size, .pitch = 0.27 },
         .crystalline_bud => .{ .target_y = 0.98, .height = 2.65, .width = 2.7, .pitch = 0.3 },
         .cave => .{ .target_y = 1, .height = 2.8, .width = 3.1, .pitch = 0.22 },
-        .ladder => .{ .target_y = 1, .height = 2.6, .width = 2.7, .pitch = 0.2 },
+        .ladder => .{ .target_y = 1.15, .height = 2.9, .width = 2.7, .pitch = 0.2 },
         .bird => .{ .target_y = 0.34, .height = 1.22, .width = 1.65 },
         .rat => .{ .target_y = 0.09, .height = 0.45, .width = 0.85, .pitch = 0.32 },
         .fish => .{ .target_y = 0, .height = 0.7, .width = 0.9, .pitch = 0.7 },
@@ -195,7 +195,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .bedroll => .{ .target_y = 0.1, .height = 1.3, .width = 2.1, .pitch = 0.55 },
         .ricochet_stone => .{ .target_y = 0.86, .height = 2.2, .width = 2.1, .pitch = 0.2 },
         .crate, .floating_crate => .{ .target_y = 0.33, .height = 1.2, .width = 1.6, .pitch = 0.32 },
-        .barrel, .floating_barrel => .{ .target_y = 0.36, .height = 1.2, .width = 1.4, .pitch = 0.3 },
+        .barrel, .explosive_barrel, .floating_barrel => .{ .target_y = 0.36, .height = 1.2, .width = 1.4, .pitch = 0.3 },
         .plank, .floating_plank => .{ .target_y = 0.07, .height = 1.1, .width = 2.3, .pitch = 0.5 },
     };
 }
@@ -563,7 +563,7 @@ pub const Viewer = struct {
                     viewer.bud_look = look;
                     try viewer.drawStill(m, model, crystalline_bud.Figure{ .pose = preview_bud, .look = look }, crystalline_bud.Figure.append);
                 },
-                .ladder => ground_art.previewLadder(),
+                .ladder => ground_art.previewLadder(part),
                 .cave => try viewer.drawStill(m, model, cave_model.Pose{
                     .at = .{ .kind = .vine_cave, .foot = V(0, -arena.floor_y, 0), .into = V(0, 0, -1), .half = cave_model.half_width, .seed = 7 },
                     .opacity = 255,

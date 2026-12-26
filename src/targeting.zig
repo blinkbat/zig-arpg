@@ -9,6 +9,7 @@ const V = rl.Vector3;
 const Foe = @import("foe.zig").Foe;
 const foe_slots = @import("foe_kind.zig").slots;
 const beacon_range = [2]f32{ 12, 14 };
+const Keg = arena.Keg;
 const distXZ = calc.distXZ;
 const dot = calc.dotXZ;
 const faceToward = calc.faceToward;
@@ -16,6 +17,17 @@ const acquire_range = 8.5;
 const release_range = 10.0;
 
 pub const lock_sight_grace: f32 = 2;
+
+pub const Target = union(enum) {
+    foe: usize,
+    keg: Mark,
+
+    pub const Mark = struct { id: u32, heart: V };
+
+    pub fn ofKeg(keg: *const Keg) Target {
+        return .{ .keg = .{ .id = keg.id, .heart = keg.heart() } };
+    }
+};
 
 pub fn eligible(foe: *const Foe) bool {
     return foe.hp > 0 and !foe.buried() and !foe.disguised();
@@ -55,68 +67,109 @@ pub const View = struct {
         return if (burning == 0) 0 else burning * g.glowSeen(foe.pos, area);
     }
 
-    fn targetDistance(g: View, foe: *const Foe, range: f32, area: *arena.Arena) ?f32 {
-        if (!eligible(foe)) return null;
-        const distance = distXZ(g.pos, foe.pos);
-        if (distance > range or !g.shows(foe, area)) return null;
+    pub fn position(g: View, target: Target) V {
+        return switch (target) {
+            .foe => |i| g.foes[i].pos,
+            .keg => |mark| mark.heart,
+        };
+    }
+
+    pub fn stands(g: View, target: Target, area: *const arena.Arena) bool {
+        return switch (target) {
+            .foe => |i| eligible(&g.foes[i]),
+            .keg => |mark| if (area.kegPlaced(mark.id)) |keg| keg.stands() else false,
+        };
+    }
+
+    fn shows(g: View, target: Target, area: *arena.Arena) bool {
+        return switch (target) {
+            .foe => |i| g.vision.canSee(g.pos, nearestPart(g.pos, &g.foes[i]), area) or g.beacon(&g.foes[i], area) > 0,
+            .keg => |mark| g.vision.canSee(g.pos, mark.heart, area),
+        };
+    }
+
+    fn targetDistance(g: View, target: Target, range: f32, area: *arena.Arena) ?f32 {
+        const distance = distXZ(g.pos, g.position(target));
+        if (distance > range or !g.stands(target, area) or !g.shows(target, area)) return null;
         return distance;
     }
 
-    pub fn nearestTarget(g: View, area: *arena.Arena) ?usize {
-        var closest: ?usize = null;
+    fn candidateCount(area: *const arena.Arena) usize {
+        return foe_slots + area.kegs().len;
+    }
+
+    fn candidate(slot: usize, area: *const arena.Arena) Target {
+        return if (slot < foe_slots) .{ .foe = slot } else .ofKeg(&area.kegs()[slot - foe_slots]);
+    }
+
+    fn nearestAmong(g: View, first: usize, end: usize, area: *arena.Arena) ?Target {
+        var closest: ?Target = null;
         var distance: f32 = acquire_range;
-        for (g.foes, 0..) |*foe, i| {
-            distance = g.targetDistance(foe, distance, area) orelse continue;
-            closest = i;
+        for (first..end) |slot| {
+            const target = candidate(slot, area);
+            distance = g.targetDistance(target, distance, area) orelse continue;
+            closest = target;
         }
         return closest;
     }
 
-    fn leftOf(g: View, a: usize, b: usize) bool {
-        const x = g.foes[a].pos.x;
-        const y = g.foes[b].pos.x;
-        return if (x == y) a < b else x < y;
+    pub fn nearestFoe(g: View, area: *arena.Arena) ?Target {
+        return g.nearestAmong(0, foe_slots, area);
     }
 
-    pub fn switchTarget(g: View, current: usize, forward: bool, area: *arena.Arena) usize {
-        var order: [foe_slots]usize = undefined;
+    pub fn nearestTarget(g: View, area: *arena.Arena) ?Target {
+        return g.nearestFoe(area) orelse g.nearestAmong(foe_slots, candidateCount(area), area);
+    }
+
+    const Row = struct {
+        view: View,
+        area: *const arena.Arena,
+
+        fn leftOf(row: Row, a: usize, b: usize) bool {
+            const x = row.view.position(candidate(a, row.area)).x;
+            const y = row.view.position(candidate(b, row.area)).x;
+            return if (x == y) a < b else x < y;
+        }
+    };
+
+    pub fn switchTarget(g: View, current: Target, forward: bool, area: *arena.Arena) Target {
+        var order: [foe_slots + arena.max_props]usize = undefined;
         var count: usize = 0;
-        for (g.foes, 0..) |*foe, i| {
-            if (i != current and g.targetDistance(foe, acquire_range, area) == null) continue;
-            order[count] = i;
+        var held: ?usize = null;
+        for (0..candidateCount(area)) |slot| {
+            const target = candidate(slot, area);
+            if (std.meta.eql(target, current)) held = slot else if (g.targetDistance(target, acquire_range, area) == null) continue;
+            order[count] = slot;
             count += 1;
         }
-        const targets = order[0..count];
-        std.mem.sort(usize, targets, g, leftOf);
-        return calc.stepIn(usize, targets, current, forward);
+        const slots = order[0..count];
+        std.mem.sort(usize, slots, Row{ .view = g, .area = area }, Row.leftOf);
+        return candidate(calc.stepIn(usize, slots, held orelse return current, forward), area);
     }
 
-    pub fn flickTarget(g: View, current: usize, direction: V, area: *arena.Arena) usize {
+    pub fn flickTarget(g: View, current: Target, direction: V, area: *arena.Arena) Target {
         var next = current;
-        const origin = g.foes[current].pos;
+        const origin = g.position(current);
         var best = std.math.inf(f32);
-        for (g.foes, 0..) |*foe, i| {
-            if (i == current or g.targetDistance(foe, acquire_range, area) == null) continue;
-            const alignment = dot(direction, calc.dirXZ(origin, foe.pos));
+        for (0..candidateCount(area)) |slot| {
+            const target = candidate(slot, area);
+            if (std.meta.eql(target, current) or g.targetDistance(target, acquire_range, area) == null) continue;
+            const at = g.position(target);
+            const alignment = dot(direction, calc.dirXZ(origin, at));
             if (alignment < 0.5) continue;
-            const score = distXZ(origin, foe.pos) / (alignment * alignment);
+            const score = distXZ(origin, at) / (alignment * alignment);
             if (score < best) {
                 best = score;
-                next = i;
+                next = target;
             }
         }
         return next;
     }
 
-    fn shows(g: View, foe: *const Foe, area: *arena.Arena) bool {
-        return g.vision.canSee(g.pos, nearestPart(g.pos, foe), area) or g.beacon(foe, area) > 0;
-    }
-
-    pub fn refresh(g: View, current: usize, hidden_since: ?f32, now: f32, area: *arena.Arena) Lock {
-        const foe = &g.foes[current];
-        if (!eligible(foe)) return .{ .target = g.nearestTarget(area) };
-        if (distXZ(g.pos, foe.pos) > release_range) return .{};
-        if (g.shows(foe, area)) return .{ .target = current };
+    pub fn refresh(g: View, current: Target, hidden_since: ?f32, now: f32, area: *arena.Arena) Lock {
+        if (!g.stands(current, area)) return .{ .target = g.nearestFoe(area) };
+        if (distXZ(g.pos, g.position(current)) > release_range) return .{};
+        if (g.shows(current, area)) return .{ .target = current };
         const since = hidden_since orelse now;
         if (now - since >= lock_sight_grace) return .{};
         return .{ .target = current, .hidden_since = since };
@@ -124,7 +177,7 @@ pub const View = struct {
 };
 
 pub const Lock = struct {
-    target: ?usize = null,
+    target: ?Target = null,
     hidden_since: ?f32 = null,
 };
 
@@ -154,8 +207,8 @@ test "a flick without a candidate preserves a hidden lock until its deadline" {
     foes[0] = .spawn(.pib, V.init(0, 0, 4));
     const vision = @import("vision.zig").Vision{ .reach = 1 };
     const view = View{ .pos = V.init(0, 0, 0), .foes = &foes, .vision = &vision, .sight_loss = 0 };
-    const first = view.refresh(0, null, 1, area);
-    try std.testing.expectEqual(Lock{ .target = 0, .hidden_since = 1 }, first);
+    const first = view.refresh(.{ .foe = 0 }, null, 1, area);
+    try std.testing.expectEqual(Lock{ .target = .{ .foe = 0 }, .hidden_since = 1 }, first);
     const next = view.flickTarget(first.target.?, V.init(1, 0, 0), area);
     try std.testing.expectEqual(first, view.refresh(next, first.hidden_since, 1.5, area));
     try std.testing.expectEqual(Lock{}, view.refresh(next, first.hidden_since, 1 + lock_sight_grace, area));

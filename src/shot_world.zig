@@ -167,30 +167,48 @@ pub fn captureIronGate(renderer: *lighting.Renderer, looks: Looks, area: *arena.
 }
 
 pub fn captureDropLadder(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
-    var map = world.World{ .start = .{ .x = 0.25, .z = 2.5, .yaw = 180 } };
-    defer map.deinit();
-    arena.terrain.paint(&map, -5, 5, -8, 0, 2);
-    _ = try map.add(.{ .kind = .ladder, .x = 0.25, .z = 0.25, .yaw = 180, .raised = true });
-    var g = try sceneOn(renderer, &map, area, true);
-    defer g.deinit();
-    defer reloadFixture(renderer, area);
-    const ladder = area.groundMap().ladders.constSlice()[0];
-    const below = g.pos;
-    const target = v(ladder.x, 3.4, ladder.z);
-    const side = lookFrom(target.add(v(7, 1.5, 6)), target, 7.5);
-    try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-raised-below.png");
-    try saveScene(renderer, &g, side, looks, area, "ladder-raised-side.png");
-    g.pos = ladder.endpoint(.top);
-    g.face = v(-ladder.dx, 0, -ladder.dz);
-    try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-raised-top.png");
-    area.dropLadder(0);
-    _ = area.advanceLadders(arena.terrain.Ladder.drop_time / 2);
-    try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-dropping.png");
-    _ = area.advanceLadders(arena.terrain.Ladder.drop_time / 2);
-    try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-dropped-top.png");
-    g.pos = below;
-    try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-dropped-below.png");
-    try saveScene(renderer, &g, side, looks, area, "ladder-dropped-side.png");
+    const names = .{
+        .{ 1, "ladder-low" },
+        .{ 4, "ladder-tall" },
+    };
+    inline for (names) |entry| {
+        const levels, const name = entry;
+        var map = world.World{ .start = .{ .x = 0.25, .z = 2.5, .yaw = 180 } };
+        defer map.deinit();
+        arena.terrain.paint(&map, -5, 5, -8, 0, levels);
+        _ = try map.add(.{ .kind = .ladder, .x = 0.25, .z = 0.25, .yaw = 180, .raised = true });
+        var g = try sceneOn(renderer, &map, area, true);
+        defer g.deinit();
+        defer reloadFixture(renderer, area);
+        const ladder = area.groundMap().ladders.constSlice()[0];
+        const below = g.pos;
+        const rise = ladder.high - ladder.low;
+        const target = v(ladder.x, rise / 2, ladder.z);
+        const side = lookFrom(target.add(v(7, 1.5, 6)), target, rise + 2.7);
+        const lip = v(ladder.x, ladder.high, ladder.z);
+        const close = lookFrom(lip.add(v(2.4, 1.5, 3)), lip, 2.4);
+        try saveScene(renderer, &g, cameraFor(&g), looks, area, name ++ "-raised-below.png");
+        try saveScene(renderer, &g, side, looks, area, name ++ "-raised-side.png");
+        g.pos = ladder.endpoint(.top);
+        g.face = v(-ladder.dx, 0, -ladder.dz);
+        try saveScene(renderer, &g, cameraFor(&g), looks, area, name ++ "-raised-top.png");
+        g.pos = g.pos.add(v(-1.6, 0, -0.6));
+        try saveScene(renderer, &g, close, looks, area, name ++ "-raised-detail.png");
+        area.dropLadder(0);
+        _ = area.advanceLadders(ladder.dropTime() * 0.7);
+        try saveScene(renderer, &g, side, looks, area, name ++ "-dropping-side.png");
+        _ = area.advanceLadders(ladder.dropTime());
+        g.pos = ladder.endpoint(.top);
+        try saveScene(renderer, &g, cameraFor(&g), looks, area, name ++ "-dropped-top.png");
+        g.pos = below;
+        try saveScene(renderer, &g, cameraFor(&g), looks, area, name ++ "-dropped-below.png");
+        try saveScene(renderer, &g, side, looks, area, name ++ "-dropped-side.png");
+        g.pos = ladder.endpoint(.foot);
+        g.climb = area.ladderReach(g.pos);
+        g.climb.?.t = 0.5;
+        _ = area.climbStep(&g.climb.?, &g.pos, &g.face, 0);
+        try saveScene(renderer, &g, cameraFor(&g), looks, area, name ++ "-climb.png");
+    }
 }
 
 pub fn captureWaterfalls(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {

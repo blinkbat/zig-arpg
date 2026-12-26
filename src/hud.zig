@@ -24,6 +24,8 @@ pub const ink = col(19, 21, 24, 247);
 pub const ivory = col(242, 231, 208, 255);
 pub const dim = col(194, 190, 179, 255);
 pub const scrim = col(10, 13, 16, 154);
+pub const better = col(142, 199, 232, 255);
+pub const worse = col(240, 119, 91, 255);
 const shadow = col(9, 12, 16, 197);
 
 pub fn rect(x: f32, y: f32, w: f32, h: f32, c: rl.Color) void {
@@ -106,6 +108,10 @@ pub fn trackFraction(track: rl.Rectangle, x: f32) f32 {
 pub fn pointedRow(pointer: rl.Vector2, count: usize, rows: anytype, comptime rowAt: fn (@TypeOf(rows), usize) rl.Rectangle) ?usize {
     for (0..count) |i| if (rl.checkCollisionPointRec(pointer, rowAt(rows, i))) return i;
     return null;
+}
+
+pub fn moveGlyph(pad: bool) [:0]const u8 {
+    return if (pad) prompts.Icon.dpad.text() else prompts.Icon.arrows.text();
 }
 
 pub const View = struct {

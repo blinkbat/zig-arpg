@@ -262,6 +262,30 @@ pub fn tuning(kind: FoeKind) *const Tuning {
     return tunings.getPtrConst(kind);
 }
 
+const brawler_tunings = tunings: {
+    var table: std.EnumArray(brawler.Head, Tuning) = undefined;
+    for (std.enums.values(brawler.Head)) |head| table.set(head, brawlerTuning(head));
+    break :tunings table;
+};
+
+fn brawlerTuning(head: brawler.Head) Tuning {
+    const frame = brawler.physique(head);
+    return .{
+        .hp = 70,
+        .speed = frame.speed,
+        .cadence = frame.cadence(),
+        .fragments = 25,
+        .girth = frame.girth(),
+        .berth = frame.berth(),
+        .knockback_scale = 0.6,
+        .fluid = .ichor,
+        .gait = .pace,
+        .steer = .{ .square_up = 5 },
+        .hatch = brawler.rise_time,
+        .blows = &brawler_blows.getPtrConst(head).values,
+    };
+}
+
 const mold_fragments = 20;
 // Calling more must never pay.
 pub const summoned_fragments = 2;
@@ -380,20 +404,7 @@ fn tuningOf(kind: FoeKind) Tuning {
             .aggro = 9,
             .blows = &fungal_blows.values,
         },
-        .fungal_brawler => .{
-            .hp = 70,
-            .speed = brawler.chase_speed,
-            .cadence = brawler.cadence,
-            .fragments = 25,
-            .girth = brawler.girth,
-            .berth = brawler.berth,
-            .knockback_scale = 0.6,
-            .fluid = .ichor,
-            .gait = .pace,
-            .steer = .{ .square_up = 5 },
-            .hatch = brawler.rise_time,
-            .blows = &brawler_blows.values,
-        },
+        .fungal_brawler => brawlerTuning((brawler.Recipe{}).head),
         .larva => .{ .hatch = larva_model.hatch_time, .hp = 20, .speed = 2.9, .cadence = 17, .fragments = 5, .girth = 0.34 * larva_model.scale, .fluid = .hemolymph, .poise = 0.8, .blows = &.{
             .{ .trigger = 1.05, .reach = 1.25, .zone = .{ .arc = 0.35 }, .tell = 0.6, .recover = 0.7, .lunge = 2.6, .damage = 55 },
         } },
@@ -459,11 +470,31 @@ pub const fungal_blows = std.EnumArray(fungal.Move, Blow).init(.{
     .rile = .{ .trigger = 0, .reach = 0, .tell = 2, .recover = 0.4, .lunge = 0, .damage = 0, .swipe = false },
 });
 
-pub const brawler_blows = std.EnumArray(brawler.Move, Blow).init(.{
-    .hook = .{ .trigger = brawler.arm_reach, .reach = brawler.arm_reach, .zone = .{ .arc = 0.2 }, .tell = 0.72, .recover = 0.22, .lunge = 0, .damage = 40, .shove = .{ .force = 0.8 } },
-    .cross = .{ .trigger = 0, .reach = brawler.arm_reach, .zone = .{ .arc = 0.2 }, .tell = 0.50, .recover = 0.95, .lunge = 0, .damage = 45, .shove = .{ .force = 1.1 } },
-    .pound = .{ .trigger = brawler.Pound.out + brawler.Pound.reach, .reach = brawler.Pound.out + brawler.Pound.reach, .zone = .pillar, .tell = 1.15, .recover = 1.4, .lunge = 0, .damage = 80, .cooldown = 6, .crushing = true },
-});
+pub const brawler_blows = blows: {
+    var table: std.EnumArray(brawler.Head, std.EnumArray(brawler.Move, Blow)) = undefined;
+    for (std.enums.values(brawler.Head)) |head| table.set(head, brawlerBlows(head));
+    break :blows table;
+};
+
+fn brawlerJab(trigger: f32, arm: f32, tell: f32, recover: f32) Blow {
+    return .{ .trigger = trigger, .reach = arm, .zone = .{ .arc = 0.2 }, .tell = tell, .recover = recover, .lunge = 0, .damage = 22, .shove = .{ .force = 0.4 }, .hurt_flash = 0.2 };
+}
+
+fn brawlerBlows(head: brawler.Head) std.EnumArray(brawler.Move, Blow) {
+    const frame = brawler.physique(head);
+    const arm = frame.armReach();
+    const pound = (brawler.Pound.out + brawler.Pound.reach) * frame.scale;
+    const flurry: f32 = if (head == .chanterelle) arm else 0;
+    const heavy: f32 = if (head == .oyster) 1 else 0;
+    return .init(.{
+        .hook = brawlerJab(flurry, arm, 0.52, 0.12),
+        .cross = brawlerJab(0, arm, 0.32, 0.12),
+        .second_hook = brawlerJab(0, arm, 0.30, 0.14),
+        .second_cross = .{ .trigger = 0, .reach = arm, .zone = .{ .arc = 0.2 }, .tell = 0.46, .recover = 0.90, .lunge = 0, .damage = 34, .shove = .{ .force = 1.1 } },
+        .haymaker = .{ .trigger = heavy * arm, .reach = arm, .zone = .{ .arc = 0.2 }, .tell = 1.30, .recover = 1.25, .lunge = 0, .damage = 120, .shove = .{ .force = 2.2 } },
+        .pound = .{ .trigger = heavy * pound, .reach = pound, .zone = .pillar, .tell = 1.75, .recover = 1.75, .lunge = 0, .damage = 170, .cooldown = 6, .crushing = true },
+    });
+}
 
 const golem_speed: f32 = 1.6;
 
@@ -603,6 +634,7 @@ pub const Lantern = struct {
         r.glow += 0.9 * kick;
         r.eyes += 0.8 * kick;
         r.flare += 0.5 * kick;
+        for (&r.feelers) |*at| at.* = at.add(v(0.2, -0.4, -0.8).scale(m.jolt));
         r.head = r.head.add(v(0, 0.12 * kick, -0.22 * kick));
         r.tail[2].y += 0.2 * kick;
         return r;
@@ -1193,7 +1225,7 @@ pub const Foe = struct {
             .golem => golem_model.marks,
             .corruptor => corruptor.marks,
             .fungal_warden => fungal.marks.scaled(f.fungal_build.size),
-            .fungal_brawler => brawler.marks,
+            .fungal_brawler => f.brawler_build.frame().marks(),
             .spine_spitter => spitter.marks,
             .twinned_centipede => centipede.marks,
             .mother_lantern => lantern.marks,
@@ -1455,7 +1487,7 @@ pub const Foe = struct {
     }
 
     pub fn tune(f: Foe) *const Tuning {
-        return tuning(f.kind);
+        return if (f.kind == .fungal_brawler) brawler_tunings.getPtrConst(f.brawler_build.recipe.head) else tuning(f.kind);
     }
 
     pub fn attack(f: Foe) Blow {

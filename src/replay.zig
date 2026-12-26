@@ -164,8 +164,9 @@ pub fn fingerprint(g: *const sim.Game, area: *arena.Arena) u64 {
     const gates: []const arena.Gate = area.gates();
     const bridges = area.bridges();
     const boulders = area.dropBoulders();
+    const kegs = area.kegs();
     const ladders = area.groundMap().ladders.constSlice();
-    return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders), elements(ladders) }));
+    return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders), elements(kegs), elements(ladders) }));
 }
 
 test "cached empty trails, cooldowns and fittings retain the full replay digest" {
@@ -215,7 +216,7 @@ test "replay fingerprints track a ladder dropping without moving the player" {
     area.dropLadder(0);
     const falling = fingerprint(&g, area);
     try std.testing.expect(raised != falling);
-    _ = area.advanceLadders(arena.terrain.Ladder.drop_time);
+    _ = area.advanceLadders(area.groundMap().ladders.constSlice()[0].dropTime());
     try std.testing.expect(falling != fingerprint(&g, area));
 }
 

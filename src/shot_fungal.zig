@@ -91,7 +91,7 @@ const Stage = struct {
     }
 };
 
-const Look = struct { head: @FieldType(brawler.Recipe, "head") = .oyster, yaw: f32 = 0, show: enum { rest, walk, hook, cross, raised, pound, stunned, dead, rising } = .rest, at: f32 = 0 };
+const Look = struct { head: brawler.Head = .oyster, yaw: f32 = 0, show: enum { rest, walk, hook, cross, haymaker, raised, pound, stunned, dead, rising } = .rest, at: f32 = 0 };
 
 fn pose(s: *Stage, look: Look, slot: usize, at: V) void {
     const f = &s.g.foes[slot];
@@ -107,10 +107,11 @@ fn pose(s: *Stage, look: Look, slot: usize, at: V) void {
             f.pace = 1;
             f.stride = std.math.tau * look.at;
         },
-        .hook, .cross, .raised, .pound => {
+        .hook, .cross, .haymaker, .raised, .pound => {
             f.windUpMove(brawler.Move, switch (look.show) {
                 .hook => .hook,
                 .cross => .cross,
+                .haymaker => .haymaker,
                 else => .pound,
             });
             f.setWindupProgress(look.at);
@@ -133,15 +134,15 @@ pub fn captureBrawlers(renderer: *lighting.Renderer, looks: Looks, area: *arena.
     const Sheet = struct { name: []const u8, looks: [4]Look };
     for ([_]Sheet{
         .{ .name = "brawler-turn.png", .looks = .{ .{ .yaw = 0.5 }, .{ .yaw = 1.6 }, .{ .yaw = 0.5, .head = .chanterelle }, .{ .yaw = 3.5 } } },
-        .{ .name = "brawler-moves.png", .looks = .{ .{ .yaw = 0.4, .show = .hook, .at = 0.5 }, .{ .yaw = 0.4, .show = .hook, .at = 0.84 }, .{ .yaw = 0.9, .show = .raised, .at = 0.7, .head = .chanterelle }, .{ .yaw = 0.9, .show = .pound, .at = 1 } } },
+        .{ .name = "brawler-moves.png", .looks = .{ .{ .yaw = 0.4, .show = .hook, .at = 0.5, .head = .chanterelle }, .{ .yaw = 0.4, .show = .cross, .at = 0.84, .head = .chanterelle }, .{ .yaw = 0.4, .show = .haymaker, .at = 0.7 }, .{ .yaw = 0.9, .show = .raised, .at = 0.7 } } },
         .{ .name = "brawler-states.png", .looks = .{ .{ .yaw = 1.1, .show = .walk, .at = 0.05 }, .{ .yaw = 0.4, .show = .walk, .at = 0.3, .head = .chanterelle }, .{ .yaw = 0.4, .show = .stunned }, .{ .yaw = 0.2, .show = .stunned, .head = .chanterelle } } },
         .{ .name = "brawler-ends.png", .looks = .{ .{ .yaw = 0.4, .show = .rising, .at = 0.3 }, .{ .yaw = 0.4, .show = .rising, .at = 0.6, .head = .chanterelle }, .{ .yaw = 1.2, .show = .dead, .at = 2 }, .{ .yaw = 0.8, .show = .dead, .at = 2, .head = .chanterelle } } },
     }) |sheet| {
         s.reset(v(0, 0, 9), v(0, 0, -3));
         s.g.clearFoes();
-        for (sheet.looks, 0..) |look, i| pose(&s, look, i, v(brawler.scale * (3 * @as(f32, @floatFromInt(i)) - 4.5), 0, -1));
-        const focus = v(0, 1.25 * brawler.scale, -1);
-        try s.save(shot_scene.lookFrom(focus.add(v(0, 2.2, 11)), focus, 6.4 * brawler.scale), sheet.name);
+        for (sheet.looks, 0..) |look, i| pose(&s, look, i, v(brawler.largest * (3 * @as(f32, @floatFromInt(i)) - 4.5), 0, -1));
+        const focus = v(0, 1.25 * brawler.largest, -1);
+        try s.save(shot_scene.lookFrom(focus.add(v(0, 2.2, 11)), focus, 6.4 * brawler.largest), sheet.name);
     }
     s.reset(v(0.4, 0, 1.8), v(0, 0, -3));
     pose(&s, .{ .yaw = 0.3, .show = .walk, .at = 0.1 }, 1, v(-2.1, 0, 0.2));

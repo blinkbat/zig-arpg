@@ -9,7 +9,6 @@ const map_items = @import("map_items.zig");
 const art = @import("hud_art.zig");
 const calc = @import("calc.zig");
 const v2 = rl.Vector2.init;
-const col = rl.Color.init;
 
 const equipment_size = v2(66, 90);
 pub const equipment_gap = 12;
@@ -51,7 +50,7 @@ pub fn equipment(g: *const sim.Game, h: f32) void {
             const mark = equipmentIcon(item) orelse continue;
             art.icon(mark, r.x + r.width / 2, r.y + r.height / 2, equipment_icon_size, held.opacity);
             if (item == .bow) {
-                const accent = rl.colorLerp(if (g.traveler.arrows == 0) hud.dim else hud.ivory, col(240, 119, 91, 255), calc.ramp(g.feel.dry_bow, 0, sim.stamina_flash_time));
+                const accent = rl.colorLerp(if (g.traveler.arrows == 0) hud.dim else hud.ivory, hud.worse, calc.ramp(g.feel.dry_bow, 0, sim.stamina_flash_time));
                 slotCount(r, g.traveler.arrows, accent, held.opacity);
             }
         }
@@ -88,8 +87,8 @@ fn flaskInSlot(bounds: rl.Rectangle, charges: u8, tint: rl.Color, filled: f32, o
     slotCount(bounds, charges, rl.colorLerp(hud.dim, hud.ivory, filled), opacity);
 }
 
-fn slotCount(bounds: rl.Rectangle, value: u8, tint: rl.Color, opacity: f32) void {
-    const count_text = text_format.Format("{d}", .{u8});
+pub fn slotCount(bounds: rl.Rectangle, value: u16, tint: rl.Color, opacity: f32) void {
+    const count_text = text_format.Format("{d}", .{u16});
     var buf: count_text.Buffer = undefined;
     const count = count_text.print(&buf, .{value});
     const text_width = hud.width(art.data, count, tally_size, 0);
@@ -117,6 +116,9 @@ pub fn itemIcon(item: map_items.Item) ?art.Icon {
     return switch (item) {
         .cracked_fragment => .fragment,
         .arrows => .arrows,
-        inline else => |gear| equipmentIcon(comptime gear.equipment().?),
+        inline else => |tag| switch (comptime tag.gear().?) {
+            .weapon => |weapon| equipmentIcon(weapon),
+            .armor => |piece| @field(art.Icon, @tagName(piece)),
+        },
     };
 }

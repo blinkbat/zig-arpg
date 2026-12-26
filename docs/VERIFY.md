@@ -119,7 +119,7 @@ Panel PNGs come from `zig-roguelike-scratch/assets/ui/`. Use that project’s `r
 
 ## Equipment and command rows
 
-Follow the [review routine](UI_REVIEW.md#review-routine) with [`runUI`](../src/shot.zig). Compare `progression-equipment`, `progression-equipment-bow`, `progression-equipment-picker` and `progression-equipment-armor`. Inspect hand gaps, heading clearance, Ring I–IV, stable details and controller glyphs in the picker. Only the active layer shows bindings. Check passive confirmation over its parent, the play HUD, filters, dialogue and editor.
+Follow the [review routine](UI_REVIEW.md#review-routine) with [`runUI`](../src/shot.zig). Compare `progression-equipment`, `progression-equipment-bow`, `progression-equipment-picker`, `progression-equipment-armor`, `progression-equipment-armor-picker` and `progression-equipment-armor-missing`. Compare `items`, `items-menu`, `items-amount`, `items-empty` and `equipment-grid`, then the fades in `items-spent-fading` and `equipment-grid-crossing`. Inspect hand gaps, heading clearance, Ring I–IV, stable details and controller glyphs in the picker. Only the active layer shows bindings. Check passive confirmation over its parent, the play HUD, filters, dialogue and editor.
 
 ## Editor UI
 

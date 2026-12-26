@@ -5,6 +5,7 @@ const placement = @import("placement.zig");
 const rl = @import("raylib");
 const wardrobe = @import("wardrobe.zig");
 const arena = @import("arena.zig");
+const armor = @import("armor.zig");
 const calc = @import("calc.zig");
 const play_view = @import("play_view.zig");
 const shot_scene = @import("shot_scene.zig");
@@ -265,7 +266,12 @@ pub fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Lo
     ui.character.gear.pick = @import("equipment_view.zig").itemIndex(g.traveler.gear_access, .wand) orelse return error.ProgressionFixture;
     try shot_scene.captureDevice(renderer, font, &g, vision.morning, ui, true, "progression-equipment-picker.png", area);
     ui.character.gear = .{ .slot = progression.Loadout.slots.len };
+    try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-armor-missing.png", area);
+    g.traveler.outfit = .every_piece;
+    for (std.enums.values(armor.Piece)) |piece| g.traveler.outfit.wear(piece.slot(), piece);
     try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-armor.png", area);
+    ui.character.gear = .{ .slot = progression.Loadout.slots.len + 1, .pick = 0 };
+    try shot_scene.captureDevice(renderer, font, &g, vision.morning, ui, true, "progression-equipment-armor-picker.png", area);
     ui.character.gear = .{ .slot = 1 };
     try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-bow.png", area);
     ui.screen = .playing;
@@ -555,7 +561,7 @@ pub fn captureEquipmentHud(renderer: *lighting.Renderer, font: rl.Font, looks: L
     try capture(renderer, font, &g, vision.noon, ui, "hud-resource-flash.png", area);
     g.feel = .{};
     g.foes[0] = .spawn(.pib, g.pos.add(v(1.6, 0, 1.2)));
-    g.target = 0;
+    g.target = .{ .foe = 0 };
     driver.prime(&g, vision.noon, area);
     hud_play.resetTransitions();
     for ([_]bool{ false, true }) |spent| {
@@ -706,6 +712,36 @@ pub fn captureGenerators(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
         try sheet.addScreen(null, i);
     }
     try sheet.save("model-generators.png");
+}
+
+pub fn captureItems(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    g.traveler.fragments = 140;
+    g.traveler.pouch.counts.cracked_fragment = 12;
+    driver.prime(&g, vision.morning, area);
+    var ui = playing(looks);
+    ui.screen = .character;
+    ui.character.opacity = 1;
+    ui.character.page = .items;
+    const items = &ui.character.items;
+    try capture(renderer, font, &g, vision.morning, ui, "items.png", area);
+    items.menu = .{ .item = .cracked_fragment, .most = 12, .row = 1, .opacity = 1 };
+    try capture(renderer, font, &g, vision.morning, ui, "items-menu.png", area);
+    items.amount = .{ .item = .cracked_fragment, .count = 5, .most = 12, .purse = 140, .opacity = 1 };
+    try shot_scene.captureDevice(renderer, font, &g, vision.morning, ui, true, "items-amount.png", area);
+    items.amount.?.opacity = 0.5;
+    items.menu.?.opacity = 0.5;
+    items.spent = .{ .stack = .{ .item = .cracked_fragment, .count = 12 }, .opacity = 0.5 };
+    g.traveler.pouch = .{};
+    try capture(renderer, font, &g, vision.morning, ui, "items-spent-fading.png", area);
+    ui.character.items = .{};
+    try capture(renderer, font, &g, vision.morning, ui, "items-empty.png", area);
+    ui.character.page = .equipment;
+    ui.character.gear = .{ .slot = 0, .pick = 2 };
+    try capture(renderer, font, &g, vision.morning, ui, "equipment-grid.png", area);
+    ui.character.gear.motion.crossing = 0.5;
+    try capture(renderer, font, &g, vision.morning, ui, "equipment-grid-crossing.png", area);
 }
 
 pub fn captureMenus(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {

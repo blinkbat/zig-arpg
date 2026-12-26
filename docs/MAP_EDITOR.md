@@ -62,11 +62,11 @@ area_border: {"title":"Grove","path":[[-4,4],[4,4],[0,10]],"side":"inside"}
 | Fog door | Half the width `w` and height `top` |
 | Bridge, location | Full dimensions `w`, `d` |
 
-Pickups and chests default to one Cracked Fragment. Use `item=sword` or `item=bow,arrows*12` for custom loot. Ground loot uses `cracked_fragment`. Maps and Favorites accept `cracked_soul` for placements and items and update it on save.
+Pickups and chests default to one Cracked Fragment. Use `item=sword` or `item=bow,arrows*12` for custom loot. Armor tags are `patched_cap`, `padded_vest` and `worn_boots`. Ground loot uses `cracked_fragment`. Maps and Favorites accept `cracked_soul` for placements and items and update it on save.
 
 `ground:`, `water:`, `cover:` and `border:` rows start with a zero-based index and fill the entire grid width, even on a small floor. Use 512 cells per row from version 4 onward and 128 in older files. Use `value*count` for runs and `_` for dry water cells. Clear water uses a plain level, `murk/-1` is murkwater at level −1, `lava/-1` is lava and `soup/-1` is fungal soup at the same level. Use `shallow`, `murk-shallow`, `lava-shallow` or `soup-shallow` for a permanent fill at the local ground level. Omitted rows default to level, dry moss. Unspecified borders inherit nearby styles and fall back to soft. [Parser](../src/map_format.zig) · [Placement fields](../src/placement.zig) · [Terrain rules](../src/terrain.zig) · [Pond containment](WATER.md)
 
-Versions 2 to 8 added, in order, height and water, cover, the wider centered grid, border styles, murkwater, shallows and area borders. Version 9 adds [location outlines and local weather](#locations-and-weather) and [location lighting](#location-lighting). Older rows keep their world coordinates. The parser accepts legacy trunk-bridge leaf overrides and pre-v4 pier and wall `missing` keys. The writer drops them.
+Versions 2 to 8 added, in order, height and water, cover, the wider centered grid, border styles, murkwater, shallows and area borders. Version 9 adds [location outlines and local weather](#locations-and-weather) and [location lighting](#location-lighting). Older rows keep their world coordinates. The parser accepts legacy Look overrides for trunk-bridge leaves, puffball gills and stalks, and Mother Lantern slabs, along with pre-v4 pier and wall `missing` keys. The writer drops them.
 
 `climate: showers` enables changing weather and `climate: cave` sets lantern-lit visibility. Caverns have a stone ceiling with hanging stalactites visible from crystal rests. Its height follows the highest terrace. The overhead play and editor views look through it. [Weather](../src/weather.zig) · [Ground fog](../src/weather_fog.zig)
 
@@ -106,7 +106,7 @@ Under **Props → Mushrooms**, broadcaps, bellcaps and tablecaps block movement 
 - **Object → Generator** adjusts cap shape and width, stem shape and bend, and gill depth without moving the base. Puffballs use shape, size and spacing.
 - **Look** edits cap, gill and stem surfaces, or the single puffball surface. Mixed selections affect only the lead type.
 - Model defaults isolate one type and add seed variation. Shared settings save in `looks.json`, placement overrides in the map.
-- Older maps keep their `fungusCap`, `fungusGills` and `fungusStalk` overrides. Older shared materials carry over to each type until it has its own saved settings.
+- Older maps keep their `fungusCap`, `fungusGills` and `fungusStalk` overrides on every type with that surface. Older shared materials carry over to each type until it has its own saved settings.
 
 ### Fungal snags
 
@@ -118,7 +118,7 @@ Under **Props → Mushrooms**, broadcaps, bellcaps and tablecaps block movement 
 
 ### Plank bridges
 
-Place a **Rope bridge** or **Wood bridge** under **Props → Bridges**. Set **Yaw**, **Length** and **Width** in **Object**. Each end follows its bank, even across terraces. A red outline marks an unusable span, hidden in play. Check for unwalkable landings, terrain through the boards or a grade that needs a longer span.
+Place a **Rope bridge** or **Wood bridge** under **Interactables → Crossings**. Set **Yaw**, **Length** and **Width** in **Object**. Each end follows its bank, even across terraces. A red outline marks an unusable span, hidden in play. Check for unwalkable landings, terrain through the boards or a grade that needs a longer span.
 
 Both are immediately walkable. Enter at either end. Rails block both sides, gaps support feet and high decks allow passage underneath. Zero **Ricketiness** gives even, steady boards. Increase it for gaps, crooked planks and sway. Rope bridges dip and flex more than timber.
 
@@ -130,11 +130,13 @@ Crates and barrels are under **Props → Debris**. Planks and floating debris ar
 
 Under **Interactables → Crossings**, place a **Trunk bridge** or **Snag bridge** (`trunk_bridge`, `snag_bridge`) where it should land. Set the starting bank with **Fell from this end** (`fellFromFar=1` for the yaw-facing end). From that bank, use a melee strike or **Interact** with an attack-capable weapon. Editor and game share bank and deck checks. Landing supports walking through the rebound. Steps toward deep water slide along the tapered edge to the bank. [Bridge geometry](../src/bridge.zig)
 
-**Raise ladder** and **Lower ladder** in **Object** or the context menu toggle `raised=1`. A raised ladder hangs `Ladder.hang_rise` above its foot. **Interact** from above drops it over `Ladder.drop_time`. Climbing and routing wait for landing. Dropped ladders stay down across visits and checkpoints. Bake raised ladders on a separate sheet at the foot and lift via the model transform. [Ladder state](../src/terrain_features.zig) · [Ladder art](../src/ground_art.zig)
+**Raise ladder** and **Lower ladder** in **Object** or the context menu toggle `raised=1`. A ladder joins a cliff foot to the top of the same sheer face at any height. A lowered ladder is wood. A raised one is telescoping iron, folded at the lip beside its release wheel, and **Look** has a part for each. In the editor, click a raised ladder at the top, where it hangs. Its outline marks the foot. **Interact** from above drops it. The sections fall together at `Ladder.drop_pull` and each locks below the one above, so taller cliffs get more sections and a longer `Ladder.dropTime`. Climbing and routing wait for landing. Dropped ladders stay down across visits and checkpoints. Bake each section on the hanging sheet where it lands and lift it by `Ladder.Stack.lift` through the model transform. [Ladder state](../src/terrain_features.zig) · [Ladder art](../src/ground_art.zig)
 
 Braziers, standing torches, wall torches and frost bowls are under **Interactables → Fire and arrows**, each with its own **Look**. **Put out fire** and **Light fire** toggle `unlit=1` on a brazier, standing torch or wall torch. An unlit fire gives no light until a burning arrow or Firebolt kindles it. Resting, dying and returning to the map restore each fire to its placed state.
 
 A `frost_bowl` chills passing arrows. A `ricochet_stone` turns them. Its **Yaw** aims both faces, and **Re-roll** keeps that angle. The bow sits left of the hero, so leave room for an arrow to strike off center. [Arrow rules](SYSTEMS.md) · [Example map](../worlds/test/test_arrow_puzzles.world)
+
+An `explosive_barrel` is under **Interactables → Fire and arrows**. It blocks movement like a barrel until fire sets it off. Barrels closer than `Blast.chain_reach` set each other off in turn. Stand one behind a wall to shelter whoever is on the other side. [Blast rules](SYSTEMS.md) · [Example map](../worlds/test/test_explosive_barrels.world)
 
 An `iron_gate` opens from opposite its yaw direction. The editor arrow and the latch show the opening side. **Reverse opening side** turns it 180 degrees. The pointed grille slides up between the fixed posts. A raised gate allows travel both ways and stays raised on return visits and in checkpoints. Legacy square stone gateways still load.
 
@@ -319,7 +321,7 @@ To open a shop from a response, have the response set a flag. Add a repeating **
 | Interaction / chest opening | Hero / chest position. Both accept areas. Nearby objects take priority over an Interact trigger. Climbing, crossing a fog door, cave travel, roots and a Mimic’s grip prevent scripted interaction. |
 | **Linked boulders settle** and boulder action targets | Placed locations only |
 
-The coast intro uses **New game starts** with **Wake hero**. **Clear equipment** removes the loadout, arrows and memorized spell and locks Tome equipment changes. Collecting equipment unlocks that item in the Tome. **Open a chest at a location** matches the chest position, and **Collect chest contents** grants the loot from the triggering chest.
+The coast intro uses **New game starts** with **Wake hero**. **Clear equipment** removes the loadout, armor, arrows and memorized spell and locks Tome equipment changes. Collecting equipment unlocks that item in the Tome. **Open a chest at a location** matches the chest position, and **Collect chest contents** grants the loot from the triggering chest.
 
 Scripts are stored as `dialog_line:`, `trigger:` and `script_flag:` records. `script_ids:` preserves allocation history so checkpoints cannot transfer deleted records' progress to replacements. F5 runs the draft script in a playtest. [Script records](../src/map_script.zig) · [Script runtime](../src/script.zig) · [Dialogue fixture](../worlds/test/test_dialogue.world) · [Coast example](../worlds/start.world)
 

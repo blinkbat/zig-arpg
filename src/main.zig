@@ -677,6 +677,7 @@ test "fixed storage stays within the memory budgets" {
 
 test {
     _ = map_files;
+    _ = @import("armor.zig");
     _ = @import("targeting.zig");
     _ = @import("text_format.zig");
     _ = @import("interaction.zig");
@@ -726,6 +727,9 @@ test {
     _ = @import("character_view.zig");
     _ = @import("command_row.zig");
     _ = @import("equipment_view.zig");
+    _ = @import("item_grid.zig");
+    _ = @import("items_view.zig");
+    _ = @import("consumables.zig");
     _ = @import("ground_art.zig");
     _ = @import("bird.zig");
     _ = @import("firefly.zig");
@@ -840,6 +844,7 @@ test {
     _ = shot;
     _ = @import("capture.zig");
     _ = @import("shot_scene.zig");
+    _ = @import("explosive_barrel_test.zig");
     _ = @import("hook_pole.zig");
     _ = @import("game_hook_test.zig");
     _ = @import("shot_bosses.zig");

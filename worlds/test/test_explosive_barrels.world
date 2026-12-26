@@ -1,0 +1,18 @@
+version: 9
+name: Explosive barrels
+floor: 28 24
+start: 0 6 180
+at: brazier -7 1 0 1 seed=11
+at: explosive_barrel -7 -4 20 1 seed=21
+at: pib -8.2 -4.4 0
+at: pib -6 -5.2 0
+at: explosive_barrel 0 -2 0 1 seed=22
+at: explosive_barrel 0.6 -3.7 40 1.05 seed=23
+at: explosive_barrel -0.2 -5.4 75 0.95 seed=24
+at: explosive_barrel 0.4 -7.1 110 1 seed=25
+at: wall 7 -4 0 1 w=2.6 d=0.5 top=2.2 seed=26
+at: explosive_barrel 7 -5 0 1 seed=27
+at: pib 7 -6.4 0
+at: barrel 3.4 1 0 1 seed=28
+at: explosive_barrel 4.4 1.2 30 1 seed=28
+at: fire_imp 11 -9 0

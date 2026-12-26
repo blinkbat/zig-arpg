@@ -34,7 +34,6 @@ const Flask = hero_action.Flask;
 const drink_time = hero_action.drink_time;
 const parry_stun = hero_action.parry_stun;
 const cast_mana = hero_action.firebolt.mana;
-const cracked_fragment_value = loot_model.cracked_fragment_value;
 const LootNotices = loot_model.LootNotices;
 const max_hp = hero_action.max_hp;
 const light_strike = hero_action.light_strike;
@@ -143,7 +142,7 @@ test "interact at the top of a raised ladder drops it within reach of the foot" 
     try std.testing.expect(area.groundMap().ladders.get(0).drop != null);
     try std.testing.expectEqual(v(-ladder.dx, 0, -ladder.dz), g.face);
     try std.testing.expect(g.reachable(area) == null);
-    advance(&g, ticksOf(arena.terrain.Ladder.drop_time), .{}, area);
+    advance(&g, ticksOf(ladder.dropTime()), .{}, area);
     try std.testing.expectEqual(@as(?f32, 1), area.groundMap().ladders.get(0).drop);
     try std.testing.expect(g.reachable(area).? == .ladder);
     g.pos = foot;
@@ -945,7 +944,7 @@ test "a turned mimic stays disguised until opened, then fights and pays normal r
     try std.testing.expect(!f.disguised() and g.reachable(area) == null);
     try std.testing.expect(g.chests.len == 0 and g.traveler.fragments == 0);
     g.update(.{ .toggle_lock = true }, area);
-    try std.testing.expectEqual(@as(?usize, 0), g.target);
+    try std.testing.expectEqual(0, g.lockedFoe());
     const hp = g.traveler.hp;
     const opening = f.blowFor(@import("mimic.zig").Move, .reveal);
     advance(&g, ticksOf(opening.tell), .{}, area);
@@ -1084,33 +1083,33 @@ test "a chest reveals its item before a separate collection from the front" {
     const revealing = began.itemOpacity(g.time + 0.75 * chest_model.open_time);
     try std.testing.expect(revealing > 0 and revealing < 1);
     g.update(.{ .interact = true }, area);
-    try std.testing.expect(g.reachable(area) == null and g.traveler.fragments == 0 and g.traveler.loot_notices.popups.len == 0);
+    try std.testing.expect(g.reachable(area) == null and g.traveler.pouch.count(.cracked_fragment) == 0 and g.traveler.loot_notices.popups.len == 0);
     advance(&g, ticksOf(chest_model.open_time), .{}, area);
     try std.testing.expectEqual(@as(f32, 1), g.chests.constSlice()[0].lid(g.time));
     try std.testing.expectEqual(@as(f32, 1), g.chests.constSlice()[0].itemOpacity(g.time));
     g.pos = v(0, 0, -stand);
     g.update(.{ .interact = true }, area);
-    try std.testing.expect(g.traveler.fragments == 0 and g.traveler.loot_notices.popups.len == 0);
+    try std.testing.expect(g.traveler.pouch.count(.cracked_fragment) == 0 and g.traveler.loot_notices.popups.len == 0);
     g.pos = v(0, 0, stand);
     try std.testing.expectEqual(Reach{ .chest_item = 0 }, g.reachable(area).?);
     g.update(.{ .interact = true }, area);
-    try std.testing.expectEqual(cracked_fragment_value, g.traveler.fragments);
+    try std.testing.expectEqual(@as(u16, 1), g.traveler.pouch.count(.cracked_fragment));
     try std.testing.expectEqual(Item.cracked_fragment, g.traveler.loot_notices.popups.constSlice()[0].item);
     const taken = g.chests.constSlice()[0];
     const fading = taken.itemOpacity(g.time + loot_model.collect_fade / 2);
     try std.testing.expect(fading > 0 and fading < 1);
     g.update(.{ .interact = true }, area);
-    try std.testing.expectEqual(cracked_fragment_value, g.traveler.fragments);
+    try std.testing.expectEqual(@as(u16, 1), g.traveler.pouch.count(.cracked_fragment));
     advance(&g, ticksOf(LootNotices.duration) + 1, .{}, area);
     g.advanceNotices(LootNotices.duration);
     try std.testing.expect(g.traveler.loot_notices.popups.len == 0 and taken.itemOpacity(g.time) == 0);
     g.pos = v(4 + stand, 0, 0);
     g.update(.{ .interact = true }, area);
     try std.testing.expect(g.chests.constSlice()[1].opened != null and g.chests.constSlice()[1].collected == null);
-    try std.testing.expectEqual(cracked_fragment_value, g.traveler.fragments);
+    try std.testing.expectEqual(@as(u16, 1), g.traveler.pouch.count(.cracked_fragment));
     advance(&g, ticksOf(chest_model.open_time) + 1, .{}, area);
     g.update(.{ .interact = true }, area);
-    try std.testing.expectEqual(2 * cracked_fragment_value, g.traveler.fragments);
+    try std.testing.expectEqual(@as(u16, 2), g.traveler.pouch.count(.cracked_fragment));
     g.rise(area);
     g.pos = v(4 + stand, 0, 0);
     try std.testing.expect(g.chests.constSlice()[1].collected != null and g.reachable(area) == null);
@@ -1232,7 +1231,7 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
     try std.testing.expectEqual(@as(?usize, cave_index), g.cave_request);
 }
 
-test "a pickup beside an opening chest pays immediately and the repeat pickup toasts" {
+test "a pickup beside an opening chest is gathered immediately and the repeat pickup toasts" {
     var w = World{};
     defer w.deinit();
     w.start = .{ .x = 0, .z = 1 };
@@ -1243,11 +1242,11 @@ test "a pickup beside an opening chest pays immediately and the repeat pickup to
     var g = Game.fresh(area);
     g.update(.{ .interact = true }, area);
     g.update(.{ .interact = true }, area);
-    try std.testing.expectEqual(cracked_fragment_value, g.traveler.fragments);
+    try std.testing.expectEqual(@as(u16, 1), g.traveler.pouch.count(.cracked_fragment));
     try std.testing.expect(g.traveler.loot_notices.popups.len == 1 and g.traveler.loot_notices.toasts.len == 0);
     advance(&g, ticksOf(chest_model.open_time) + 1, .{}, area);
     g.update(.{ .interact = true }, area);
-    try std.testing.expectEqual(2 * cracked_fragment_value, g.traveler.fragments);
+    try std.testing.expectEqual(@as(u16, 2), g.traveler.pouch.count(.cracked_fragment));
     try std.testing.expect(g.traveler.loot_notices.popups.len == 1 and g.traveler.loot_notices.toasts.len == 1);
     try std.testing.expectEqual(Item.cracked_fragment, g.traveler.loot_notices.toasts.constSlice()[0].item);
 }
@@ -1738,7 +1737,7 @@ test "a placed Cracked Fragment waits for a nearby interact press and pays once"
     advance(&g, ticksOf(loot_model.collect_fade), .{}, area);
     try std.testing.expectEqual(@as(f32, 0), g.items.constSlice()[0].opacity(g.time));
     try std.testing.expect(g.nearbyItem(area) == null);
-    try std.testing.expectEqual(@as(u16, cracked_fragment_value), g.traveler.fragments);
+    try std.testing.expectEqual(@as(u16, 1), g.traveler.pouch.count(.cracked_fragment));
 }
 
 test "a lethal blow awards the foe's fragments and play carries on" {
@@ -2036,7 +2035,7 @@ test "a trunk screens an idle foe from aggro and lock-on until the hero steps as
     try std.testing.expect(g.target == null and g.foes[0].state == .idle);
     g.pos.z += 1.8;
     g.update(.{ .toggle_lock = true }, area);
-    try std.testing.expect(g.target == 0 and g.foes[0].state == .chase);
+    try std.testing.expect(g.lockedFoe() == 0 and g.foes[0].state == .chase);
 }
 
 test "slimes pursue a stationary opponent around posts and braziers from either side" {
@@ -2623,22 +2622,22 @@ test "lock tracks a living foe through strafes, switches in screen order, and re
     const positions = [_]V{ v(-3, 0, -2), v(0, 0, -2), v(3, 0, -2) };
     for (g.foes[0..positions.len], positions) |*f, pos| f.* = .spawn(.slime, pos);
     g.update(.{ .toggle_lock = true, .move = v(1, 0, 0) }, area);
-    try std.testing.expectEqual(@as(?usize, 1), g.target);
+    try std.testing.expectEqual(1, g.lockedFoe());
     try std.testing.expect(g.pos.x > 0 and g.face.z < -0.99);
     g.update(.{ .cycle_target = 1, .attack = true, .aim = v(0, 0, 1) }, area);
-    try std.testing.expectEqual(@as(?usize, 2), g.target);
+    try std.testing.expectEqual(2, g.lockedFoe());
     try std.testing.expect(g.face.x > 0 and g.face.z < 0);
     g.foes[2].hp = 0;
     g.update(.{}, area);
-    try std.testing.expectEqual(@as(?usize, 1), g.target);
+    try std.testing.expectEqual(1, g.lockedFoe());
     g.update(.{ .cycle_target = -1 }, area);
-    try std.testing.expectEqual(@as(?usize, 0), g.target);
+    try std.testing.expectEqual(0, g.lockedFoe());
     g.update(.{ .toggle_lock = true }, area);
-    try std.testing.expectEqual(@as(?usize, null), g.target);
+    try std.testing.expectEqual(null, g.target);
     g.update(.{ .toggle_lock = true }, area);
-    g.foes[g.target.?].pos = v(25, 0, 0);
+    g.foes[g.lockedFoe().?].pos = v(25, 0, 0);
     g.update(.{}, area);
-    try std.testing.expectEqual(@as(?usize, null), g.target);
+    try std.testing.expectEqual(null, g.target);
 }
 
 test "locking a high bloat raises the head and keeps a stable horizontal facing overhead" {
@@ -2648,7 +2647,7 @@ test "locking a high bloat raises the head and keeps a stable horizontal facing 
     g.clearFoes();
     g.foes[0] = .spawn(.bloat, v(2, 3.4, 0));
     g.update(.{ .toggle_lock = true }, area);
-    try std.testing.expectEqual(@as(?usize, 0), g.target);
+    try std.testing.expectEqual(0, g.lockedFoe());
     try std.testing.expectEqual(v(1, 0, 0), g.face);
     const entering = g.motion.look_up;
     try std.testing.expect(entering > 0);
@@ -2747,15 +2746,15 @@ test "locked directional switching skips hidden or opposite targets and preserve
     const right = Input{ .flick_target = v(1, 0, 0) };
     g.update(right, area);
     try std.testing.expect(g.target == null);
-    g.target = 0;
+    g.target = .{ .foe = 0 };
     g.update(right, area);
-    try std.testing.expectEqual(@as(?usize, 1), g.target);
+    try std.testing.expectEqual(1, g.lockedFoe());
     g.update(right, area);
-    try std.testing.expectEqual(@as(?usize, 1), g.target);
-    g.target = 0;
+    try std.testing.expectEqual(1, g.lockedFoe());
+    g.target = .{ .foe = 0 };
     g.foes[1].pos = v(12, 0, -2.5);
     g.update(right, area);
-    try std.testing.expectEqual(@as(?usize, 0), g.target);
+    try std.testing.expectEqual(0, g.lockedFoe());
 }
 
 test "roll launches on input and lands at the requested walking velocity" {

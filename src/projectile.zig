@@ -176,10 +176,10 @@ pub const Firebolt = struct {
         if (b.aimed) return;
         const heading = b.flight.headingXZ();
         const from = b.flight.tip;
-        b.flight.dir = if (coldFire(from, heading, reach - b.flight.distance, foes, area)) |mark| mark.subtract(from).normalize() else tilted(heading, pitch);
+        b.flight.dir = if (ignitable(from, heading, reach - b.flight.distance, foes, area)) |mark| mark.subtract(from).normalize() else tilted(heading, pitch);
     }
 
-    pub fn coldFire(from: V, heading: V, range: f32, foes: []const Foe, area: *arena.Arena) ?V {
+    pub fn ignitable(from: V, heading: V, range: f32, foes: []const Foe, area: *arena.Arena) ?V {
         return openMark(from, heading, range, .firebolt, pitch, foes, area);
     }
 

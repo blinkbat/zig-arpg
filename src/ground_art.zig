@@ -88,6 +88,9 @@ pub const deep_water: u24 = 0x36576a;
 pub const shallow_water = [3]f32{ 0.34, 0.55, 0.61 };
 pub const water_foam = [3]f32{ 0.49, 0.59, 0.55 };
 const ladder_color = Part.ladder_wood.pigment();
+const ladder_iron = Part.ladder_iron.pigment();
+const ladder_frame = 0x49545a;
+const ladder_collar = 0x656b6b;
 const base_y: f32 = -1.26;
 const plinth_inset: f32 = 0.64;
 
@@ -659,7 +662,7 @@ fn emitLadder(l: terrain.Ladder, band: wardrobe.Band) void {
     const across = v(-l.dz, 0, l.dx);
     const at = l.back(terrain.Ladder.rail_inset);
     const low = fy + l.low;
-    const high = fy + @max(l.high, l.low + 0.6) + 0.35;
+    const high = fy + @max(l.high, l.low + 0.6) + terrain.Ladder.lip_rise;
     const rail = v(@abs(across.x) * 0.06 + @abs(l.dx) * 0.06, high - low, @abs(across.z) * 0.06 + @abs(l.dz) * 0.06);
     const half = terrain.Ladder.rail_half_span;
     for ([_]f32{ -half, half }) |s| slab(v(at[0] + across.x * s, (low + high) / 2, at[1] + across.z * s), rail, wood);
@@ -667,11 +670,101 @@ fn emitLadder(l: terrain.Ladder, band: wardrobe.Band) void {
     while (y < high - 0.1) : (y += terrain.Ladder.rung_spacing) slab(v(at[0], y, at[1]), v(@abs(across.x) * 2 * half + @abs(l.dx) * 0.04, terrain.Ladder.rung_thickness, @abs(across.z) * 2 * half + @abs(l.dz) * 0.04), wood);
 }
 
-pub fn previewLadder() void {
-    const l = terrain.Ladder{ .x = 0, .z = 0, .dx = 0, .dz = -1, .low = -arena.floor_y, .high = 1.75 - arena.floor_y, .foot = 0, .top = 0 };
-    emitLadder(l, wardrobe.Part.ladder_wood.band());
+const LadderFrame = struct {
+    ladder: terrain.Ladder,
+
+    fn at(f: LadderFrame, across: f32, y: f32, out: f32) V {
+        const l = f.ladder;
+        const p = l.back(out);
+        return v(p[0] - l.dz * across, arena.floor_y + y, p[1] + l.dx * across);
+    }
+
+    fn box(f: LadderFrame, center: V, size: V, color: Color) void {
+        const l = f.ladder;
+        slab(f.at(center.x, center.y, center.z), v(@abs(l.dz) * size.x + @abs(l.dx) * size.z, size.y, @abs(l.dx) * size.x + @abs(l.dz) * size.z), color);
+    }
+
+    fn wheel(f: LadderFrame, center: V, radius: f32, thickness: f32, color: Color) void {
+        const sides = 8;
+        const near = center.x - thickness / 2;
+        const far = center.x + thickness / 2;
+        const axis = f.at(1, 0, 0).subtract(f.at(0, 0, 0));
+        for (0..sides) |i| {
+            const a = calc.Turn.of(360 * calc.number(i) / sides);
+            const b = calc.Turn.of(360 * calc.number(i + 1) / sides);
+            const ay = center.y + a.s * radius;
+            const az = center.z + a.c * radius;
+            const by = center.y + b.s * radius;
+            const bz = center.z + b.c * radius;
+            const rim = f.at(center.x, (ay + by) / 2, (az + bz) / 2).subtract(f.at(center.x, center.y, center.z));
+            facing(f.at(near, ay, az), f.at(far, ay, az), f.at(far, by, bz), f.at(near, by, bz), rim, color);
+            for ([_]f32{ near, far }, [_]f32{ -1, 1 }) |x, side| {
+                const hub = f.at(x, center.y, center.z);
+                facing(hub, f.at(x, ay, az), f.at(x, by, bz), hub, axis.scale(side), color);
+            }
+        }
+    }
+};
+
+fn emitTelescopic(l: terrain.Ladder, section: usize, band: wardrobe.Band) void {
+    const Ladder = terrain.Ladder;
+    const stack = l.stack();
+    const movers = stack.sections() - 1;
+    const f = LadderFrame{ .ladder = l };
+    const iron = rgb(ladder_iron);
+    const frame = rgb(ladder_frame);
+    const collar = rgb(ladder_collar);
+    texCoord(wardrobe.bandOffset(band), 0.2);
+
+    const fixed = section == 0;
+    const swell = if (movers == 0) 1 else 1 - calc.number(section) / calc.number(movers);
+    const thick = 0.05 + 0.04 * swell;
+    const rung_swell = 0.012 * swell;
+    const sleeve = thick + 0.03;
+    const low = stack.foot(section);
+    const high = if (fixed) l.high + Ladder.lip_rise else stack.foot(section - 1);
+    const rail_top = if (fixed) high else high + 0.1;
+    const half = Ladder.rail_half_span;
+    const out = Ladder.rail_inset;
+
+    for ([_]f32{ -half, half }) |side| {
+        f.box(v(side, (low + rail_top) / 2, out), v(thick, rail_top - low, thick), if (section % 2 == 0) frame else iron);
+        f.box(v(side, low + 0.045, out), v(sleeve, 0.09, sleeve), collar);
+    }
+    const first: usize = @intFromFloat(@round((low - l.low) / Ladder.rung_spacing));
+    var i = first;
+    while (true) : (i += 1) {
+        const y = l.low + Ladder.first_rung + calc.number(i) * Ladder.rung_spacing;
+        if (y >= high - if (fixed) @as(f32, 0.1) else 0) break;
+        f.box(v(0, y, out), v(2 * half, Ladder.rung_thickness + rung_swell, 0.04 + rung_swell), iron);
+    }
+    if (!fixed) return;
+
+    const landing = -0.34;
+    for ([_]f32{ -half, half }) |side| {
+        f.box(v(side, high, (out + landing) / 2), v(thick, thick, out - landing + thick), frame);
+        f.box(v(side, (l.high + high) / 2, landing), v(thick, high - l.high, thick), frame);
+        f.box(v(side, l.high + 0.02, landing), v(0.2, 0.04, 0.2), collar);
+    }
+    const drum = v(half + 0.16, high - 0.06, -0.12);
+    f.box(v(drum.x, (l.high + drum.y) / 2, drum.z), v(0.05, drum.y - l.high, 0.09), frame);
+    f.box(v(half + 0.08, drum.y, drum.z), v(0.2, 0.05, 0.05), frame);
+    f.wheel(v(drum.x + 0.05, drum.y, drum.z), 0.17, 0.05, iron);
+    f.wheel(v(drum.x + 0.09, drum.y, drum.z), 0.06, 0.05, collar);
+    f.box(v(drum.x + 0.13, drum.y + 0.17, drum.z), v(0.035, 0.38, 0.05), frame);
+    f.box(v(drum.x + 0.17, drum.y + 0.35, drum.z), v(0.14, 0.05, 0.05), collar);
+}
+
+pub fn previewLadder(part: Part) void {
+    const raised = part == .ladder_iron;
+    const l = terrain.Ladder{ .x = 0, .z = 0, .dx = 0, .dz = -1, .low = -arena.floor_y, .high = 1.75 - arena.floor_y, .foot = 0, .top = 0, .raised = raised };
+    if (raised) {
+        for (0..l.stack().sections()) |section| emitTelescopic(l, section, l.part().band());
+    } else emitLadder(l, l.part().band());
     texCoord(0, 0);
 }
+
+const SectionId = packed struct(u32) { ladder: u16, section: u16 };
 
 const top_tile = 64;
 const ground_tile = 8;
@@ -706,8 +799,8 @@ const LadderBands = struct {
         var changed = std.EnumSet(Sheet).initEmpty();
         cache.version = g.ladder_version;
         for (g.ladders.constSlice(), 0..) |*ladder, i| {
-            const band = cuts.bandFor(.ladder_wood, ladder.look);
-            if (!ladder.look.empty() and band == Part.ladder_wood.band()) cache.version = null;
+            const band = cuts.bandFor(ladder.part(), ladder.look);
+            if (!ladder.look.empty() and band == ladder.part().band()) cache.version = null;
             if (cache.bands[i] != band) changed.insert(if (ladder.raised) .hanging else .walls);
             cache.bands[i] = band;
         }
@@ -784,11 +877,14 @@ fn emitSheet(g: *const terrain.Ground, sheet: Sheet, list: *std.ArrayListUnmanag
         },
         .hanging => for (g.ladders.constSlice(), 0..) |l, i| {
             if (!l.raised) continue;
-            const first = list.items.len;
-            emitLadder(l, cuts.bandFor(.ladder_wood, l.look));
-            var item = grove_mesh.itemFrom(list.items, first) orelse continue;
-            item.id = @intCast(i);
-            try items.append(std.heap.page_allocator, item);
+            const band = cuts.bandFor(l.part(), l.look);
+            for (0..l.stack().sections()) |section| {
+                const first = list.items.len;
+                emitTelescopic(l, section, band);
+                var item = grove_mesh.itemFrom(list.items, first) orelse continue;
+                item.id = @bitCast(SectionId{ .ladder = @intCast(i), .section = @intCast(section) });
+                try items.append(std.heap.page_allocator, item);
+            }
         },
     }
 }
@@ -864,16 +960,21 @@ pub fn ground(g: *const terrain.Ground, view: grove_mesh.View, shader: rl.Shader
 
 pub const Hanging = struct {
     serial: u64 = 0,
-    lifts: [terrain.max_ladders]f32 = @splat(0),
+    stacks: [terrain.max_ladders]terrain.Ladder.Stack = @splat(.{}),
 
     pub fn of(g: *const terrain.Ground) Hanging {
         var hanging = Hanging{ .serial = g.serial };
-        for (g.ladders.constSlice(), hanging.lifts[0..g.ladders.len]) |l, *lift| lift.* = l.hang();
+        for (g.ladders.constSlice(), hanging.stacks[0..g.ladders.len]) |l, *stack| stack.* = l.stack();
         return hanging;
+    }
+
+    fn lift(hanging: *const Hanging, item: *const grove_mesh.Item) f32 {
+        const id: SectionId = @bitCast(item.id);
+        return hanging.stacks[id.ladder].lift(id.section);
     }
 };
 
-// Raised ladders bake at their foot and slide down through the model transform.
+// Each section bakes where it lands and slides down through the model transform.
 pub fn hangingLadders(hanging: *const Hanging, view: grove_mesh.View, shader: rl.Shader, model: ?i32) void {
     if (ground_mesh.serial != hanging.serial) return;
     const batch = ground_mesh.sheet(.hanging);
@@ -882,16 +983,40 @@ pub fn hangingLadders(hanging: *const Hanging, view: grove_mesh.View, shader: rl
     defer paper.endVertexArrays();
     const transform = paper.ModelUniform.init(shader, projection, model);
     defer transform.reset();
-    for (batch.items) |*item| {
-        const lift = hanging.lifts[item.id];
-        var lifted = item.*;
-        lifted.center.y += lift;
-        if (!view.sees(lifted)) continue;
-        transform.put(rl.math.matrixTranslate(0, lift, 0));
-        var once = paper.Run.Once{ .run = .{ .first = item.first, .count = item.count } };
+    var runs = LiftedRuns{ .items = batch.items, .hanging = hanging, .view = view };
+    while (runs.next()) |lifted| {
+        transform.put(rl.math.matrixTranslate(0, lifted.lift, 0));
+        var once = paper.Run.Once{ .run = lifted.run };
         array.drawRuns(&once);
     }
 }
+
+const LiftedRuns = struct {
+    items: []const grove_mesh.Item,
+    hanging: *const Hanging,
+    view: grove_mesh.View,
+    index: usize = 0,
+
+    fn next(r: *LiftedRuns) ?struct { run: paper.Run, lift: f32 } {
+        var run: ?paper.Run = null;
+        var shared: f32 = 0;
+        while (r.index < r.items.len) : (r.index += 1) {
+            const item = &r.items[r.index];
+            const lift = r.hanging.lift(item);
+            var lifted = item.*;
+            lifted.center.y += lift;
+            const seen = r.view.sees(lifted);
+            if (run) |*open| {
+                if (!seen or lift != shared or open.first + open.count != item.first) break;
+                open.count += item.count;
+            } else if (seen) {
+                run = .{ .first = item.first, .count = item.count };
+                shared = lift;
+            }
+        }
+        return .{ .run = run orelse return null, .lift = shared };
+    }
+};
 
 fn waterSheet(g: *const terrain.Ground) ?*const grove_mesh.Batch {
     if (g.flat) return null;
@@ -1132,7 +1257,7 @@ test "bounded wall tiles emit the same vertices and draw items as a full floor" 
     }
 }
 
-test "ladder wood only rebakes the affected sheet when its texture band changes" {
+test "a ladder material only rebakes the affected sheet when its texture band changes" {
     var map = World{};
     defer map.deinit();
     const foot = try @import("game_fixture.zig").ladderCliff(&map, false);
@@ -1142,12 +1267,13 @@ test "ladder wood only rebakes the affected sheet when its texture band changes"
     g.buildEditorSurface(&map);
     var bands = LadderBands{};
     var cuts = wardrobe.Cuts{};
+    _ = bands.update(g, &cuts);
     try std.testing.expectEqual(@as(usize, 0), bands.update(g, &cuts).count());
     for ([_]u32{ foot, raised }, [_]Sheet{ .walls, .hanging }, 0..) |id, sheet, i| {
         const p = map.get(id).?;
-        const wood = p.tailoring.at(.ladder_wood);
-        wood.set.insert(.red);
-        wood.values.red = @intCast(50 + i);
+        const material = p.tailoring.at(terrain.Ladder.partOf(p.raised));
+        material.set.insert(.red);
+        material.values.red = @intCast(50 + i);
         g.recolorLadder(p);
         _ = bands.update(g, &cuts);
         try std.testing.expect(bands.version == null);
@@ -1155,14 +1281,14 @@ test "ladder wood only rebakes the affected sheet when its texture band changes"
         const changed = bands.update(g, &cuts);
         try std.testing.expect(bands.version == g.ladder_version);
         try std.testing.expect(changed.count() == 1 and changed.contains(sheet));
-        wood.values.red += 10;
+        material.values.red += 10;
         g.recolorLadder(p);
         try cuts.sync(map.placements.items);
         try std.testing.expectEqual(@as(usize, 0), bands.update(g, &cuts).count());
     }
 }
 
-test "a raised ladder bakes into the hanging sheet at its foot and lifts by its hang" {
+test "a raised ladder bakes each section where it lands and lifts them to the lip" {
     const gpa = std.heap.page_allocator;
     var map = World{};
     defer map.deinit();
@@ -1179,21 +1305,34 @@ test "a raised ladder bakes into the hanging sheet at its foot and lifts by its 
         item_list.deinit(gpa);
     };
     for ([_]Sheet{ .walls, .hanging }) |sheet| try canvas.record(sheets.getPtr(sheet), emitSheet, .{ g, sheet, sheets.getPtr(sheet), items.getPtr(sheet), &.{}, &cuts });
-    var alone = std.ArrayListUnmanaged(StoneVertex){};
-    defer alone.deinit(gpa);
     const raised = g.ladders.get(1);
-    try canvas.record(&alone, emitLadder, .{ raised, cuts.bandFor(.ladder_wood, raised.look) });
-    try std.testing.expectEqual(@as(usize, 1), items.get(.hanging).items.len);
-    try std.testing.expectEqual(@as(u32, 1), items.get(.hanging).items[0].id);
-    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(alone.items), std.mem.sliceAsBytes(sheets.get(.hanging).items));
-    try std.testing.expect(std.mem.indexOf(u8, std.mem.sliceAsBytes(sheets.get(.walls).items), std.mem.sliceAsBytes(alone.items)) == null);
+    const sections = items.get(.hanging).items;
+    try std.testing.expectEqual(raised.stack().sections(), sections.len);
+    for (sheets.get(.hanging).items) |vertex| try std.testing.expectEqual(Part.ladder_iron.band(), wardrobe.bandAt(vertex.uv.x));
+    for (sheets.get(.walls).items) |vertex| try std.testing.expect(vertex.uv.y < 0 or wardrobe.bandAt(vertex.uv.x) != Part.ladder_iron.band());
 
     var hanging = Hanging.of(g);
-    try std.testing.expectEqual(@as(f32, 0), hanging.lifts[0]);
-    try std.testing.expectEqual(terrain.Ladder.hang_rise, hanging.lifts[1]);
+    for (sections, 0..) |*item, i| {
+        try std.testing.expectEqual(SectionId{ .ladder = 1, .section = @intCast(i) }, @as(SectionId, @bitCast(item.id)));
+        var low = std.math.inf(f32);
+        for (sheets.get(.hanging).items[item.first..][0..item.count]) |vertex| low = @min(low, vertex.p.y);
+        try std.testing.expectApproxEqAbs(arena.floor_y + raised.stack().foot(i), low, 1e-4);
+        try std.testing.expectApproxEqAbs(raised.hang(), low + hanging.lift(item) - arena.floor_y - raised.low, 1e-4);
+    }
+    var stowed = LiftedRuns{ .items = sections, .hanging = &hanging, .view = .all };
+    for (sections) |*item| {
+        const run = stowed.next().?;
+        try std.testing.expectEqual(paper.Run{ .first = item.first, .count = item.count }, run.run);
+        try std.testing.expectEqual(hanging.lift(item), run.lift);
+    }
+    try std.testing.expect(stowed.next() == null);
     g.ladders.slice()[1].drop = 1;
     hanging = .of(g);
-    try std.testing.expectEqual(@as(f32, 0), hanging.lifts[1]);
+    var landed = LiftedRuns{ .items = sections, .hanging = &hanging, .view = .all };
+    const whole = landed.next().?;
+    try std.testing.expectEqual(sheets.get(.hanging).items.len, whole.run.count);
+    try std.testing.expectEqual(@as(f32, 0), whole.lift);
+    try std.testing.expect(landed.next() == null);
 }
 
 test "skipping flat cells outside the terrain window preserves top runs" {

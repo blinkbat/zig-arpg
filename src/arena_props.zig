@@ -226,10 +226,11 @@ pub const Brazier = struct {
 
     pub const Fire = struct { light: f32, smoke: f32, flame_width: f32, flame_rise: f32 };
     const bowl_fire = Fire{ .light = 1, .smoke = 1, .flame_width = 0.83, .flame_rise = 0.59 };
+    const camp_fire = Fire{ .light = 3, .smoke = bowl_fire.smoke, .flame_width = bowl_fire.flame_width, .flame_rise = bowl_fire.flame_rise };
     const torch_fire = Fire{ .light = 0.42, .smoke = 0.48, .flame_width = 0.235, .flame_rise = 0.38 };
     const lantern_fire = Fire{ .light = 0.42, .smoke = 0, .flame_width = 0.105, .flame_rise = 0.15 };
     const cold_glow = Fire{ .light = 0.3, .smoke = 0, .flame_width = 0.83, .flame_rise = 0.45 };
-    pub const dimmest_light = @min(bowl_fire.light, torch_fire.light, lantern_fire.light, cold_glow.light);
+    pub const dimmest_light = @min(bowl_fire.light, camp_fire.light, torch_fire.light, lantern_fire.light, cold_glow.light);
     const kindle_time: f32 = 0.35;
     const snuff_time: f32 = 0.3;
     const lantern_glow = v(0, 0.05, 0);
@@ -238,7 +239,8 @@ pub const Brazier = struct {
 
     fn fullFire(b: Brazier) Fire {
         return switch (b.kind) {
-            .brazier, .campfire => bowl_fire,
+            .brazier => bowl_fire,
+            .campfire => camp_fire,
             .standing_torch, .wall_torch, .wunda => torch_fire,
             .lantern_post, .wagon => lantern_fire,
             .frost_bowl => cold_glow,

@@ -106,7 +106,7 @@ pub fn advanceHazards(g: *Game, area: *arena.Arena, can_hit: bool) void {
     const out = g.hazards.step(hazardTarget(g, can_hit), area, &g.fx);
     if (out.struck) |away| game_harm.receiveHit(g, null, .{ .damage = foe_model.Lantern.blows.get(.spit).damage, .away = away, .crushing = false }, area);
     if (out.burn != 0 and g.state == .playing) {
-        game_harm.hurt(g, out.burn, area);
+        game_harm.hurt(g, out.burn, .exposure, area);
         g.fx.burst(.goo, g.pos, zero, 6, 0.4);
         game_harm.jolt(&g.feel, .{ .shake = 0.12, .low = 0.25, .high = 0.2 });
     }
@@ -151,6 +151,7 @@ pub fn advanceArrows(g: *Game, area: *arena.Arena, can_hit: bool) void {
         const outcome = arrow.advance(foes, area);
         const passage = passFires(g, from, arrow.flight.tip, arrow.seeker(), area);
         arrow.crossed(&passage, foes, area);
+        if (arrow.burning()) area.kindleKegs(from, arrow.flight.tip, arena.Keg.brush);
         trailCharge(g, arrow);
         switch (outcome) {
             .clear => {},
@@ -181,12 +182,14 @@ pub fn fireBolt(g: *Game, area: *arena.Arena) void {
     const aimed = g.target != null;
     var tip = game_attack.castPoint(g);
     var dir = g.aimProjectile(tip, Firebolt.pitch);
-    if (!aimed) if (Firebolt.coldFire(chest, g.face, Firebolt.reach, &g.foes, area)) |mark| {
+    if (!aimed) if (Firebolt.ignitable(chest, g.face, Firebolt.reach, &g.foes, area)) |mark| {
         dir = mark.subtract(chest).normalize();
         tip = chest.add(dir.scale(combat.spell_reach));
     };
     const clear = clearLaunch(&g.fx, chest, tip, dir.negate(), bolt_sparks, area);
-    const passage = passFires(g, chest, if (clear) tip else Flight.coveredTip(chest, tip, area), .firebolt, area);
+    const end = if (clear) tip else Flight.coveredTip(chest, tip, area);
+    const passage = passFires(g, chest, end, .firebolt, area);
+    area.kindleKegs(chest, end, arena.Keg.brush);
     if (!clear) return;
     const damage = game_attack.spellDamage(g, hero_action.spellTuning(.firebolt, false));
     var bolt = Firebolt{ .flight = .{ .tip = tip, .dir = dir }, .damage = damage, .aimed = aimed };
@@ -201,6 +204,7 @@ pub fn advanceFirebolts(g: *Game, area: *arena.Arena, can_hit: bool) void {
         const foes: []const Foe = if (can_hit) &g.foes else &.{};
         const result = bolt.advance(foes, area);
         const passage = passFires(g, from, bolt.flight.tip, .firebolt, area);
+        area.kindleKegs(from, bolt.flight.tip, arena.Keg.brush);
         if (result == .clear) {
             if (passage.switches) bolt.steer(foes, area);
             continue;
@@ -235,8 +239,10 @@ pub fn projectileTarget(g: *const Game, before: V, can_hit: bool) ?projectiles.H
 pub fn advanceFireballs(g: *Game, before: V, area: *arena.Arena, can_hit: bool) void {
     var i = g.fireballs.len;
     while (projectiles.nextFlying(&g.fireballs, &i, projectiles.Fireball.vanish)) |ball| {
+        const from = ball.flight.tip;
         const event = ball.advance(projectileTarget(g, before, can_hit), area);
         const at = ball.flight.tip;
+        area.kindleKegs(from, at, projectiles.Fireball.radius);
         const dir = ball.flight.dir;
         switch (event) {
             .clear => if (g.fx.random().float(f32) < 27 * tick) {

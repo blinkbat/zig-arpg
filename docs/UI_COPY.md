@@ -15,9 +15,10 @@ Keep the crystal menu fade dark gray. Balance the saving crystal over the visibl
 | Context | Wording |
 | --- | --- |
 | Currency, pickup, recovery plant | **Fragments**, **Cracked Fragment**, **Crystalline Bud** |
-| **Tome → Equipment** | Put the name under each weapon icon. Use `Empty` for unfilled hands and `Ring I` through `Ring IV` for rings. Keep details such as `Two-handed`. |
+| **Tome → Equipment** | Put the name under each weapon icon in a slot. In the item grid, caption only equipped pieces, with their slot. Name worn armor the same way. Use `Empty` for unfilled hands, the slot name for unworn armor and `Ring I` through `Ring IV` for rings. Keep details such as `Two-handed`. Give armor as plain numbers under `Armor` and `Total armor`, without percentages. |
 | Controls | `Switch right-hand weapon` and `Switch left-hand weapon` |
-| Quantities | Count arrows and flask charges on icons. Pair a pickup name with one detail, such as `+… Fragments`. |
+| Quantities | Count arrows and flask charges on icons. Pair a pickup name with one detail, such as `+… arrows` or `Item x…`. |
+| **Tome → Items** | Count stacks on icons. Use `Use` and `Use several` for the actions. |
 
 [Equipment](../src/equipment_view.zig) · [HUD](../src/hud_play.zig)
 

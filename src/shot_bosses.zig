@@ -415,6 +415,42 @@ pub fn captureMotherLantern(renderer: *lighting.Renderer, looks: Looks, area: *a
         try sceneTile(&sheet, i, renderer, &g, lookFrom(target.add(view), target, 8.6), vision.noon, g.time, looks, area);
     }
     try sheet.save("mother-lantern-model.png");
+    try captureAntennae(renderer, &g, looks, area);
+}
+
+fn captureAntennae(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena) !void {
+    const hero = v(0.8, 0, 4.6);
+    const focus = v(0, 3, 0.8);
+    const view = lookFrom(focus.add(play_camera.offset), focus, 11);
+    const clocks = [_]f32{ 0.02, 0.08, 0.16, 0.24, 0.9, 1.6, 2.4, 3.4 };
+    var resting = capture_image.Sheet.init(clocks.len, 4, 640, 560);
+    defer resting.deinit();
+    const f = &g.foes[0];
+    f.face = calc.dirXZ(f.pos, hero);
+    f.lantern_motion = .init(f);
+    g.pos = hero;
+    for (clocks, 0..) |clock, i| {
+        f.lantern_motion.?.clock = clock;
+        try sceneTile(&resting, i, renderer, g, view, vision.noon, g.time, looks, area);
+    }
+    try resting.save("mother-lantern-antennae-rest.png");
+    const beats = [_]LanternBeat{
+        .{ .move = .snap, .at = 0.5 },
+        .{ .move = .sweep, .at = 0.5 },
+        .{ .move = .sweep, .at = 0.85 },
+        .{ .move = .stab, .at = 0.6 },
+        .{ .move = .flash, .at = 0.9 },
+        .{ .move = .spit, .at = 0.05, .after = true },
+        .{ .move = .threads, .at = 0.6 },
+        .{ .move = .rouse, .at = 0.8 },
+    };
+    var acting = capture_image.Sheet.init(beats.len, 4, 640, 560);
+    defer acting.deinit();
+    for (beats, 0..) |beat, i| {
+        try playLantern(g, beat, hero, area);
+        try sceneTile(&acting, i, renderer, g, view, vision.noon, g.time, looks, area);
+    }
+    try acting.save("mother-lantern-antennae.png");
 }
 
 pub const LanternBeat = struct {
@@ -711,7 +747,7 @@ pub fn captureLanternFight(renderer: *lighting.Renderer, font: rl.Font, looks: L
         try capture(renderer, font, &g, vision.midnight, play, shot.name, area);
     }
     inline for (.{ false, true }) |pad| {
-        g.target = 0;
+        g.target = .{ .foe = 0 };
         g.target_tail = pad;
         try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, pad, if (pad) "mother-lantern-tail-pad.png" else "mother-lantern-body-keyboard.png", area);
     }

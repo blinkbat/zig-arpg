@@ -250,7 +250,7 @@ pub const Ground = struct {
     pub fn recolorLadder(g: *Ground, p: *const placement.Placement) void {
         for (g.ladders.slice()) |*ladder| {
             if (ladder.id != p.id) continue;
-            ladder.look = p.tailoring.of(.ladder_wood);
+            ladder.look = p.tailoring.of(ladder.part());
             g.ladder_version +%= 1;
             break;
         }
@@ -360,21 +360,7 @@ pub const Ground = struct {
         }
         for (w.placements.items) |p| {
             if (p.kind != .ladder) continue;
-            const site = cliffCells(p, g.hx, g.hz) orelse continue;
-            const x, const z = site.midpoint();
-            g.ladders.append(.{
-                .x = x,
-                .z = z,
-                .dx = site.dx,
-                .dz = site.dz,
-                .low = g.cells[site.foot].y,
-                .high = g.cells[site.top].y,
-                .foot = @intCast(site.foot),
-                .top = @intCast(site.top),
-                .id = p.id,
-                .raised = p.raised,
-                .look = p.tailoring.of(.ladder_wood),
-            }) catch break;
+            g.ladders.append(Ladder.of(p, g) orelse continue) catch break;
         }
         g.buildCorners(w.placements.items, &shaped);
         g.route_blocked = .empty;

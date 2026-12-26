@@ -262,12 +262,12 @@ test "Toad catches a roll at launch but a roll near the peak escapes the dive" {
         defer y.close();
         const g = &y.g;
         const f = y.begin(.slam, 6.3);
-        g.target = 0;
+        g.target = .{ .foe = 0 };
         for (0..sim_time.ticksOf(f.attack().tell)) |_| {
             if (f.timer <= lead) break;
             g.update(.{}, y.area);
         }
-        try expect(f.pos.y > 0 and f.state == .windup and g.target == 0);
+        try expect(f.pos.y > 0 and f.state == .windup and g.lockedFoe() == 0);
         if (lead <= 0.53) try expect(f.pos.y > 2 and g.lockElevation() > 0.2);
         const at = f.pos;
         g.update(.{ .roll = true, .move = v(1, 0, 0) }, y.area);

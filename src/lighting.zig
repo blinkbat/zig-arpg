@@ -391,7 +391,7 @@ pub const Renderer = struct {
     fn castMovingShadows(r: *Renderer, actors: *const art.Actors, scene: stone_art.Props) void {
         const view = art.passView(scene);
         actors.castShadows(&r.figures, view, r.shadow, r.shadow_uniforms);
-        r.grove.drawMovingShadows(r.shadow, view, actors.boulderPoses(), r.shadow_uniforms);
+        r.grove.drawMovingShadows(r.shadow, view, actors.loosePoses(), r.shadow_uniforms);
         r.drawLiveShadows();
     }
 
@@ -627,7 +627,7 @@ pub const Renderer = struct {
 
     fn drawScenery(r: *Renderer, scene: stone_art.Props, view: grove_mesh.View, actors: *const art.Actors) void {
         art.world(&r.grove, view, .view, r.surface, scene);
-        r.grove.drawBoulders(r.surface, view, actors.boulderPoses(), .{ .surface = .{ .model = r.uniforms.get(.model), .opacity = r.uniforms.get(.boulderOpacity) } });
+        r.grove.drawLoose(r.surface, view, actors.loosePoses(), .{ .surface = .{ .model = r.uniforms.get(.model), .opacity = r.uniforms.get(.boulderOpacity) } });
         ground_art.hangingLadders(&actors.ladders, view, r.surface, r.uniforms.get(.model));
         r.figures.chests.mesh.draw(r.surface, r.paper.id);
         r.drawDithered(&r.figures.campers.mesh);
@@ -716,7 +716,7 @@ pub const Renderer = struct {
         const imps = for (effects.visible_foes.constSlice()) |i| {
             if (impPose(actors, i) != null) break true;
         } else false;
-        if (effects.cinders.len > 0 or actors.fireballs.len > 0 or imps or effects.burningArrows(g)) r.flamePass(g.time, drawFoeFire, .{ effects, actors, g, region });
+        if (effects.cinders.len > 0 or actors.fireballs.len > 0 or actors.blasts.len > 0 or imps or effects.burningArrows(g)) r.flamePass(g.time, drawFoeFire, .{ effects, actors, g, region });
         r.set(.solidFoe, false);
     }
 
@@ -740,6 +740,7 @@ pub const Renderer = struct {
             effects_art.drawImpFire(effects.camera, pose, actors.visibility[i]);
         }
         effects_art.drawFlyingFire(effects, actors.fireballs.constSlice(), g, region);
+        effects_art.drawBlasts(effects.camera, actors.blasts.constSlice(), region);
     }
 
     fn drawOpaqueFoeMeshes(r: *Renderer, actors: *const art.Actors, visible: []const usize, meshes: *const [foe_kind.slots]paper.Mesh, region: ?*const grove_mesh.View) void {

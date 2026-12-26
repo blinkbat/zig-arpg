@@ -99,6 +99,7 @@ fn variationHeading(model: Model) ?[:0]const u8 {
             .bedroll => "Across bedrolls",
             .ricochet_stone => "Across ricochet stones",
             .hook_pole => "Across hook-poles",
+            .explosive_barrel => "Across explosive barrels",
             .bellcap => "Across bellcaps",
             .tablecap => "Across tablecaps",
             .snag => "Across snags",

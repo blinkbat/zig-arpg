@@ -107,12 +107,11 @@ const hero_flash_visible: f32 = 0.19;
 const GroundJolt = struct { began: f32, strength: f32, duration: f32 };
 
 pub const fireball_slots = foe_slots;
-pub const gas_slots = foe_slots;
-comptime {
+pub const gas_slots = foe_slots * clouds: {
     const spacing = foe_model.sporeling_blows.get(.leap).cooldown * sporeling.cooldown_scale[0];
     const lifetime = @as(f32, @floatFromInt(GasCloud.Kind.spores.duration())) * tick;
-    if (sim_time.overlap(lifetime, spacing) > 1) @compileError("gas_slots allows one active cloud per foe");
-}
+    break :clouds sim_time.overlap(lifetime, spacing);
+};
 
 pub const flock_capacity = arena.PlacementCap.birds.drawn();
 pub const chest_capacity = arena.PlacementCap.chests.drawn();
@@ -295,6 +294,8 @@ pub const Traveler = struct {
     arrows: u8 = hero_action.starting_arrows,
     loadout: progression.Loadout = .{},
     gear_access: progression.GearAccess = .all,
+    outfit: @import("armor.zig").Outfit = .{},
+    pouch: @import("consumables.zig").Pouch = .{},
     lantern: bool = true,
     passives: progression.Tree = .{},
     memorized: ?progression.Spell = null,
@@ -306,6 +307,7 @@ pub const Traveler = struct {
 
     pub const castManaCost = game_attack.castManaCost;
     pub const flaskCharges = game_hero.flaskCharges;
+    pub const useItems = game_hero.useItems;
 };
 
 pub const Game = struct {
@@ -345,7 +347,7 @@ pub const Game = struct {
     luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x7069622d74726970),
     lava_damage: sim_time.Debt = .{},
     bubble_stir: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x6d75726b),
-    target: ?usize = null,
+    target: ?targeting.Target = null,
     target_tail: bool = false,
     target_hidden_since: ?f32 = null,
     vision: vision.Vision = .{},
@@ -446,8 +448,18 @@ pub const Game = struct {
         return .{ .pos = g.pos, .foes = &g.foes, .vision = &g.vision, .sight_loss = g.traveler.ailments.sightLoss() };
     }
 
-    pub fn setTarget(g: *Game, next: ?usize) void {
-        if (g.target != next) g.target_hidden_since = null;
+    pub fn lockedFoe(g: *const Game) ?usize {
+        const target = g.target orelse return null;
+        return if (target == .foe) target.foe else null;
+    }
+
+    pub fn lockedKeg(g: *const Game) ?targeting.Target.Mark {
+        const target = g.target orelse return null;
+        return if (target == .keg) target.keg else null;
+    }
+
+    pub fn setTarget(g: *Game, next: ?targeting.Target) void {
+        if (!std.meta.eql(g.target, next)) g.target_hidden_since = null;
         g.target = next;
     }
 
@@ -459,12 +471,15 @@ pub const Game = struct {
     }
 
     pub fn lockedFacing(g: *const Game, fallback: V) ?V {
-        return targeting.lockedFacing(g.pos, &g.foes[g.target orelse return null], g.target_tail, fallback);
+        return switch (g.target orelse return null) {
+            .foe => |i| targeting.lockedFacing(g.pos, &g.foes[i], g.target_tail, fallback),
+            .keg => |mark| calc.faceToward(g.pos, mark.heart, fallback),
+        };
     }
 
     pub fn lockElevation(g: *const Game) f32 {
         if (g.resting != null or g.climb != null) return 0;
-        return targeting.lockElevation(g.pos, &g.foes[g.target orelse return 0], g.target_tail);
+        return targeting.lockElevation(g.pos, &g.foes[g.lockedFoe() orelse return 0], g.target_tail);
     }
 
     pub fn takeTraveler(g: *Game, source: *const Game) void {
@@ -608,6 +623,7 @@ pub const Game = struct {
         g.traveler.loadout = .unarmed;
         g.pending_loadout = null;
         g.traveler.gear_access = .unarmed;
+        g.traveler.outfit = .{};
         g.traveler.tips.sword = .{};
         g.traveler.tips.bow = .{};
         g.traveler.tips.buckler = .{};
@@ -665,6 +681,7 @@ pub const Game = struct {
         area.resetFogDoors();
         area.resetLadders();
         area.resetBoulders();
+        area.resetKegs();
         area.resetFires();
         g.enterLoadedMap(area);
     }
@@ -817,9 +834,10 @@ pub const Game = struct {
     }
 
     pub fn aimProjectile(g: *const Game, origin: V, fallback_pitch: f32) V {
-        const dir = if (g.target) |index| aim: {
-            break :aim g.foes[index].aimPoint(g.target_tail).subtract(origin);
-        } else v(g.face.x, fallback_pitch, g.face.z);
+        const dir = if (g.target) |target| switch (target) {
+            .foe => |i| g.foes[i].aimPoint(g.target_tail),
+            .keg => |mark| mark.heart,
+        }.subtract(origin) else v(g.face.x, fallback_pitch, g.face.z);
         return if (rl.math.vector3LengthSqr(dir) == 0) g.face else rl.math.vector3Normalize(dir);
     }
 
@@ -941,7 +959,7 @@ pub const Game = struct {
         heading: V,
         walking: bool = false,
         sprinted: bool = false,
-        lock: ?struct { index: usize, hero: V, foe: V } = null,
+        lock: ?struct { target: targeting.Target, hero: V, at: V } = null,
     };
 
     pub fn advanceScriptedTick(g: *Game, input: Input, area: *arena.Arena, map: ?*const world_file.World, held: bool) void {
@@ -1045,8 +1063,8 @@ pub const Game = struct {
 
     fn finishLock(g: *Game, step: *const Step, area: *arena.Arena) void {
         const unchanged = if (step.lock) |lock|
-            g.state == .playing and g.target == lock.index and targeting.eligible(&g.foes[lock.index]) and
-                std.meta.eql(lock.hero, g.pos) and std.meta.eql(lock.foe, g.foes[lock.index].pos)
+            g.state == .playing and std.meta.eql(g.target, lock.target) and g.sight().stands(lock.target, area) and
+                std.meta.eql(lock.hero, g.pos) and std.meta.eql(lock.at, g.sight().position(lock.target))
         else
             false;
         if (!unchanged) g.refreshTarget(area);

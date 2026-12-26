@@ -559,7 +559,7 @@ const Fight = struct {
 
     fn reset(_: *const Fight, g: *sim.Game, area: *arena.Arena) void {
         driver.restart(g, editor_view.day_phase, area);
-        driver.restoreStartingCharacter(g, .{});
+        driver.restoreStartingCharacter(g, .everything);
         g.traveler.tips.skipPausing();
         g.foes[0].restartPursuit(.chase);
     }

@@ -194,7 +194,7 @@ pub const GasCloud = struct {
         }
     };
     pub const lifetime: u16 = ticksOf(8);
-    pub const spore_lifetime: u16 = ticksOf(3.4);
+    pub const spore_lifetime: u16 = ticksOf(6);
     pub const interval: u16 = ticksOf(pulse_time);
     pub const damage: u16 = 15;
     pub const foe_damage: u8 = 5;

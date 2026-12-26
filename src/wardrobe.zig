@@ -181,6 +181,7 @@ pub const Model = enum {
     bedroll,
     ricochet_stone,
     hook_pole,
+    explosive_barrel,
 
     pub fn fullName(m: Model) [:0]const u8 {
         return switch (m) {
@@ -230,6 +231,7 @@ pub const Model = enum {
             .bedroll => "Bedroll",
             .ricochet_stone => "Ricochet stone",
             .hook_pole => "Hook-pole",
+            .explosive_barrel => "Explosive barrel",
             .pib => "Pib",
             .slime => "Mold Slime",
             .tree => "Tree",
@@ -312,10 +314,10 @@ pub const Model = enum {
     pub fn group(m: Model) Group {
         return switch (m) {
             .hero, .bird, .fish, .rat, .fireflies, .great_twinned_toad, .luido, .wunda, .wolf => .units,
-            .tree, .bush, .snag, .fungal_snag, .stump, .arch, .pier, .wall, .gate, .boulder, .rock, .shipwreck, .crate, .barrel, .rope_bridge, .wood_bridge, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table => .props,
+            .tree, .bush, .snag, .fungal_snag, .stump, .arch, .pier, .wall, .gate, .boulder, .rock, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table => .props,
             .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll, .plank, .floating_crate, .floating_barrel, .floating_plank, .cliff_vines => .decor,
             .floor => .ground,
-            .chest, .cracked_fragment, .crystal, .crystalline_bud, .cave, .iron_gate, .fog_door, .ladder, .trunk_bridge, .snag_bridge, .hook_pole, .brazier, .standing_torch, .wall_torch, .frost_bowl, .ricochet_stone => .interactables,
+            .chest, .cracked_fragment, .crystal, .crystalline_bud, .cave, .iron_gate, .fog_door, .ladder, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .hook_pole, .brazier, .standing_torch, .wall_torch, .frost_bowl, .ricochet_stone, .explosive_barrel => .interactables,
             inline else => |model| if (comptime model.foeKind() != null) .units else @compileError("missing model group for " ++ @tagName(model)),
         };
     }
@@ -366,7 +368,7 @@ pub const Model = enum {
             .iron_gate => &.{.gate_iron},
             .cave => &.{ .cave_stone, .door_vines },
             .cliff_vines => &.{.cliff_vine_leaves},
-            .ladder => &.{.ladder_wood},
+            .ladder => &.{ .ladder_wood, .ladder_iron },
             .crystalline_bud => &.{ .bud_crystal, .bud_stem, .bud_motes },
             .bird => &.{.plumage},
             .rat => &.{.fur},
@@ -453,6 +455,7 @@ pub const Model = enum {
             .bedroll => &.{ .bedroll_blanket, .bedroll_lining, .bedroll_strap },
             .ricochet_stone => &.{ .ricochet_frame, .ricochet_plate },
             .hook_pole => &.{ .hook_pole_wood, .hook_pole_iron, .hook_pole_wrap, .hook_pole_stone },
+            .explosive_barrel => &.{ .explosive_barrel_wood, .explosive_barrel_trim },
         };
     }
 };
@@ -543,6 +546,7 @@ pub const Part = enum {
     door_vines,
     cliff_vine_leaves,
     ladder_wood,
+    ladder_iron,
     pickup_glow,
     rest_crystal,
     rest_glow,
@@ -726,6 +730,8 @@ pub const Part = enum {
     fungal_snag_stems,
     ricochet_frame,
     ricochet_plate,
+    explosive_barrel_wood,
+    explosive_barrel_trim,
 
     pub fn savedPart(p: Part) Part {
         return switch (p) {
@@ -947,10 +953,10 @@ pub const Part = enum {
             .cattail_heads => "Heads",
             .stems => "Stems",
             .petals => "Petals",
-            .wreck_wood, .debris_wood, .barrel_wood, .plank_wood, .floating_crate_wood, .floating_barrel_wood, .floating_plank_wood => "Timber",
+            .wreck_wood, .debris_wood, .barrel_wood, .plank_wood, .floating_crate_wood, .floating_barrel_wood, .floating_plank_wood, .explosive_barrel_wood => "Timber",
             .chest_wood, .ladder_wood => "Wood",
-            .chest_trim => "Trim",
-            .gate_iron => "Iron",
+            .chest_trim, .explosive_barrel_trim => "Trim",
+            .gate_iron, .ladder_iron => "Iron",
             .fog_mist => "Unsealed",
             .fog_sealed => "Sealed",
             .cave_stone => "Stone",
@@ -995,7 +1001,7 @@ pub const Part = enum {
 
     // Parts out of sight until something calls for them, which a check has to bring out to see.
     pub fn staged(p: Part) bool {
-        return p.fogDoor() or p.stool() or p == .neruj_spores or p == .brawler_chanterelle;
+        return p.fogDoor() or p.stool() or p == .neruj_spores or p == .brawler_chanterelle or p == .ladder_iron;
     }
 
     pub fn colorOnly(p: Part) bool {
@@ -1220,6 +1226,8 @@ pub const Part = enum {
             .petals => 0xf0cf62,
             .wreck_wood => 0x917252,
             .debris_wood, .barrel_wood, .plank_wood, .floating_crate_wood, .floating_barrel_wood, .floating_plank_wood => 0xa17d53,
+            .explosive_barrel_wood => 0xb0342c,
+            .explosive_barrel_trim => 0xe9e2d2,
             .chest_wood => 0xa87c50,
             .chest_trim => 0xf1e28a,
             .gate_iron => 0x727c81,
@@ -1228,6 +1236,7 @@ pub const Part = enum {
             .cave_stone => 0x77776d,
             .door_vines, .cliff_vine_leaves => 0x66844c,
             .ladder_wood => 0x6e5539,
+            .ladder_iron => 0x727c81,
             .pickup_glow => 0xffffff,
             .rest_crystal => 0x618cbc,
             .rest_glow => 0xa5cef5,
@@ -1375,7 +1384,11 @@ pub const Part = enum {
                 m.pattern = .herringbone;
                 m.variance = 30;
             },
-            .rope_planks, .wood_planks, .bridge_frame, .stump_bark, .heartwood, .wreck_wood, .debris_wood => {
+            .explosive_barrel_trim => {
+                m.pattern = .wood_grain;
+                m.variance = 14;
+            },
+            .rope_planks, .wood_planks, .bridge_frame, .stump_bark, .heartwood, .wreck_wood, .debris_wood, .explosive_barrel_wood => {
                 m.pattern = .wood_grain;
                 m.variance = 36;
             },
@@ -1686,7 +1699,7 @@ pub const shader_material_data = blk: {
             .ladder => .world,
             .hero, .pib, .golem => .paper,
             .corruptor, .fungal_warden, .fungal_brawler, .skeleton_warrior, .bird, .rat, .bloat, .sporeling, .fire_imp, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
-            .tree, .bush, .snag, .fungal_snag, .grass, .arch, .pier, .wall, .gate, .brazier, .standing_torch, .wall_torch, .frost_bowl, .trunk_bridge, .snag_bridge, .floor, .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .crate, .barrel, .plank, .floating_crate, .floating_barrel, .floating_plank, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole => .world,
+            .tree, .bush, .snag, .fungal_snag, .grass, .arch, .pier, .wall, .gate, .brazier, .standing_torch, .wall_torch, .frost_bowl, .trunk_bridge, .snag_bridge, .floor, .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .crate, .barrel, .explosive_barrel, .plank, .floating_crate, .floating_barrel, .floating_plank, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole => .world,
         };
         const cover_slot: u32 = if (part.cover()) |painted| @as(u32, @intFromEnum(painted)) + 1 else 0;
         const flags = PartFlags{ .plant = part.procedural(), .local_uv = uv != .world, .paper = uv == .paper, .varied = part.varied(), .masonry = part_models.get(part).ruin() };

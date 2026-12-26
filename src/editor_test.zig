@@ -1851,11 +1851,12 @@ test "eraser respects the footprint and keeps height, deep water, structures and
     e.map.terrain.levels[pond] = -1;
     e.map.terrain.water[pond] = terrain.WaterKind.murkwater.store(0);
     e.map.terrain.cover[pond] = .dirt;
-    for ([_]Kind{ .shipwreck, .arch, .ladder, .slime, .gate, .cave, .crystal, .chest, .location, .fish, .trunk_bridge, .standing_torch, .ricochet_stone }) |kind| {
+    for ([_]Kind{ .shipwreck, .arch, .ladder, .slime, .gate, .cave, .crystal, .chest, .location, .fish, .trunk_bridge, .standing_torch }) |kind| {
         try testing.expect(!Editor.erasable(&.{ .kind = kind, .x = 0, .z = 0 }));
     }
     for (std.enums.values(Kind)) |kind| {
-        if (wardrobe.Model.of(kind).group() == .units or camp.pieceOf(kind) != null) try testing.expect(!Editor.erasable(&.{ .kind = kind, .x = 0, .z = 0 }));
+        const group = wardrobe.Model.of(kind).group();
+        if (group == .units or group == .interactables or camp.pieceOf(kind) != null) try testing.expect(!Editor.erasable(&.{ .kind = kind, .x = 0, .z = 0 }));
     }
     const brittle = try e.map.add(.{ .kind = .boulder, .x = 0.25, .z = 0.25, .brittle = 1 });
     const linked = try e.map.add(.{ .kind = .boulder, .x = 0.25, .z = 0.25, .location_name = map_names.boundedName("drop") });

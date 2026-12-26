@@ -27,6 +27,7 @@ const bindings = controls.bindings;
 const art = @import("hud_art.zig");
 const frame_watch = @import("frame_watch.zig");
 const calc = @import("calc.zig");
+const targeting = @import("targeting.zig");
 const CommandRow = @import("command_row.zig");
 const panel = art.panel;
 const smallBorder = art.smallBorder;
@@ -76,12 +77,30 @@ pub const Prompt = struct {
     }
 };
 
+pub const KegLock = struct {
+    reveal: hud_meters.Reveal = .{},
+    mark: ?targeting.Target.Mark = null,
+
+    pub fn update(k: *KegLock, g: *const sim.Game) f32 {
+        const wanted = if (g.state == .playing) g.lockedKeg() else null;
+        if (k.reveal.stale(g) or k.reveal.value == 0) k.mark = wanted;
+        return k.reveal.update(g, wanted != null and std.meta.eql(wanted, k.mark));
+    }
+};
+
+fn drawLockMark(center: rl.Vector2, opacity: f32, outlined: bool) void {
+    rl.drawCircleGradient(@intFromFloat(@round(center.x)), @intFromFloat(@round(center.y)), 9, rl.Color.white.fade(0.48 * opacity), rl.Color.white.fade(0));
+    if (outlined) rl.drawCircleV(center, 5, art.faded(hud.ink, 0.85 * opacity));
+    rl.drawCircleV(center, 3.1, rl.Color.white.fade(opacity));
+}
+
 const Transitions = struct {
     health_chip: hud_meters.Chip = .{},
     stamina_chip: hud_meters.Chip = .{ .regenerates = true },
     mana_chip: hud_meters.Chip = .{ .regenerates = true },
     foes: [foe_kind.slots]hud_meters.FoeMeter = @splat(.{}),
     empty_foe: hud_meters.Reveal = .{},
+    keg_lock: KegLock = .{},
     boss: hud_meters.BossMeter = .{},
     statuses: std.EnumArray(hud_status.Status, hud_status.StatusMeter) = .initFill(.{}),
     interaction_prompt: Prompt = .{},
@@ -239,7 +258,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, display: Display, cam
         if (!foe_meter.occupied(f, transitions.empty_foe)) continue;
         const health = hud_meters.healthFraction(f);
         const lost = foe_meter.chip.update(g, health, @floatFromInt(f.max_hp));
-        const locked = g.state == .playing and g.target == i;
+        const locked = g.state == .playing and g.lockedFoe() == i;
         const wanted = g.state == .playing and !f.tune().boss and (locked or f.hp != f.max_hp or f.stun != 0 or f.state.disrupted());
         const bar = foe_meter.bar.update(g, wanted);
         const lock = foe_meter.lock.update(g, locked);
@@ -269,11 +288,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, display: Display, cam
         const x = top.x - hud_meters.foe_bar.width / 2;
         const y = top.y;
         if (lock > 0) {
-            const ring = marked * lock;
-            const center_pt = view.toView(projector.?.project(f.aimPoint(g.target_tail)));
-            rl.drawCircleGradient(@intFromFloat(@round(center_pt.x)), @intFromFloat(@round(center_pt.y)), 9, rl.Color.white.fade(0.48 * ring), rl.Color.white.fade(0));
-            if (f.lantern_motion != null) rl.drawCircleV(center_pt, 5, art.faded(hud.ink, 0.85 * ring));
-            rl.drawCircleV(center_pt, 3.1, rl.Color.white.fade(ring));
+            drawLockMark(view.toView(projector.?.project(f.aimPoint(g.target_tail))), marked * lock, f.lantern_motion != null);
         }
         if (bar == 0) continue;
         const b = hud_meters.foe_bar.border;
@@ -286,6 +301,12 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, display: Display, cam
         hud_meters.stunBar(.init(x, y + hud_meters.foe_bar.height + hud_meters.foe_bar.gap, hud_meters.foe_bar.width, hud_meters.foe_bar.stun_height), f.stunLevel(), stunned, visibility);
     }
     transitions.empty_foe = hud_meters.Reveal.settled(g, 0);
+    const keg_lock = transitions.keg_lock.update(g);
+    if (transitions.keg_lock.mark) |mark| if (keg_lock > 0) {
+        if (projector == null) projector = retro.Projector.init(camera, pixels, settings);
+        const shown = g.vision.renderOpacity(g.pos, mark.heart, actors.fade, area);
+        drawLockMark(view.toView(projector.?.project(mark.heart)), shown * keg_lock, false);
+    };
     const banner_now = if (g.state == .playing and g.feel.feedback_time > 0) hud_status.CombatLabel.feedback(g.feel.feedback) else null;
     if (banner_now) |shown| transitions.banner_label = shown;
     const banner = transitions.banner_reveal.update(g, banner_now != null);

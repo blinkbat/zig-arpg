@@ -328,6 +328,18 @@ pub const bindings = struct {
     pub const part = Binding.of(.{ .key = .tab, .button = .RB });
     pub const pattern = Binding.of(.{ .key = .e, .button = .X });
     pub const tune = Binding.of(.{ .key = .g, .button = .LB });
+    pub const page_left = Binding.of(.{ .key = .q, .button = .LB });
+    pub const page_right = Binding.of(.{ .key = .e, .button = .RB });
+    pub const pages = struct {
+        pub fn hint(pad: bool) [:0]const u8 {
+            return byPad(pad, struct {
+                fn text(comptime on_pad: bool) [:0]const u8 {
+                    return page_left.hint(on_pad) ++ " " ++ page_right.hint(on_pad);
+                }
+            }.text);
+        }
+    };
+    pub const remove = Binding.of(.{ .key = .r, .button = .X });
     pub const next_map = Binding.of(.{ .name = "Next map", .key = .tab, .button = .RB });
 };
 
@@ -335,6 +347,9 @@ pub const MenuInput = struct {
     model: bool = false,
     panel: bool = false,
     part: bool = false,
+    page_left: bool = false,
+    page_right: bool = false,
+    remove: bool = false,
     pattern: bool = false,
     tune: bool = false,
     next_map: bool = false,
@@ -1023,6 +1038,10 @@ test "controller edges, trigger threshold, and both motors" {
     try std.testing.expect(!nativeFrame(p, p).input.cycle_flask);
     p.buttons = @intFromEnum(Button.X);
     try std.testing.expect(nativeFrame(p, idle).input.drink_flask and !nativeFrame(p, p).input.drink_flask);
+    inline for (.{ Button.LB, Button.RB }, .{ "page_left", "page_right" }) |bumper, page| {
+        p.buttons = @intFromEnum(bumper);
+        try std.testing.expect(@field(nativeFrame(p, idle).menu, page) and !@field(nativeFrame(p, p).menu, page));
+    }
     try std.testing.expectEqual(@as(u16, 65535), motorSpeed(1));
     try std.testing.expectEqual(@as(u16, 0), motorSpeed(0));
 }

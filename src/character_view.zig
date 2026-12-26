@@ -23,6 +23,7 @@ const v = V.init;
 pub const Page = enum {
     stats,
     equipment,
+    items,
     tome_tree,
     crystal,
     passives,
@@ -37,7 +38,7 @@ pub const Page = enum {
         return page == .tome_tree or page == .passives;
     }
 };
-const tome_tabs = [_]Page{ .stats, .equipment, .tome_tree };
+const tome_tabs = [_]Page{ .stats, .equipment, .items, .tome_tree };
 const CrystalRow = enum {
     passives,
     spells,
@@ -74,6 +75,8 @@ const memory_rows = rows: {
     break :rows rows;
 };
 const Gear = @import("equipment_view.zig");
+const Items = @import("items_view.zig");
+const item_grid = @import("item_grid.zig");
 const bindings = controls.bindings;
 const node_ids = rules.node_ids;
 const tree_stick = struct {
@@ -94,13 +97,14 @@ const crystal_margin: f32 = 48;
 const button_width: f32 = 135;
 const button_height: f32 = 39;
 const tab_gap: f32 = 8;
-const side_width = Gear.details_width;
+const side_width = item_grid.details_width;
 const action_height: f32 = 44;
 
 fn pageName(page: Page) [:0]const u8 {
     return switch (page) {
         .stats => "Stats",
         .equipment => "Equipment",
+        .items => "Items",
         .crystal => "Crystal",
         .passives, .tome_tree => "Passives",
         .spells => "Spells",
@@ -121,11 +125,15 @@ const Panel = struct {
         const height: f32 = switch (page) {
             .crystal => 505,
             .flasks, .spells => 420,
-            .stats, .equipment => 570,
+            .stats, .equipment, .items => 570,
             .tome_tree, .passives => 668,
         };
         const centered = (view.w - width) / 2;
         return .{ .x = if (page.isTome()) centered else @min(crystal_margin, centered), .y = (view.h - height) / 2, .w = width, .h = height };
+    }
+
+    fn bounds(p: Panel) rl.Rectangle {
+        return .init(p.x, p.y, p.w, p.h);
     }
 
     fn node(p: Panel, lens: Viewport, id: rules.NodeId) V {
@@ -182,7 +190,7 @@ const Panel = struct {
         return .init(p.right(), p.y + 398, side_width, action_height);
     }
 
-    fn gearOrigin(p: Panel) V {
+    fn gridOrigin(p: Panel) V {
         return v(p.left(), p.y + 106);
     }
 
@@ -313,6 +321,7 @@ pub const State = struct {
     purchase: ?Purchase = null,
     page: Page = .stats,
     gear: Gear = .{},
+    items: Items = .{},
     focus: rules.NodeId = .root,
     message: ?[:0]const u8 = null,
     opacity: f32 = 0,
@@ -333,7 +342,7 @@ pub const State = struct {
     const Drag = struct { start: V, previous: V, moved: bool = false };
 
     pub fn picking(s: *const State) bool {
-        return s.gear.pick != null or s.memory_pick;
+        return s.gear.pick != null or s.memory_pick or s.items.modal();
     }
 
     pub fn open(page: Page) State {
@@ -373,15 +382,14 @@ pub const State = struct {
     }
 
     pub fn panelBounds(s: *const State, view: hud.View) rl.Rectangle {
-        const p = Panel.init(view, s.shownPage());
-        return .init(p.x, p.y, p.w, p.h);
+        return Panel.init(view, s.shownPage()).bounds();
     }
 
     fn selectPage(s: *State, page: Page) void {
         if (page == s.page) return;
         s.outgoing = s.outgoing orelse s.page;
         s.page = page;
-        s.gear.pick = null;
+        s.gear.cancel();
         s.message = null;
         s.cancelInteraction();
     }
@@ -389,7 +397,7 @@ pub const State = struct {
     pub fn update(s: *State, g: *game.Game, given: controls.Frame, size: V, filter: *const retro.Settings, dt: f32) bool {
         const frame: controls.Frame = if (!s.page.isTome() and g.restCurtain() > 0.5) .{ .pointer = given.pointer } else given;
         var input = frame.menu;
-        if (s.page == .equipment or (!s.page.isTome() and s.page != .passives)) {
+        if (s.page == .equipment or s.page == .items or (!s.page.isTome() and s.page != .passives)) {
             const vertical = s.rest_vertical.vertical(input, dt);
             const horizontal = s.rest_horizontal.horizontal(input, dt);
             input.up = vertical < 0;
@@ -407,9 +415,18 @@ pub const State = struct {
             if (buying.closing and buying.opacity == 0) s.purchase = null;
             return false;
         }
+        s.gear.motion.advance(dt);
+        s.items.advance(dt);
         const back = input.backRequested() or input.tome or input.clicked(mouse, panel.back());
+        if (s.items.modal()) {
+            s.advancePage(fade_step);
+            s.opacity = hud.fadeToward(s.opacity, true, fade_step);
+            const fresh = (controls.Axis{ .minus = frame.menu.left, .plus = frame.menu.right }).step();
+            s.items.updateModal(g, input, fresh, back, mouse, panel.gridOrigin(), panel.bounds());
+            return false;
+        }
         if (back and !s.closing and s.page == .equipment and s.gear.pick != null) {
-            s.gear.pick = null;
+            s.gear.cancel();
             s.cancelInteraction();
             return false;
         }
@@ -437,8 +454,9 @@ pub const State = struct {
                 s.selectPage(tome_tabs[i]);
                 return false;
             };
-            if (input.part) {
-                s.selectPage(calc.stepIn(Page, &tome_tabs, s.page, true));
+            const turn = (controls.Axis{ .minus = input.page_left, .plus = input.page_right or input.part }).step();
+            if (turn != 0) {
+                s.selectPage(calc.stepIn(Page, &tome_tabs, s.page, turn > 0));
                 return false;
             }
         }
@@ -446,7 +464,8 @@ pub const State = struct {
         panel = Panel.init(view, s.page);
         switch (s.page) {
             .stats => {},
-            .equipment => s.gear.update(g, input, mouse, panel.gearOrigin()),
+            .equipment => s.gear.update(g, input, mouse, panel.gridOrigin()),
+            .items => s.items.update(g, input, mouse, panel.gridOrigin()),
             .crystal => {
                 const clicked = chooseRow(&s.crystal_row, input, mouse, panel, crystal_rows.len);
                 if (input.confirm or clicked) switch (crystal_rows[s.crystal_row]) {
@@ -586,8 +605,7 @@ pub const State = struct {
             const haze = crystal_haze.fade(crystal_haze_depth * alpha);
             rl.drawRectangleGradientEx(.init(0, 0, crystal_haze_reach * view.w, view.h), haze, haze, crystal_haze.fade(0), crystal_haze.fade(0));
         }
-        const bounds = rl.Rectangle.init(p.x, p.y, p.w, p.h);
-        hud.borderedPanel(bounds, faded(hud.ink, alpha));
+        hud.borderedPanel(p.bounds(), faded(hud.ink, alpha));
         var title_buf: hud.FittedName = undefined;
         const title_size = 42;
         const title = if (shown == .crystal and g.respawn != null and g.respawn.?.crystal_name.len != 0)
@@ -599,24 +617,29 @@ pub const State = struct {
             for (tome_tabs, 0..) |page, i| button(font, p.tab(i), pageName(page), page == shown, alpha);
         }
         const node_action = NodeAction.forNode(shown, s.focus, g);
-        const footer_alpha = if (s.purchase) |buying| page_alpha * (1 - buying.opacity) else page_alpha;
+        const covered = if (s.purchase) |buying| buying.opacity else s.items.coverOpacity();
+        const footer_alpha = page_alpha * (1 - covered);
         if (footer_alpha > 0) s.drawCommands(shown, g, p, pad, footer_alpha, node_action);
         if (shown.isTree() and page_alpha > 0) {
             board.screen.presentGraphic(&film, seconds, p.board(), page_alpha);
             s.drawTree(font, g, p, shown == .tome_tree, page_alpha, node_action);
             if (s.purchase) |buying| buying.draw(font, p, pad, page_alpha);
-        } else s.drawPage(shown, font, g, p, page_alpha);
+        } else {
+            s.drawPage(shown, font, g, p, page_alpha);
+            if (shown == .items) s.items.drawAmount(font, p.bounds(), pad, page_alpha);
+        }
     }
 
     fn drawCommands(s: *const State, page: Page, g: *const game.Game, p: Panel, pad: bool, alpha: f32, node_action: ?NodeAction) void {
         const footer = p.footer();
         hud.rule(footer.x, footer.y - 6, p.edge(), faded(hud.bronze, alpha));
-        const cancel = (page == .spells and s.memory_pick) or (page == .equipment and s.gear.pick != null);
+        const cancel = (page == .spells and s.memory_pick) or (page == .equipment and s.gear.pick != null) or (page == .items and s.items.modal());
         const back = if (page == .crystal) bindings.back.with(pad, "Leave") else if (cancel) bindings.back.with(pad, "Cancel") else bindings.back.prompt(pad);
         hud.CommandRow.single(p.back(), back, faded(hud.dim, alpha));
         var row = hud.CommandRow{ .pad = pad };
         switch (page) {
             .equipment => s.gear.commands(&row, g),
+            .items => s.items.commands(&row, g),
             .stats => {},
             .crystal => {
                 row.vertical("Move");
@@ -640,7 +663,7 @@ pub const State = struct {
                 row.bind(bindings.panel, "Fit view");
             },
         }
-        if (page.isTome()) row.bind(bindings.part, "Next page");
+        if (page.isTome() and !s.items.modal()) row.action(bindings.pages.hint(pad), "Switch page");
         row.draw(.init(footer.x + button_width, footer.y, footer.width - button_width, footer.height), faded(hud.dim, alpha));
     }
 
@@ -650,7 +673,8 @@ pub const State = struct {
         const dim = faded(hud.dim, alpha);
         switch (page) {
             .stats => drawStats(font, g, p, alpha),
-            .equipment => s.gear.draw(font, g, p.gearOrigin(), p.right(), alpha),
+            .equipment => s.gear.draw(font, g, p.gridOrigin(), p.right(), alpha),
+            .items => s.items.draw(font, g, p.gridOrigin(), p.right(), alpha),
             .passives, .tome_tree => {},
             .crystal => drawRestRows(font, p, crystal_rows, s.crystal_row, alpha),
             .spells => {
@@ -770,7 +794,7 @@ fn fillFor(active: bool, alpha: f32) rl.Color {
     return if (active) hud.bronze.fade(0.40 * alpha) else rl.Color.black.fade(0.22 * alpha);
 }
 
-fn button(font: rl.Font, bounds: rl.Rectangle, text: [:0]const u8, active: bool, alpha: f32) void {
+pub fn button(font: rl.Font, bounds: rl.Rectangle, text: [:0]const u8, active: bool, alpha: f32) void {
     rl.drawRectangleRec(bounds, fillFor(active, alpha));
     hud.center(font, text, bounds.x + bounds.width / 2, bounds.y + (bounds.height - 23) / 2, 21, 0, faded(if (active) hud.ivory else hud.dim, alpha));
 }
@@ -1151,4 +1175,27 @@ test "leaving follows flask allotment on the crystal menu for navigation and cli
         } else return error.CrystalDidNotClose;
         try std.testing.expect(g.resting.?.rising != null and g.restCurtain() > 0.99);
     }
+}
+
+test "both page buttons turn the Tome either way round and an open item menu holds the page" {
+    const size = hud.View.reference;
+    var g = game.Game{ .traveler = .{ .pouch = .{ .counts = .{ .cracked_fragment = 4 } } } };
+    var s = State{};
+    const right = controls.Frame{ .menu = .{ .page_right = true, .part = true } };
+    const left = controls.Frame{ .menu = .{ .page_left = true } };
+    for ([_]controls.Frame{ right, left }) |turn| {
+        for (0..tome_tabs.len) |i| {
+            _ = s.update(&g, turn, size, &.{}, hud.ui_fade);
+            const at = if (turn.menu.page_right) i + 1 else tome_tabs.len - 1 - i;
+            try std.testing.expectEqual(tome_tabs[at % tome_tabs.len], s.page);
+        }
+    }
+    s = .{ .page = .items };
+    _ = s.update(&g, .{ .menu = .{ .confirm = true } }, size, &.{}, hud.ui_fade);
+    try std.testing.expect(s.picking());
+    _ = s.update(&g, right, size, &.{}, hud.ui_fade);
+    try std.testing.expectEqual(Page.items, s.page);
+    _ = s.update(&g, .{ .menu = .{ .back = true } }, size, &.{}, hud.ui_fade);
+    _ = s.update(&g, .{}, size, &.{}, hud.ui_fade);
+    try std.testing.expect(!s.picking() and !s.closing);
 }

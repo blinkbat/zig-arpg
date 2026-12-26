@@ -14,16 +14,17 @@ const calc = @import("calc.zig");
 const CommandRow = @import("command_row.zig");
 
 const arrow_labels = [_][]const u8{ "arrow", "arrows" };
-const gain_text = text_format.Format("+{d} {s}", .{ u32, @max(fragment_label_max, arrow_labels[1].len) });
+const gain_text = text_format.Format("+{d} {s}", .{ u16, arrow_labels[1].len });
+const item_text = text_format.Format("Item x{d}", .{u16});
 const equipment_text = text_format.Format("Equipment x{d}", .{u16});
-pub const ItemGain = text_format.Shared(.{ gain_text, equipment_text });
+pub const ItemGain = text_format.Shared(.{ gain_text, item_text, equipment_text });
 
 pub fn itemGain(entry: loot_model.LootNotices.Entry, buf: *ItemGain) [:0]const u8 {
     return switch (entry.item) {
-        .cracked_fragment => gain_text.print(buf, .{ entry.fragments, fragmentLabel(entry.fragments) }),
+        .cracked_fragment => if (entry.count == 1) "Item" else item_text.print(buf, .{entry.count}),
         .arrows => gain_text.print(buf, .{ entry.count, arrow_labels[@intFromBool(entry.count != 1)] }),
         inline else => |gear| blk: {
-            _ = comptime gear.equipment().?;
+            _ = comptime gear.gear().?;
             break :blk if (entry.count == 1) "Equipment" else equipment_text.print(buf, .{entry.count});
         },
     };

@@ -32,7 +32,7 @@ const choice_keys = blk: {
     break :blk glyphs;
 };
 const choice_key_max = text_format.longestOf(choice_keys);
-pub const TextBuffer = [@max(script.max_text, script.Caption.max) + 1]u8;
+pub const TextBuffer = [script.max_text + 1]u8;
 pub const WrappedRows = [script.Prose.max + 1][]const u8;
 
 pub fn plateWidth(view: hud.View, widest: f32) f32 {

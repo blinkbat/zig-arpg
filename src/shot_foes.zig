@@ -228,7 +228,7 @@ pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.
             .mimic => .{ 0.75, 3.1 },
             .corruptor => .{ 1.65, 4.8 },
             .fungal_warden => .{ 5.1, 12.2 },
-            .fungal_brawler => .{ 1.35 * brawler.scale, 4 * brawler.scale },
+            .fungal_brawler => .{ 1.35 * brawler.largest, 4 * brawler.largest },
             .fire_imp => .{ 0.9, 3.3 },
             .skeleton_warrior => .{ 1.05, 3.4 },
             .golem => .{ 1.30, 4.2 },
@@ -617,7 +617,7 @@ pub fn captureHighBloat(renderer: *lighting.Renderer, font: rl.Font, play: menu.
     scene.foes[0] = .spawn(.bloat, scene.pos.add(v(2.1, 2.8, -0.55)));
     scene.update(.{ .toggle_lock = true }, area);
     for (0..20) |_| scene.update(.{}, area);
-    if (scene.target != 0 or scene.motion.look_up <= 0) return error.HighBloatLockMissing;
+    if (scene.lockedFoe() != 0 or scene.motion.look_up <= 0) return error.HighBloatLockMissing;
     try capture(renderer, font, &scene, vision.noon, play, "lock-on-high-bloat.png", area);
     const target = scene.pos.add(v(0.9, 2.55, -0.3));
     const detail = lookFrom(target.add(v(3, 3.1, 6)), target, 5.9);

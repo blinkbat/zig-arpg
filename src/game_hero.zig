@@ -17,7 +17,6 @@ const world_file = @import("world.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const sim_time = @import("sim_time.zig");
-const loot_model = @import("loot.zig");
 const crystalline_bud = @import("crystalline_bud.zig");
 const hero_motion = @import("hero_motion.zig");
 const mimic = @import("mimic.zig");
@@ -37,7 +36,7 @@ const Step = Game.Step;
 const Tips = game.Tips;
 const V = rl.Vector3;
 const countDown = sim_time.countDown;
-const cracked_fragment_value = loot_model.cracked_fragment_value;
+const Consumable = @import("consumables.zig").Consumable;
 const death_hold = game.death_hold;
 const distXZ = calc.distXZ;
 const faceToward = calc.faceToward;
@@ -122,28 +121,33 @@ pub fn acquire(hero: *Traveler, loot: Loot) void {
     for (Loot.items) |item| {
         const count = loot.count(item);
         if (count == 0) continue;
-        const fragments_before = hero.fragments;
         const gained = switch (item) {
-            .cracked_fragment => fragments: {
-                hero.fragments +|= @as(u16, count) * cracked_fragment_value;
-                break :fragments if (hero.fragments > fragments_before) count else 0;
-            },
+            .cracked_fragment => hero.pouch.add(.cracked_fragment, count),
             .arrows => arrows: {
                 const before = hero.arrows;
                 hero.arrows +|= count;
                 break :arrows hero.arrows - before;
             },
-            inline else => |gear| gain: {
-                const equipment = comptime gear.equipment().?;
-                hero.gear_access = hero.gear_access.unlock(equipment);
-                if (@hasField(Tips, @tagName(gear)) and !hero.loot_notices.seen.contains(gear)) {
-                    @field(hero.tips, @tagName(gear)) = .{ .active = true };
+            inline else => |tag| gain: {
+                switch (comptime tag.gear().?) {
+                    .weapon => |weapon| hero.gear_access = hero.gear_access.unlock(weapon),
+                    .armor => |piece| hero.outfit.collect(piece),
+                }
+                if (@hasField(Tips, @tagName(tag)) and !hero.loot_notices.seen.contains(tag)) {
+                    @field(hero.tips, @tagName(tag)) = .{ .active = true };
                 }
                 break :gain count;
             },
         };
-        if (gained != 0) hero.loot_notices.gain(item, gained, hero.fragments - fragments_before);
+        if (gained != 0) hero.loot_notices.gain(item, gained);
     }
+}
+
+pub fn useItems(hero: *Traveler, item: Consumable, count: u16) bool {
+    if (count == 0 or count > hero.pouch.usable(item, hero.fragments)) return false;
+    hero.pouch.remove(item, count);
+    hero.fragments += count * item.fragments();
+    return true;
 }
 
 pub fn collectChestLoot(g: *Game, i: usize) void {
@@ -272,15 +276,17 @@ pub fn readIntent(g: *Game, input: Input, step: *Step, area: *arena.Arena) Inten
     const released_queue = ageQueue(&g.queue, input);
     countDown(&g.current.chain);
     g.refreshTarget(area);
-    if (g.target) |i| step.lock = .{ .index = i, .hero = g.pos, .foe = g.foes[i].pos };
+    if (g.target) |target| step.lock = .{ .target = target, .hero = g.pos, .at = g.sight().position(target) };
     if (input.toggle_lock) {
         g.setTarget(if (g.target == null) g.sight().nearestTarget(area) else null);
-    } else if (g.target) |i| {
-        if (input.switch_part and g.foes[i].lantern_motion != null) g.target_tail = !g.target_tail;
+    } else if (g.target) |target| {
+        if (input.switch_part) if (g.lockedFoe()) |i| if (g.foes[i].lantern_motion != null) {
+            g.target_tail = !g.target_tail;
+        };
         if (input.cycle_target != 0) {
-            g.setTarget(g.sight().switchTarget(i, input.cycle_target > 0, area));
+            g.setTarget(g.sight().switchTarget(target, input.cycle_target > 0, area));
         } else if (input.flick_target) |direction| {
-            g.setTarget(g.sight().flickTarget(i, direction, area));
+            g.setTarget(g.sight().flickTarget(target, direction, area));
         }
     }
     const locked_aim = g.lockedFacing(g.face);

@@ -311,7 +311,16 @@ pub fn bodies(f: *const Foe, out: *foes.Contacts, mode: foes.Contacts.Mode) void
     }
     if (mode != .all) return;
     const pose = fungal.Pose.of(f, false, 0);
-    for (pose.trunkParts()) |part| {
+    const trunk = pose.trunkParts();
+    // Everything between his feet and his hips counts as leg, gaps included.
+    out.put(.{
+        .pos = f.pos,
+        .radius = (fungal.stance + shin_target) * size(f),
+        .span = .{ 0, trunk[0].at.y - f.pos.y },
+        .mark = trunk[0].at,
+        .solid = false,
+    });
+    for (trunk) |part| {
         const height = part.at.y - f.pos.y;
         out.put(.{
             .pos = v(part.at.x, f.pos.y, part.at.z),

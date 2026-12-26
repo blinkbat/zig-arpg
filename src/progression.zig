@@ -1,5 +1,7 @@
 const std = @import("std");
 const calc = @import("calc.zig");
+const Outfit = @import("armor.zig").Outfit;
+const Pouch = @import("consumables.zig").Pouch;
 
 pub const Hand = enum { right, left };
 
@@ -390,12 +392,15 @@ pub const flask_pool: u8 = 3;
 
 pub const Character = struct {
     pub const new_game: Character = .{ .loadout = .unarmed, .gear_access = .unarmed };
+    pub const everything: Character = .{ .outfit = .every_piece };
 
     fragments: u16 = 0,
     loadout: Loadout = .{},
     tree: Tree = .{},
     memorized: ?Spell = null,
     gear_access: GearAccess = .all,
+    outfit: Outfit = .{},
+    pouch: Pouch = .{},
     flask_life: u8 = default_life_flasks,
 };
 

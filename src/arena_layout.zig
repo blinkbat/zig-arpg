@@ -23,6 +23,7 @@ const Crystal = arena_props.Crystal;
 const DropBoulder = arena_props.DropBoulder;
 const FireflyGroup = arena_props.FireflyGroup;
 const Gate = arena_props.Gate;
+const Keg = @import("keg.zig").Keg;
 const Pickup = arena_props.Pickup;
 const PlacementCap = arena.PlacementCap;
 const Pole = @import("hook_pole.zig").Pole;
@@ -132,8 +133,10 @@ pub const Layout = struct {
     mirrors: std.BoundedArray(Block, PlacementCap.limit(.props)) = .{},
     hook_poles: std.BoundedArray(Pole, PlacementCap.limit(.props)) = .{},
     drop_boulders: std.BoundedArray(DropBoulder, max_props) = .{},
+    kegs: std.BoundedArray(Keg, max_props) = .{},
     static_props: usize = 0,
     static_blocks: usize = 0,
+    boulder_blocks: usize = 0,
     bridges: std.BoundedArray(bridge.Span, PlacementCap.limit(.bridges)) = .{},
     cuts: wardrobe.Cuts = .{},
     solids_front: f32 = -std.math.inf(f32),
@@ -159,7 +162,7 @@ pub const Layout = struct {
     }
 
     pub fn landedBoulderBlocks(c: *const Layout) []const Block {
-        return c.blocks.constSlice()[c.static_blocks..];
+        return c.blocks.constSlice()[c.static_blocks..][0..c.boulder_blocks];
     }
 
     pub fn stoneGeometry(c: *const Layout) StoneGeometry {
@@ -178,7 +181,11 @@ pub const Layout = struct {
         if (c.ruins.len != 0) c.ruin_cells.build(c.ruins.constSlice(), ruinRect);
     }
 
-    pub fn syncBoulders(c: *Layout) void {
+    pub fn propCount(c: *const Layout) usize {
+        return c.props.len + c.drop_boulders.len + c.kegs.len;
+    }
+
+    pub fn syncBreakables(c: *Layout) void {
         c.props.len = c.static_props;
         c.blocks.len = c.static_blocks;
         for (c.drop_boulders.constSlice()) |*b| {
@@ -189,6 +196,8 @@ pub const Layout = struct {
             c.lowest_sight_block = @min(c.lowest_sight_block, prop.box.bottom);
             c.solids_front = @max(c.solids_front, prop.box.z + prop.box.extentZ());
         }
+        c.boulder_blocks = c.blocks.len - c.static_blocks;
+        for (c.kegs.constSlice()) |*keg| if (keg.solid and keg.stands()) c.blocks.appendAssumeCapacity(keg.box);
         c.block_cells.build(c.blocks.constSlice(), blockRect);
     }
 

@@ -65,12 +65,13 @@ pub fn bowBlocks(p: placement.Placement) [bow_blocks]masonry.Block {
     return result;
 }
 
-pub fn build(p: Piece, wood: Part, random: std.Random, sink: anytype) void {
+pub fn build(p: Piece, parts: []const Part, random: std.Random, sink: anytype) void {
+    const wood = parts[0];
     switch (p) {
         .shipwreck => hull(sink, wood, random),
         .plank => plank(sink, wood, random),
         .crate => crate(sink, wood, random),
-        .barrel => barrel(sink, wood, random),
+        .barrel => barrel(sink, wood, if (parts.len > 1) parts[1] else null, random),
     }
 }
 
@@ -238,7 +239,7 @@ fn crate(sink: anytype, wood: Part, random: std.Random) void {
     beam(sink, wood, v(-w, 0.07, d + 0.032), v(w, h - 0.045, d + 0.032), v(0, 0.042, 0), 0.045, 0, paper.tint(frame, 1.17));
 }
 
-fn barrel(sink: anytype, wood: Part, random: std.Random) void {
+fn barrel(sink: anytype, wood: Part, trim: ?Part, random: std.Random) void {
     const radius = between(random, 0.28, 0.36);
     const height = between(random, 0.58, 0.76);
     const n = 10;
@@ -247,7 +248,7 @@ fn barrel(sink: anytype, wood: Part, random: std.Random) void {
     const base = paper.ringFrom(n, v(0, 0.015, 0), radius * 0.81, radius * 0.81, 0);
     const top = paper.ringFrom(n, v(0, height, 0), radius * 0.81, radius * 0.81, 0);
     const middle = paper.ringFrom(n, v(0, height * 0.50, 0), radius, radius, 0);
-    const hoop = paper.tint(wood.color(), 0.41);
+    const hoop = if (trim) |painted| painted.color() else paper.tint(wood.color(), 0.41);
     const lid = v(0, height, 0).subtract(recess);
     for (0..n) |i| {
         const j = (i + 1) % n;
@@ -264,7 +265,7 @@ fn barrel(sink: anytype, wood: Part, random: std.Random) void {
         sink.face(wood, v(0, a.y, 0), b, a, tone);
         for ([_][4]V{ .{ base[i], base[j], middle[i], middle[j] }, .{ top[i], top[j], middle[i], middle[j] } }) |stave| {
             const rim = inset.scale(-0.54);
-            quad(sink, wood, lerp(stave[0], stave[2], 0.36).add(rim), lerp(stave[1], stave[3], 0.36).add(rim), lerp(stave[1], stave[3], 0.52).add(rim), lerp(stave[0], stave[2], 0.52).add(rim), hoop);
+            quad(sink, trim orelse wood, lerp(stave[0], stave[2], 0.36).add(rim), lerp(stave[1], stave[3], 0.36).add(rim), lerp(stave[1], stave[3], 0.52).add(rim), lerp(stave[0], stave[2], 0.52).add(rim), hoop);
         }
     }
 }

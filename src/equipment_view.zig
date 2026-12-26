@@ -1,10 +1,12 @@
 const std = @import("std");
+const armor = @import("armor.zig");
 const text_format = @import("text_format.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
 const rules = @import("progression.zig");
 const combat = @import("hero_action.zig");
 const controls = @import("controls.zig");
+const grid = @import("item_grid.zig");
 const hud = @import("hud.zig");
 const art = @import("hud_art.zig");
 const Icon = @import("prompt_text.zig").Icon;
@@ -13,13 +15,13 @@ const V = rl.Vector2;
 const State = @This();
 const hands = rules.Loadout.slots;
 const columns = hands.len;
-const Armor = struct { name: [:0]const u8, outline: []const [2]f32 };
-const armor = [_]Armor{
-    .{ .name = "Head", .outline = &.{ .{ -14, 15 }, .{ -14, -8 }, .{ -7, -15 }, .{ 7, -15 }, .{ 14, -8 }, .{ 14, 15 }, .{ 6, 12 }, .{ 6, 2 }, .{ 0, 5 }, .{ -6, 2 }, .{ -6, 12 }, .{ -14, 15 } } },
-    .{ .name = "Chest", .outline = &.{ .{ -8, -16 }, .{ 0, -9 }, .{ 8, -16 }, .{ 18, -10 }, .{ 11, 1 }, .{ 11, 14 }, .{ 0, 17 }, .{ -11, 14 }, .{ -11, 1 }, .{ -18, -10 }, .{ -8, -16 } } },
-    .{ .name = "Boots", .outline = &.{ .{ -10, -15 }, .{ 6, -15 }, .{ 3, 5 }, .{ 14, 10 }, .{ 14, 15 }, .{ -10, 15 }, .{ -10, -15 }, .{ -10, -9 }, .{ 5, -9 } } },
-};
-const first_ring = hands.len + armor.len;
+const armor_slots = std.enums.values(armor.Slot);
+const outlines = std.EnumArray(armor.Slot, []const [2]f32).init(.{
+    .head = &.{ .{ -14, 15 }, .{ -14, -8 }, .{ -7, -15 }, .{ 7, -15 }, .{ 14, -8 }, .{ 14, 15 }, .{ 6, 12 }, .{ 6, 2 }, .{ 0, 5 }, .{ -6, 2 }, .{ -6, 12 }, .{ -14, 15 } },
+    .chest = &.{ .{ -8, -16 }, .{ 0, -9 }, .{ 8, -16 }, .{ 18, -10 }, .{ 11, 1 }, .{ 11, 14 }, .{ 0, 17 }, .{ -11, 14 }, .{ -11, 1 }, .{ -18, -10 }, .{ -8, -16 } },
+    .boots = &.{ .{ -10, -15 }, .{ 6, -15 }, .{ 3, 5 }, .{ 14, 10 }, .{ 14, 15 }, .{ -10, 15 }, .{ -10, -15 }, .{ -10, -9 }, .{ 5, -9 } },
+});
+const first_ring = hands.len + armor_slots.len;
 const rings = [_][:0]const u8{ "Ring I", "Ring II", "Ring III", "Ring IV" };
 const slot_count = first_ring + rings.len;
 const tile_width = 93;
@@ -28,17 +30,80 @@ const column_pitch = 112;
 const hand_pitch = 102;
 const row_pitch = 130;
 const heading_space = 29;
-const grid_height = gridIndex(slot_count - 1, false) / columns * row_pitch + heading_space + tile_height;
 const grid_width = (columns - 1) * column_pitch + tile_width;
-pub const details_width: f32 = 278;
-const Items = std.BoundedArray(rules.Item, std.enums.values(rules.Item).len);
+const Items = std.BoundedArray(rules.Item, weapon_count);
+const weapon_count = std.enums.values(rules.Item).len - 1;
+
+const Place = union(enum) {
+    hand: usize,
+    armor: armor.Slot,
+    ring,
+
+    fn at(index: usize) Place {
+        if (index < hands.len) return .{ .hand = index };
+        return if (index < first_ring) .{ .armor = armor_slots[index - hands.len] } else .ring;
+    }
+};
+
+const Held = union(enum) {
+    weapon: rules.Item,
+    armor: ?armor.Piece,
+    ring,
+
+    fn name(h: Held) [:0]const u8 {
+        return switch (h) {
+            .weapon => |item| item.name(),
+            .armor => |piece| if (piece) |p| p.name() else rules.Item.name(.empty),
+            .ring => rules.Item.name(.empty),
+        };
+    }
+
+    fn vacant(h: Held) bool {
+        return switch (h) {
+            .weapon => |item| item == .empty,
+            .armor => |piece| piece == null,
+            .ring => true,
+        };
+    }
+};
+
+const longest_held = @max(text_format.longest(rules.Item, rules.Item.name), text_format.longest(armor.Piece, armor.Piece.name));
+const Choices = std.BoundedArray(Held, @max(weapon_count, std.enums.values(armor.Piece).len));
+
+comptime {
+    grid.requireRoom(@typeInfo(@FieldType(Choices, "buffer")).array.len);
+}
+
+fn choices(place: Place, g: *const game.Game) Choices {
+    var list = Choices{};
+    switch (place) {
+        .hand => for (inventory(g.traveler.gear_access).constSlice()) |item| list.appendAssumeCapacity(.{ .weapon = item }),
+        .armor => |slot| {
+            for (std.enums.values(armor.Piece)) |piece| {
+                if (piece.slot() == slot and g.traveler.outfit.owns(piece)) list.appendAssumeCapacity(.{ .armor = piece });
+            }
+        },
+        .ring => {},
+    }
+    return list;
+}
+
+fn heldAt(place: Place, g: *const game.Game) Held {
+    return switch (place) {
+        .hand => |i| .{ .weapon = g.configuredLoadout().item(hands[i][0], hands[i][1]) },
+        .armor => |slot| .{ .armor = g.traveler.outfit.at(slot) },
+        .ring => .ring,
+    };
+}
 
 slot: usize = 0,
 pick: ?usize = null,
+last_pick: struct { slot: usize = 0, index: usize = 0 } = .{},
+motion: grid.Motion = .{},
 
 fn inventory(access: rules.GearAccess) Items {
     var list = Items{};
-    for (std.enums.values(rules.Item)) |item| if (access.allows(item)) {
+    for (std.enums.values(rules.Item)) |item| if (item != .empty and access.allows(item)) {
         list.appendAssumeCapacity(item);
     };
     return list;
@@ -60,47 +125,38 @@ const slot_names = names: {
     for (hands, hand_numbers, 0..) |entry, number, i| {
         result[i] = std.fmt.comptimePrint("{s} {s}", .{ if (entry[0] == .right) "Right" else "Left", number });
     }
-    for (armor, hands.len..) |piece, i| result[i] = piece.name;
+    for (armor_slots, hands.len..) |slot, i| result[i] = slot.name();
     for (rings, first_ring..) |name, i| result[i] = name;
     break :names result;
 };
 
-fn gridIndex(index: usize, picking: bool) usize {
-    if (picking or index < first_ring) return index;
+fn gridIndex(index: usize) usize {
+    if (index < first_ring) return index;
     return ((first_ring + columns - 1) / columns) * columns + (index - first_ring);
 }
 
-fn cell(origin: V, index: usize, picking: bool) R {
-    const grid = gridIndex(index, picking);
-    const x: f32 = @floatFromInt(grid % columns);
-    const y: f32 = @floatFromInt(grid / columns);
-    const offset = if (!picking and index < hands.len)
+fn cell(origin: V, index: usize) R {
+    const at = gridIndex(index);
+    const x: f32 = @floatFromInt(at % columns);
+    const y: f32 = @floatFromInt(at / columns);
+    const offset = if (index < hands.len)
         (if (hands[index][0] == .right) x * hand_pitch else grid_width - tile_width - (columns - 1 - x) * hand_pitch)
     else
         x * column_pitch;
     return .init(origin.x + offset, origin.y + y * row_pitch + heading_space, tile_width, tile_height);
 }
 
-const Grid = struct {
-    origin: V,
-    picking: bool,
-
-    fn at(g: Grid, index: usize) R {
-        return cell(g.origin, index, g.picking);
-    }
-};
-
-fn move(index: usize, count: usize, picking: bool, input: controls.MenuInput) usize {
+fn move(index: usize, input: controls.MenuInput) usize {
     const dx = (controls.Axis{ .minus = input.left, .plus = input.right }).step();
     const dy = (controls.Axis{ .minus = input.up, .plus = input.down }).step();
-    const here = gridIndex(index, picking);
+    const here = gridIndex(index);
     const x: i32 = @intCast(here % columns);
     const y: i32 = @intCast(here / columns);
     const target = if (dy != 0) y + dy else y;
     var best = index;
     var distance: u32 = columns;
-    for (0..count) |i| {
-        const at = gridIndex(i, picking);
+    for (0..slot_count) |i| {
+        const at = gridIndex(i);
         if (at / columns != target) continue;
         const delta = @abs(@as(i32, @intCast(at % columns)) - (if (dy != 0) x else x + dx));
         if (delta < distance) {
@@ -111,42 +167,78 @@ fn move(index: usize, count: usize, picking: bool, input: controls.MenuInput) us
     return best;
 }
 
-pub fn update(s: *State, g: *game.Game, input: controls.MenuInput, mouse: V, origin: V) void {
-    var l = g.configuredLoadout();
-    const access = g.traveler.gear_access;
-    const items = inventory(access);
-    const picking = s.pick != null;
-    const count = if (picking) items.len else slot_count;
-    var index = move(s.pick orelse s.slot, count, picking, input);
-    var clicked = false;
-    if (input.mouse_pressed or input.mouse_moved) if (hud.pointedRow(mouse, count, Grid{ .origin = origin, .picking = picking }, Grid.at)) |i| {
-        index = i;
-        clicked = input.mouse_pressed;
-    };
-    if (picking) s.pick = index else s.slot = index;
-    if (!(clicked or input.confirm) or s.slot >= hands.len or access == .unarmed) return;
-    const hand, const id = hands[s.slot];
-    const current = l.item(hand, id);
-    if (s.pick) |i| {
-        const item = items.constSlice()[i];
-        if (item != current) {
-            l.equip(hand, id, access, item);
+pub fn cancel(s: *State) void {
+    const index = s.pick orelse return;
+    s.last_pick = .{ .slot = s.slot, .index = index };
+    s.pick = null;
+    s.motion.turn();
+}
+
+fn wear(s: State, g: *game.Game, chosen: ?Held) void {
+    switch (Place.at(s.slot)) {
+        .hand => |i| {
+            const hand, const id = hands[i];
+            var l = g.configuredLoadout();
+            l.equip(hand, id, g.traveler.gear_access, if (chosen) |held| held.weapon else .empty);
             g.editLoadout(l);
+        },
+        .armor => |slot| g.traveler.outfit.wear(slot, if (chosen) |held| held.armor else null),
+        .ring => {},
+    }
+}
+
+fn indexOf(offered: *const Choices, held: Held) ?usize {
+    for (offered.constSlice(), 0..) |choice, i| if (std.meta.eql(choice, held)) return i;
+    return null;
+}
+
+pub fn update(s: *State, g: *game.Game, input: controls.MenuInput, mouse: V, origin: V) void {
+    const place = Place.at(s.slot);
+    const offered = choices(place, g);
+    const before = s.pick orelse s.slot;
+    var index = if (s.pick) |i| grid.step(i, offered.len, input) else move(s.slot, input);
+    var chosen = input.confirm;
+    if (input.mouse_pressed or input.mouse_moved) {
+        const over = if (s.pick != null) grid.pointed(mouse, offered.len, origin) else hud.pointedRow(mouse, slot_count, origin, cell);
+        if (over) |i| {
+            index = i;
+            chosen = chosen or input.mouse_pressed;
         }
-        s.pick = null;
-    } else s.pick = if (current == .empty) 0 else itemIndex(access, current).?;
+    }
+    if (index != before) s.motion.flash();
+    if (s.pick != null) {
+        s.pick = index;
+        if (!chosen) return;
+        const held = offered.constSlice()[index];
+        s.wear(g, if (std.meta.eql(held, heldAt(place, g))) null else held);
+        s.cancel();
+        return;
+    }
+    s.slot = index;
+    const target = Place.at(index);
+    if (chosen) {
+        const available = choices(target, g);
+        if (available.len == 0) return;
+        s.pick = indexOf(&available, heldAt(target, g)) orelse 0;
+        s.motion.turn();
+    } else if (input.remove and !heldAt(target, g).vacant()) {
+        s.wear(g, null);
+        s.motion.flash();
+    }
 }
 
 pub fn commands(s: State, row: *hud.CommandRow, g: *const game.Game) void {
-    row.action(if (row.pad) Icon.dpad.text() else Icon.arrows.text(), if (s.pick != null) "Choose item" else "Select slot");
-    if (s.slot >= hands.len or g.traveler.gear_access == .unarmed) return;
-    const l = g.configuredLoadout();
-    const hand, const id = hands[s.slot];
+    row.action(hud.moveGlyph(row.pad), if (s.pick != null) "Choose item" else "Select slot");
+    const place = Place.at(s.slot);
+    const offered = choices(place, g);
+    if (offered.len == 0) return;
+    const worn = heldAt(place, g);
     if (s.pick) |i| {
-        const items = inventory(g.traveler.gear_access);
-        const item = items.constSlice()[i];
-        row.bind(controls.bindings.confirm, if (item == l.item(hand, id)) "Keep" else if (item == .empty) "Remove" else "Equip");
-    } else row.bind(controls.bindings.confirm, "Change");
+        row.bind(controls.bindings.confirm, if (std.meta.eql(offered.constSlice()[i], worn)) "Remove" else "Equip");
+        return;
+    }
+    row.bind(controls.bindings.confirm, "Change");
+    if (!worn.vacant()) row.bind(controls.bindings.remove, "Remove");
 }
 
 fn withWeapon(s: State, l: rules.Loadout) rules.Loadout {
@@ -171,38 +263,70 @@ fn damage(s: State, g: *const game.Game, l: rules.Loadout, heavy: bool) ?f64 {
     return g.traveler.stats.weaponDamage(item, base);
 }
 
-const detail_pitch: f32 = 35;
-
-fn detail(x: f32, y: f32, label: [:0]const u8, value: [:0]const u8, alpha: f32) void {
-    hud.label(art.data, label, x, y, 20, 0, art.faded(hud.dim, alpha));
-    hud.right(art.data, value, x + details_width, y, 20, 0, art.faded(hud.ivory, alpha));
-    hud.rule(x, y + 29, x + details_width, art.faded(hud.bronze, 0.45 * alpha));
-}
-
 fn displayDamage(value: f64) f64 {
     return @round(value * 10) / 10;
 }
 
-fn inspect(s: State, font: rl.Font, g: *const game.Game, item: rules.Item, x: f32, y: f32, alpha: f32) void {
-    const l = g.configuredLoadout();
+fn totalArmor(place: Place, g: *const game.Game, held: Held) [2]u16 {
+    var preview = g.traveler.outfit;
+    preview.wear(place.armor, held.armor);
+    return .{ g.traveler.outfit.rating(), preview.rating() };
+}
+
+fn inspectArmor(place: Place, g: *const game.Game, held: Held, x: f32, y: f32, alpha: f32) void {
+    const total_text = text_format.Format("{d}", .{u16});
+    const change_text = text_format.Format("{d} to {d}", .{ u16, u16 });
+    var buf: text_format.Shared(.{ total_text, change_text }) = undefined;
+    var line = y;
+    if (held.armor) |piece| {
+        grid.detail(x, line, "Armor", total_text.print(&buf, .{piece.rating()}), hud.ivory, alpha);
+        line += grid.detail_pitch;
+    }
+    const before, const after = totalArmor(place, g, held);
+    grid.detail(x, line, "Total armor", if (before != after) change_text.print(&buf, .{ before, after }) else total_text.print(&buf, .{after}), grid.change(before, after), alpha);
+}
+
+fn inspect(s: State, font: rl.Font, g: *const game.Game, held: Held, x: f32, y: f32, alpha: f32) void {
+    const place = Place.at(s.slot);
     const gold = art.faded(hud.gild, alpha);
     const dim = art.faded(hud.dim, alpha);
     hud.label(font, slot_names[s.slot], x, y, 23, 0, gold);
-    if (s.pick != null) hud.right(art.data, "Preview", x + details_width, y, 19, 0, dim);
-    hud.label(font, item.name(), x, y + 38, 36, 0, art.faded(hud.ivory, alpha));
-    if (s.slot >= hands.len or g.traveler.gear_access == .unarmed) {
-        hud.label(art.data, if (s.slot >= hands.len) "No items for this slot" else "No weapons found", x, y + 96, 20, 0, dim);
+    if (s.pick != null) hud.right(art.data, if (std.meta.eql(held, heldAt(place, g))) "Equipped" else "Preview", x + grid.details_width, y, 19, 0, dim);
+    hud.label(font, held.name(), x, y + 38, 36, 0, art.faded(hud.ivory, alpha));
+    if (choices(place, g).len == 0) {
+        const none = switch (place) {
+            .hand => "No weapons found",
+            .armor => "No armor found",
+            .ring => "No items for this slot",
+        };
+        hud.label(art.data, none, x, y + 96, 20, 0, dim);
         return;
     }
+    if (s.pick != null) {
+        const current_text = text_format.Format("Current   {s}", .{longest_held});
+        var buf: current_text.Buffer = undefined;
+        const change = current_text.print(&buf, .{heldAt(place, g).name()});
+        hud.label(art.data, change, x, y + 264, 19, 0, dim);
+    }
+    switch (held) {
+        .weapon => |item| s.inspectWeapon(g, item, x, y, alpha),
+        .armor => inspectArmor(place, g, held, x, y + 87, alpha),
+        .ring => {},
+    }
+}
+
+fn inspectWeapon(s: State, g: *const game.Game, item: rules.Item, x: f32, y: f32, alpha: f32) void {
+    const l = g.configuredLoadout();
+    const gold = art.faded(hud.gild, alpha);
     const hand, const id = hands[s.slot];
     const current = l.item(hand, id);
     var preview = l;
     preview.equip(hand, id, g.traveler.gear_access, item);
     const wielding = s.withWeapon(preview);
     if (item != .empty) {
-        detail(x, y + 87, "Grip", if (item.twoHanded()) "Two-handed" else "One-handed", alpha);
+        grid.detail(x, y + 87, "Grip", if (item.twoHanded()) "Two-handed" else "One-handed", hud.ivory, alpha);
         if (item.attack()) |attack| {
-            detail(x, y + 122, "Scaling", attack.scaling.name(), alpha);
+            grid.detail(x, y + 122, "Scaling", attack.scaling.name(), hud.ivory, alpha);
             var line = y + 157;
             const arrows_text = text_format.Format("{d}", .{u8});
             var arrows: arrows_text.Buffer = undefined;
@@ -212,8 +336,8 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, item: rules.Item, x: f3
                 .melee, .hook => null,
             };
             if (extra) |row| {
-                detail(x, line, row[0], row[1], alpha);
-                line += detail_pitch;
+                grid.detail(x, line, row[0], row[1], hud.ivory, alpha);
+                line += grid.detail_pitch;
             }
             for ([_]bool{ false, true }) |heavy| {
                 const hit = displayDamage(s.damage(g, preview, heavy) orelse break);
@@ -230,21 +354,15 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, item: rules.Item, x: f3
                     .bow, .spell => if (heavy) "Charged damage" else "Quick damage",
                     .hook => if (heavy) break else "Damage",
                 };
-                detail(x, line, label, value, alpha);
-                line += detail_pitch;
+                grid.detail(x, line, label, value, grid.change(old orelse hit, hit), alpha);
+                line += grid.detail_pitch;
             }
         } else if (wielding.wielded(hand) == .buckler) {
             if (wielding.canGuard())
-                detail(x, y + 122, "Actions", "Guard / Parry", alpha)
+                grid.detail(x, y + 122, "Actions", "Guard / Parry", hud.ivory, alpha)
             else
                 hud.label(art.data, "Left sword takes priority", x, y + 122, 20, 0, gold);
         }
-    }
-    if (s.pick != null) {
-        const current_text = text_format.Format("Current   {s}", .{text_format.longest(rules.Item, rules.Item.name)});
-        var buf: current_text.Buffer = undefined;
-        const change = current_text.print(&buf, .{current.name()});
-        hud.label(art.data, change, x, y + 264, 19, 0, dim);
     }
     if (item == .empty or item == current) return;
     for (hands, 0..) |entry, i| {
@@ -258,44 +376,59 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, item: rules.Item, x: f3
 }
 
 pub fn draw(s: State, font: rl.Font, g: *const game.Game, origin: V, right: f32, alpha: f32) void {
-    const l = g.configuredLoadout();
-    const items = inventory(g.traveler.gear_access);
-    const picking = s.pick != null;
-    const count = if (picking) items.len else slot_count;
-    const selected = s.pick orelse s.slot;
+    const picking = if (s.pick != null) 1 - s.motion.crossing else s.motion.crossing;
+    grid.divider(origin, right, alpha);
+    if (picking < 1) s.drawSlots(font, g, origin, alpha * (1 - picking));
+    if (picking > 0) s.drawChoices(g, origin, alpha * picking);
+    const place = Place.at(s.slot);
+    const held = if (s.pick) |i| choices(place, g).constSlice()[i] else heldAt(place, g);
+    s.inspect(font, g, held, right, origin.y, alpha);
+}
+
+fn drawChoices(s: State, g: *const game.Game, origin: V, alpha: f32) void {
+    const slot = if (s.pick != null) s.slot else s.last_pick.slot;
+    const selected = s.pick orelse s.last_pick.index;
+    const place = Place.at(slot);
+    const offered = choices(place, g);
+    const worn = heldAt(place, g);
+    grid.emptyWells(origin, offered.len, alpha);
+    for (offered.constSlice(), 0..) |held, i| {
+        const b = grid.cell(origin, i);
+        const focus = i == selected;
+        const here = std.meta.eql(held, worn);
+        grid.tile(b, focus, s.motion.flare, alpha);
+        Emblem.draw(held, b.x + b.width / 2, b.y + 34, focus, alpha);
+        if (here) grid.equippedMark(b, alpha);
+        const wearer = if (here) slot else equippedAt(held, g) orelse continue;
+        hud.center(art.data, slot_names[wearer], b.x + b.width / 2, b.y + b.height - 21, 15, 0, art.faded(if (here) hud.gild else hud.dim, alpha));
+    }
+}
+
+fn equippedAt(held: Held, g: *const game.Game) ?usize {
+    for (0..first_ring) |i| if (std.meta.eql(heldAt(.at(i), g), held)) return i;
+    return null;
+}
+
+fn drawSlots(s: State, font: rl.Font, g: *const game.Game, origin: V, alpha: f32) void {
     const gold = art.faded(hud.gild, alpha);
     const dim = art.faded(hud.dim, alpha);
     const line = art.faded(hud.bronze, alpha);
-    hud.rect(@round((origin.x + grid_width + right) / 2), origin.y, 1, grid_height, line);
-    for (0..count) |i| {
-        const b = cell(origin, i, picking);
-        const item = if (picking) items.constSlice()[i] else if (i < hands.len) l.item(hands[i][0], hands[i][1]) else .empty;
-        if (selected == i) s.inspect(font, g, item, right, origin.y, alpha);
-        if (picking and i == 0) {
-            hud.label(font, "Choose item", b.x, b.y - heading_space, 21, 0, gold);
-        } else if (!picking) {
-            const title: ?[:0]const u8 = if (i < hands.len)
-                (if (hands[i][1] != 0) null else switch (hands[i][0]) {
-                    .right => "Right hand",
-                    .left => "Left hand",
-                })
-            else if (i == hands.len) "Armor" else if (i == first_ring) "Rings" else null;
-            if (title) |name| hud.label(font, name, b.x, b.y - heading_space, 21, 0, gold);
-        }
-        const focus = i == selected;
+    for (0..slot_count) |i| {
+        const b = cell(origin, i);
+        const held = heldAt(.at(i), g);
+        const title: ?[:0]const u8 = if (i < hands.len)
+            (if (hands[i][1] != 0) null else switch (hands[i][0]) {
+                .right => "Right hand",
+                .left => "Left hand",
+            })
+        else if (i == hands.len) "Armor" else if (i == first_ring) "Rings" else null;
+        if (title) |name| hud.label(font, name, b.x, b.y - heading_space, 21, 0, gold);
+        const focus = i == s.slot;
         const center = b.x + b.width / 2;
-        const fill = if (focus) rl.Color.init(83, 64, 39, 225) else rl.Color.init(13, 17, 22, 175);
-        rl.drawRectangleRec(b, art.faded(fill, alpha));
-        hud.panelBorder(b, art.faded(.white, if (focus) alpha else alpha * 0.45).a);
-        if (item != .empty) {
-            Emblem.draw(item, center, b.y + 28, focus, alpha);
-        } else if (picking) {
-            hud.rect(center - 11, b.y + 28, 22, 2, dim);
-        } else emptyMark(i, center, b.y + 28, if (focus) gold else line);
-        const label = if (picking) (if (item == .empty and l.item(hands[s.slot][0], hands[s.slot][1]) != .empty) "Remove" else item.name()) else if (i < hands.len) item.name() else slot_names[i];
+        grid.tile(b, focus, s.motion.flare, alpha);
+        if (held.vacant()) emptyMark(i, center, b.y + 28, if (focus) gold else line) else Emblem.draw(held, center, b.y + 28, focus, alpha);
+        const label = if (i < hands.len or !held.vacant()) held.name() else slot_names[i];
         hud.center(art.data, label, center, b.y + 53, 18, 0, if (focus) art.faded(hud.ivory, alpha) else dim);
-        const equipped = picking and l.item(hands[s.slot][0], hands[s.slot][1]) == item;
-        if (equipped) rl.drawPoly(.init(b.x + 12, b.y + 12), 4, 4, 0, gold);
     }
 }
 
@@ -346,13 +479,13 @@ test "off-hand damage comparisons reflect the heavy attack available on each loa
 }
 
 test "hand pairs have a wider gap and headings clear the previous row" {
-    const grid = Grid{ .origin = V.init(0, 0), .picking = false };
-    const gap = grid.at(1).x - grid.at(0).x - tile_width;
-    try std.testing.expect(grid.at(2).x - grid.at(1).x - tile_width > 3 * gap);
-    try std.testing.expectEqual(gap, grid.at(3).x - grid.at(2).x - tile_width);
+    const origin = V.init(0, 0);
+    const gap = cell(origin, 1).x - cell(origin, 0).x - tile_width;
+    try std.testing.expect(cell(origin, 2).x - cell(origin, 1).x - tile_width > 3 * gap);
+    try std.testing.expectEqual(gap, cell(origin, 3).x - cell(origin, 2).x - tile_width);
     for ([_]usize{ hands.len, first_ring }) |i| {
-        const previous = grid.at(i - 1);
-        try std.testing.expect(grid.at(i).y - heading_space - previous.y - previous.height >= 20);
+        const previous = cell(origin, i - 1);
+        try std.testing.expect(cell(origin, i).y - heading_space - previous.y - previous.height >= 20);
     }
     try std.testing.expectEqualStrings("Ring I", slot_names[first_ring]);
     try std.testing.expectEqualStrings("Ring IV", slot_names[slot_count - 1]);
@@ -362,7 +495,7 @@ test "choosing a slot edits that weapon without switching hands" {
     var g = game.Game{};
     var s = State{};
     const origin = V.init(0, 0);
-    const target = cell(origin, 1, false);
+    const target = cell(origin, 1);
     s.update(&g, .{ .mouse_pressed = true }, .init(target.x + 5, target.y + 5), origin);
     try std.testing.expectEqual(itemIndex(.all, .bow), s.pick);
     s.pick = itemIndex(.all, .mace);
@@ -374,27 +507,53 @@ test "choosing a slot edits that weapon without switching hands" {
     try std.testing.expectEqual(@as(?usize, 0), itemIndex(rules.GearAccess.unarmed.unlock(.wand), .wand));
 }
 
-test "every visible cell is reachable with directions and has an independent click target" {
-    for ([_]bool{ false, true }) |picking| {
-        const max = if (picking) std.enums.values(rules.Item).len else slot_count;
-        for (1..max + 1) |count| {
-            if (!picking and count != max) continue;
-            var visited = [_]bool{false} ** slot_count;
-            visited[0] = true;
-            for (0..count) |i| {
-                try std.testing.expect(visited[i]);
-                const b = cell(V.init(0, 0), i, picking);
-                for (0..i) |j| try std.testing.expect(!rl.checkCollisionRecs(b, cell(V.init(0, 0), j, picking)));
-                inline for (controls.directions) |dir| {
-                    var input = controls.MenuInput{};
-                    @field(input, dir) = true;
-                    const next = move(i, count, picking, input);
-                    try std.testing.expect(next < count);
-                    visited[next] = true;
-                }
-            }
+test "every slot is reachable with directions and has an independent click target" {
+    const origin = V.init(0, 0);
+    var visited = [_]bool{false} ** slot_count;
+    visited[0] = true;
+    for (0..slot_count) |i| {
+        try std.testing.expect(visited[i]);
+        const b = cell(origin, i);
+        for (0..i) |j| try std.testing.expect(!rl.checkCollisionRecs(b, cell(origin, j)));
+        inline for (controls.directions) |dir| {
+            var input = controls.MenuInput{};
+            @field(input, dir) = true;
+            visited[move(i, input)] = true;
         }
     }
+}
+
+test "the picker opens on worn gear, and confirming that piece or pressing remove takes it off" {
+    const origin = V.init(0, 0);
+    const away = V.init(-1, -1);
+    for ([_]bool{ false, true }) |from_picker| {
+        for (0..hands.len) |slot| {
+            var g = game.Game{};
+            var s = State{ .slot = slot };
+            const worn = heldAt(.at(slot), &g);
+            if (from_picker) {
+                s.update(&g, .{ .confirm = true }, away, origin);
+                const offered = choices(.at(slot), &g);
+                try std.testing.expectEqual(worn, offered.constSlice()[s.pick.?]);
+                for (offered.constSlice()) |held| try std.testing.expect(!held.vacant());
+                s.update(&g, .{ .confirm = true }, away, origin);
+            } else s.update(&g, .{ .remove = true }, away, origin);
+            try std.testing.expect(s.pick == null and heldAt(.at(slot), &g).vacant());
+            for (0..hands.len) |other| if (other != slot) try std.testing.expect(!heldAt(.at(other), &g).vacant());
+        }
+    }
+}
+
+test "the picker and the slots cross over and a cancel midway turns back" {
+    const away = V.init(-1, -1);
+    var g = game.Game{};
+    var s = State{};
+    s.update(&g, .{ .confirm = true }, away, away);
+    s.motion.advance(hud.ui_fade / 4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), s.motion.crossing, 0.001);
+    s.cancel();
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), s.motion.crossing, 0.001);
+    try std.testing.expectEqual(s.slot, s.last_pick.slot);
 }
 
 test "moving a single sword is staged and unarmed or cosmetic positions cannot edit equipment" {
@@ -421,6 +580,36 @@ test "moving a single sword is staged and unarmed or cosmetic positions cannot e
     }
 }
 
+test "found armor goes on and comes off through its own slot, and the preview matches the result" {
+    const confirm = controls.MenuInput{ .confirm = true };
+    const away = V.init(-1, -1);
+    var g = game.Game{};
+    g.traveler.outfit = .every_piece;
+    for (std.enums.values(armor.Piece)) |piece| {
+        const slot = std.mem.indexOfScalar(armor.Slot, armor_slots, piece.slot()).? + hands.len;
+        const place = Place.at(slot);
+        for ([_]?armor.Piece{ piece, null }) |goal| {
+            var s = State{ .slot = slot };
+            const before = g.traveler.outfit.rating();
+            s.update(&g, confirm, away, V.init(0, 0));
+            const offered = choices(place, &g);
+            const worn = heldAt(place, &g);
+            if (!worn.vacant()) try std.testing.expectEqual(worn, offered.constSlice()[s.pick.?]);
+            for (offered.constSlice()) |held| if (held.armor) |other| try std.testing.expectEqual(piece.slot(), other.slot());
+            s.pick = for (offered.constSlice(), 0..) |held, i| {
+                if (held.armor == goal or goal == null and std.meta.eql(held, worn)) break i;
+            } else unreachable;
+            const promised = totalArmor(place, &g, .{ .armor = goal });
+            s.update(&g, confirm, away, V.init(0, 0));
+            try std.testing.expect(s.pick == null);
+            try std.testing.expectEqual(goal, g.traveler.outfit.at(piece.slot()));
+            try std.testing.expectEqual([2]u16{ before, g.traveler.outfit.rating() }, promised);
+        }
+        g.traveler.outfit.wear(piece.slot(), piece);
+    }
+    try std.testing.expectEqual(rules.Loadout{}, g.configuredLoadout());
+}
+
 const Emblem = struct {
     x: f32,
     y: f32,
@@ -433,7 +622,46 @@ const Emblem = struct {
         for (path[1..], path[0 .. path.len - 1]) |a, b| rl.drawLineEx(e.point(a[0], a[1]), e.point(b[0], b[1]), width, color);
     }
 
-    fn draw(item: rules.Item, x: f32, y: f32, focused: bool, alpha: f32) void {
+    fn draw(held: Held, x: f32, y: f32, focused: bool, alpha: f32) void {
+        switch (held) {
+            .weapon => |item| weapon(item, x, y, focused, alpha),
+            .armor => |piece| cloth(piece.?, x, y, focused, alpha),
+            .ring => unreachable,
+        }
+    }
+
+    fn sew(x: f32, y: f32, path: []const [2]f32, width: f32, color: rl.Color) void {
+        for (path[1..], path[0 .. path.len - 1]) |a, b| rl.drawLineEx(.init(x + a[0], y + a[1]), .init(x + b[0], y + b[1]), width, color);
+    }
+
+    fn cloth(piece: armor.Piece, x: f32, y: f32, focused: bool, alpha: f32) void {
+        const metal = art.faded(if (focused) hud.ivory else hud.gild, alpha);
+        const trim = art.faded(if (focused) hud.gild else hud.bronze, alpha);
+        switch (piece) {
+            .patched_cap => {
+                sew(x, y, &.{ .{ -18, 9 }, .{ -17, -3 }, .{ -11, -12 }, .{ -1, -17 }, .{ 10, -13 }, .{ 17, -3 }, .{ 18, 9 } }, 3, metal);
+                sew(x, y, &.{ .{ -23, 13 }, .{ -18, 9 }, .{ 18, 9 }, .{ 24, 14 }, .{ -23, 13 } }, 3, metal);
+                sew(x, y, &.{ .{ 1, -8 }, .{ 10, -6 }, .{ 8, 3 }, .{ -1, 1 }, .{ 1, -8 } }, 2, trim);
+                for ([_][4]f32{ .{ 5, -10, 5, -5 }, .{ 11, -2, 6, -2 }, .{ 3, 4, 4, 0 }, .{ -3, -4, 2, -3 } }) |stitch| {
+                    sew(x, y, &.{ .{ stitch[0], stitch[1] }, .{ stitch[2], stitch[3] } }, 2, trim);
+                }
+            },
+            .padded_vest => {
+                sew(x, y, &.{ .{ -8, -18 }, .{ -15, -16 }, .{ -13, -5 }, .{ -16, 1 }, .{ -15, 17 }, .{ 15, 17 }, .{ 16, 1 }, .{ 13, -5 }, .{ 15, -16 }, .{ 8, -18 }, .{ 0, -7 }, .{ -8, -18 } }, 3, metal);
+                sew(x, y, &.{ .{ 0, -7 }, .{ 0, 17 } }, 2, metal);
+                for ([_]f32{ -1, 1 }) |side| for ([_]f32{ -3, 4, 11 }) |row| {
+                    sew(x, y, &.{ .{ 3 * side, row + 2 }, .{ 12 * side, row } }, 2, trim);
+                };
+            },
+            .worn_boots => for ([_]f32{ -13, 7 }) |left| {
+                sew(x + left, y, &.{ .{ -6, -15 }, .{ 5, -16 }, .{ 4, 4 }, .{ 13, 9 }, .{ 13, 14 }, .{ -7, 14 }, .{ -6, -15 } }, 3, metal);
+                sew(x + left, y, &.{ .{ -5, -9 }, .{ 4, -10 } }, 2, trim);
+                sew(x + left, y, &.{ .{ -1, 0 }, .{ 4, 1 } }, 2, trim);
+            },
+        }
+    }
+
+    fn weapon(item: rules.Item, x: f32, y: f32, focused: bool, alpha: f32) void {
         const e = Emblem{ .x = x, .y = y };
         const metal = art.faded(if (focused) hud.ivory else hud.gild, alpha);
         const trim = art.faded(if (focused) hud.gild else hud.bronze, alpha);
@@ -513,16 +741,12 @@ const Emblem = struct {
 };
 
 fn emptyMark(index: usize, x: f32, y: f32, color: rl.Color) void {
-    if (index < hands.len) {
-        hud.center(art.data, hand_numbers[index], x, y - 16, 30, 0, color);
-        return;
+    switch (Place.at(index)) {
+        .hand => |i| hud.center(art.data, hand_numbers[i], x, y - 16, 30, 0, color),
+        .armor => |slot| Emblem.sew(x, y, outlines.get(slot), 2, color),
+        .ring => {
+            rl.drawRing(.init(x, y + 4), 12, 15, 0, 360, 20, color);
+            rl.drawPoly(.init(x, y - 12), 4, 6, 0, color);
+        },
     }
-    const mark = index - hands.len;
-    if (mark >= armor.len) {
-        rl.drawRing(.init(x, y + 4), 12, 15, 0, 360, 20, color);
-        rl.drawPoly(.init(x, y - 12), 4, 6, 0, color);
-        return;
-    }
-    const points = armor[mark].outline;
-    for (points[1..], 0..) |point, i| rl.drawLineEx(.init(x + points[i][0], y + points[i][1]), .init(x + point[0], y + point[1]), 2, color);
 }
