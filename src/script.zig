@@ -371,6 +371,11 @@ pub const Runtime = struct {
                     const saved = step orelse continue;
                     if (rule.id != saved.trigger or !rule.enabled or saved.action > rule.actions.items().len) continue;
                     if (!std.math.isFinite(saved.delay) or saved.delay < 0) continue;
+                    if (saved.delay > 0) {
+                        if (saved.action == 0) continue;
+                        const previous = rule.actions.items()[saved.action - 1];
+                        if (previous.kind != .wait or saved.delay > @as(f32, @floatFromInt(previous.seconds))) continue;
+                    }
                     if (saved.signature) |expected| if (signature(rule) != expected) continue;
                     run.action = saved.action;
                     run.delay = saved.delay;

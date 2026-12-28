@@ -475,6 +475,18 @@ test "a checkpoint resumes the next action of a one-shot script after its remain
     resumed.tick(&map, 0, 0, false, 0.5, null);
     try std.testing.expect(resumed.flags.isSet(0));
 
+    var invalid = saved;
+    invalid.steps[0].?.signature = null;
+    invalid.steps[0].?.delay = 1_000_000;
+    invalid.restore(&resumed, &map.script, &.{});
+    try std.testing.expect(resumed.runs[0].action == null);
+    invalid.steps[0].?.delay = 1;
+    for ([_]usize{ 0, 2 }) |action| {
+        invalid.steps[0].?.action = action;
+        invalid.restore(&resumed, &map.script, &.{});
+        try std.testing.expect(resumed.runs[0].action == null);
+    }
+
     try rule.actions.values.insert(0, .{ .kind = .wait });
     var revised = Runtime{};
     saved.restore(&revised, &map.script, &.{});
