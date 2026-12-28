@@ -273,7 +273,7 @@ pub const Travel = struct {
         return t.returnLinks().forCheckpoint(caves);
     }
 
-    pub fn checkpointReturnMaps(t: *const Travel, root_name: []const u8, current: *const Returns) ![]const ReturnMap {
+    pub fn checkpointReturnMaps(t: *const Travel, root_name: []const u8, current: *const Returns) ![]ReturnMap {
         var maps: std.ArrayList(ReturnMap) = .init(allocator);
         errdefer maps.deinit();
         try t.addReturnSources(root_name, current, &maps);
@@ -307,7 +307,7 @@ pub const Travel = struct {
         try maps.append(.{ .map = name_, .links = links });
     }
 
-    pub fn restoreReturnMaps(t: *Travel, maps: *[]const ReturnMap) void {
+    pub fn restoreReturnMaps(t: *Travel, maps: *[]ReturnMap) void {
         allocator.free(t.pending_returns);
         t.pending_returns = maps.*;
         maps.* = &.{};
@@ -338,8 +338,26 @@ pub const Travel = struct {
 
     pub fn run(t: *Travel, d: *driver.Driver, g: *sim.Game, phase: *f32, dt: f32, input: hero_action.Input, advance_clock: bool, root: *const world.World, area: *arena.Arena) void {
         const accepting_input = g.resting == null;
+        const renewed = if (g.resting) |rest| rest.renewed else false;
         d.run(g, phase, dt, if (accepting_input) input else .{}, advance_clock and accepting_input, t.map(root), area);
+        if (!renewed and g.resting != null and g.resting.?.renewed) t.restoreProps();
         t.afterFrame(g);
+    }
+
+    fn restoreProps(t: *Travel) void {
+        if (t.route_cache) |*cache| {
+            if (cache.owner.progress.broken.len != 0 or cache.owner.progress.kegs.len != 0) {
+                cache.routes.deinit();
+                t.route_cache = null;
+            }
+        }
+        if (t.root_game) |saved| restoreParkedProps(saved);
+        for (t.visits.items) |visit| if (visit.parked) |saved| restoreParkedProps(saved);
+    }
+
+    fn restoreParkedProps(saved: *Parked) void {
+        saved.progress.broken.clear();
+        saved.progress.kegs.clear();
     }
 
     pub fn runSeated(t: *Travel, d: *driver.Driver, g: *sim.Game, phase: f32, dt: f32, root: *const world.World, area: *arena.Arena) void {
@@ -371,6 +389,7 @@ pub const Travel = struct {
     }
 
     pub fn rise(t: *Travel, g: *sim.Game, phase: f32, root: *const world.World, renderer: ?*lighting.Renderer, area: *arena.Arena) void {
+        t.restoreProps();
         if (renderer) |r| r.tracks = .{};
         if (t.last_crystal) |crystal| {
             if (crystal.visit != t.current) {
@@ -672,7 +691,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     try saveAutomaticReturnFixture(&store);
     const vine = try @import("game_fixture.zig").vineIndex(&g, &root);
     g.caves.slice()[vine].hp = 0;
-    var character = progression.Character{ .fragments = 30, .memorized = .firebolt };
+    var character = progression.Character{ .fragments = 30, .memorized = .firebolt, .belt = .starting };
     character.tree.unspent = 1;
     try std.testing.expect(character.tree.allocate(.intelligence));
     character.loadout.put(.right, 0, .wand);
@@ -961,7 +980,7 @@ test "the coast entrance reaches the first sword cave and returns without a new 
     defer area.destroy();
     var g = driver.freshGame(phase, area);
     defer g.deinit();
-    var saved = progression.Character{ .fragments = 41, .memorized = .firebolt };
+    var saved = progression.Character{ .fragments = 41, .memorized = .firebolt, .flask_capacity = 3, .flask_life = 2 };
     saved.loadout.put(.left, 1, .staff);
     driver.restoreStartingCharacter(&g, saved);
     driver.startScript(&g, &root, area);
@@ -976,14 +995,15 @@ test "the coast entrance reaches the first sword cave and returns without a new 
     } else return error.MissingCoastEntrance;
     g.traveler.life_flasks -= 1;
     g.traveler.mana_flasks -= 1;
-    g.traveler.selected_flask = .mana;
+    g.traveler.belt.index = 1;
+    saved.belt.index = 1;
 
     try travel.cross(&g, shore, phase, &root, map_bundle.intro_map, store, null, area);
     try std.testing.expectEqualStrings(map_bundle.first_cave, travel.name(map_bundle.intro_map));
     try std.testing.expectEqual(saved, g.character());
     try std.testing.expectEqual(@as(u8, 1), g.traveler.life_flasks);
     try std.testing.expectEqual(@as(u8, 0), g.traveler.mana_flasks);
-    try std.testing.expectEqual(hero_action.Flask.mana, g.traveler.selected_flask);
+    try std.testing.expectEqual(@import("consumables.zig").BeltItem.mana, g.traveler.belt.current().?);
     const cave = try area.arrivalDoor(travel.map(&root).namedDoor("entrance").?);
     try std.testing.expectEqual(cave.landing(), g.pos);
     try std.testing.expect(g.script.wake == null);

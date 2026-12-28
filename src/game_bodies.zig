@@ -74,8 +74,7 @@ fn shove(pos: *V, from: V, how: Shove, area: *arena.Arena) void {
 
 pub const Blockers = struct {
     mode: foe_model.Contacts.Mode,
-    last: ?*const Foe = null,
-    bodies: foe_model.Contacts = undefined,
+    cache: foe_model.Contacts.Cache = .{},
 
     pub fn keepClear(b: *Blockers, foe: *const Foe, pos: *V, margin: f32, gait: foe_model.Gait, area: *arena.Arena, hero: ?*const Game) void {
         if (foe.lantern_motion != null and distXZ(foe.pos, pos.*) > foe_model.Lantern.span) return;
@@ -83,12 +82,8 @@ pub const Blockers = struct {
         const shouldered = hero == null and foe.fungal_motion != null;
         var how = Shove{ .spacing = fungal_ai.skirt(foe) + margin, .fallback = calc.leftXZ(foe.face), .gentle = true, .gait = gait, .hero = hero };
         if (shouldered) shove(pos, foe.pos, how, area);
-        if (b.last != foe) {
-            b.bodies = foe.contactsFor(b.mode);
-            b.last = foe;
-        }
-        b.bodies.rewind();
-        while (b.bodies.next()) |body| {
+        const bodies = b.cache.forFoe(foe, b.mode);
+        while (bodies.next()) |body| {
             how.spacing = body.radius + margin;
             how.gentle = body.loose() or shouldered;
             shove(pos, body.pos, how, area);

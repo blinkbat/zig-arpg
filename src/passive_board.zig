@@ -311,6 +311,27 @@ pub const Board = struct {
     }
 };
 
+test "passive paths meet only at shared gems and clear unrelated gems" {
+    for (rules.node_ids, 0..) |id, i| for (rules.nodes.get(id).links) |link| {
+        const a = atNode(id);
+        const b = atNode(link);
+        const ab = b.subtract(a);
+        for (rules.node_ids) |other| {
+            if (other == id or other == link) continue;
+            try std.testing.expect(!calc.segmentReachesXZ(a, b, atNode(other), pickRadius(other) + 3.5));
+        }
+        for (rules.node_ids[0..i]) |other| for (rules.nodes.get(other).links) |end| {
+            if (other == link or end == id or end == link) continue;
+            const c = atNode(other);
+            const d = atNode(end);
+            const cd = d.subtract(c);
+            const split_ab = calc.crossXZ(ab, c.subtract(a)) * calc.crossXZ(ab, d.subtract(a)) < 0;
+            const split_cd = calc.crossXZ(cd, a.subtract(c)) * calc.crossXZ(cd, b.subtract(c)) < 0;
+            try std.testing.expect(!split_ab or !split_cd);
+        };
+    };
+}
+
 test "passive light stays put on screen when the tree pans and zooms" {
     var lens = Viewport{};
     const before = lens.pixel(.evergreen);

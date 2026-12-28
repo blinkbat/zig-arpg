@@ -11,6 +11,7 @@ const golem_model = @import("golem.zig");
 const brawler = @import("fungal_brawler.zig");
 const imp = @import("fire_imp.zig");
 const spitter_scale = @import("spine_spitter.zig").scale;
+const warrior_size = @import("skeleton_warrior.zig").size;
 const sim = @import("game.zig");
 const FoeFamily = @import("foe_kind.zig").Family;
 const gen = @import("generation.zig");
@@ -39,7 +40,6 @@ const portraits = @import("portraits.zig");
 const retro = @import("retro.zig");
 const portrait_size = 512;
 
-// `pivot` is the point the portrait turns around.
 const CloseUp = struct { pivot: rl.Vector3, height: f32 };
 
 fn closeUp(figure: portraits.Figure) CloseUp {
@@ -113,9 +113,14 @@ pub fn framing(model: wardrobe.Model) Framing {
         .cracked_fragment => .{ .target_y = 0.55, .height = 1.8, .width = 2.1 },
         .chest => .{ .target_y = 0.42, .height = 1.5, .width = 1.9, .pitch = 0.32 },
         .fungal_warden => .{ .target_y = 5.1, .height = 11.8, .width = 7.4, .pitch = 0.16 },
-        .fungal_brawler => .{ .target_y = 1.35 * brawler.largest, .height = 3.4 * brawler.largest, .width = 3.0 * brawler.largest, .pitch = 0.2 },
+        .fungal_oaf, .fungal_ravager => blk: {
+            const scale = brawler.physique(brawler.Breed.of(model).?).scale;
+            break :blk .{ .target_y = 1.35 * scale, .height = 3.4 * scale, .width = 3.0 * scale, .pitch = 0.2 };
+        },
+        .brain_mushroom => .{ .target_y = 1.05, .height = 3.1, .width = 4.3, .pitch = 0.4 },
         .corruptor => .{ .target_y = 1.62, .height = 4.3, .width = 4.5, .pitch = 0.38 },
         .mimic => .{ .target_y = 0.75, .height = 2.1, .width = 3.0, .pitch = 0.32 },
+        .quayside_scavenger => .{ .target_y = 1.45, .height = 3.9, .width = 4.2, .pitch = 0.2 },
         .iron_gate => .{ .target_y = arena.Gate.iron_post_height / 2, .height = 5, .width = 3.6, .pitch = 0.19 },
         .fog_door => .{ .target_y = 1.4, .height = 3.8, .width = 4.5, .pitch = 0.21 },
         .crystal => .{ .target_y = 0.85 * crystal_model.size, .height = 2.1 * crystal_model.size, .width = 2.0 * crystal_model.size, .pitch = 0.27 },
@@ -123,12 +128,14 @@ pub fn framing(model: wardrobe.Model) Framing {
         .cave => .{ .target_y = 1, .height = 2.8, .width = 3.1, .pitch = 0.22 },
         .ladder => .{ .target_y = 1.15, .height = 2.9, .width = 2.7, .pitch = 0.2 },
         .bird => .{ .target_y = 0.34, .height = 1.22, .width = 1.65 },
+        .dragonfly => .{ .target_y = 0.06, .height = 0.62, .width = 0.93, .pitch = 0.55 },
         .rat => .{ .target_y = 0.09, .height = 0.45, .width = 0.85, .pitch = 0.32 },
         .fish => .{ .target_y = 0, .height = 0.7, .width = 0.9, .pitch = 0.7 },
         .fireflies => .{ .target_y = 0.55, .height = 1.65, .width = 2.5 },
         .bloat => .{ .target_y = 1.26, .height = 2.1, .width = 2.3 },
         .sporeling => .{ .target_y = 0.54, .height = 1.52, .width = 1.7 },
-        .skeleton_warrior => .{ .target_y = 1.05, .height = 2.65, .width = 2.8 },
+        .skeleton_warrior => .{ .target_y = 0.97 * warrior_size, .height = 2.45 * warrior_size, .width = 2.6 * warrior_size },
+        .fungal_shambler => .{ .target_y = 1.85, .height = 4.7, .width = 3.9, .pitch = 0.18 },
         .fire_imp => .{ .target_y = 0.76 * imp.scale, .height = framing(.hero).height, .width = 3.32 * imp.scale, .pitch = 0.23 },
         .golem => .{ .target_y = 1.2 * golem_model.scale, .height = 2.8 * golem_model.scale, .width = 3.3 * golem_model.scale },
         .spine_spitter => .{ .target_y = 0.98 * spitter_scale, .height = 2.65 * spitter_scale, .width = 3.55 * spitter_scale },
@@ -175,7 +182,6 @@ pub fn framing(model: wardrobe.Model) Framing {
         .flowers => .{ .target_y = 0.25, .height = 0.8, .width = 1.1, .pitch = 0.32 },
         .mushroom_cluster => .{ .target_y = 0.37, .height = 1.32, .width = 1.8, .pitch = 0.28 },
         .puffballs => .{ .target_y = 0.13, .height = 0.8, .width = 1.32, .pitch = 0.40 },
-        .shelf_fungus => .{ .target_y = 0.38, .height = 1.15, .width = 1.4, .pitch = 0.25 },
         .broadcap => .{ .target_y = 0.9, .height = 2.65, .width = 2.8, .pitch = 0.24 },
         .bellcap => .{ .target_y = 1.5, .height = 4.1, .width = 2.7, .pitch = 0.23 },
         .tablecap => .{ .target_y = 0.76, .height = 2.45, .width = 3.65, .pitch = 0.24 },
@@ -192,6 +198,8 @@ pub fn framing(model: wardrobe.Model) Framing {
         .weapon_rack => .{ .target_y = 0.85, .height = 2.3, .width = 2.4, .pitch = 0.2 },
         .goods_table => .{ .target_y = 0.55, .height = 1.8, .width = 2.3, .pitch = 0.32 },
         .hook_pole => .{ .target_y = 0.9, .height = 2.2, .width = 1.5, .pitch = 0.24 },
+        .huddled_corpse, .huddled_skeleton => .{ .target_y = 0.42, .height = 1.35, .width = 1.3, .pitch = 0.4 },
+        .lying_corpse, .lying_skeleton, .pointing_corpse, .pointing_skeleton => .{ .target_y = 0.15, .height = 1.75, .width = 2.65, .pitch = 0.7 },
         .bedroll => .{ .target_y = 0.1, .height = 1.3, .width = 2.1, .pitch = 0.55 },
         .ricochet_stone => .{ .target_y = 0.86, .height = 2.2, .width = 2.1, .pitch = 0.2 },
         .crate, .floating_crate => .{ .target_y = 0.33, .height = 1.2, .width = 1.6, .pitch = 0.32 },
@@ -229,7 +237,7 @@ const no_cuts = wardrobe.Cuts{};
 const Material = struct {
     texture: rl.Texture2D,
     cloth: rl.Shader,
-    finishes: wardrobe.Finishes,
+    finishes: @import("material_texture.zig").Finishes,
     uniforms: render_target.Locations(ClothUniform),
 
     fn init() !Material {
@@ -467,6 +475,7 @@ pub const Viewer = struct {
             .wolf => @import("wolf.zig").Pose.of(recipes.wolf, camp.saltOf(grove.preview_seed, recipes.wolf)).dress(mesh),
             else => unreachable,
         }
+        @import("camper.zig").dressMaterials(mesh.vertices.items, grove.preview_seed, 1);
         try mesh.upload();
         viewer.drawFigure(m, false);
     }
@@ -586,6 +595,13 @@ pub const Viewer = struct {
                     try viewer.figure.upload();
                     viewer.drawFigure(m, false);
                 },
+                .dragonfly => {
+                    viewer.figure_model = null;
+                    const Pose = @import("dragonfly.zig").Pose;
+                    paper.appendCrowd(Pose, &.{Pose.preview(preview_origin, time)}, null, viewer.figure.start());
+                    try viewer.figure.upload();
+                    viewer.drawFigure(m, false);
+                },
                 inline .bird, .rat => |critter| {
                     const Pose = if (critter == .bird) @import("bird.zig").Pose else @import("rat.zig").Pose;
                     try viewer.drawStill(m, model, Pose{ .pos = preview_origin, .yaw = 0.8 }, Pose.append);
@@ -623,6 +639,8 @@ pub const Viewer = struct {
                         const family = comptime FoeFamily.of(foe);
                         var pose = if (family == .slime)
                             figure_pose.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = foe == .regal_slime, .size = foe_model.tuning(foe).size } }
+                        else if (comptime brawler.Breed.of(foe)) |breed|
+                            @unionInit(figure_pose.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing, .breed = breed })
                         else
                             @unionInit(figure_pose.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing });
                         var animated = true;
@@ -631,32 +649,21 @@ pub const Viewer = struct {
                                 pose.pib.mood = s.style.face();
                             },
                             .golem => pose.golem.wave = viewer.golem_time * golem_model.wave_rate,
-                            .mother_lantern => {
-                                pose.mother_lantern.look = .of(&looks, &.{}, .{});
-                                pose.mother_lantern.clock = time;
-                            },
-                            .larva => {
-                                pose.larva.eyes = wardrobe.Cuts.dyed(&.{}, .{}, .larva_eyes, &looks);
-                                pose.larva.clock = time;
-                            },
+                            .mother_lantern => pose.mother_lantern.clock = time,
+                            .larva => pose.larva.clock = time,
                             .sporeling => pose.sporeling.clock = time,
                             .mimic => pose.mimic.clock = time,
-                            .corruptor => {
-                                pose.corruptor.preview(time);
-                                pose.corruptor.bulbs = wardrobe.Cuts.dyed(&.{}, .{}, .corruptor_bulbs, &looks);
-                            },
-                            .fungal_warden => {
-                                pose.fungal_warden.preview(time);
-                                pose.fungal_warden.wear(&.{}, &looks);
-                            },
-                            .fungal_brawler => {
-                                pose.fungal_brawler.preview(time);
-                                pose.fungal_brawler.wear(&looks);
-                            },
+                            .quayside_scavenger => pose.quayside_scavenger.preview(time),
+                            .brain_mushroom => pose.brain_mushroom.clock = time,
+                            .corruptor => pose.corruptor.preview(time),
+                            .fungal_warden => pose.fungal_warden.preview(time),
+                            .fungal_oaf, .fungal_ravager => @field(pose, @tagName(kind)).preview(time),
                             .skeleton_warrior => pose.skeleton_warrior.idle(time),
+                            .fungal_shambler => pose.fungal_shambler.preview(time),
                             else => animated = false,
                         }
                         if (viewer.figure_model != model or animated) {
+                            pose.wear(&looks, &no_cuts);
                             viewer.figure_model = null;
                             try pose.build(.{}, &viewer.figure, &viewer.shell);
                             viewer.figure_model = model;
@@ -678,6 +685,18 @@ pub const Viewer = struct {
             pose.preview(time);
             pose.wear(&.{}, &looks);
             paper.translucent(@import("fungal_hazard_art.zig").previewBall, .{ pose.muzzle().add(calc.rightXZ(pose.face).scale(1.3)), wardrobe.Cuts.dyed(&.{}, .{}, .neruj_spores, &looks), camera });
+        }
+        if (sitting == null and part == .brain_shrooms) {
+            viewer.figure_model = null;
+            const shroom = @import("fungal_hazard_art.zig").ShroomPose.preview(.brain_mushroom, preview_origin.add(V(1.15, 0, 0.55)), wardrobe.Cuts.dyed(&.{}, .{}, .brain_shrooms, &looks), time);
+            shroom.append(viewer.figure.start());
+            try viewer.figure.upload();
+            viewer.drawFigure(m, false);
+        }
+        if (sitting == null and part == .shambler_spores) {
+            var pose = @import("fungal_shambler.zig").Pose{ .pos = preview_origin, .face = V(0, 0, 1) };
+            pose.preview(time);
+            paper.translucent(@import("volatile_spore_art.zig").previewPod, .{ pose.capHeart().add(calc.rightXZ(pose.face).scale(-1.35)), wardrobe.Cuts.dyed(&.{}, .{}, .shambler_spores, &looks), camera });
         }
         if (model == .cracked_fragment) paper.translucent(effects_art.drawCrackedFragment, .{ effects_art.crackedFragmentCenter(preview_origin), time, @as(f32, 1), wardrobe.ColorLook.of(.pickup_glow, looks.pickup_glow) });
         if (model == .crystalline_bud) paper.translucent(crystalline_bud.Pose.drawGlow, .{ preview_bud, camera, time, viewer.bud_look.? });

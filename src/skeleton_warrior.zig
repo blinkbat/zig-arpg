@@ -7,9 +7,9 @@ const Figure = model.Figure;
 const calc = @import("calc.zig");
 const motion = @import("hero_motion.zig");
 
-const ivory = 0xb2a789;
-const bone = 0x958972;
-const joint = 0x6f594b;
+pub const ivory = 0xb2a789;
+pub const bone = 0x958972;
+pub const joint = 0x6f594b;
 const hollow = 0x1f1924;
 const rust = 0x7e4530;
 const iron = 0x3e3e45;
@@ -28,18 +28,19 @@ const wardrobe = @import("wardrobe.zig");
 const tick = @import("sim_time.zig").tick;
 const ease = calc.ease;
 const lerp = std.math.lerp;
-pub const size = 1.08;
+pub const size = 1.3;
 const scale = 0.0122 * size;
 pub const corpse_hold = 2.6;
 pub const marks = paper.Marks{ .bar = 2.16 * size, .lock = 1.22 * size };
 pub const shield_hp = 30;
 pub const shove = 12.5;
+pub const slam_shove = 10;
 const block_time = 0.19;
 const idle_cycle = 6;
 pub const break_time = 0.62;
 const stuck_until = 0.46;
 pub const chase_speed: f32 = 2.2;
-pub const melee_range = 1.54;
+pub const melee_range = 1.43 * size;
 
 pub fn cadence(travel_speed: f32) f32 {
     return strideOver(travel_speed, travel_speed);
@@ -68,7 +69,7 @@ pub const Move = enum(u8) {
 pub fn available(f: *const Foe, m: Move, distance: f32) bool {
     const shielded = f.shield_hp > 0;
     return switch (m) {
-        .cut => !shielded or distance > 1.2 or !f.ready(Move, .push),
+        .cut => !shielded or distance > 1.11 * size or !f.ready(Move, .push),
         .backhand => false,
         .push => shielded,
         .smash => !shielded,
@@ -90,7 +91,7 @@ pub fn strideOver(distance: f32, travel_speed: f32) f32 {
 }
 
 fn cycleOver(travel_speed: f32) f32 {
-    return 0.65 + 0.46 * travel_speed;
+    return size * (0.6 + 0.426 * travel_speed);
 }
 
 fn brace(t: f32) f32 {
@@ -144,9 +145,13 @@ fn flight(t: f32) f32 {
     return calc.ramp(t, takeoff, 1);
 }
 
+fn chop(t: f32) f32 {
+    return std.math.pow(f32, calc.ramp(t, Move.commit(.smash), 1), 1.5);
+}
+
 pub fn jumpHeight(t: f32) f32 {
     const u = flight(t);
-    return 0.94 * calc.parabola(u);
+    return 0.87 * size * calc.parabola(u);
 }
 
 pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) ai.Strike {
@@ -168,16 +173,23 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
     const step = if (move == .smash) travel: {
         f.hop_height = jumpHeight(t);
         break :travel (flight(t) - flight(before)) * f.leap_distance;
-    } else @min(@max(0, calc.distXZ(f.pos, prey.pos) - 0.85), (ease(t, 0.1, 0.82) - ease(before, 0.1, 0.82)) * (if (move == .backhand) @as(f32, 0.78) else 0.26));
+    } else @min(@max(0, calc.distXZ(f.pos, prey.pos) - 0.79 * size), (ease(t, 0.1, 0.82) - ease(before, 0.1, 0.82)) * (if (move == .backhand) @as(f32, 0.72) else 0.24) * size);
     if (step > 0) f.pos = area.moveAlong(f.pos, f.face, step);
     var outcome = ai.Strike{};
-    if (!f.landed and prey.vulnerable and t >= move.commit() and combat.torsoStrike(f.pos, f.face, prey.pos, b.reach, b.zone.arc, area)) {
+    if (t >= move.commit() and (move != .smash or t >= 0.91)) {
+        const props = @import("game_props.zig");
         const now = Pose.of(f, 0, area);
-        const contact = switch (move) {
+        const contact = !f.landed and prey.vulnerable and combat.torsoStrike(f.pos, f.face, prey.pos, b.reach, b.zone.arc, area) and switch (move) {
             .push => prey.touchedBy(old.shieldCenter(), now.shieldCenter(), 0.35),
-            .smash => t >= 0.91 and swept(old, now, prey),
-            .cut, .backhand => swept(old, now, prey),
+            .smash, .cut, .backhand => swept(old, now, prey),
         };
+        if (move == .push) {
+            props.sweep(effects, area, f.pos, old.shieldCenter(), now.shieldCenter(), 0.35);
+        } else {
+            const edge = now.blade();
+            props.sweep(effects, area, f.pos, old.blade()[1], edge[1], 0.17);
+            props.sweep(effects, area, f.pos, edge[0], edge[1], 0.17);
+        }
         if (contact) {
             f.landed = true;
             outcome.hit = f.hitOf(b, calc.faceToward(f.pos, prey.pos, f.face));
@@ -191,21 +203,29 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
             const tip = Pose.of(f, 0, area).blade()[1];
             const at = area.walkingPoint(v(tip.x, f.pos.y, tip.z));
             f.slam_target = v(f.pos.x, at.y, f.pos.z);
-            if (!fx.splashAt(effects, at, area, 26, 1.65)) slamDebris(effects, at, f.face);
-            outcome.tremor = .{ .at = at, .strength = if (f.landed) 1.25 else 0.68, .duration = 0.15 };
+            if (!fx.splashAt(effects, at, area, 38, 2.1)) {
+                slamDebris(effects, at, f.face, area);
+                effects.dent(at, f.face, 0.42 * size, area);
+            }
+            outcome.tremor = .{ .at = at, .strength = if (f.landed) 2 else 1.3, .duration = slam_shake };
         }
     }
     return outcome;
 }
 
-fn slamDebris(effects: *fx.Effects, at: V, face: V) void {
+const slam_shake = 0.3;
+const slam_ring = 0.5 * size;
+const slam_dust = ai.Dust{ .count = 3, .splash = 1.2, .speed = 1.3, .size = 1.5 };
+
+fn slamDebris(effects: *fx.Effects, at: V, face: V, area: *arena.Arena) void {
     const across = calc.rightXZ(face);
     for (sides) |s| {
         const out = across.scale(s * 1.35).add(face.scale(0.28));
-        effects.burstScaled(.landing_dust, at, out, 9, 0.89, 1.35);
-        effects.burst(.cave_smoke, at, out, 2, 0.56);
+        effects.burstScaled(.landing_dust, at, out, 12, 1.1, 1.7);
+        effects.burst(.cave_smoke, at, out, 3, 0.75);
     }
-    effects.burst(.stone_chip, at, face.scale(0.42), 11, 1.42);
+    slam_dust.ring(at, slam_ring, 12, 1, effects, area);
+    effects.burstScaled(.stone_chip, at, face.scale(0.42), 22, 1.65, 1.3);
 }
 
 fn swept(old: Pose, now: Pose, prey: ai.Prey) bool {
@@ -408,7 +428,7 @@ const Rig = struct {
         var push: f32 = 0;
         const t = p.progress;
         if (p.move) |move| {
-            const fast = ease(t, move.commit(), 1);
+            const fast = if (move == .smash) chop(t) else ease(t, move.commit(), 1);
             const weight = (switch (move) {
                 .cut => @as(f32, 1),
                 .smash => 1 - ease(p.recovery, 0.60, 1),
@@ -470,8 +490,8 @@ const Rig = struct {
         twist += 0.1 * p.block_recoil;
         const sway = -6 * gait.sway + shift;
         const pelvis = frame(v(sway, 76 - crouch, -2), 0.29 * gait.swing + cut * twist * 0.35, 0, -0.09 * gait.sway);
-        const ribs = frame(v(-6 * (1 - moving) + sway, 112 - crouch - 15 * bend, 24 * bend), twist, -0.11 - bend, 0.2 - 0.15 * lean - 0.16 * moving + bank);
-        const head = frame(ribs.point(v(0, 38.4, 13 - 9 * moving)), 0.065 + p.glance, 0.34 - bend - 0.58 * lean - 0.2 * moving - 0.1 * gait.slump, 0.15 - 0.12 * moving + 0.24 * gait.loll);
+        const ribs = frame(v(-6 * (1 - moving) + sway, 112 - crouch - 15 * bend, 24 * bend), twist, -0.03 - bend - 0.08 * lean, 0.2 - 0.15 * lean - 0.16 * moving + bank);
+        const head = frame(ribs.point(v(0, 38.4, 13 - 9 * moving)), 0.065 + p.glance, 0.46 - bend - 0.70 * lean - 0.08 * moving - 0.1 * gait.slump, 0.15 - 0.12 * moving + 0.24 * gait.loll);
         const carry_shield = v(48 - 30 * raised - 6 * gait.sway, 70 + 38 * raised + gait.bob, 20 + 23 * raised + (11 - 7 * raised) * drag);
         var center = v(45 - 36 * raised, 101 + 19 * raised, 50 - 4 * raised + 36 * push).lerp(carry_shield, moving);
         center = center.lerp(v(63, 93, 8), cut);
@@ -496,13 +516,13 @@ fn part(p: Figure, origin: V, yaw: f32, pitch: f32, roll: f32) Figure {
     return model.framed(p, frame(origin, yaw, pitch, roll));
 }
 
-fn knob(p: Figure, at: V, r: V, color: u24) void {
+pub fn knob(p: Figure, at: V, r: V, color: u24) void {
     const ring = paper.ring(4, at, r.x, r.z);
     p.fan(at.subtract(v(0, r.y, 0)), &ring, color);
     p.fanReversed(at.add(v(0, r.y, 0)), &ring, color);
 }
 
-fn shaft(p: Figure, a: V, b: V, r: f32, end: f32, color: u24) void {
+pub fn shaft(p: Figure, a: V, b: V, r: f32, end: f32, color: u24) void {
     const axes = paper.basis(b.subtract(a).normalize(), front, 0.91);
     const low = paper.section(3, a, axes.x, axes.y, r, r);
     var high = paper.section(3, b, axes.x, axes.y, end, end);
@@ -512,7 +532,7 @@ fn shaft(p: Figure, a: V, b: V, r: f32, end: f32, color: u24) void {
     p.tri(high[0], high[1], high[2], color);
 }
 
-fn arch(p: Figure, points: []const V, ref: V, r: f32, depth: f32, color: u24) void {
+pub fn arch(p: Figure, points: []const V, ref: V, r: f32, depth: f32, color: u24) void {
     var last: [3]V = undefined;
     for (points, 0..) |at, i| {
         const axis = points[@min(i + 1, points.len - 1)].subtract(points[i -| 1]).normalize();
@@ -524,7 +544,7 @@ fn arch(p: Figure, points: []const V, ref: V, r: f32, depth: f32, color: u24) vo
     p.tri(last[0], last[1], last[2], joint);
 }
 
-fn longBone(p: Figure, a: V, b: V, r: f32) void {
+pub fn longBone(p: Figure, a: V, b: V, r: f32) void {
     const axes = paper.basis(b.subtract(a).normalize(), front, 0.91);
     const low = paper.section(3, a, axes.x, axes.y, 1.7 * r, 1.6 * r);
     const mid = paper.section(3, a.lerp(b, 0.44), axes.x, axes.y, r, r);
@@ -537,7 +557,8 @@ fn longBone(p: Figure, a: V, b: V, r: f32) void {
     }
 }
 
-fn skull(p: Figure) void {
+pub fn skull(p: Figure, recess_band: wardrobe.Band) void {
+    const recess = p.banded(recess_band);
     const brow = [_]V{ v(0, 5, 25), v(13, 10, 23), v(22, 9, 12), v(24, 8, 0), v(20, 8, -14), v(10, 8, -22), v(0, 8, -25), v(-12, 8, -22), v(-21, 8, -13), v(-23, 8, 1), v(-21, 9, 14), v(-12, 8, 23) };
     const cheek = [_]V{ v(0, -14, 23), v(10, -14, 19), v(20, -10, 14), v(17, -10, 1), v(16, -9, -12), v(10, -10, -17), v(0, -10, -19), v(-10, -10, -17), v(-16, -9, -12), v(-17, -10, 1), v(-20, -8, 14), v(-10, -13, 19) };
     var dome = paper.ringFrom(12, v(-1, 17, -2), 20, 21, std.math.pi / 2.0);
@@ -556,8 +577,8 @@ fn skull(p: Figure) void {
     const chip = dome[0].lerp(dome[11], 0.32).add(v(0, -1.2, -0.9));
     p.tri(brow[0], brow[1], dome[0], ivory);
     p.tri(brow[1], dome[11], chip, bone);
-    p.plain().tri(brow[1], chip, dome[0], 0x473732);
-    p.plain().tri(crown, dome[0], chip, 0x60493d);
+    recess.tri(brow[1], chip, dome[0], 0x473732);
+    recess.tri(crown, dome[0], chip, 0x60493d);
     p.tri(crown, chip, dome[11], ivory);
     for (sides) |s| {
         const r: usize = if (s > 0) 1 else 11;
@@ -567,7 +588,7 @@ fn skull(p: Figure) void {
         for (edge, 0..) |pt, i| {
             const j = (i + 1) % edge.len;
             p.quad(pt, edge[j], orbit[j], orbit[i], if (i == 5 or i == 6) bone else paper.tintHex(ivory, p.map.worn(i + 9, 0.27)));
-            p.plain().tri(orbit[i], orbit[j], v(11 * s, -1, 11), if (i == 1 or i == 2) 0x38282a else hollow);
+            recess.tri(orbit[i], orbit[j], v(11 * s, -1, 11), if (i == 1 or i == 2) 0x38282a else hollow);
         }
         p.tri(edge[3], edge[5], temple, bone);
         p.quad(edge[3], cheek[(3 * r) % 12], brow[(3 * r) % 12], edge[5], bone);
@@ -578,7 +599,7 @@ fn skull(p: Figure) void {
     const bridge = paper.ring(6, v(0, -9, 12), 15, 12);
     p.join(&jaw, &bridge, ivory);
     p.fan(v(0, -17, 15), &jaw, joint);
-    p.plain().tri(v(0, -4, 25), v(-4.3, -15, 23.6), v(3.6, -15, 23.6), hollow);
+    recess.tri(v(0, -4, 25), v(-4.3, -15, 23.6), v(3.6, -15, 23.6), hollow);
     p.tri(v(0, -12, 24), v(-0.9, -15, 24), v(1, -15.4, 24), bone);
     for ([_]f32{ -8, -5, 0.5, 3.4, 7.6 }, 0..) |x, i| {
         const z = 20.7 - x * x * 0.048;
@@ -596,12 +617,11 @@ fn skull(p: Figure) void {
     }
 }
 
-fn torso(p: Figure, rig: Rig, death: ?f32) void {
-    const ribs = rig.ribs;
+pub fn torso(p: Figure, hips: paper.Frame, ribs: paper.Frame, head: V, death: ?f32) void {
     const start_spine = p.mesh.vertices.items.len;
-    const base = rig.pelvis.at(rig.pelvis.point(v(0, -76, 2)));
+    const base = hips.at(hips.point(v(0, -76, 2)));
     const hip = model.framed(p, base);
-    const spine = [_]V{ base.point(v(0, 77, -4)), base.point(v(1, 88, -4)), ribs.point(v(0, 0, -10)), ribs.point(v(0, 14, -5)), rig.head.origin };
+    const spine = [_]V{ base.point(v(0, 77, -4)), base.point(v(1, 88, -4)), ribs.point(v(0, 0, -10)), ribs.point(v(0, 14, -5)), head };
     arch(p, &spine, front, 6, 6, joint);
     if (death) |age| fallPiece(p, start_spine, age - 0.8, -0.12, -0.25, 0.5);
     const pelvis = p.mesh.vertices.items.len;
@@ -636,7 +656,7 @@ fn torso(p: Figure, rig: Rig, death: ?f32) void {
     if (death) |age| fallPiece(p, sternum, age - 0.7, 0.03, 0.19, 0.9);
 }
 
-fn collarEnd(s: f32) V {
+pub fn collarEnd(s: f32) V {
     return v(28 * s, 16, 1);
 }
 
@@ -878,13 +898,13 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     const p = Figure{ .map = .{ .frame = root, .uv_scale = scale, .facet_contrast = 0.72 }, .mesh = mesh.start(), .flash = flash, .fitting = pose.fitting };
     const bones = p.painted(.warrior_bone);
     for (sides) |s| leg(bones, s, pose, rig);
-    torso(bones, rig, pose.death);
+    torso(bones, rig.pelvis, rig.ribs, rig.head.origin, pose.death);
     const head_start = mesh.vertices.items.len;
     var head = rig.head;
     head.x = head.x.scale(0.67);
     head.y = head.y.scale(0.76);
     head.z = head.z.scale(0.72);
-    skull(model.framed(bones, head));
+    skull(model.framed(bones, head), 0);
     if (pose.death) |age| fallPiece(p, head_start, age - 0.63, 0.29, 0.37, 1.47);
     arm(bones, rig.ribs.point(collarEnd(-1)), rig.haft.origin, -1, pose.death);
     arm(bones, rig.ribs.point(collarEnd(1)), rig.support, 1, pose.death);
@@ -942,7 +962,7 @@ test "skeleton warrior stands on both feet and keeps both weapons within bounds 
             if (@abs(across) < 0.4) crown = @max(crown, local.y);
             if (local.y < 0.0001) planted[@intFromBool(across > 0)] = true;
         }
-        try std.testing.expectApproxEqAbs(@as(f32, 2.17), crown, 0.01);
+        try std.testing.expectApproxEqAbs(@as(f32, 2.033 * size), crown, 0.01);
         try std.testing.expect(planted[0] and planted[1]);
         try std.testing.expect(!mesh.out_of_memory);
         try std.testing.expect(mesh.vertices.items.len <= 1024 * 3);
@@ -1109,20 +1129,22 @@ test "skeleton warrior tracks a crossing hero in flight and commits on the downs
         const hp = g.traveler.hp;
         g.advanceFoe(f, area);
         try expect(f.state == .windup and Move.of(f) == .smash);
-        for (0..ticksOf(0.3)) |_| g.advanceFoe(f, area);
+        const tell = f.attack().tell;
+        for (0..ticksOf(0.32 * tell)) |_| g.advanceFoe(f, area);
         try expect(f.hop_height > 0);
-        for (0..ticksOf(0.36)) |_| {
+        for (0..ticksOf(0.38 * tell)) |_| {
             g.pos.x += 2.6 * tick;
             g.pos.z += 1.7 * tick;
             g.advanceFoe(f, area);
         }
-        for (0..ticksOf(0.04)) |_| g.advanceFoe(f, area);
-        try expect(f.face.x > 0.3 and f.pos.x > 0.25);
+        for (0..ticksOf(0.05 * tell)) |_| g.advanceFoe(f, area);
+        try expect(f.face.x > 0.2 and f.pos.x > 0.1);
+        try expect(calc.dotXZ(f.face, calc.dirXZ(f.pos, g.pos)) > 0.99);
         try expect(f.hop_height > 0.7 and hp == g.traveler.hp);
         try expect(g.cameraKick() == null);
         const committed = f.face;
         if (sidestep) g.pos.x += 2;
-        for (0..ticksOf(0.3)) |_| g.advanceFoe(f, area);
+        for (0..ticksOf(0.3 * tell)) |_| g.advanceFoe(f, area);
         try std.testing.expectEqual(committed, f.face);
         try expect(f.hop_height == 0 and f.state == .recover);
         try std.testing.expectEqual(if (sidestep) @as(u8, 0) else 200, hp - g.traveler.hp);
@@ -1132,7 +1154,7 @@ test "skeleton warrior tracks a crossing hero in flight and commits on the downs
         if (sidestep) {
             try expect(kick < hit_kick);
         } else hit_kick = kick;
-        g.time += 0.15;
+        g.time += slam_shake;
         try expect(g.cameraKick() == null);
     }
 }
@@ -1170,7 +1192,7 @@ test "skeleton warrior rig keeps the axe planted while the bones fall and fade" 
             dress(pose, false, &mesh);
             var buried = false;
             for (mesh.vertices.items) |vertex| {
-                if (wardrobe.partAt(vertex.uv.x) == .warrior_bone) try expect(vertex.p.y < 0.54);
+                if (wardrobe.partAt(vertex.uv.x) == .warrior_bone) try expect(vertex.p.y < 0.5 * size);
                 if (vertex.p.y < -0.03) buried = true;
             }
             try expect(buried);
@@ -1444,7 +1466,7 @@ test "skeleton warrior slam throws dust and bouncing chips from the axe once eve
     var cloud = false;
     for (&effects.particles) |*p| {
         if (p.life == 0) continue;
-        try expect(calc.distXZ(p.pos, at) < 0.12);
+        try expect(calc.distXZ(p.pos, at) < slam_ring + 0.12);
         switch (p.kind) {
             .landing_dust => if (@abs(p.velocity.x) > 1) {
                 dust[@intFromBool(p.velocity.x > 0)] = true;

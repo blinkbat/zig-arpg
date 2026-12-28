@@ -4,9 +4,11 @@ const arena = @import("arena.zig");
 const projectiles = @import("projectile.zig");
 const combat = @import("combat.zig");
 const calc = @import("calc.zig");
+const enum_fields = @import("enum_fields.zig");
 const melee = @import("melee.zig");
 const hero_motion = @import("hero_motion.zig");
 const progression = @import("progression.zig");
+const Rings = @import("rings.zig").Rings;
 
 const V = rl.Vector3;
 const Weight = combat.Weight;
@@ -43,8 +45,9 @@ pub const Stats = struct {
     luck: u8 = starting,
     modifiers: std.EnumArray(progression.Modifier, u8) = .initFill(0),
 
-    pub fn fromTree(tree: progression.Tree) Stats {
-        const bonuses = tree.bonuses();
+    pub fn from(tree: progression.Tree, rings: Rings) Stats {
+        var bonuses = tree.bonuses();
+        bonuses.addRings(rings.active());
         var stats = Stats{};
         inline for (comptime std.enums.values(progression.Attribute)) |attr| {
             @field(stats, @tagName(attr)) += bonuses.attributes.get(attr);
@@ -61,13 +64,26 @@ pub const Stats = struct {
         return percentFactor(s.modifier(effect), effect.reduces());
     }
 
+    pub fn total(s: Stats, effect: progression.Modifier) f32 {
+        return switch (effect) {
+            .max_health => @floatFromInt(s.maxHp()),
+            .max_stamina => s.maxStamina(),
+            .max_mana => s.maxMana(),
+            .life_regen => s.modifier(.life_regen),
+            .chaos_resist, .elemental_resist => 100 - s.modifier(effect),
+            .fire_resist, .cold_resist, .lightning_resist => 100 - s.modifier(effect) - s.modifier(.elemental_resist),
+            .poison_resist, .bleed_resist, .confusion_resist => s.ailmentBuildup(effect, 100),
+            else => 100 * s.factor(effect),
+        };
+    }
+
     pub fn ailmentBuildup(s: Stats, effect: ?progression.Modifier, dose: f32) f32 {
         const specific = if (effect) |resist| s.modifier(resist) else 0;
         return dose * (1 - (s.modifier(.status_resist) + specific) / 100);
     }
 
     pub fn maxHp(s: Stats) u16 {
-        return max_hp + 25 * @as(u16, s.vitality) - 25 * starting;
+        return max_hp + 25 * @as(u16, s.vitality) - 25 * starting + s.modifiers.get(.max_health);
     }
 
     fn gained(stat: u8) f32 {
@@ -75,7 +91,7 @@ pub const Stats = struct {
     }
 
     pub fn maxStamina(s: Stats) f32 {
-        return max_stamina + 5 * gained(s.endurance);
+        return max_stamina + 5 * gained(s.endurance) + s.modifier(.max_stamina);
     }
 
     pub fn staminaRegen(s: Stats, guarding: bool) f32 {
@@ -84,18 +100,16 @@ pub const Stats = struct {
     }
 
     pub fn maxMana(s: Stats) f32 {
-        return base_mana + 3 * gained(s.intelligence);
+        return base_mana + 3 * gained(s.intelligence) + s.modifier(.max_mana);
     }
 
     pub fn manaRegen(s: Stats) f32 {
-        return (1.8 + 0.20 * gained(s.intelligence)) * s.factor(.mana_regen);
+        return 0.20 * gained(s.intelligence) * s.factor(.mana_regen);
     }
 
     pub fn weaponDamage(s: Stats, weapon: Weapon, base: u8) f64 {
         const attack = weapon.attack().?;
-        const stat = switch (attack.scaling) {
-            inline else => |attribute| @field(s, @tagName(attribute)),
-        };
+        const stat = enum_fields.at(&s, attack.scaling).*;
         const modifier_bonus: ?progression.Modifier = switch (attack.kind) {
             .bow => .bow_damage,
             .spell => .spell_damage,
@@ -108,7 +122,8 @@ pub const Stats = struct {
     }
 
     pub fn rollsDrop(s: Stats, odds: u8, random: std.Random) bool {
-        return random.uintLessThan(u16, @as(u16, odds) * (2 * starting)) < starting + @as(u16, s.luck);
+        const chance = (starting + @as(u32, s.luck)) * (100 + @as(u32, s.modifiers.get(.item_drops)));
+        return random.uintLessThan(u32, @as(u32, odds) * (2 * starting) * 100) < chance;
     }
 };
 pub const light_strike = Weight{ .time = attack_time, .cost = 16, .contact = 0.43, .advance = 0.29, .rumble = 0.18, .damage = 10, .hit = .{ .stun = 0.2, .knockback = 3.2, .spray = 2, .spray_power = 0.55, .stain = 0.055 } };
@@ -158,8 +173,9 @@ pub const Input = struct {
     guard_pressed: bool = false,
     guard_aim_from_move: bool = false,
     guard_release_aim: ?V = null,
-    drink_flask: bool = false,
-    cycle_flask: bool = false,
+    use_item: bool = false,
+    cycle_item: bool = false,
+    first_item: bool = false,
     interact: bool = false,
 
     pub fn moving(input: Input) bool {
@@ -214,8 +230,8 @@ pub const Input = struct {
 
     pub const Field = std.meta.FieldEnum(Input);
     pub const CombatPress = struct { field: Field, action: Action };
-    pub const latched_presses = [_]Field{ .guard_pressed, .interact, .drink_flask };
-    pub const toggled_presses = [_]Field{ .toggle_lock, .switch_part, .swap_weapon, .swap_left, .cycle_flask };
+    pub const latched_presses = [_]Field{ .guard_pressed, .interact, .use_item, .cycle_item, .first_item };
+    pub const toggled_presses = [_]Field{ .toggle_lock, .switch_part, .swap_weapon, .swap_left };
 
     // Highest priority first.
     pub const combat_presses = [_]CombatPress{
@@ -364,13 +380,51 @@ pub const Charge = struct {
 
 test "allocations reach every derived character attribute" {
     const tree = try @import("game_fixture.zig").treeWith(&.{ .strength, .vitality, .dexterity, .endurance, .intelligence, .luck });
-    const stats = Stats.fromTree(tree);
+    const stats = Stats.from(tree, .{});
     const base = Stats{};
     inline for (comptime std.enums.values(progression.Attribute)) |attr| {
         try std.testing.expect(@field(stats, @tagName(attr)) > @field(base, @tagName(attr)));
     }
     try std.testing.expect(stats.maxMana() > base.maxMana());
-    try std.testing.expect(stats.manaRegen() > base.manaRegen());
+    try std.testing.expectEqual(@as(f32, 0), base.manaRegen());
+    try std.testing.expect(stats.manaRegen() > 0);
+}
+
+test "each ring adds exactly its stated bonus, and every bonus together leaves costs and buildup above zero" {
+    const Ring = @import("rings.zig").Ring;
+    const base = Stats{};
+    for (std.enums.values(Ring)) |ring| {
+        var rings = Rings.every_ring;
+        try std.testing.expectEqual(base, Stats.from(.{}, rings));
+        rings.wear(Rings.slots - 1, ring);
+        const stats = Stats.from(.{}, rings);
+        const bonus = ring.bonus() orelse {
+            try std.testing.expectEqual(base, stats);
+            continue;
+        };
+        const effect = bonus.effect.modifier;
+        const gain: f32 = @floatFromInt(bonus.gain);
+        try std.testing.expectApproxEqAbs(base.total(effect) + if (effect.reduces()) -gain else gain, stats.total(effect), 0.001);
+    }
+    const most = Stats{ .modifiers = progression.maximum_bonuses.modifiers };
+    for (std.enums.values(progression.Modifier)) |effect| if (effect.reduces()) try std.testing.expect(most.total(effect) > 0);
+}
+
+test "the Magpie Ring doubles an eligible drop" {
+    var rings = Rings.every_ring;
+    rings.wear(0, .magpie_ring);
+    const lucky = Stats.from(.{}, rings);
+    const odds = 4;
+    var plain_drops: usize = 0;
+    var ringed_drops: usize = 0;
+    const rolls = 40_000;
+    var seed = std.Random.DefaultPrng.init(7);
+    for (0..rolls) |_| {
+        if ((Stats{}).rollsDrop(odds, seed.random())) plain_drops += 1;
+        if (lucky.rollsDrop(odds, seed.random())) ringed_drops += 1;
+    }
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0 / 4.0), @as(f64, @floatFromInt(plain_drops)) / rolls, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f64, 2.0 / 4.0), @as(f64, @floatFromInt(ringed_drops)) / rolls, 0.01);
 }
 
 test "luck increases an eligible foe's drop probability" {
@@ -389,10 +443,11 @@ test "luck increases an eligible foe's drop probability" {
 
 pub const roll_time: f32 = 0.46;
 pub const roll_recovery_start: f32 = 0.68;
-pub const starting_life_flasks = progression.default_life_flasks;
-pub const starting_mana_flasks = progression.flask_pool - starting_life_flasks;
-pub const Flask = enum { life, mana };
+pub const starting_life_flasks = progression.starting_flasks;
+pub const starting_mana_flasks: u8 = 0;
 pub const drink_time: f32 = 1.5;
+pub const drink_commit: f32 = 0.2;
+pub const drink_effect: f32 = 0.7;
 pub const roll_cost: f32 = 20;
 pub const block_cost: f32 = 20;
 pub const parry_refund: f32 = 12;
@@ -405,6 +460,7 @@ pub const parry_duration: f32 = 0.40;
 pub const parry_open: f32 = 0.05 / parry_duration;
 pub const parry_close: f32 = parry_open + 0.145 / parry_duration;
 pub const parry_reel: f32 = 1.16;
+pub const riposte_window: f32 = 3;
 // Stun is measured in parries: a foe of unit poise is stunned by one.
 pub const parry_stun: f32 = 1;
 pub const starting_arrows: u8 = 10;
@@ -423,18 +479,15 @@ pub const SpellTuning = struct {
     damage: Potency,
     hit: HitEffect = light_projectile_hit,
 };
-pub const firebolt = SpellTuning{ .mana = 9, .damage = .{ .wand = 25, .staff = 40 } };
-pub const arc = SpellTuning{ .mana = 7, .damage = .{ .wand = 15, .staff = 25 } };
-pub const charged_arc = SpellTuning{
-    .mana = arc.mana + 8,
-    .damage = .{ .wand = 25, .staff = 40 },
-    .hit = .{ .stun = 0.35, .knockback = 1.6, .spray = 3, .spray_power = 0.5, .stain = 0.04 },
-};
+pub const firebolt = SpellTuning{ .mana = 9, .damage = .{ .wand = 25, .staff = 40 }, .hit = fire: {
+    var hit = light_projectile_hit;
+    hit.element = .fire;
+    break :fire hit;
+} };
 
-pub fn spellTuning(spell: progression.Spell, charged: bool) *const SpellTuning {
+pub fn spellTuning(spell: progression.Spell) *const SpellTuning {
     return switch (spell) {
         .firebolt => &firebolt,
-        .arc => if (charged) &charged_arc else &arc,
     };
 }
 

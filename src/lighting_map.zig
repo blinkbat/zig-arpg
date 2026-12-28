@@ -115,6 +115,31 @@ pub const GroundPlane = enum {
     }
 };
 pub const ground_planes = @typeInfo(GroundPlane).@"enum".fields.len;
+pub const rise_bound_rows = std.math.divCeil(usize, terrain.rise_tiles * terrain.rise_tiles, 4 * terrain.side) catch unreachable;
+pub const relief_row = ground_planes * terrain.side + rise_bound_rows;
+pub const ground_rows = relief_row + terrain.relief.nodes;
+pub const ReliefRow = [terrain.side][4]f32;
+pub const RiseBounds = [rise_bound_rows * terrain.side][4]f32;
+
+pub fn packRiseBounds(texels: *RiseBounds, g: *const terrain.Ground) bool {
+    const held = std.mem.bytesAsSlice(f32, std.mem.sliceAsBytes(texels))[0..g.rise_bounds.len];
+    if (std.mem.eql(f32, held, &g.rise_bounds)) return false;
+    @memcpy(held, &g.rise_bounds);
+    return true;
+}
+
+pub fn packRelief(texels: *[terrain.relief.nodes]ReliefRow, g: *const terrain.Ground) ?GroundRows {
+    var changed: ?GroundRows = null;
+    for (texels, 0..) |*held, j| {
+        var line: ReliefRow = @splat(@splat(0));
+        for (line[0..terrain.relief.nodes], 0..) |*texel, i| texel.* = terrain.relief.texel(&g.relief_heights, i, j);
+        if (std.mem.eql(u8, std.mem.asBytes(held), std.mem.asBytes(&line))) continue;
+        held.* = line;
+        changed = GroundRows.enclosing(changed, .{ .first = j, .end = j + 1 });
+    }
+    return changed;
+}
+
 pub const GroundRows = struct {
     first: usize,
     end: usize,
@@ -228,6 +253,26 @@ pub fn coverRowsChanged(g: *const terrain.Ground, mirror: *const [terrain.count]
         if (row <= first or coverRowChanged(g, mirror, row)) break row + 1;
     } else unreachable;
     return (GroundRows{ .first = first, .end = end }).withCoverNeighbors();
+}
+
+test "packed rise bounds follow each tile's highest ground and repeat packs report no change" {
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    const texels = try std.testing.allocator.create(RiseBounds);
+    defer std.testing.allocator.destroy(texels);
+    @memset(texels, @splat(0));
+    var map = world.World{};
+    defer map.deinit();
+    terrain.paint(&map, 3, 6, 3, 6, 2);
+    ground.buildSurface(&map);
+    try std.testing.expect(packRiseBounds(texels, ground));
+    try std.testing.expect(!packRiseBounds(texels, ground));
+    for (0..terrain.count) |c| {
+        const x, const y = terrain.coords(c);
+        const tile = terrain.tileIndex(x / terrain.rise_tile, y / terrain.rise_tile);
+        const at = terrain.center(c);
+        if (@abs(at[0]) < ground.hx and @abs(at[1]) < ground.hz) try std.testing.expect(texels[tile / 4][tile % 4] >= ground.cells[c].y);
+    }
 }
 
 test "rebaking ground height alone keeps the cover plane and cover changes include neighbors" {

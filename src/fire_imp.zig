@@ -35,6 +35,7 @@ pub const aggro = far + 0.6;
 pub const inhale: f32 = 0.76;
 pub const exhale: f32 = 1.85;
 pub const disperse: f32 = 0.43;
+pub const scorch_interval: f32 = 0.4;
 pub const cast_time: f32 = 1.15;
 const release_start = cast_time - 0.33;
 const breath_rate = 2.7;
@@ -96,7 +97,7 @@ fn advanceMotion(f: *Foe, move: Move, elapsed: f32, hero: V, area: *arena.Arena)
 pub const Outcome = union(enum) {
     none,
     hit: ai.Hit,
-    breath: u8,
+    breath: struct { jet: Jet, damage: ?u8 },
     fireball: V,
 };
 
@@ -125,11 +126,16 @@ pub fn advance(f: *Foe, prey: ai.Prey, time: f32, area: *arena.Arena, effects: *
                 const point = jet.at(d).add(calc.rightXZ(f.face).scale(width * calc.between(rng, -0.88, 0.88)));
                 effects.cinders(point, f.face.scale(calc.between(rng, 1.1, 3.9)), 1, 1.18);
             }
-            if (!prey.vulnerable or !combat.sameLevel(f.pos, prey.pos) or !jet.touches(prey.pos, area)) return .none;
-            return .{ .breath = f.flame_debt.drain(@floatFromInt(f.attack().damage)) };
+            const hit = prey.vulnerable and combat.sameLevel(f.pos, prey.pos) and jet.touches(prey.pos, area);
+            return .{ .breath = .{ .jet = jet, .damage = if (hit) f.flame_debt.drain(@floatFromInt(f.attack().damage)) else null } };
         },
         .claw => {
             const elapsed = f.attackElapsed();
+            defer {
+                for (strikes) |beat| if (before < beat and elapsed >= beat) {
+                    @import("game_props.zig").swing(effects, area, f.pos, f.face, f.attack().reach, f.attack().zone.arc);
+                };
+            }
             for (cuts) |cut| {
                 if (before < cut.open and elapsed >= cut.open) f.landed = false;
                 if (elapsed < cut.open or elapsed > cut.close or f.landed or !prey.vulnerable) continue;
@@ -162,13 +168,17 @@ pub const Jet = struct {
     }
 
     pub fn touches(j: Jet, hero: V, area: *arena.Arena) bool {
+        return j.reaches(hero, combat.hero_torso_span, arena.actor_radius, area);
+    }
+
+    pub fn reaches(j: Jet, body: V, span: [2]f32, girth: f32, area: *arena.Arena) bool {
         if (j.spent > 0) return false;
-        const delta = hero.subtract(j.start);
+        const delta = body.subtract(j.start);
         const d = calc.dotXZ(delta, j.dir);
         if (d < 0 or d > j.length) return false;
         const point = j.at(d);
-        const target = v(hero.x, std.math.clamp(point.y, hero.y + combat.hero_torso_span[0], hero.y + combat.hero_torso_span[1]), hero.z);
-        return point.distance(target) <= radius(d) + arena.actor_radius and area.clearStrike(j.start, target);
+        const target = v(body.x, std.math.clamp(point.y, body.y + span[0], body.y + span[1]), body.z);
+        return point.distance(target) <= radius(d) + girth and area.clearStrike(j.start, target);
     }
 };
 
@@ -254,7 +264,7 @@ pub const Pose = struct {
         var jet = Jet{ .start = start, .dir = p.face.add(v(0, -0.034 + 0.12 * spent * spent, 0)), .length = (reach - calc.dotXZ(start.subtract(p.pos), p.face)) * extension, .spent = spent };
         const end = jet.at(jet.length);
         if (!area.clearStrike(combat.torso(p.pos), start)) return null;
-        if (!area.clearStrike(start, end)) jet.length = calc.distXZ(start, @import("projectile.zig").Flight.coveredTip(start, end, area));
+        if (@import("projectile.zig").Flight.blockedTip(start, end, area)) |tip| jet.length = calc.distXZ(start, tip);
         return if (jet.length > 0.01) jet else null;
     }
 
@@ -790,11 +800,13 @@ test "fire imp breath reports contact between damage ticks and pauses damage whi
     var effects = Effects{};
     var prey = ai.Prey{ .pos = v(0, 0, 0), .radius = arena.actor_radius, .vulnerable = true };
     const contact = advance(&f, prey, 0, area, &effects);
-    try std.testing.expect(contact == .breath and contact.breath == 0);
+    try std.testing.expect(contact == .breath and contact.breath.damage == 0);
     const owed = f.flame_debt.owed;
     try std.testing.expect(owed > 0);
     prey.vulnerable = false;
-    try std.testing.expect(advance(&f, prey, tick, area, &effects) == .none);
+    const missed = advance(&f, prey, tick, area, &effects);
+    try std.testing.expect(missed == .breath and missed.breath.damage == null);
+    try std.testing.expect(missed.breath.jet.length > 0);
     try std.testing.expectEqual(owed, f.flame_debt.owed);
 }
 

@@ -135,7 +135,14 @@ const Options = struct {
     map_path: ?[]const u8 = null,
     clip: ?[]const u8 = null,
 
-    fn parse(args: *std.process.ArgIterator) !Options {
+    fn argument(args: anytype, previous: ?[]const u8, comptime missing: anyerror) ![]const u8 {
+        if (previous != null) return error.RepeatedArgument;
+        const value = args.next() orelse return missing;
+        if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return missing;
+        return value;
+    }
+
+    fn parse(args: anytype) !Options {
         var options = Options{};
         _ = args.next();
         while (args.next()) |a| {
@@ -152,12 +159,9 @@ const Options = struct {
                 if (options.mode != .play) return error.RepeatedArgument;
                 options.mode = m;
             } else if (std.mem.eql(u8, a, "--map")) {
-                if (options.map_path != null) return error.RepeatedArgument;
-                const path = args.next() orelse return error.MissingMapPath;
-                if (path.len == 0 or std.mem.startsWith(u8, path, "--")) return error.MissingMapPath;
-                options.map_path = path;
+                options.map_path = try argument(args, options.map_path, error.MissingMapPath);
             } else if (std.mem.eql(u8, a, "--clip")) {
-                options.clip = args.next() orelse return error.MissingClipName;
+                options.clip = try argument(args, options.clip, error.MissingClipName);
             } else return error.UnknownArgument;
         }
         if (options.clip != null and options.mode != .film) return error.ClipRequiresFilm;
@@ -165,6 +169,19 @@ const Options = struct {
         return options;
     }
 };
+
+test "a film takes one clip name and never consumes another option as its name" {
+    const Args = std.process.ArgIteratorGeneral(.{});
+    var args = try Args.init(std.testing.allocator, "wanderer --film --clip whip");
+    defer args.deinit();
+    try std.testing.expectEqualStrings("whip", (try Options.parse(&args)).clip.?);
+    var repeated = try Args.init(std.testing.allocator, "wanderer --clip stomp --film --clip whip");
+    defer repeated.deinit();
+    try std.testing.expectError(error.RepeatedArgument, Options.parse(&repeated));
+    var missing = try Args.init(std.testing.allocator, "wanderer --film --clip --shot");
+    defer missing.deinit();
+    try std.testing.expectError(error.MissingClipName, Options.parse(&missing));
+}
 
 pub fn main() !void {
     var args = try std.process.argsWithAllocator(std.heap.page_allocator);
@@ -239,6 +256,7 @@ pub fn main() !void {
     defer app.deinit();
     app.session.editor.favorites = .open(store.root);
     app.session.shelf = .open(store.root);
+    app.session.sounds.init(store.root);
     viewer.library = &app.session.shelf.library;
     if (repair_start) try app.repairStart();
     app.was_focused = rl.isWindowFocused();
@@ -371,6 +389,12 @@ const App = struct {
                 if (app.ui.screen == .title) app.g.time += app.dt;
             }
         }
+        const s = &app.session;
+        if (app.playtesting()) {
+            s.sounds.listen(&s.playtest.?, s.travel.name(s.editor.name.constSlice()));
+        } else if (app.ui.screen == .playing) {
+            s.sounds.listen(&app.g, app.travel.name(app.rootName()));
+        } else s.sounds.leavePlay();
         frame_watch.lap(.update);
         return true;
     }
@@ -401,7 +425,7 @@ const App = struct {
             };
         }
         app.was_focused = focused;
-        app.padGame().advanceNotices(notice_dt);
+        app.padGame().advanceNotices(app.dt);
     }
 
     fn padGame(app: *App) *sim.Game {
@@ -438,7 +462,7 @@ const App = struct {
         }
         if (app.ui.advance_clock) {
             app.ui.advance_clock = false;
-            app.phase = step.passTime(app.phase, 0, true);
+            app.phase = step.passTime(app.phase, 0, true, app.area.mapOptions());
             step.prime(&app.g, app.phase, app.area);
         }
         if (app.ui.screen == .map) try app.enterEditor(app.travel.current != null);
@@ -498,7 +522,7 @@ const App = struct {
             saved.restore(&app.g, app.map, &app.travel, app.area);
         } else {
             app.active_name = app.adventure.name;
-            app.phase = step.new_game_phase;
+            app.phase = step.startPhase(step.new_game_phase, app.area);
             step.beginNewGame(&app.g, app.map, app.adventure.character, app.phase, app.area);
         }
         app.active_slot = launch.activeSlot();
@@ -574,6 +598,9 @@ const App = struct {
             }
             view.favorites = s.panel.favorites;
             view.script = s.script.open;
+            if (s.studio) |studio| if (studio.open) {
+                view.sounds = studio.modal != null;
+            };
             if (s.script.open) view.modal = s.script.modal();
             if (s.portraits.open) view.portraits = .{ .modal = s.portraits.modal() };
             view.playtest = s.playtest != null;
@@ -611,7 +638,7 @@ const App = struct {
         if (app.coordinate_alpha > 0) {
             if (s.playtest) |*play_game| {
                 if (s.character == null) {
-                    _ = debug_view.draw(app.font, .playtest, s.travel.name(if (s.fight != null) "Fight" else s.editor.name.constSlice()), s.travel.map(s.playtestRoot()).placements.items, play_game.pos, cameraFor(play_game), filmFor(play_game, &app.ui.filter), app.area.groundMap(), rl.getMousePosition(), app.coordinate_alpha);
+                    _ = debug_view.draw(app.font, .playtest, s.travel.name(if (s.fight != null) "Fight" else s.editor.name.constSlice()), s.travel.map(s.playtestRoot()).placements.items, play_game.pos, cameraFor(play_game), filmFor(play_game, &app.ui.filter), app.area, rl.getMousePosition(), app.coordinate_alpha);
                 }
             } else if (!s.look.isolated and !s.covered()) {
                 debug_view.drawEditor(app.font, &s.editor, s.view.filter(&app.ui.filter), rl.getMousePosition(), app.coordinate_alpha);
@@ -626,7 +653,8 @@ const App = struct {
     fn drawGame(app: *App, opening: bool) !void {
         const g = &app.g;
         const screen = app.ui.screen;
-        const next = FrozenFrame.forMenu(&app.ui, filmFor(g, &app.ui.filter), render_target.windowPixels(), .{ rl.getRenderWidth(), rl.getRenderHeight() }, app.pad.using_pad, app.phase);
+        const phase = step.mapPhase(app.phase, app.area);
+        const next = FrozenFrame.forMenu(&app.ui, filmFor(g, &app.ui.filter), render_target.windowPixels(), .{ rl.getRenderWidth(), rl.getRenderHeight() }, app.pad.using_pad, phase);
         const mode: SceneDraw = if (app.pending_save) |*state|
             .{ .checkpoint = &state.snapshot }
         else if (opening)
@@ -635,11 +663,11 @@ const App = struct {
             .live
         else if (std.meta.eql(next, app.frozen)) .reuse else .freeze;
         errdefer app.publishCheckpoint();
-        const retained = try draw(app.renderer, app.font, g, app.phase, app.pad.using_pad, &app.ui, @floatCast(rl.getTime()), mode, app.area);
+        const retained = try draw(app.renderer, app.font, g, phase, app.pad.using_pad, &app.ui, @floatCast(rl.getTime()), mode, app.area);
         app.publishCheckpoint();
         app.frozen = if (retained) next else null;
         if (app.coordinate_alpha > 0 and (screen == .playing or screen == .paused or (screen == .debug and app.ui.debug_from == .paused))) {
-            _ = debug_view.draw(app.font, .play, app.mapName(), app.activeMap().placements.items, g.pos, cameraFor(g), filmFor(g, &app.ui.filter), app.area.groundMap(), rl.getMousePosition(), app.coordinate_alpha);
+            _ = debug_view.draw(app.font, .play, app.mapName(), app.activeMap().placements.items, g.pos, cameraFor(g), filmFor(g, &app.ui.filter), app.area, rl.getMousePosition(), app.coordinate_alpha);
         }
         if (screen == .playing) {
             try dialogue.drawPlay(g, app.activeMap(), app.viewer, app.ui.looks, app.font, app.pad.using_pad, &app.renderer.menu_title);
@@ -661,10 +689,10 @@ test "fixed storage stays within the memory budgets" {
     const mib = 1024 * 1024;
     inline for (.{
         .{ App, 20 * mib },
-        .{ EditorSession, 16 * mib },
+        .{ EditorSession, 17 * mib },
         .{ sim.Game, 3 * mib },
         .{ arena.Arena, 48 * mib },
-        .{ lighting.Renderer, 2 * mib },
+        .{ lighting.Renderer, 3 * mib },
         .{ save_slots.Checkpoint, 320 * 1024 },
     }) |budget| {
         const T, const limit = budget;
@@ -677,12 +705,15 @@ test "fixed storage stays within the memory budgets" {
 
 test {
     _ = map_files;
+    _ = world_store;
     _ = @import("armor.zig");
+    _ = @import("rings.zig");
+    _ = @import("enum_fields.zig");
+    _ = @import("item_facts.zig");
     _ = @import("targeting.zig");
     _ = @import("text_format.zig");
     _ = @import("interaction.zig");
     _ = @import("hero_action.zig");
-    _ = @import("arc.zig");
     _ = @import("ailments.zig");
     _ = @import("loot.zig");
     _ = @import("editor_favorites.zig");
@@ -694,6 +725,7 @@ test {
     _ = @import("wolf.zig");
     _ = @import("wagon.zig");
     _ = @import("camp.zig");
+    _ = @import("remains.zig");
     _ = @import("camper.zig");
     _ = @import("luido.zig");
     _ = @import("shop_view.zig");
@@ -709,11 +741,17 @@ test {
     _ = @import("areas.zig");
     _ = @import("script.zig");
     _ = @import("script_test.zig");
+    _ = @import("editor_input.zig");
     _ = @import("editor_script.zig");
     _ = @import("editor_script_text.zig");
     _ = @import("text_edit.zig");
     _ = @import("editor_script_view.zig");
     _ = @import("editor_board.zig");
+    _ = @import("editor_sounds.zig");
+    _ = @import("sound_bank.zig");
+    _ = @import("sound_project.zig");
+    _ = @import("sound_io.zig");
+    _ = @import("sound_mix.zig");
     _ = @import("editor_portraits.zig");
     _ = @import("portraits.zig");
     _ = @import("expression.zig");
@@ -734,6 +772,7 @@ test {
     _ = @import("bird.zig");
     _ = @import("firefly.zig");
     _ = @import("foliage.zig");
+    _ = @import("foliage_tracks.zig");
     _ = @import("rat.zig");
     _ = @import("fish.zig");
     _ = @import("calc.zig");
@@ -746,6 +785,8 @@ test {
     _ = @import("fire_imp.zig");
     _ = @import("chest.zig");
     _ = @import("mimic.zig");
+    _ = @import("quayside_scavenger_test.zig");
+    _ = @import("grab.zig");
     _ = @import("bridge.zig");
     _ = @import("cave.zig");
     _ = @import("cavern.zig");
@@ -765,6 +806,8 @@ test {
     _ = @import("golem.zig");
     _ = @import("spine_spitter.zig");
     _ = @import("corruptor.zig");
+    _ = @import("fungal_shambler_test.zig");
+    _ = @import("brain_mushroom.zig");
     _ = @import("fungal_warden_test.zig");
     _ = @import("fungal_brawler_test.zig");
     _ = @import("fungal_hazards.zig");
@@ -784,9 +827,14 @@ test {
     _ = @import("fungal_snag.zig");
     _ = @import("vision.zig");
     _ = @import("wardrobe.zig");
+    _ = @import("liquids.zig");
+    _ = @import("material_texture.zig");
     _ = @import("looks_store.zig");
     _ = @import("waterfall.zig");
     _ = @import("weather.zig");
+    _ = @import("ambience.zig");
+    _ = @import("dragonfly.zig");
+    _ = @import("haunts.zig");
     _ = @import("weather_fog.zig");
     _ = @import("arena.zig");
     _ = @import("arena_test.zig");
@@ -794,6 +842,8 @@ test {
     _ = @import("arena_sight.zig");
     _ = @import("world.zig");
     _ = @import("terrain.zig");
+    _ = @import("relief.zig");
+    _ = @import("cliff_rim.zig");
     _ = @import("jitter.zig");
     _ = @import("editor.zig");
     _ = @import("editor_test.zig");
@@ -844,7 +894,10 @@ test {
     _ = shot;
     _ = @import("capture.zig");
     _ = @import("shot_scene.zig");
+    _ = @import("shot_check.zig");
     _ = @import("explosive_barrel_test.zig");
+    _ = @import("game_props_test.zig");
+    _ = @import("friendly_fire_test.zig");
     _ = @import("hook_pole.zig");
     _ = @import("game_hook_test.zig");
     _ = @import("shot_bosses.zig");

@@ -3,7 +3,6 @@ const rl = @import("raylib");
 const hud = @import("hud.zig");
 const art = @import("hud_art.zig");
 const ui = @import("editor_ui.zig");
-const dialogue = @import("dialog_view.zig");
 const calc = @import("calc.zig");
 
 const delay = 0.36;
@@ -11,13 +10,15 @@ const margin = 8;
 const pad = 10;
 const pitch = 23;
 const size = ui.Size.body;
-const message_capacity = 256;
+pub const max_rows: usize = @intFromFloat(@divFloor(hud.View.reference_h / ui.zoom - 2 * margin - 2 * pad, pitch));
+const message_capacity = 2048;
+pub const Message = std.BoundedArray(u8, message_capacity);
 
 pub const Hover = struct {
     pointer: ?rl.Vector2 = null,
     placement: ?u32 = null,
     box: rl.Rectangle = undefined,
-    message: std.BoundedArray(u8, message_capacity) = .{},
+    message: Message = .{},
 
     pub fn over(h: *const Hover, box: rl.Rectangle) bool {
         return rl.checkCollisionPointRec(h.pointer orelse return false, box);
@@ -25,16 +26,21 @@ pub const Hover = struct {
 
     pub fn offer(h: *Hover, box: rl.Rectangle, message: ?[]const u8) void {
         const value = message orelse return;
-        if (value.len == 0 or !h.over(box)) return;
-        h.message = @TypeOf(h.message).fromSlice(value) catch return;
+        if (!h.offerLines(box, value)) return;
         std.mem.replaceScalar(u8, h.message.slice(), '\n', ' ');
+    }
+
+    pub fn offerLines(h: *Hover, box: rl.Rectangle, message: []const u8) bool {
+        if (message.len == 0 or !h.over(box)) return false;
+        h.message = Message.fromSlice(message) catch return false;
         h.box = box;
         h.placement = null;
+        return true;
     }
 
     pub fn atPointer(h: *Hover, id: u32, message: []const u8) void {
         const p = h.pointer orelse return;
-        h.message = @TypeOf(h.message).fromSlice(message) catch return;
+        h.message = Message.fromSlice(message) catch return;
         h.box = .init(p.x, p.y, 1, 1);
         h.placement = id;
     }
@@ -63,9 +69,9 @@ pub const Tooltip = struct {
         if (t.alpha == 0) return;
         _ = view.enter();
         defer rl.endMode2D();
-        var rows: [message_capacity][]const u8 = undefined;
-        const lines = dialogue.wrap(art.data, t.target.message.constSlice(), size, 342, &rows);
-        var buf: dialogue.TextBuffer = undefined;
+        var rows: [max_rows][]const u8 = undefined;
+        const lines = hud.wrapText(message_capacity, art.data, t.target.message.constSlice(), size, 342, &rows);
+        var buf: [message_capacity + 1]u8 = undefined;
         var width: f32 = 0;
         for (lines) |line| width = @max(width, hud.width(art.data, hud.copyText(&buf, line), size, 0));
         const bounds = place(view, t.target.box, t.target.pointer.?, @ceil(width) + 2 * pad, pitch * @as(f32, @floatFromInt(lines.len)) + 2 * pad);

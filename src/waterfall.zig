@@ -17,7 +17,6 @@ const crest_drops = [_]f32{ 0, 0.05, 0.17, 0.42 };
 const row_drop: f32 = 0.6;
 const column_width: f32 = 0.25;
 const slimmest: f32 = 0.78;
-// An inner corner may close in by this share of the shorter fall meeting there.
 const closest: f32 = 0.45;
 // Carry the sheet just under the receiving surface so refraction cannot show its hem.
 const sink: f32 = 0.12;

@@ -1,6 +1,7 @@
 *.cmd text eol=crlf
 *.sh text eol=lf
 *.zig text eol=lf
+*.bank binary
 *.zig.zon text eol=lf
 src/assets/looks.json text eol=lf
 worlds/**/*.world text eol=lf

@@ -124,7 +124,7 @@ test "a map saved by another session before the first save prompts for a new nam
     try std.testing.expect(!try session.save(&store, &saved, .{}));
     try std.testing.expectEqual(@as(?anyerror, error.MapNameInUse), session.panel.prompt.?.new.name_error);
     try std.testing.expectEqualStrings(name, session.panel.prompt.?.new.name.constSlice());
-    try std.testing.expect(session.editor.dirty);
+    try std.testing.expect(session.editor.dirty());
     var disk = try session.editor.store.load(name);
     defer disk.deinit();
     try std.testing.expectEqual(external.floor_w, disk.floor_w);
@@ -276,7 +276,7 @@ test "editor fight can start with every placeable enemy including bosses" {
     const area = try arena.testArena();
     defer area.destroy();
     for (@import("foe_kind.zig").placeable) |kind| {
-        const fight = try Fight.create(kind, null, .none);
+        const fight = try Fight.create(kind, null);
         defer fight.destroy();
         try area.loadPlayable(&fight.map, null);
         var g = sim.Game{};
@@ -285,21 +285,6 @@ test "editor fight can start with every placeable enemy including bosses" {
         try std.testing.expectEqual(kind, g.foes[0].kind);
         try std.testing.expect(g.foes[0].state == .chase and g.foes[0].hp > 0);
     }
-}
-
-test "editor fight uses the armed brawler head before placement" {
-    const area = try arena.testArena();
-    defer area.destroy();
-    var s = Session.init(null);
-    defer s.deinit();
-    var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(&s.editor.map, s.draft.generators, &.{}));
-    defer renderer.grove.deinit();
-    try s.view.adopt(&s.editor, &renderer, area);
-    s.editor.arm(.{ .brawler = .chanterelle });
-    try s.startFight(.fungal_brawler, &renderer, area);
-    try std.testing.expectEqual(.chanterelle, s.playtest.?.foes[0].brawler_build.recipe.head);
-    try s.endPlaytest(&renderer, 0, area);
-    try std.testing.expectEqual(0, s.editor.map.placements.items.len);
 }
 
 test "editor fight retries a lone foe and returns to the same preview, selection and undo" {
@@ -466,6 +451,75 @@ test "Esc from a playtest cave restores the editor's grove and selection" {
     try std.testing.expectEqual(id, renderer.grove.world.placements.items[0].id);
 }
 
+test "go to placement uses the live draft, protects edits and opens the matching saved chest" {
+    const ItemPick = @import("editor_prompt.zig").ItemPick;
+    const area = try arena.testArena();
+    defer area.destroy();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var store = looks_store.Store{ .root = tmp.dir };
+    var saved = Looks{};
+    var session = Session.init(tmp.dir);
+    defer session.deinit();
+    const c = Session.Context{ .store = &store, .saved = &saved, .renderer = undefined, .viewer = undefined };
+    const e = &session.editor;
+    const remote = map_bundle.fixtureName("loot_remote");
+    const source = map_bundle.fixtureName("loot_source");
+    e.newMap(remote, 40, 40);
+    _ = try e.place(.{ .kind = .chest, .x = -7, .z = 3, .loot = .one(.sword) });
+    try e.save();
+    e.newMap(source, 40, 40);
+    const id = try e.place(.{ .kind = .cracked_fragment, .x = 2, .z = 1, .loot = .one(.sword) });
+    try e.save();
+    const local = try e.place(.{ .kind = .cracked_fragment, .x = 5, .z = 1, .loot = .one(.sword) });
+    e.select(id, false);
+    const panel = &session.panel;
+    const view = editor_ui.view(hud.View.reference);
+    const box = ItemPick.box(view);
+    const go = editor_panel.clickAt(view, ItemPick.goButton(box));
+    panel.openPrompt(.{ .item = try ItemPick.init(e, id, .set_item, .one(.sword)) });
+    const pick = &panel.prompt.?.item;
+    const targets = pick.matches(.sword);
+    try std.testing.expect(targets[0].map.len == 0 and targets[0].id == local);
+    var found: ?usize = null;
+    for (targets, 0..) |target, i| {
+        try std.testing.expect(!map_files.sameName(source, target.map.constSlice()));
+        if (map_files.sameName(remote, target.map.constSlice())) found = i;
+    }
+    try std.testing.expect(found != null);
+    const previous = editor_panel.clickAt(view, ItemPick.placementStep(box, false));
+    _ = try panel.updatePrompt(e, view, previous, area);
+    try std.testing.expectEqual(targets.len - 1, pick.index);
+    const next = editor_panel.clickAt(view, ItemPick.placementStep(box, true));
+    _ = try panel.updatePrompt(e, view, next, area);
+    try std.testing.expectEqual(0, pick.index);
+    try std.testing.expect(try panel.updatePrompt(e, view, go, area) == .none);
+    try std.testing.expect(panel.prompt == null and e.lead().? == local and e.orbit.target.x == 5 and e.dirty());
+
+    e.select(id, false);
+    panel.openPrompt(.{ .item = try ItemPick.init(e, id, .set_item, .one(.sword)) });
+    const sword = ItemPick.itemButton(box, @intFromEnum(@import("map_items.zig").Item.sword));
+    _ = try panel.updatePrompt(e, view, editor_panel.clickAt(view, @import("editor_prompt.zig").lootStep(sword, true)), area);
+    for (0..found.?) |_| _ = try panel.updatePrompt(e, view, next, area);
+    const request = try panel.updatePrompt(e, view, go, area);
+    try std.testing.expect(request == .transition and request.transition == .placement);
+    try std.testing.expectEqual(2, e.map.at(id).?.loot.count(.sword));
+    _ = try session.handle(request, c, area);
+    const dest = panel.prompt.?.unsaved;
+    try std.testing.expect(map_files.sameName(source, e.name.constSlice()));
+    panel.closePrompt();
+    var stale = dest;
+    stale.placement.x += 1;
+    _ = try session.handle(.{ .discard = stale }, c, area);
+    try std.testing.expect(e.dirty() and map_files.sameName(source, e.name.constSlice()));
+    _ = try session.handle(.{ .save = .{ .then = dest } }, c, area);
+    try std.testing.expect(map_files.sameName(remote, e.name.constSlice()) and !e.dirty());
+    try std.testing.expect(e.leadKind().? == .chest and e.orbit.target.x == -7 and e.orbit.target.z == 3);
+    var original = try e.store.load(source);
+    defer original.deinit();
+    try std.testing.expectEqual(2, original.placements.items[0].loot.count(.sword));
+}
+
 test "open and new protect pending map edits while keeping look edits in the draft" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -488,22 +542,22 @@ test "open and new protect pending map edits while keeping look edits in the dra
     session.panel.deinit();
     _ = try session.handle(.{ .discard = .new }, c, area);
     session.panel.deinit();
-    try std.testing.expect(session.editor.dirty and session.editor.map.floor_w == 30);
+    try std.testing.expect(session.editor.dirty() and session.editor.map.floor_w == 30);
     const terrain = arena.terrain;
     const pond = terrain.cellAt(11.75, 0.25).?;
     session.editor.map.terrain.levels[pond] = -1;
     session.editor.map.terrain.water[pond] = 0;
     _ = try session.handle(.{ .save = .{ .then = .open } }, c, area);
     const save_as = session.panel.prompt.?.new.save_as.?;
-    try std.testing.expect(save_as.then == .open);
+    try std.testing.expect(save_as.then.? == .open);
     session.panel.deinit();
     _ = try session.handle(.{ .save = .{ .then = save_as.then, .copy = .{ .name = map_names.boundedName("forbidden_in_tests"), .w = 24, .d = 26 } } }, c, area);
-    try std.testing.expect(session.editor.dirty and session.panel.prompt == null);
+    try std.testing.expect(session.editor.dirty() and session.panel.prompt == null);
     try std.testing.expectEqual(@as(usize, 0), session.editor.name.len);
     try std.testing.expectEqual(@as(f32, 30), session.editor.map.floor_w);
     try std.testing.expectEqual(@as(i8, 0), session.editor.map.terrain.water[pond]);
     _ = try session.handle(.{ .save = .{ .then = save_as.then, .copy = .{ .name = map_names.boundedName(map_bundle.fixtureName("before_open")), .w = 24, .d = 26 } } }, c, area);
-    try std.testing.expect(!session.editor.dirty and session.panel.prompt.? == .open);
+    try std.testing.expect(!session.editor.dirty() and session.panel.prompt.? == .open);
     try std.testing.expect(!std.meta.eql(saved, session.draft));
     var written = try session.editor.store.load(map_bundle.fixtureName("before_open"));
     defer written.deinit();
@@ -535,12 +589,12 @@ const Fight = struct {
         fight.parked = null;
     }
 
-    fn create(kind: foe_kind.Kind, selected: ?placement.Placement, armed: editor.Armed) !*Fight {
+    fn create(kind: foe_kind.Kind, selected: ?placement.Placement) !*Fight {
         const fight = try std.heap.page_allocator.create(Fight);
         fight.* = .{};
         errdefer fight.destroy();
         const unit = placement.sameTag(placement.Kind, kind) orelse return error.InvalidOpponent;
-        const bare = placement.Placement{ .kind = unit, .x = 0, .z = 0, .style = if (armed.paletteKind() == unit) armed.paletteStyle() else null };
+        const bare = placement.Placement{ .kind = unit, .x = 0, .z = 0 };
         var p = if (selected) |source| (if (source.kind == unit) try source.detached() else bare) else bare;
         p.z = -distance;
         p.yaw = 0;
@@ -575,6 +629,8 @@ pub const Session = struct {
     tip_pointer: ?rl.Vector2 = null,
     tip_dt: f32 = 0,
     script: editor_script.Workspace = .{},
+    studio: ?*@import("editor_sounds.zig").Desk = null,
+    sounds: @import("sound_bank.zig").Bank = .{},
     shelf: @import("portraits.zig").Shelf = .{},
     portraits: @import("editor_portraits.zig").Desk = .{},
     view: editor_view.View = .{},
@@ -600,6 +656,8 @@ pub const Session = struct {
     }
 
     pub fn deinit(s: *Session) void {
+        if (s.studio) |studio| studio.destroy();
+        s.sounds.deinit();
         if (s.playtest) |*playtest| playtest.deinit();
         if (s.fight) |fight| fight.destroy();
         s.travel.deinit();
@@ -618,6 +676,7 @@ pub const Session = struct {
     pub fn cancelInteraction(s: *Session) !void {
         s.tip_pointer = null;
         if (s.character) |*panel| panel.cancelInteraction();
+        if (s.soundDesk()) |studio| studio.cancel();
         s.portraits.cancelInteraction();
         try s.finishGesture();
         try s.look.settle(&s.editor);
@@ -658,10 +717,11 @@ pub const Session = struct {
     }
 
     fn unsaved(s: *const Session, saved: Looks) bool {
-        return s.editor.dirty or !std.meta.eql(s.draft, saved);
+        return s.editor.dirty() or !std.meta.eql(s.draft, saved);
     }
 
     pub fn requestQuit(s: *Session, saved: Looks) !bool {
+        if (s.soundDesk()) |studio| if (!studio.requestQuit()) return false;
         if (s.script.open and !s.script.commitDraft(&s.editor)) return false;
         try s.cancelInteraction();
         if (s.portraits.unsaved(&s.shelf.library)) {
@@ -725,7 +785,7 @@ pub const Session = struct {
                 s.editor.say("Saving looks failed: {s}", .{@errorName(err)});
             }
         }
-        if (!s.editor.dirty and request.copy == null) {
+        if (!s.editor.dirty() and request.copy == null) {
             if (looks_failed != null) return false;
             if (looks_dirty) s.editor.say("Saved the models", .{}) else s.editor.say("No changes to save", .{});
             return true;
@@ -765,6 +825,7 @@ pub const Session = struct {
         area.applyTrunks(s.draft.generators);
         s.look.setIsolated(false);
         s.beginRun(renderer);
+        s.playtest_phase = driver.startPhase(s.playtest_phase, area);
         s.playtest = driver.freshGame(s.playtest_phase, area);
         driver.restoreStartingCharacter(&s.playtest.?, driver.initialCharacter(s.editor.name.constSlice()));
         driver.startScript(&s.playtest.?, &s.editor.map, area);
@@ -784,9 +845,9 @@ pub const Session = struct {
         try s.cancelInteraction();
         if (!s.flushEditor(renderer, area)) return;
         const fight = if (s.look.isolated)
-            try Fight.create(kind, null, .none)
+            try Fight.create(kind, null)
         else
-            try Fight.create(kind, s.editor.firstPlacement(), s.editor.armed);
+            try Fight.create(kind, s.editor.firstPlacement());
         errdefer fight.destroy();
         fight.park(renderer, area);
         errdefer fight.unpark(renderer, area);
@@ -821,8 +882,18 @@ pub const Session = struct {
         var map = try map_bundle.loadBundled(map_bundle.fixture_map);
         defer map.deinit();
         try s.enter(&map, map_bundle.fixture_map, renderer, looks, area, false);
+        return s.selectFixture(kind) orelse error.FixtureMissingKind;
+    }
+
+    pub fn focusFixture(s: *Session, kind: placement.Kind, distance: f32, missing: anyerror) !void {
+        _ = s.selectFixture(kind) orelse return missing;
+        s.editor.orbit.dist = distance;
+        s.followSelection();
+    }
+
+    fn selectFixture(s: *Session, kind: placement.Kind) ?placement.Placement {
         const e = &s.editor;
-        const p = e.map.placements.items[editor.firstOfKind(e.map.placements.items, kind) orelse return error.FixtureMissingKind];
+        const p = e.map.placements.items[editor.firstOfKind(e.map.placements.items, kind) orelse return null];
         e.select(p.id, false);
         e.focus();
         return p;
@@ -851,7 +922,7 @@ pub const Session = struct {
 
     pub fn update(s: *Session, renderer: *lighting.Renderer, store: *looks_store.Store, saved: *Looks, viewer: *Viewer, size: rl.Vector2, dt: f32, frame: controls.Frame, filter: *const retro.Settings, area: *arena.Arena) !bool {
         s.tip_dt = dt;
-        s.tip_pointer = if (frame.menu.mouse_down or frame.menu.mouse_pressed or frame.wheel != 0 or rl.isMouseButtonDown(.right)) null else frame.pointer;
+        s.tip_pointer = if (frame.menu.mouse_down or frame.menu.mouse_pressed or frame.wheel != 0 or frame.right_mouse.down) null else frame.pointer;
         if (s.playtest != null and s.panel.prompt == null) {
             const g = &s.playtest.?;
             const root = s.playtestRoot();
@@ -896,6 +967,15 @@ pub const Session = struct {
         const menu_input = frame.menu;
         const prompt_was_open = s.panel.prompt != null;
         const context = Context{ .renderer = renderer, .store = store, .saved = saved, .viewer = viewer };
+        if (s.soundDesk()) |studio| {
+            studio.update(frame, size, dt);
+            if (studio.quit) {
+                studio.quit = false;
+                s.quit = try s.requestQuit(saved.*);
+            }
+            if (!s.quit) try s.view.frame(&s.editor, renderer, s.draft, dt, area);
+            return false;
+        }
         if (s.portraits.open and !prompt_was_open) {
             switch (s.portraits.update(&s.shelf, frame, size, dt)) {
                 .none => {},
@@ -921,15 +1001,15 @@ pub const Session = struct {
             try s.tool.endWheel(&s.editor);
             try s.editor.bankLooks();
         }
-        const was_adjusting_water = s.panel.adjustingWater();
-        const before_draft: ?Looks = if (was_adjusting_water or s.look.isolated or menu_input.mouse_pressed) s.draft else null;
+        const was_adjusting_liquid = s.panel.adjustingLiquid();
+        const before_draft: ?Looks = if (was_adjusting_liquid or s.look.isolated or menu_input.mouse_pressed) s.draft else null;
         const playtest_save_as = s.playtest != null and s.panel.prompt != null and s.panel.prompt.? == .new;
         const request = try s.panel.update(&s.editor, &s.look, &s.draft, frame, size, dt, area);
         const look_changed = before_draft != null and !std.meta.eql(before_draft.?, s.draft);
         if (look_changed) s.editor.changeLooks(before_draft.?, s.draft);
-        if (was_adjusting_water and !s.panel.adjustingWater()) try s.editor.bankLooks();
+        if (was_adjusting_liquid and !s.panel.adjustingLiquid()) try s.editor.bankLooks();
         if (try s.handle(request, context, area)) return true;
-        if (playtest_save_as and request == .save and !s.editor.dirty and !s.quit) try s.endPlaytest(renderer, dt, area);
+        if (playtest_save_as and request == .save and !s.editor.dirty() and !s.quit) try s.endPlaytest(renderer, dt, area);
         if (s.playtest != null or s.quit) return false;
         const view = editor_ui.view(size);
         const modal = prompt_was_open or s.panel.prompt != null;
@@ -960,7 +1040,7 @@ pub const Session = struct {
         }
         if (s.editor.lead() != s.followed) s.followSelection();
         s.look_idle = if (look_changed) 0 else s.look_idle + dt;
-        if (!s.look.dragging() and !s.panel.adjustingWater() and s.look_idle > editor.settle_seconds) try s.editor.bankLooks();
+        if (!s.look.dragging() and !s.panel.adjustingLiquid() and s.look_idle > editor.settle_seconds) try s.editor.bankLooks();
         if (s.playtest == null) try s.view.frame(&s.editor, renderer, s.draft, dt, area);
         return false;
     }
@@ -977,7 +1057,7 @@ pub const Session = struct {
     fn handle(s: *Session, request: editor_panel.Request, c: Context, area: *arena.Arena) !bool {
         switch (request) {
             .none, .opened, .renamed, .fight => {},
-            .script, .portraits => try s.cancelInteraction(),
+            .script, .portraits, .sounds => try s.cancelInteraction(),
             .save, .save_as, .leave, .transition, .discard, .playtest, .play_here, .isolate => try s.finishGesture(),
         }
         switch (request) {
@@ -988,11 +1068,11 @@ pub const Session = struct {
                 try s.rememberMap();
             },
             .save_as => s.askMapName(.{}, null),
-            .leave => return s.proceed(.leave),
+            .leave => return s.proceed(.leave, area),
             .save => |req| {
                 if (try s.save(c.store, c.saved, req)) {
-                    if (req.then) |dest| return s.proceed(dest);
-                } else if (req.then == .quit and s.panel.prompt == null) {
+                    if (req.then) |dest| return s.proceed(dest, area);
+                } else if (req.then != null and req.then.? == .quit and s.panel.prompt == null) {
                     s.panel.openPrompt(.{ .unsaved = .quit });
                 }
             },
@@ -1003,25 +1083,29 @@ pub const Session = struct {
                 s.script.shelf = &s.shelf;
                 s.script.show(&s.editor);
             },
+            .sounds => {
+                if (s.studio == null) s.studio = try @import("editor_sounds.zig").Desk.create(&s.sounds);
+                s.studio.?.show(&s.editor);
+            },
             .portraits => s.portraits.show(&s.shelf.library, null),
             .isolate => try s.isolate(c.viewer),
             .transition => |dest| {
-                const dirty = if (dest.includesLooks()) s.unsaved(c.saved.*) else s.editor.dirty;
+                const dirty = if (dest.includesLooks()) s.unsaved(c.saved.*) else s.editor.dirty();
                 if (dirty) {
                     s.panel.openPrompt(.{ .unsaved = dest });
                 } else if (dest == .leave) {
                     s.panel.openPrompt(.leave);
-                } else return s.proceed(dest);
+                } else return s.proceed(dest, area);
             },
             .discard => |dest| {
                 if (dest == .leave) try s.discard(c.saved.*);
-                return s.proceed(dest);
+                return s.proceed(dest, area);
             },
         }
         return false;
     }
 
-    fn proceed(s: *Session, destination: editor_panel.Destination) bool {
+    fn proceed(s: *Session, destination: editor_panel.Destination, area: *arena.Arena) !bool {
         switch (destination) {
             .leave => {
                 s.view.dropBake();
@@ -1030,12 +1114,26 @@ pub const Session = struct {
             },
             .quit => s.quit = true,
             .new, .open => s.panel.chooseMap(&s.editor, destination),
+            .placement => |target| {
+                target.open(&s.editor, area) catch |err| {
+                    s.editor.say("Could not open placement ({s})", .{@errorName(err)});
+                    return false;
+                };
+                try s.rememberMap();
+                target.focus(&s.editor, &s.panel);
+                s.followSelection();
+            },
         }
         return false;
     }
 
+    fn soundDesk(s: *const Session) ?*@import("editor_sounds.zig").Desk {
+        const studio = s.studio orelse return null;
+        return if (studio.open) studio else null;
+    }
+
     pub fn covered(s: *const Session) bool {
-        return s.script.open or s.portraits.open;
+        return s.script.open or s.portraits.open or s.soundDesk() != null;
     }
 
     const TipLayer = enum { map, menu, script, picker, hidden };
@@ -1043,9 +1141,10 @@ pub const Session = struct {
     fn tipLayer(s: *const Session, pad: bool) TipLayer {
         if (s.playtest != null or pad or s.tip_pointer == null or s.script.preview != null) return .hidden;
         if (s.panel.prompt) |*pr| return switch (pr.*) {
-            .menu, .favorite_menu => .menu,
+            .menu, .favorite_menu, .item => .menu,
             else => .hidden,
         };
+        if (s.soundDesk() != null) return .script;
         if (s.portraits.open) return if (s.portraits.modal() == null) .script else .hidden;
         if (!s.script.open) return .map;
         if (s.script.edit != null) return .hidden;
@@ -1084,7 +1183,9 @@ pub const Session = struct {
         }
         if (layer == .menu) s.panel.menuTip(view, &hover);
         if (s.panel.prompt == null) {
-            if (s.portraits.open)
+            if (s.soundDesk()) |studio|
+                studio.draw(font, pad, &hover)
+            else if (s.portraits.open)
                 s.portraits.draw(&s.shelf.library, font, viewer, s.draft, pad, &hover)
             else if (s.script.open)
                 s.script.draw(&s.editor, font, viewer, s.draft, pad, &hover);
@@ -1101,6 +1202,8 @@ pub const Session = struct {
         try std.testing.expect(s.tipLayer(false) == .map);
         try std.testing.expect(s.tipLayer(true) == .hidden);
         s.panel.openPrompt(.{ .menu = .{ .screen = s.tip_pointer.?, .at = null } });
+        try std.testing.expect(s.tipLayer(false) == .menu);
+        s.panel.openPrompt(.{ .item = .{ .id = null, .action = .set_item, .loot = .default } });
         try std.testing.expect(s.tipLayer(false) == .menu);
         s.panel.openPrompt(.leave);
         try std.testing.expect(s.tipLayer(false) == .hidden);
@@ -1119,10 +1222,11 @@ pub const Session = struct {
         const g = &s.playtest.?;
         const camera = cameraFor(g);
         const film = play_view.filmFor(g, settings);
-        try renderer.draw(g, camera, s.playtest_phase, film, @floatCast(rl.getTime()), s.draft, area);
+        const phase = driver.mapPhase(s.playtest_phase, area);
+        try renderer.draw(g, camera, phase, film, .{ .scene = g.time, .film = @floatCast(rl.getTime()) }, s.draft, area);
         if (s.panel.prompt != null) return;
         if (s.character) |*panel| return panel.draw(font, g, pad, &renderer.passive_board, settings, @floatCast(rl.getTime()));
-        try hud_play.draw(font, g, s.playtest_phase, display, camera, film, renderer.hudActors(), .playtest, area, &renderer.death_title);
+        try hud_play.draw(font, g, phase, display, camera, film, renderer.hudActors(), .playtest, area, &renderer.death_title);
         try dialogue.drawPlay(g, s.travel.map(s.playtestRoot()), viewer, s.draft, font, pad, &renderer.menu_title);
     }
 

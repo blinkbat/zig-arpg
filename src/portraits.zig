@@ -1,5 +1,6 @@
 const std = @import("std");
 const calc = @import("calc.zig");
+const enum_fields = @import("enum_fields.zig");
 const expression = @import("expression.zig");
 const looks_store = @import("looks_store.zig");
 const map_names = @import("map_names.zig");
@@ -117,16 +118,12 @@ pub const Style = struct {
     filter: Filter = .{},
 
     pub fn value(s: *const Style, setting: Setting) i16 {
-        return switch (setting) {
-            inline else => |tag| @field(s, @tagName(tag)),
-        };
+        return enum_fields.at(s, setting).*;
     }
 
     pub fn put(s: *Style, setting: Setting, amount: i16) void {
         const range = setting.range();
-        switch (setting) {
-            inline else => |tag| @field(s, @tagName(tag)) = std.math.clamp(amount, range.low, range.high),
-        }
+        enum_fields.at(s, setting).* = std.math.clamp(amount, range.low, range.high);
     }
 
     pub fn putMood(s: *Style, mood: expression.Mood) void {
@@ -207,7 +204,6 @@ pub const Library = struct {
         return l.speakerOf(line) != null and line.saved_speaker.?.portrait == .speaker;
     }
 
-    // Who a line shows: its saved speaker, or the name and portrait written on the line.
     pub fn cast(l: *const Library, line: *const map_script.Line) Cast {
         const saved = l.speakerOf(line);
         return .{
@@ -222,7 +218,6 @@ pub const Library = struct {
         return if (version.figure == ref.figure) version else null;
     }
 
-    // A line keeps its figure when its version is gone.
     pub fn resolve(l: *const Library, ref: Ref) Ref {
         return .{ .figure = ref.figure, .version = if (l.versionOf(ref) == null) 0 else ref.version };
     }
@@ -239,7 +234,6 @@ pub const Library = struct {
     pub const max_refs = std.enums.values(Figure).len + max_versions;
     pub const Refs = std.BoundedArray(Ref, max_refs);
 
-    // Each figure comes first, followed by its saved versions.
     pub fn refs(l: *const Library) Refs {
         var list = Refs{};
         for (std.enums.values(Figure)) |figure| {
@@ -251,6 +245,7 @@ pub const Library = struct {
     }
 
     const version_code: u32 = 1 << 31;
+    const max_next_id = version_code - 1;
 
     pub fn code(ref: Ref) u32 {
         return if (ref.version == 0) @intFromEnum(ref.figure) else version_code | ref.version;
@@ -284,6 +279,7 @@ pub const Library = struct {
     }
 
     pub fn addSpeaker(l: *Library, text: []const u8, portrait: Ref) !Id {
+        if (l.next_id >= max_next_id) return error.SpeakerLimit;
         const wanted = try l.freeSpeakerName(text, 0);
         l.speakers.append(.{ .id = l.next_id, .name = wanted, .portrait = portrait }) catch return error.SpeakerLimit;
         defer l.next_id += 1;
@@ -313,6 +309,7 @@ pub const Library = struct {
     }
 
     pub fn add(l: *Library, figure: Figure, text: []const u8, look: Style) !Ref {
+        if (l.next_id >= max_next_id) return error.PortraitLimit;
         const wanted = try l.freeName(figure, text, 0);
         l.versions.append(.{ .id = l.next_id, .figure = figure, .name = wanted, .style = look }) catch return error.PortraitLimit;
         defer l.next_id += 1;
@@ -340,7 +337,7 @@ pub const Library = struct {
         const parsed = try std.json.parseFromSlice(Saved, gpa, data, .{});
         defer parsed.deinit();
         var l = Library{ .next_id = parsed.value.next_id };
-        if (l.next_id == 0 or l.next_id >= version_code) return error.InvalidPortrait;
+        if (l.next_id == 0 or l.next_id > max_next_id) return error.InvalidPortrait;
         for (parsed.value.portraits) |*record| {
             if (record.figure == .none) return error.InvalidPortrait;
             const look = record.style.normalized();
@@ -493,6 +490,22 @@ test "a saved speaker names every line that uses it, and a line can swap the por
     next.removeSpeaker(gate);
     try testing.expectEqualStrings("Stranger", next.cast(&line).name);
     try testing.expectEqual(Ref{ .figure = .rat }, next.cast(&line).portrait);
+}
+
+test "a full portrait ID space refuses additions and still reloads" {
+    var library = Library{ .next_id = Library.version_code - 2 };
+    const last = try library.add(.hero, "Last", .{});
+    try testing.expectError(error.PortraitLimit, library.add(.hero, "Extra", .{}));
+    try testing.expectError(error.SpeakerLimit, library.addSpeaker("Extra", last));
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try library.write(tmp.dir);
+    const data = try tmp.dir.readFileAlloc(testing.allocator, file_name, max_bytes);
+    defer testing.allocator.free(data);
+    const loaded = try Library.parse(data);
+    try testing.expectEqual(Library.version_code - 1, loaded.next_id);
+    try testing.expect(loaded.versionOf(last) != null);
+    try testing.expectEqual(@as(usize, 0), loaded.speakers.len);
 }
 
 test "the hero's own thoughts follow the Wanderer speaker" {

@@ -21,7 +21,9 @@ const fx = @import("fx.zig");
 const vision = @import("vision.zig");
 const toad = @import("great_twinned_toad.zig");
 const f = calc.number;
-const Region = @import("grove.zig").View;
+const Region = @import("scene_view.zig").View;
+const effect_layer = @import("effect_layer.zig");
+const swipe_trail = @import("swipe_trail.zig");
 const effects_art = @import("effects_art.zig");
 const foe_model = @import("foe.zig");
 const foe_kind = @import("foe_kind.zig");
@@ -35,28 +37,71 @@ const rgb = canvas.rgb;
 const height = canvas.height;
 const quad = canvas.quad;
 const Actors = art.Actors;
-const blob = effects_art.blob;
+const blob = effect_layer.blob;
 const FireMote = effects_art.FireMote;
 const EffectLayers = effects_art.EffectLayers;
-const foeEdges = effects_art.foeEdges;
-const foeSwing = effects_art.foeSwing;
+const foeEdges = swipe_trail.foeEdges;
+const foeSwing = swipe_trail.foeSwing;
 const splash_rims = effects_art.splash_rims;
 const stain_rim = effects_art.stain_rim;
 const flameCorners = effects_art.flameCorners;
 const drawCoals = effects_art.drawCoals;
-const droplet = effects_art.droplet;
+const droplet = effect_layer.droplet;
 const LastSpit = effects_art.LastSpit;
 const swarm_death_fade = effects_art.swarm_death_fade;
 const Fly = effects_art.Fly;
-const trail_segments = effects_art.trail_segments;
-const facesEye = effects_art.facesEye;
+const trail_segments = swipe_trail.trail_segments;
+const facesEye = effect_layer.facesEye;
 const cubeBounds = effects_art.cubeBounds;
-const Layer = effects_art.Layer;
+const Layer = effect_layer.Layer;
 const slam_rim = effects_art.slam_rim;
 const coalBounds = effects_art.coalBounds;
-const dropletReach = effects_art.dropletReach;
+const dropletReach = effect_layer.dropletReach;
 const blood_color = effects_art.blood_color;
-const appendSwoosh = effects_art.appendSwoosh;
+const appendSwoosh = swipe_trail.appendSwoosh;
+
+test "every effect layer's bounds hold the points it paints" {
+    var g = game.Game{};
+    g.gas[0] = .{ .remaining = ailment_model.GasCloud.lifetime };
+    const camera = play_camera.at(g.pos, 10);
+    const area = try arena.testArena();
+    defer area.destroy();
+    var effects: EffectLayers = undefined;
+    effects.prepare(&g, camera, area.braziers(), &@splat(1), area, null, null, .{}, &.{});
+    var puffs: usize = 0;
+    for (effects.buffer[0..effects.count]) |layer| {
+        const b = layer.bounds();
+        switch (layer.shape) {
+            .bubble => unreachable,
+            .puff => |puff| {
+                puffs += 1;
+                for (blob(2, 5, puff.center, puff.radii, puff.turn)) |row| for (row) |p| try std.testing.expect(rl.math.vector3Distance(p, b.center) <= b.radius + 1e-5);
+            },
+            .vapor, .quad => |points| {
+                const up = rl.math.vector3Subtract(points[0], b.center);
+                const right = rl.math.vector3Subtract(points[1], b.center);
+                for (0..16) |k| {
+                    const a = std.math.tau * f(k) / 16;
+                    const rim = rl.math.vector3Add(b.center, rl.math.vector3Add(rl.math.vector3Scale(right, @cos(a)), rl.math.vector3Scale(up, @sin(a))));
+                    if (layer.shape == .vapor) try std.testing.expect(rl.math.vector3Distance(rim, b.center) <= b.radius + 1e-5);
+                }
+                for (points) |p| try std.testing.expect(rl.math.vector3Distance(p, b.center) <= b.radius + 1e-5);
+            },
+        }
+    }
+    try std.testing.expect(puffs > 0 and effects.count > puffs);
+}
+
+test "particle highlights cool and fade through the tail of a brief burst" {
+    const base = rgb(effects_art.blood_color);
+    const start = particleColor(base, 1);
+    const mid = particleColor(base, 0.5);
+    const tail = particleColor(base, 0.02 / 0.14);
+    try std.testing.expect(start.r > mid.r and mid.r > tail.r);
+    try std.testing.expect(f(tail.b) / f(tail.r) > f(base.b) / f(base.r));
+    try std.testing.expect(start.a == 255 and tail.a > 0 and tail.a < mid.a);
+    try std.testing.expectEqual(@as(u8, 0), particleColor(base, 0).a);
+}
 
 test "a puff shows only the facets that face the eye, whatever their winding" {
     const points = blob(3, 7, v(1, 2, 3), v(0.3, 0.2, 0.25), 0.4);
@@ -148,7 +193,7 @@ fn expectSwipeTrail(area: *arena.Arena, attacker: foe_model.Foe, fast_from: f32)
             foe.setRecoverProgress(at / foe.attack().recover);
         }
         g.foes[0] = foe;
-        effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{});
+        effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{}, &.{});
         alpha.* = 0;
         for (effects.buffer[0..effects.count]) |layer| alpha.* = @max(alpha.*, layer.color.a);
         if (i == 2) {
@@ -158,7 +203,7 @@ fn expectSwipeTrail(area: *arena.Arena, attacker: foe_model.Foe, fast_from: f32)
             for (effects.buffer[0..effects.count]) |layer| touches = touches or rl.math.vector3Distance(layer.shape.quad[1], outer) < 1e-4;
             try std.testing.expect(touches);
         }
-        effects.prepare(&g, camera, &.{}, &@splat(0), area, null, null, .{});
+        effects.prepare(&g, camera, &.{}, &@splat(0), area, null, null, .{}, &.{});
         try std.testing.expectEqual(@as(usize, 0), effects.count);
     }
     try std.testing.expect(alphas[0] == 0 and alphas[4] == 0);
@@ -235,9 +280,9 @@ test "foe effects retain partially visible slots in draw order and clear them ne
     var visibility: [foe_kind.slots]f32 = @splat(0);
     visibility[foe_kind.slots - 1] = 0.3;
     visibility[2] = 1;
-    effects.prepare(&g, camera, &.{}, &visibility, area, null, null, .{});
+    effects.prepare(&g, camera, &.{}, &visibility, area, null, null, .{}, &.{});
     try std.testing.expectEqualSlices(usize, &.{ 2, foe_kind.slots - 1 }, effects.visible_foes.constSlice());
-    effects.prepare(&g, camera, &.{}, &@splat(0), area, null, null, .{});
+    effects.prepare(&g, camera, &.{}, &@splat(0), area, null, null, .{}, &.{});
     try std.testing.expectEqual(0, effects.visible_foes.len);
 }
 
@@ -250,12 +295,45 @@ test "fading gas submits only wisps with visible opacity" {
     const area = try arena.testArena();
     defer area.destroy();
     var effects: EffectLayers = undefined;
-    effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{});
+    effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{}, &.{});
     try std.testing.expectEqual(EffectLayers.wisps, effects.count);
     g.gas[0].remaining = 1;
-    effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{});
+    effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{}, &.{});
     try std.testing.expect(effects.count < EffectLayers.wisps);
     for (effects.buffer[0..effects.count]) |layer| try std.testing.expect(layer.color.a > 0);
+}
+
+test "effects cull offscreen cinders, drops and fire motes independently of smoke" {
+    const area = try arena.Arena.loaded(&.{});
+    defer area.destroy();
+    const camera = play_camera.at(v(0, 0, 0), 10);
+    const region = Region{ .ortho = .init(rl.math.matrixIdentity()) };
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.revealAll();
+    var effects: EffectLayers = undefined;
+    var bowls = [_]arena.Brazier{
+        arena.brazierOf(.{ .kind = .frost_bowl, .x = 0, .z = 0 }),
+        arena.brazierOf(.{ .kind = .brazier, .x = 0, .z = 0, .unlit = true }),
+        arena.brazierOf(.{ .kind = .lantern_post, .x = 0, .z = 0 }),
+        arena.brazierOf(.{ .kind = .brazier, .x = 20, .z = 0 }),
+    };
+    for (&bowls) |*bowl| bowl.pos.y = 0;
+    for ([_]f32{ 0, 20 }, [_]usize{ 1, 0 }) |x, count| {
+        for ([_]fx.Kind{ .cinder, .blood }, 0..) |kind, i| {
+            g.fx.particles[i] = .{ .kind = kind, .pos = v(x, 0, 0), .size = 0.03, .life = 0.5, .max_life = 1 };
+        }
+        bowls[0].pos.x = x;
+        effects.prepare(&g, camera, &bowls, &@splat(1), area, &region, null, .{}, &.{});
+        try std.testing.expectEqual(count, effects.particles.len);
+        try std.testing.expectEqual(count, effects.cinders.len);
+        try std.testing.expectEqual(count, effects.fire_motes.len);
+        try std.testing.expectEqual(0, effects.count);
+    }
+    bowls[3].pos.x = 1.6;
+    effects.prepare(&g, camera, &bowls, &@splat(1), area, &region, null, .{}, &.{});
+    try std.testing.expectEqual(0, effects.fire_motes.len);
+    try std.testing.expect(effects.count > 0);
 }
 
 test "offscreen gas skips preparation and the cull bounds contain every wisp" {
@@ -273,17 +351,17 @@ test "offscreen gas skips preparation and the cull bounds contain every wisp" {
             g.gas[0] = .{ .kind = kind, .remaining = remaining, .seed = @intCast(seed), .pos = v(20, 0, 0) };
             const bounds = EffectLayers.gasBounds(g.gas[0].pos, g.gas[0].radius(), EffectLayers.gasHeight(kind));
             if (kind == .spores and remaining == ticks) {
-                effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{});
+                effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{}, &.{});
                 try std.testing.expectEqual(@as(usize, 0), effects.count);
                 continue;
             }
-            effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{});
+            effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{}, &.{});
             try std.testing.expect(effects.count > 0);
             for (effects.buffer[0..effects.count]) |layer| {
                 const wisp = layer.bounds();
                 try std.testing.expect(rl.math.vector3Distance(wisp.center, bounds.center) + wisp.radius <= bounds.radius);
             }
-            effects.prepare(&g, camera, &.{}, &@splat(1), area, &region, null, .{});
+            effects.prepare(&g, camera, &.{}, &@splat(1), area, &region, null, .{}, &.{});
             try std.testing.expectEqual(@as(usize, 0), effects.count);
         }
     }
@@ -302,7 +380,7 @@ test "gas wisps track intermediate sight opacity in both directions" {
     var full: [EffectLayers.wisps]u8 = undefined;
     for ([_]u8{ 255, 128, 0, 128, 255 }) |sight| {
         @memset(mask.pixels, .{ .r = 0, .g = 0, .b = 0, .a = sight });
-        effects.prepare(&g, camera, &.{}, &@splat(1), area, null, &mask, .{});
+        effects.prepare(&g, camera, &.{}, &@splat(1), area, null, &mask, .{}, &.{});
         if (sight == 0) {
             try std.testing.expectEqual(@as(usize, 0), effects.count);
             continue;
@@ -432,7 +510,7 @@ test "Toad flies fade on death during both the inhale and the stream while the b
             const actors = Actors.init(&g, area);
             try std.testing.expectEqual(@as(f32, 1), actors.visibility[0]);
             var effects: EffectLayers = undefined;
-            effects.prepare(&g, play_camera.at(g.pos, 13), &.{}, &actors.visibility, area, null, null, .{});
+            effects.prepare(&g, play_camera.at(g.pos, 13), &.{}, &actors.visibility, area, null, null, .{}, &.{});
             effects.prepareSwarms(&g, &actors, area, null);
             if (age == swarm_death_fade) {
                 try std.testing.expect(effects.swarmOf(0) == null);
@@ -472,7 +550,7 @@ test "Toad flies fade out when a stun cuts the stream" {
         foe.ageCuts(age);
         const actors = Actors.init(&g, area);
         var effects: EffectLayers = undefined;
-        effects.prepare(&g, play_camera.at(g.pos, 13), &.{}, &actors.visibility, area, null, null, .{});
+        effects.prepare(&g, play_camera.at(g.pos, 13), &.{}, &actors.visibility, area, null, null, .{}, &.{});
         effects.prepareSwarms(&g, &actors, area, null);
         if (age == swarm_death_fade) {
             try std.testing.expect(foe.swarm_cut == null and effects.swarmOf(0) == null);
@@ -556,11 +634,11 @@ test "only visible swelling water bubbles submit a translucent dome" {
     g.fx.belch(g.pos.add(v(g.vision.reach + 1, 0, 0)), .murkwater);
     const camera = play_camera.at(g.pos, play_camera.height);
     var effects: EffectLayers = undefined;
-    effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{});
+    effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{}, &.{});
     try std.testing.expectEqual(@as(usize, 0), effects.count);
 
     g.fx.update(0.25, area);
-    effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{});
+    effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{}, &.{});
     const layers = effects.buffer[0..effects.count];
     try std.testing.expectEqual(@as(usize, 1), layers.len);
     try std.testing.expectEqual(near, layers[0].shape.bubble.dome.center);
@@ -580,7 +658,7 @@ test "combat particles fade at their own position and disappear beyond sight" {
     g.fx.particles[0] = .{ .kind = .blood, .pos = near, .life = 0.5, .size = 0.1 };
     g.fx.particles[1] = .{ .kind = .spark, .pos = far, .life = 0.5 };
     var effects: EffectLayers = undefined;
-    effects.prepare(&g, play_camera.at(g.pos, 13), &.{}, &@as([foe_kind.slots]f32, @splat(0)), area, null, null, .{});
+    effects.prepare(&g, play_camera.at(g.pos, 13), &.{}, &@as([foe_kind.slots]f32, @splat(0)), area, null, null, .{}, &.{});
     const visible = effects.particles.constSlice();
     try std.testing.expectEqual(@as(usize, 1), visible.len);
     try std.testing.expectEqual(@as(usize, 0), visible[0].index);

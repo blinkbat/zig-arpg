@@ -155,6 +155,17 @@ pub const Modifier = enum {
     cast_time,
     mana_cost,
     mana_regen,
+    max_health,
+    max_stamina,
+    max_mana,
+    confusion_resist,
+    fire_resist,
+    cold_resist,
+    lightning_resist,
+    elemental_resist,
+    chaos_resist,
+    item_drops,
+    riposte_damage,
 
     pub fn label(effect: Modifier) [:0]const u8 {
         return switch (effect) {
@@ -178,13 +189,40 @@ pub const Modifier = enum {
             .cast_time => "cast time",
             .mana_cost => "mana cost",
             .mana_regen => "mana regeneration",
+            .max_health => "maximum health",
+            .max_stamina => "maximum stamina",
+            .max_mana => "maximum mana",
+            .confusion_resist => "confusion buildup",
+            .fire_resist => "fire damage taken",
+            .cold_resist => "cold damage taken",
+            .lightning_resist => "lightning damage taken",
+            .elemental_resist => "elemental damage taken",
+            .chaos_resist => "chaos damage taken",
+            .item_drops => "item drops",
+            .riposte_damage => "riposte damage",
+        };
+    }
+
+    pub fn title(effect: Modifier) [:0]const u8 {
+        return switch (effect) {
+            inline else => |tag| comptime capital: {
+                const text = tag.label();
+                break :capital std.fmt.comptimePrint("{c}{s}", .{ std.ascii.toUpper(text[0]), text[1..] });
+            },
+        };
+    }
+
+    pub fn flat(effect: Modifier) bool {
+        return switch (effect) {
+            .life_regen, .max_health, .max_stamina, .max_mana => true,
+            else => false,
         };
     }
 
     pub fn reduces(effect: Modifier) bool {
         return switch (effect) {
-            .stagger_recovery, .status_resist, .poison_resist, .bleed_resist, .guard_cost, .sprint_cost, .dodge_cost, .cast_time, .mana_cost => true,
-            .life_regen, .melee_damage, .stun, .knockback, .bow_damage, .bow_reach, .move_speed, .dodge_window, .parry_refund, .spell_damage, .mana_regen => false,
+            .stagger_recovery, .status_resist, .poison_resist, .bleed_resist, .confusion_resist, .fire_resist, .cold_resist, .lightning_resist, .elemental_resist, .chaos_resist, .guard_cost, .sprint_cost, .dodge_cost, .cast_time, .mana_cost => true,
+            .life_regen, .melee_damage, .stun, .knockback, .bow_damage, .bow_reach, .move_speed, .dodge_window, .parry_refund, .spell_damage, .mana_regen, .max_health, .max_stamina, .max_mana, .item_drops, .riposte_damage => false,
         };
     }
 };
@@ -196,11 +234,6 @@ pub const Planned = enum {
     critical_damage,
     mana_leech,
     mana_on_kill,
-    fire_resist,
-    cold_resist,
-    lightning_resist,
-    chaos_resist,
-    elemental_resist,
 
     pub fn label(effect: Planned) [:0]const u8 {
         return switch (effect) {
@@ -210,11 +243,6 @@ pub const Planned = enum {
             .critical_damage => "critical damage",
             .mana_leech => "mana leech",
             .mana_on_kill => "mana on kill",
-            .fire_resist => "fire resistance",
-            .cold_resist => "cold resistance",
-            .lightning_resist => "lightning resistance",
-            .chaos_resist => "chaos resistance",
-            .elemental_resist => "elemental resistances",
         };
     }
 
@@ -224,7 +252,24 @@ pub const Planned = enum {
 };
 
 pub const Effect = union(enum) { attribute: Attribute, modifier: Modifier, planned: Planned };
-pub const Bonus = struct { effect: Effect, gain: u8 };
+pub const Bonus = struct {
+    effect: Effect,
+    gain: u8,
+
+    pub const Text = text_format.Format("{s}{d}{s} {s}", .{ 1, u8, 1, bonus_label_max });
+
+    pub fn modifying(effect: Modifier, gain: u8) Bonus {
+        return .{ .effect = .{ .modifier = effect }, .gain = gain };
+    }
+
+    pub fn print(b: Bonus, buf: *Text.Buffer) [:0]const u8 {
+        return switch (b.effect) {
+            .attribute => |attribute| Text.print(buf, .{ "+", b.gain, "", attribute.name() }),
+            .modifier => |effect| Text.print(buf, .{ if (effect.reduces()) "-" else "+", b.gain, if (effect.flat()) "" else "%", effect.label() }),
+            .planned => |effect| Text.print(buf, .{ "+", b.gain, if (effect.flat()) "" else "%", effect.label() }),
+        };
+    }
+};
 pub const Capstone = enum {
     planned,
     evergreen,
@@ -252,7 +297,7 @@ pub const Capstone = enum {
             },
             .earthshaker => &.{ "Foes you stun stay stunned", std.fmt.comptimePrint("{d}% longer.", .{earthshaker_bonus_percent}) },
             .bastion => &.{ "Stamina recovers at its normal", "rate while you guard." },
-            .last_stand => &.{ "Survive lethal damage at 1 life", "and briefly take no damage.", "Refreshes at a crystal rest." },
+            .last_stand => &.{ "Survive lethal damage at 1 life", std.fmt.comptimePrint("and take no damage for {d} seconds.", .{last_stand_seconds}), "Refreshes at a crystal rest." },
             .windrunner => &.{ std.fmt.comptimePrint("Spend {d}% less stamina sprinting.", .{windrunner_discount_percent}), "Recover as soon as you stop." },
             .slipstream => &.{"Dodge through foes."},
             .deadeye => &.{std.fmt.comptimePrint("Arrows fly {d}% faster.", .{deadeye_bonus_percent})},
@@ -318,15 +363,13 @@ fn attr(attribute: Attribute, gain: u8) Bonus {
     return .{ .effect = .{ .attribute = attribute }, .gain = gain };
 }
 
-fn mod(effect: Modifier, gain: u8) Bonus {
-    return .{ .effect = .{ .modifier = effect }, .gain = gain };
-}
+const mod = Bonus.modifying;
 
 fn stub(effect: Planned, gain: u8) Bonus {
     return .{ .effect = .{ .planned = effect }, .gain = gain };
 }
 
-pub const bonus_label_max = @max(text_format.longest(Attribute, Attribute.name), text_format.longest(Modifier, Modifier.label), text_format.longest(Planned, Planned.label));
+const bonus_label_max = @max(text_format.longest(Attribute, Attribute.name), text_format.longest(Modifier, Modifier.label), text_format.longest(Planned, Planned.label));
 pub const label_max = text_format.longest(NodeId, struct {
     fn name(id: NodeId) []const u8 {
         return nodes.get(id).label;
@@ -344,21 +387,21 @@ pub const nodes = std.EnumArray(NodeId, Node).init(.{
     .intelligence = node("Intelligence", .intelligence, sector(.intelligence, 0, 29), &.{.root}, attr(.intelligence, 2), true),
     .luck = node("Luck", .intelligence, sector(.intelligence, 0, 58), &.{.intelligence}, attr(.luck, 2), false),
     .intelligence_mastery = node("Intelligence mastery", .intelligence, sector(.intelligence, 0, 87), &.{.luck}, attr(.intelligence, 4), true),
-    .fortitude = node("Fortitude", .strength, seam(.dexterity, 67), &.{ .vitality, .endurance }, attr(.vitality, 2), false),
-    .agility = node("Agility", .dexterity, seam(.intelligence, 67), &.{ .endurance, .luck }, attr(.endurance, 2), false),
-    .intuition = node("Intuition", .intelligence, seam(.strength, 67), &.{ .luck, .vitality }, attr(.luck, 2), false),
+    .fortitude = node("Fortitude", .strength, seam(.dexterity, 30), &.{ .vitality, .endurance }, attr(.vitality, 2), false),
+    .agility = node("Agility", .dexterity, seam(.intelligence, 30), &.{ .endurance, .luck }, attr(.endurance, 2), false),
+    .intuition = node("Intuition", .intelligence, seam(.strength, 30), &.{ .luck, .vitality }, attr(.luck, 2), false),
     .iron_frame = node("Iron frame", .strength, sector(.strength, 0, 114), &.{ .strength_mastery, .deep_reserves, .battering_ram }, attr(.strength, 3), false),
     .heavy_hands = node("Heavy hands", .strength, sector(.strength, 0, 141), &.{ .iron_frame, .second_wind, .bone_breaker }, mod(.melee_damage, 8), false),
     .titan_grip = node("Titan grip", .strength, sector(.strength, 0, 168), &.{ .heavy_hands, .tough_hide, .shake_it_off }, attr(.strength, 4), false),
     .giants_might = node("Giant's might", .strength, sector(.strength, 0, 195), &.{.titan_grip}, mod(.melee_damage, 12), true).crown(.planned),
-    .hardy = node("Hardy", .strength, sector(.strength, -1, 50), &.{.strength}, attr(.vitality, 2), false),
+    .hardy = node("Hardy", .strength, sector(.strength, -1, 52), &.{.vitality}, attr(.vitality, 2), false),
     .mending = node("Mending", .strength, sector(.strength, -1, 77), &.{.hardy}, mod(.life_regen, 5), false),
     .deep_reserves = node("Deep reserves", .strength, sector(.strength, -1, 104), &.{.mending}, attr(.vitality, 3), false),
     .second_wind = node("Second wind", .strength, sector(.strength, -1, 131), &.{.deep_reserves}, mod(.life_regen, 5), false),
     .tough_hide = node("Tough hide", .strength, sector(.strength, -1, 158), &.{.second_wind}, attr(.vitality, 3), false),
     .iron_blood = node("Iron blood", .strength, sector(.strength, -1, 185), &.{.tough_hide}, mod(.status_resist, 8), false),
     .evergreen = node("Evergreen", .strength, sector(.strength, -1, 212), &.{.iron_blood}, mod(.life_regen, 10), true).crown(.evergreen),
-    .firm_grip = node("Firm grip", .strength, sector(.strength, 1, 50), &.{.strength}, attr(.strength, 2), false),
+    .firm_grip = node("Firm grip", .strength, sector(.strength, 1, 52), &.{.vitality}, attr(.strength, 2), false),
     .concussion = node("Concussion", .strength, sector(.strength, 1, 77), &.{.firm_grip}, mod(.stun, 8), false),
     .battering_ram = node("Battering ram", .strength, sector(.strength, 1, 104), &.{.concussion}, mod(.knockback, 8), false),
     .bone_breaker = node("Bone breaker", .strength, sector(.strength, 1, 131), &.{.battering_ram}, mod(.stun, 12), false),
@@ -383,14 +426,14 @@ pub const nodes = std.EnumArray(NodeId, Node).init(.{
     .longshot = node("Longshot", .dexterity, sector(.dexterity, 0, 141), &.{ .keen_eye, .fleetfoot, .piercing_shot }, mod(.bow_reach, 8), false),
     .eagle_eye = node("Eagle eye", .dexterity, sector(.dexterity, 0, 168), &.{ .longshot, .track_runner, .keen_draw }, attr(.dexterity, 4), false),
     .deadeye = node("Deadeye", .dexterity, sector(.dexterity, 0, 195), &.{.eagle_eye}, mod(.bow_damage, 16), true).crown(.deadeye),
-    .sure_footed = node("Sure-footed", .dexterity, sector(.dexterity, -1, 50), &.{.dexterity}, attr(.endurance, 2), false),
+    .sure_footed = node("Sure-footed", .dexterity, sector(.dexterity, -1, 52), &.{.endurance}, attr(.endurance, 2), false),
     .light_step = node("Light step", .dexterity, sector(.dexterity, -1, 77), &.{.sure_footed}, mod(.move_speed, 3), false),
     .open_stride = node("Open stride", .dexterity, sector(.dexterity, -1, 104), &.{.light_step}, attr(.endurance, 3), false),
     .fleetfoot = node("Fleetfoot", .dexterity, sector(.dexterity, -1, 131), &.{.open_stride}, mod(.move_speed, 4), false),
     .track_runner = node("Track runner", .dexterity, sector(.dexterity, -1, 158), &.{.fleetfoot}, mod(.sprint_cost, 10), false),
     .marathon = node("Marathon", .dexterity, sector(.dexterity, -1, 185), &.{.track_runner}, attr(.endurance, 3), false),
     .windrunner = node("Windrunner", .dexterity, sector(.dexterity, -1, 212), &.{.marathon}, mod(.move_speed, 5), true).crown(.windrunner),
-    .fletching = node("Fletching", .dexterity, sector(.dexterity, 1, 50), &.{.dexterity}, attr(.dexterity, 2), false),
+    .fletching = node("Fletching", .dexterity, sector(.dexterity, 1, 52), &.{.endurance}, attr(.dexterity, 2), false),
     .marksman = node("Marksman", .dexterity, sector(.dexterity, 1, 77), &.{.fletching}, mod(.bow_damage, 8), false),
     .straight_flight = node("Straight flight", .dexterity, sector(.dexterity, 1, 104), &.{.marksman}, mod(.bow_reach, 8), false),
     .piercing_shot = node("Piercing shot", .dexterity, sector(.dexterity, 1, 131), &.{.straight_flight}, mod(.bow_damage, 12), false),
@@ -415,14 +458,14 @@ pub const nodes = std.EnumArray(NodeId, Node).init(.{
     .spellcraft = node("Spellcraft", .intelligence, sector(.intelligence, 0, 141), &.{ .focus, .quick_cast, .deep_well }, mod(.spell_damage, 8), false),
     .lucidity = node("Lucidity", .intelligence, sector(.intelligence, 0, 168), &.{ .spellcraft, .serendipity, .channel }, attr(.intelligence, 4), false),
     .archmage = node("Archmage", .intelligence, sector(.intelligence, 0, 195), &.{.lucidity}, mod(.spell_damage, 14), true).crown(.planned),
-    .steady_hands = node("Steady hands", .intelligence, sector(.intelligence, -1, 50), &.{.intelligence}, attr(.dexterity, 2), false),
+    .steady_hands = node("Steady hands", .intelligence, sector(.intelligence, -1, 52), &.{.luck}, attr(.dexterity, 2), false),
     .short_incantation = node("Short incantation", .intelligence, sector(.intelligence, -1, 77), &.{.steady_hands}, mod(.cast_time, 5), false),
     .quick_thought = node("Quick thought", .intelligence, sector(.intelligence, -1, 104), &.{.short_incantation}, attr(.intelligence, 2), false),
     .quick_cast = node("Quick cast", .intelligence, sector(.intelligence, -1, 131), &.{.quick_thought}, mod(.cast_time, 7), false),
     .serendipity = node("Serendipity", .intelligence, sector(.intelligence, -1, 158), &.{.quick_cast}, attr(.luck, 2), false),
     .clear_mind = node("Clear mind", .intelligence, sector(.intelligence, -1, 185), &.{.serendipity}, attr(.intelligence, 3), false),
     .effortless_cast = node("Effortless cast", .intelligence, sector(.intelligence, -1, 212), &.{.clear_mind}, mod(.cast_time, 10), true).crown(.planned),
-    .living_vessel = node("Living vessel", .intelligence, sector(.intelligence, 1, 50), &.{.intelligence}, attr(.vitality, 2), false),
+    .living_vessel = node("Living vessel", .intelligence, sector(.intelligence, 1, 52), &.{.luck}, attr(.vitality, 2), false),
     .conservation = node("Conservation", .intelligence, sector(.intelligence, 1, 77), &.{.living_vessel}, mod(.mana_cost, 5), false),
     .font = node("Font", .intelligence, sector(.intelligence, 1, 104), &.{.conservation}, mod(.mana_regen, 10), false),
     .deep_well = node("Deep well", .intelligence, sector(.intelligence, 1, 131), &.{.font}, attr(.intelligence, 3), false),
@@ -430,17 +473,17 @@ pub const nodes = std.EnumArray(NodeId, Node).init(.{
     .economy = node("Economy", .intelligence, sector(.intelligence, 1, 185), &.{.channel}, mod(.mana_cost, 10), false),
     .wellspring = node("Wellspring", .intelligence, sector(.intelligence, 1, 212), &.{.economy}, mod(.mana_regen, 20), true).crown(.wellspring),
     .fortunate_sign = node("Fortunate sign", .intelligence, sector(.intelligence, -2, 99), &.{.quick_thought}, attr(.luck, 2), false),
-    .heat_ward = node("Heat ward", .intelligence, sector(.intelligence, -2, 126), &.{.fortunate_sign}, stub(.fire_resist, 8), false),
-    .frost_ward = node("Frost ward", .intelligence, sector(.intelligence, -2, 153), &.{ .heat_ward, .serendipity }, stub(.cold_resist, 8), false),
-    .prismatic_ward = node("Prismatic ward", .intelligence, sector(.intelligence, -2, 180), &.{.frost_ward}, stub(.elemental_resist, 8), true).crown(.planned),
+    .heat_ward = node("Heat ward", .intelligence, sector(.intelligence, -2, 126), &.{.fortunate_sign}, mod(.fire_resist, 8), false),
+    .frost_ward = node("Frost ward", .intelligence, sector(.intelligence, -2, 153), &.{ .heat_ward, .serendipity }, mod(.cold_resist, 8), false),
+    .prismatic_ward = node("Prismatic ward", .intelligence, sector(.intelligence, -2, 180), &.{.frost_ward}, mod(.elemental_resist, 8), true).crown(.planned),
     .vigil = node("Vigil", .intelligence, sector(.intelligence, 2, 99), &.{.font}, attr(.vitality, 2), false),
-    .storm_ward = node("Storm ward", .intelligence, sector(.intelligence, 2, 126), &.{.vigil}, stub(.lightning_resist, 8), false),
-    .void_ward = node("Void ward", .intelligence, sector(.intelligence, 2, 153), &.{ .storm_ward, .channel }, stub(.chaos_resist, 8), false),
-    .aegis = node("Aegis", .intelligence, sector(.intelligence, 2, 180), &.{.void_ward}, stub(.elemental_resist, 10), true).crown(.planned),
-    .ember_ward = node("Ember ward", .intelligence, sector(.intelligence, -3, 126), &.{ .heat_ward, .fortunate_sign, .defiance }, stub(.fire_resist, 12), false),
-    .winter_ward = node("Winter ward", .intelligence, sector(.intelligence, -3, 153), &.{ .ember_ward, .spoils_of_battle }, stub(.cold_resist, 12), false),
-    .deep_ward = node("Deep ward", .intelligence, sector(.intelligence, -3, 180), &.{ .winter_ward, .prismatic_ward }, stub(.chaos_resist, 12), true).crown(.planned),
-    .thunder_ward = node("Thunder ward", .intelligence, sector(.intelligence, 3, 126), &.{ .storm_ward, .vigil }, stub(.lightning_resist, 12), false),
+    .storm_ward = node("Storm ward", .intelligence, sector(.intelligence, 2, 126), &.{.vigil}, mod(.lightning_resist, 8), false),
+    .void_ward = node("Void ward", .intelligence, sector(.intelligence, 2, 153), &.{ .storm_ward, .channel }, mod(.chaos_resist, 8), false),
+    .aegis = node("Aegis", .intelligence, sector(.intelligence, 2, 180), &.{.void_ward}, mod(.elemental_resist, 10), true).crown(.planned),
+    .ember_ward = node("Ember ward", .intelligence, sector(.intelligence, -3, 126), &.{ .heat_ward, .fortunate_sign, .defiance }, mod(.fire_resist, 12), false),
+    .winter_ward = node("Winter ward", .intelligence, sector(.intelligence, -3, 153), &.{ .ember_ward, .spoils_of_battle }, mod(.cold_resist, 12), false),
+    .deep_ward = node("Deep ward", .intelligence, sector(.intelligence, -3, 180), &.{ .winter_ward, .prismatic_ward }, mod(.chaos_resist, 12), true).crown(.planned),
+    .thunder_ward = node("Thunder ward", .intelligence, sector(.intelligence, 3, 126), &.{ .storm_ward, .vigil }, mod(.lightning_resist, 12), false),
     .siphon = node("Siphon", .intelligence, sector(.intelligence, 3, 153), &.{.thunder_ward}, stub(.mana_leech, 1), false),
     .fragment_font = node("Fragment font", .intelligence, sector(.intelligence, 3, 180), &.{ .siphon, .aegis }, stub(.mana_on_kill, 2), true).crown(.planned),
 });

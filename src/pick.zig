@@ -50,7 +50,7 @@ pub fn placementBound(p: Placement) Bounds {
     if (p.kind == .great_twinned_toad) if (p.style) |style| if (style.great_twinned_toad.pose) |action| {
         const pose = @import("great_twinned_toad.zig").Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .recipe = .{ .pose = action } };
         const bounds = pose.bounds();
-        return .{ .center = @import("grove.zig").Placing.of(p).apply(bounds.center), .radius = bounds.radius * s };
+        return .{ .center = @import("placing.zig").Placing.of(p).apply(bounds.center), .radius = bounds.radius * s };
     };
     if (p.kind.foe()) {
         const foe = Foe.fromSpawn(arena.spawnOf(p));

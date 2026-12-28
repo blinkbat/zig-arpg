@@ -12,9 +12,16 @@ const Placement = map_placement.Placement;
 const gpa = std.heap.page_allocator;
 
 pub const Record = struct { id: u32, placement: ?Placement };
-pub const Header = struct { floor_w: f32, floor_d: f32, start: map_settings.Start, skybox: map_settings.Skybox };
+pub const Header = struct {
+    floor_w: f32,
+    floor_d: f32,
+    start: map_settings.Start,
+    climate: map_settings.Climate,
+    options: map_settings.Options,
+    skybox: map_settings.Skybox,
+};
 pub const PlacementRevision = struct { placements: u64, ground: u64 };
-pub const SceneRevision = struct { geometry: PlacementRevision, actors: u64, start: map_settings.Start };
+pub const SceneRevision = struct { geometry: PlacementRevision, cuts: u64, actors: u64, start: map_settings.Start };
 pub const LookChange = struct { before: wardrobe.Looks, after: wardrobe.Looks };
 pub const CellEdit = struct { index: terrain.CellId, layer: terrain.Grid.Layer, before: i8, after: i8 };
 
@@ -43,7 +50,7 @@ pub const Entry = struct {
     header_before: ?Header = null,
     header_after: ?Header = null,
     title: ?struct { before: map_names.Name, after: map_names.Name } = null,
-    looks: ?LookChange = null,
+    looks: ?*LookChange = null,
     terrain: ?[]CellEdit = null,
     script: ?scripting.Script = null,
     areas: ?area_map.Set = null,
@@ -64,6 +71,7 @@ pub const Entry = struct {
     pub fn deinit(e: Entry) void {
         gpa.free(e.before);
         gpa.free(e.after);
+        if (e.looks) |change| gpa.destroy(change);
         if (e.terrain) |t| gpa.free(t);
         if (e.script) |s| {
             var stored = s;
@@ -99,6 +107,13 @@ pub const History = struct {
     pub fn push(h: *History, e: Entry) !void {
         try h.reserve();
         h.pushAssumeCapacity(e);
+    }
+
+    pub fn pushLooks(h: *History, change: *const LookChange) !void {
+        try h.reserve();
+        const stored = try gpa.create(LookChange);
+        stored.* = change.*;
+        h.pushAssumeCapacity(.{ .looks = stored });
     }
 
     pub fn reserve(h: *History) !void {

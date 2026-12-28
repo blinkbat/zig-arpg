@@ -7,6 +7,7 @@ const foe_kind = @import("foe_kind.zig");
 const ai = @import("foe_ai.zig");
 const fx = @import("fx.zig");
 const fungal = @import("fungal_warden.zig");
+const Fungi = @import("fungal_hazards.zig").Fungi;
 const tick = @import("sim_time.zig").tick;
 
 const Foe = foes.Foe;
@@ -37,12 +38,12 @@ const haste: f32 = 1.4;
 const lead_share: f32 = 0.5 * (fungal.leg_count - 1);
 const elbow_room: f32 = 0.6;
 const foot_radius: f32 = 0.38;
-// While his brawlers stand he keeps this far from the hero, and leaves this long between shrooms.
 pub const standoff: f32 = 6.5;
-pub const seldom: f32 = 18;
+pub const swarm_wait: f32 = 6;
 pub const footfall = struct {
     pub const reach: f32 = 1.12;
     pub const damage: u16 = 130;
+    const chaos_percent = 10;
 };
 
 pub const Outcome = struct {
@@ -56,8 +57,8 @@ fn size(f: *const Foe) f32 {
     return f.fungal_build.size;
 }
 
-pub fn sproutReach(f: *const Foe) f32 {
-    return blow(.sprout).reach * size(f);
+pub fn sproutBed(f: *const Foe) @import("fungal_hazards.zig").Bed {
+    return if (f.fungal_motion.?.swarming) .{ .middle = f.home, .reach = ai.leash_radius } else .{ .middle = f.pos, .reach = blow(.sprout).reach * size(f) };
 }
 
 pub fn blow(move: Move) foes.Blow {
@@ -96,7 +97,6 @@ fn tire(f: *Foe) void {
     }
 }
 
-// Gathers a foot left behind by a stride or a turn back under him.
 fn shuffle(f: *Foe, area: *arena.Arena) void {
     const m = &f.fungal_motion.?;
     if (m.shuffle) |*step| {
@@ -129,7 +129,6 @@ fn others(feet: [fungal.leg_count]V, leg: usize) [fungal.leg_count - 1]V {
     return out;
 }
 
-// The leg whose foot is farthest from where it is wanted.
 fn straggler(feet: [fungal.leg_count]V, wanted: [fungal.leg_count]V, resting: ?usize) usize {
     var worst: usize = 0;
     var farthest: f32 = -1;
@@ -158,6 +157,10 @@ pub fn muster(f: *Foe, standing: u8) void {
     const m = if (f.fungal_motion) |*moving| moving else return;
     const bereft = m.company > 0 and standing == 0;
     m.company = standing;
+    if (standing > 0) {
+        const wait = f.wait(Move, .sprout);
+        wait.* = @min(wait.*, swarm_wait);
+    }
     if (bereft and f.state != .idle) {
         m.riled = true;
         f.wait(Move, .summon).* = blow(.summon).cooldown;
@@ -165,13 +168,11 @@ pub fn muster(f: *Foe, standing: u8) void {
     if (f.state == .idle or f.state == .returning) m.riled = false;
 }
 
-// Whether the fight calls for the move, cooldown aside.
 pub fn offered(f: *const Foe, move: Move) bool {
     if (!unlocked(f, move)) return false;
     if (!guarded(f)) return true;
     return switch (move) {
-        .spores => true,
-        .sprout => f.fungal_motion.?.idle.get(.sprout) > seldom,
+        .spores, .sprout => true,
         .stomp, .whip, .slaps, .summon, .rile => false,
     };
 }
@@ -180,9 +181,9 @@ fn waiting(f: *const Foe, move: Move) bool {
     return f.ready(Move, move) and offered(f, move) and f.fungal_motion.?.idle.get(move) > patience;
 }
 
-// Calls brawlers whenever he can. Otherwise favors whichever ready move he has neglected longest, and never leaves one past his patience.
 pub fn choose(f: *const Foe, hero: V, distance: f32, area: *arena.Arena, random: std.Random) ?u8 {
     if (!combat.sameLevel(f.pos, hero) or calc.dotXZ(f.face, calc.dirXZ(f.pos, hero)) < 0.3) return null;
+    if (guarded(f) and f.ready(Move, .sprout)) return foes.blowIndex(Move, .sprout);
     const ready = ai.readyBlows(f, hero, distance / size(f), area);
     if (std.mem.indexOfScalar(u8, ready.constSlice(), @intFromEnum(Move.summon))) |at| return ready.get(at);
     if (ready.len == 0 or hunting(f, distance)) return null;
@@ -202,7 +203,6 @@ pub fn choose(f: *const Foe, hero: V, distance: f32, area: *arena.Arena, random:
     return ready.get(random.weightedIndex(f32, weights[0..ready.len]));
 }
 
-// He holds his other moves for a while to close in for a neglected one.
 fn hunting(f: *const Foe, distance: f32) bool {
     if (f.fungal_motion.?.chased > longest_hunt) return false;
     return for (std.enums.values(Move)) |move| {
@@ -210,7 +210,6 @@ fn hunting(f: *const Foe, distance: f32) bool {
     } else false;
 }
 
-// How far he must back off for a neglected move that needs more room, if any.
 fn cramped(f: *const Foe, distance: f32) ?f32 {
     const m = &f.fungal_motion.?;
     if (f.state != .chase or m.backed >= most_backed) return null;
@@ -288,7 +287,6 @@ const shin_height: f32 = 1.9;
 // Sword and arrow contacts are wider than the shins that stop feet.
 const shin_target: f32 = 0.47;
 
-// Smaller foes are kept out from under him. The hero may run through.
 pub fn skirt(f: *const Foe) f32 {
     return (fungal.stance + shin_radius) * size(f);
 }
@@ -312,7 +310,6 @@ pub fn bodies(f: *const Foe, out: *foes.Contacts, mode: foes.Contacts.Mode) void
     if (mode != .all) return;
     const pose = fungal.Pose.of(f, false, 0);
     const trunk = pose.trunkParts();
-    // Everything between his feet and his hips counts as leg, gaps included.
     out.put(.{
         .pos = f.pos,
         .radius = (fungal.stance + shin_target) * size(f),
@@ -350,7 +347,6 @@ fn plan(f: *const Foe, body: V, lead: V, time: f32, victim: ?V, area: *const are
     return lifting(f, leg, to, within, time, fungal.stride_height);
 }
 
-// A body no farther from a foot than his leg can span.
 fn tethered(body: V, foot: V, scale: f32) V {
     const reach = farthest_foot * scale;
     if (calc.distXZ(body, foot) <= reach) return body;
@@ -366,7 +362,6 @@ fn crowded(at: V, planted: [fungal.leg_count - 1]V, scale: f32) bool {
     return false;
 }
 
-// The nearest clear ground to the wanted spot that keeps his feet apart, or where the foot already is.
 fn foothold(f: *const Foe, leg: usize, near_body: V, wanted: V, outward: V, area: *const arena.Arena) V {
     const feet = f.fungal_motion.?.feet;
     const planted = others(feet, leg);
@@ -406,7 +401,8 @@ fn tread(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) ai.St
     if (!advance(f, step, area)) return .{};
     const at = step.to;
     m.step = null;
-    return land(f, at, footfall.reach * size(f), footfall.damage, 0.62, prey, area, effects);
+    const impact = ai.Hit{ .damage = footfall.damage, .chaos_percent = footfall.chaos_percent, .crushing = true, .away = f.face };
+    return land(f, at, footfall.reach * size(f), impact, 0.62, prey, area, effects);
 }
 
 const scuff = ai.Dust{ .count = 3, .splash = 1.2, .speed = 1.4, .size = 1.3 };
@@ -415,7 +411,6 @@ pub fn kickDust(at: V, reach: f32, strength: f32, effects: *fx.Effects, area: *a
     scuff.ring(at, 0.72 * reach, 12, strength, effects, area);
 }
 
-// Stone and dirt thrown up under a landing blow, with spores shaken off him.
 fn heaveGround(at: V, face: V, reach: f32, strength: f32, effects: *fx.Effects, area: *arena.Arena) void {
     if (!fx.splashAt(effects, at, area, scaled(18, strength), 1.7 * strength)) {
         effects.burstScaled(.stone_chip, at, calc.zero, scaled(20, strength), 1.9 * strength, 1.5);
@@ -432,7 +427,6 @@ fn scaled(count: f32, strength: f32) usize {
 
 const cracks = [_]f32{ 0.7, 1.1, 1.6, 1.9, 2.4 };
 
-// Bark flakes off as he dries, then his cap comes down.
 pub fn decay(f: *const Foe, before: f32, age: f32, effects: *fx.Effects, area: *arena.Arena) ?ai.Tremor {
     for (cracks, 0..) |at, i| {
         if (before >= at or age < at) continue;
@@ -451,16 +445,19 @@ pub fn decay(f: *const Foe, before: f32, age: f32, effects: *fx.Effects, area: *
     return .{ .at = at, .strength = 0.7 };
 }
 
-fn land(f: *Foe, at: V, reach: f32, damage: u16, strength: f32, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) ai.Strike {
+fn land(f: *Foe, at: V, reach: f32, impact: ai.Hit, strength: f32, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) ai.Strike {
     kickDust(at, reach, 0.6 + 0.5 * strength, effects, area);
     heaveGround(at, f.face, reach, strength, effects, area);
     const side = calc.dotXZ(calc.rightXZ(f.face), at.subtract(f.pos));
     f.fungal_motion.?.jolt(-3 * strength * std.math.sign(side), 2.4 * strength);
     const caught = f.state != .returning and prey.vulnerable and combat.radialReach(at, prey.pos, reach + prey.radius, area);
-    return .{
-        .tremor = .{ .at = at, .strength = strength },
-        .hit = if (caught) .{ .damage = damage, .crushing = true, .away = calc.faceToward(at, prey.pos, f.face) } else null,
-    };
+    if (f.state != .returning) @import("game_props.zig").blast(effects, area, at, reach);
+    var result = ai.Strike{ .tremor = .{ .at = at, .strength = strength } };
+    if (caught) {
+        result.hit = impact;
+        result.hit.?.away = calc.faceToward(at, prey.pos, f.face);
+    }
+    return result;
 }
 
 pub fn gather(f: *Foe, index: u8) void {
@@ -470,6 +467,7 @@ pub fn gather(f: *Foe, index: u8) void {
         m.chased = 0;
         m.idle.set(foes.blowOf(Move, index), 0);
         m.riled = false;
+        m.swarming = m.company > 0;
         if (index == foes.blowIndex(Move, .rile)) m.chain = .{} else m.chain.blows += 1;
         m.strain = m.chain.strain();
     }
@@ -522,14 +520,14 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             const at = step.to;
             m.step = null;
             f.landed = true;
-            return .{ .strike = land(f, at, attack.reach * size(f), attack.damage, 1.15, prey, area, effects) };
+            return .{ .strike = land(f, at, attack.reach * size(f), f.hitOf(attack, f.face), 1.15, prey, area, effects) };
         },
         .whip => {
             if (t < fungal.Whip.lash) {
                 f.turnTo(prey.pos, 1.4 * turn_rate);
                 return .{};
             }
-            return .{ .strike = .{ .hit = lashed(f, past[fungal.whip_side], fungal.whip_side, attack, prey, area) orelse return .{} } };
+            return .{ .strike = .{ .hit = lashed(f, past[fungal.whip_side], fungal.whip_side, attack, prey, area, effects) orelse return .{} } };
         },
         .spores => {
             f.turnTo(prey.pos, turn_rate);
@@ -544,7 +542,7 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             if (t < Summon.dig) f.turnTo(prey.pos, turn_rate);
             if (before >= Summon.dig or t < Summon.dig) return .{};
             for (fungal.Pose.of(f, false, 0).limbs()) |limb| kickDust(area.walkingPoint(limb[fungal.Pose.joints - 1]), 0.8 * size(f), 0.8, effects, area);
-            return .{ .summons = foe_kind.max_brawlers, .strike = .{ .tremor = .{ .at = f.pos, .strength = 0.6 } } };
+            return .{ .summons = foe_kind.brawlers.len, .strike = .{ .tremor = .{ .at = f.pos, .strength = 0.6 } } };
         },
         .rile => {
             f.turnTo(prey.pos, turn_rate);
@@ -557,7 +555,7 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
         },
         .sprout => {
             const Sprout = fungal.Sprout;
-            return .{ .sprouts = Sprout.due(before, t, if (f.atHalfHealth()) Sprout.fury else Sprout.calm) };
+            return .{ .sprouts = Sprout.due(before, t, if (m.swarming) Fungi.swarm else if (f.atHalfHealth()) Sprout.fury else Sprout.calm) };
         },
         .slaps => {
             const beat = fungal.Slaps.at(t);
@@ -574,30 +572,30 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             const side = swing.side orelse {
                 if (f.timer > 0) return .{};
                 const at = area.walkingPoint(f.pos.add(f.face.scale(fungal.Slaps.slam_out * size(f))));
-                var slam = land(f, at, fungal.Slaps.slam_reach * size(f), fungal.Slaps.slam_damage, 1.15, prey, area, effects);
-                if (slam.hit) |*hit| {
-                    hit.shove = attack.shove;
-                    hit.hurt_flash = attack.hurt_flash;
-                }
-                return .{ .strike = slam };
+                if (@import("game_props.zig").blockedSlam(effects, area, f.pos, at)) return .{};
+                var slam = f.hitOf(attack, f.face);
+                slam.damage = fungal.Slaps.slam_damage;
+                slam.crushing = true;
+                return .{ .strike = land(f, at, fungal.Slaps.slam_reach * size(f), slam, 1.15, prey, area, effects) };
             };
             if (f.landed or t * attack.tell > swing.start + swing.time) return .{};
-            return .{ .strike = .{ .hit = lashed(f, past[side], side, attack, prey, area) orelse return .{} } };
+            return .{ .strike = .{ .hit = lashed(f, past[side], side, attack, prey, area, effects) orelse return .{} } };
         },
     }
     return .{};
 }
 
-// One blow for each swing of an arm, knocking the hero the way it travels.
-fn lashed(f: *Foe, past: [fungal.Pose.joints]V, side: usize, attack: foes.Blow, prey: ai.Prey, area: *arena.Arena) ?ai.Hit {
-    if (f.landed or !prey.vulnerable or !lashes(past, fungal.Pose.of(f, false, 0).limbs()[side], fungal.Whip.width * size(f), prey)) return null;
+fn lashed(f: *Foe, past: [fungal.Pose.joints]V, side: usize, attack: foes.Blow, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) ?ai.Hit {
+    const now = fungal.Pose.of(f, false, 0).limbs()[side];
+    const width = fungal.Whip.width * size(f);
+    defer for (2..now.len) |i| @import("game_props.zig").sweep(effects, area, f.pos, now[i - 1], now[i], width);
+    if (f.landed or !prey.vulnerable or !lashes(past, now, width, prey)) return null;
     if (!combat.sameLevel(f.pos, prey.pos) or !combat.clearTorso(f.pos, prey.pos, area)) return null;
     f.landed = true;
     const sweep = calc.leftXZ(calc.dirXZ(f.pos, prey.pos)).scale(fungal.sides[side]);
     return f.hitOf(attack, calc.dirXZ(calc.zero, calc.dirXZ(f.pos, prey.pos).add(sweep.scale(0.6))));
 }
 
-// Edges after the hero while his arms are busy. His feet gather under him as he goes.
 fn creep(f: *Foe, hero: V, area: *arena.Arena) void {
     const room = calc.distXZ(f.pos, hero) - slap_gap * size(f);
     if (room <= 0) return;

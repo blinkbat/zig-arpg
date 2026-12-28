@@ -24,6 +24,7 @@ const DropBoulder = arena_props.DropBoulder;
 const FireflyGroup = arena_props.FireflyGroup;
 const Gate = arena_props.Gate;
 const Keg = @import("keg.zig").Keg;
+const Target = @import("breakables.zig").Target;
 const Pickup = arena_props.Pickup;
 const PlacementCap = arena.PlacementCap;
 const Pole = @import("hook_pole.zig").Pole;
@@ -40,7 +41,7 @@ const max_gates = arena.max_gates;
 const max_props = arena.max_props;
 const max_ruins = arena.max_ruins;
 const max_trees = arena.max_trees;
-const min_bucketed_braziers = 24;
+const min_bucketed = 24;
 const segmentNearBox = arena_motion.segmentNearBox;
 const touch_eps = terrain.touch_eps;
 const v = V.init;
@@ -103,8 +104,8 @@ pub const LocationLight = struct {
 };
 
 pub const Layout = struct {
-    showers: bool = false,
-    underground: bool = false,
+    climate: map_settings.Climate = .clear,
+    options: map_settings.Options = .{},
     skybox: map_settings.Skybox = .{},
     caves: std.BoundedArray(cave.Site, PlacementCap.limit(.caves)) = .{},
     floor: terrain_grid.Floor = .of(terrain_grid.default_floor, terrain_grid.default_floor),
@@ -119,6 +120,7 @@ pub const Layout = struct {
     campers: std.BoundedArray(placement.Placement, PlacementCap.limit(.campers)) = .{},
     schools: std.BoundedArray(placement.Placement, PlacementCap.limit(.schools)) = .{},
     fireflies: std.BoundedArray(FireflyGroup, PlacementCap.limit(.fireflies)) = .{},
+    haunts: @import("haunts.zig").Haunts = .{},
     location_lights: std.BoundedArray(LocationLight, PlacementCap.limit(.locations)) = .{},
     weather_zones: std.BoundedArray(struct { region: placement.Region, day: placement.LocalWeather, night: placement.LocalWeather }, PlacementCap.limit(.locations)) = .{},
     braziers: std.BoundedArray(Brazier, PlacementCap.limit(.braziers)) = .{},
@@ -134,6 +136,11 @@ pub const Layout = struct {
     hook_poles: std.BoundedArray(Pole, PlacementCap.limit(.props)) = .{},
     drop_boulders: std.BoundedArray(DropBoulder, max_props) = .{},
     kegs: std.BoundedArray(Keg, max_props) = .{},
+    fragile: std.BoundedArray(Target, max_props) = .{},
+    plants: std.ArrayListUnmanaged(Target) = .{},
+    plant_time: f32 = 0,
+    plant_cells: buckets.Buckets(max_trees) = .{},
+    fragile_cells: buckets.Buckets(max_props) = .{},
     static_props: usize = 0,
     static_blocks: usize = 0,
     boulder_blocks: usize = 0,
@@ -153,6 +160,10 @@ pub const Layout = struct {
     pub fn reset(c: *Layout) void {
         inline for (std.meta.fields(Layout)) |field| {
             const slot = &@field(c, field.name);
+            if (comptime std.mem.eql(u8, field.name, "plants")) {
+                slot.clearRetainingCapacity();
+                continue;
+            }
             if (comptime @typeInfo(field.type) == .@"struct" and @hasDecl(field.type, "clear")) slot.clear() else slot.* = field.defaultValue().?;
         }
     }
@@ -177,12 +188,14 @@ pub const Layout = struct {
 
     pub fn indexScenery(c: *Layout) void {
         c.tree_cells.build(c.trees.constSlice(), treeRect);
-        if (c.braziers.len >= min_bucketed_braziers) c.brazier_cells.build(c.braziers.constSlice(), brazierRect);
+        if (c.fragile.len >= min_bucketed) c.fragile_cells.build(c.fragile.constSlice(), targetRect);
+        if (c.plants.items.len >= min_bucketed and c.plants.items.len <= max_trees) c.plant_cells.build(c.plants.items, targetRect);
+        if (c.braziers.len >= min_bucketed) c.brazier_cells.build(c.braziers.constSlice(), brazierRect);
         if (c.ruins.len != 0) c.ruin_cells.build(c.ruins.constSlice(), ruinRect);
     }
 
     pub fn propCount(c: *const Layout) usize {
-        return c.props.len + c.drop_boulders.len + c.kegs.len;
+        return c.props.len + c.drop_boulders.len + c.kegs.len + c.fragile.len;
     }
 
     pub fn syncBreakables(c: *Layout) void {
@@ -198,6 +211,7 @@ pub const Layout = struct {
         }
         c.boulder_blocks = c.blocks.len - c.static_blocks;
         for (c.kegs.constSlice()) |*keg| if (keg.solid and keg.stands()) c.blocks.appendAssumeCapacity(keg.box);
+        for (c.fragile.constSlice()) |*prop| if (prop.solid and !prop.broken) c.blocks.appendAssumeCapacity(prop.box);
         c.block_cells.build(c.blocks.constSlice(), blockRect);
     }
 
@@ -254,6 +268,10 @@ pub const Layout = struct {
 
     pub fn recordTrunkBurial(c: *Layout, i: usize, box: Block, ground: *const terrain.Ground) void {
         c.buried_trunks.setValue(i, belowGround(box, ground));
+    }
+
+    fn targetRect(t: Target) buckets.Rect {
+        return blockRect(t.box);
     }
 
     fn blockRect(box: Block) buckets.Rect {

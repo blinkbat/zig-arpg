@@ -16,6 +16,7 @@ const shot_fungal = @import("shot_fungal.zig");
 const shot_hookshot = @import("shot_hookshot.zig");
 const shot_npcs = @import("shot_npcs.zig");
 const shot_portraits = @import("shot_portraits.zig");
+const shot_shambler = @import("shot_shambler.zig");
 const shot_ui = @import("shot_ui.zig");
 const shot_world = @import("shot_world.zig");
 
@@ -26,14 +27,22 @@ const Looks = wardrobe.Looks;
 const playing = play_view.playing;
 
 pub fn checkRender(renderer: *lighting.Renderer, area: *arena.Arena) !void {
+    try renderChecks(renderer, area);
+    std.debug.print("Render checks passed\n", .{});
+}
+
+fn renderChecks(renderer: *lighting.Renderer, area: *arena.Arena) !void {
     try step(shot_check.checkGroundUpload, .{ renderer, area });
     try step(checkReflection, .{ renderer, area, .murkwater, .pond });
     try step(shot_check.checkLavaTargets, .{ renderer, area });
+    try step(shot_check.checkLiquidLooks, .{ renderer, area });
     try step(shot_check.checkExploration, .{ renderer, area });
     try step(shot_check.checkFireSight, .{ renderer, area });
+    try step(shot_check.checkTallSight, .{ renderer, area });
     try step(shot_check.checkCoverVeil, .{ renderer, area });
+    try step(shot_check.checkTerrainRim, .{ renderer, area });
+    try step(shot_check.checkFogBesideCrystal, .{ renderer, area });
     try step(shot_check.checkLensEffects, .{});
-    std.debug.print("Render checks passed\n", .{});
 }
 
 pub fn runUI(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
@@ -59,6 +68,8 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_fungal.captureEditor, .{ renderer, viewer, font, looks, area });
     try step(shot_world.captureLavaCave, .{ renderer, looks, area });
     try step(shot_foes.captureCorruptor, .{ renderer, looks, area });
+    try step(shot_shambler.capture, .{ renderer, looks, area });
+    try step(shot_foes.captureBrainMushroom, .{ renderer, looks, area });
     try step(shot_foes.captureSporelings, .{ renderer, font, looks, area });
     try step(shot_foes.captureFireImp, .{ renderer, font, looks, area });
     try step(shot_foes.captureSleepingFoes, .{ renderer, font, looks, area });
@@ -78,16 +89,18 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_bosses.captureTwinnedToad, .{ renderer, looks, area });
     try step(shot_bosses.captureBosses, .{ renderer, font, looks, area, true });
     try step(shot_world.captureRockShapes, .{ renderer, looks, area });
+    try step(shot_world.captureAmbience, .{ renderer, looks, area });
     try step(shot_world.captureFormations, .{ renderer, looks, area });
     try step(shot_world.captureArrowPuzzles, .{ renderer, looks, area });
     try step(shot_bosses.captureLanternFight, .{ renderer, font, looks, area });
+    try step(shot_foes.captureTall, .{ renderer, looks, area });
     try step(shot_foes.captureFoeIdles, .{ renderer, looks, area });
     try step(shot_foes.captureWarriorWalk, .{ renderer, looks, area });
+    try step(shot_foes.captureWarriorSlam, .{ renderer, looks, area });
     try step(shot_world.captureCrystallineBud, .{ renderer, font, looks, area });
     try step(shot_check.checkInteractableLooks, .{ renderer, area });
-    try step(shot_check.checkGroundUpload, .{ renderer, area });
+    try renderChecks(renderer, area);
     try step(shot_world.captureFinish, .{ renderer, viewer, font, looks, area });
-    try step(checkReflection, .{ renderer, area, .murkwater, .pond });
     try step(checkReflection, .{ renderer, area, .clear, .puddle });
     try step(checkReflection, .{ renderer, area, .murkwater, .puddle });
     try step(shot_ui.captureWarp, .{font});
@@ -96,6 +109,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_ground.captureFungalSnags, .{ renderer, looks, area });
     try step(shot_ground.captureFoliage, .{ renderer, looks, area });
     try step(shot_ground.captureWeather, .{ renderer, font, looks, area });
+    try step(shot_ground.captureSwamp, .{ renderer, looks, area });
     try step(shot_ui.capturePlayerDeath, .{ renderer, font, looks, area });
     try step(shot_world.captureCrystal, .{ renderer, looks, area });
     try step(shot_world.captureRest, .{ renderer, font, looks, area });
@@ -121,8 +135,10 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_world.captureFragmentGrove, .{ renderer, font, looks, area });
     try step(shot_world.captureChests, .{ renderer, viewer, font, looks, area });
     try step(shot_foes.captureMimics, .{ renderer, looks, area });
+    try step(shot_foes.captureScavengers, .{ renderer, looks, area });
     try step(shot_foes.captureHighBloat, .{ renderer, font, play, area });
     try step(shot_world.captureTreePreview, .{ renderer, looks, area });
+    try step(shot_world.captureTallSight, .{ renderer, looks, area });
     try step(shot_world.captureBrazier, .{ renderer, looks, area });
     try step(shot_world.captureTorches, .{ renderer, looks, area });
     try step(shot_foes.captureGolem, .{ renderer, looks, area });
@@ -130,20 +146,16 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_foes.captureSpitter, .{ renderer, looks, area });
     try step(shot_world.captureGroundStains, .{ renderer, looks, area });
     try step(shot_foes.captureRegalSlime, .{ renderer, looks, area });
+    try step(shot_foes.captureRegalWarp, .{ renderer, looks, area });
     try step(shot_foes.captureDeaths, .{ renderer, looks, area });
     try step(shot_foes.captureBirds, .{ renderer, font, looks, area });
     try step(shot_ground.captureTerrain, .{ renderer, font, looks, area });
     try step(shot_foes.captureBloat, .{ renderer, font, play, area });
     try step(shot_check.checkSceneMaterials, .{ renderer, area });
-    try step(shot_check.checkExploration, .{ renderer, area });
-    try step(shot_check.checkFireSight, .{ renderer, area });
-    try step(shot_check.checkCanopyFog, .{ renderer, area });
     try step(shot_check.checkCanopyOverRuin, .{ renderer, area });
     try step(shot_ground.captureRaisedCasters, .{ renderer, looks, area });
     try step(lighting_checks.checkFoeLayers, .{ renderer, area, (try shot_scene.firstBrazier(area)).pos });
-    try step(shot_check.checkCoverVeil, .{ renderer, area });
     try step(shot_check.checkFrozenFrame, .{ renderer, font, area });
-    try step(shot_check.checkLensEffects, .{});
     try step(shot_check.checkSlashExposure, .{ renderer, font, area });
     try step(shot_check.smokeMovingShadows, .{ renderer, looks, area });
     try step(shot_ui.captureMenus, .{ renderer, font, looks, area });

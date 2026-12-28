@@ -47,44 +47,8 @@ pub fn drawScrim(view: hud.View, fade: f32) void {
     rl.drawRectangleRec(R(0, 0, view.w, view.h), rl.Color.black.fade(0.4 * fade));
 }
 
-pub fn fit(font: rl.Font, s: [:0]const u8, size: f32, width: f32) f32 {
-    return @min(size, size * width / @max(1, hud.width(font, s, size, 0)));
-}
-
 pub fn wrap(font: rl.Font, value: []const u8, size: f32, width: f32, out: [][]const u8) [][]const u8 {
-    if (value.len == 0) return out[0..0];
-    const scale = if (value.len <= script.max_text) hud.glyphScale(font, value, size) else null;
-    var pos: usize = 0;
-    var count: usize = 0;
-    var buf: TextBuffer = undefined;
-    while (pos < value.len and count < out.len) {
-        var end = pos;
-        var space = pos;
-        var advance: f32 = 0;
-        while (end < value.len and value[end] != '\n') {
-            const next = end + @import("calc.zig").charLen(value[end]);
-            if (next > value.len) break;
-            const measured = if (scale) |factor| measured: {
-                const codepoint = std.unicode.utf8Decode(value[end..next]) catch unreachable;
-                advance += art.glyphAdvance(font, codepoint);
-                break :measured @max(0, advance) * factor;
-            } else hud.width(font, hud.copyText(&buf, value[pos..next]), size, 0);
-            if (measured > width and end > pos) {
-                if (value[end] != ' ' and space > pos) end = space;
-                break;
-            }
-            if (value[end] == ' ') space = end;
-            end = next;
-        }
-        out[count] = value[pos..end];
-        count += 1;
-        pos = @max(pos + 1, end);
-        if (end < value.len and value[end] == '\n') pos = end + 1 else {
-            while (pos < value.len and value[pos] == ' ') pos += 1;
-            if (pos > end and pos < value.len and value[pos] == '\n') pos += 1;
-        }
-    }
-    return out[0..count];
+    return hud.wrapText(script.max_text, font, value, size, width, out);
 }
 
 const Layout = struct {
@@ -195,7 +159,7 @@ pub fn draw(rt: *@import("script.zig").Runtime, s: *const script.Script, viewer:
     if (portrait) |image| drawPortrait(image, l.picture, alpha);
     var buf: TextBuffer = undefined;
     const speaker = hud.copyText(&buf, cast.name);
-    hud.label(font, speaker, l.copy.x, l.copy.y, fit(font, speaker, 24, l.copy.width), 0, gold.fade(alpha));
+    hud.label(font, speaker, l.copy.x, l.copy.y, hud.fitSize(font, speaker, 24, l.copy.width), 0, gold.fade(alpha));
     const prose_font = art.data;
     const max_scroll = lines.len -| visible_rows;
     rt.scroll = @min(rt.scroll, max_scroll);
@@ -208,7 +172,7 @@ pub fn draw(rt: *@import("script.zig").Runtime, s: *const script.Script, viewer:
         rl.drawRectangleRec(box, (if (hit) C(87, 76, 48, 255) else C(48, 54, 49, 255)).fade(alpha));
         const text = if (options.len == 0) (if (line.next == 0) "End" else "Continue") else if (options[i].text.items().len == 0) "Untitled choice" else options[i].text.items();
         const shown = hud.copyText(&buf, text);
-        const size = fit(prose_font, shown, 20, box.width - 20);
+        const size = hud.fitSize(prose_font, shown, 20, box.width - 20);
         hud.label(prose_font, shown, box.x + 10, box.y + (box.height - size) / 2, size, 0, (if (hit) gold else hud.ivory).fade(alpha));
     }
     var commands = hud.CommandRow{ .pad = pad };
@@ -262,6 +226,12 @@ test "dialogue wrap matches Raylib prefix width at a line break" {
     const spaced = wrap(font, "a \xc3\xa9  \na", size, width, &rows);
     try std.testing.expectEqual(@as(usize, 2), spaced.len);
     try std.testing.expectEqualStrings("a", spaced[1]);
+    const long_line = "a" ** 32;
+    const tooltip = (long_line ++ "\n") ** 20;
+    try std.testing.expect(tooltip.len > script.max_text);
+    const long_rows = hud.wrapText(tooltip.len, font, tooltip, size, hud.width(font, long_line, size, 0), &rows);
+    try std.testing.expectEqual(20, long_rows.len);
+    for (long_rows) |row| try std.testing.expectEqualStrings(long_line, row);
     const just_narrower: f32 = @bitCast(@as(u32, @bitCast(width)) - 1);
     var clipped: TextBuffer = undefined;
     try std.testing.expectEqualStrings(value, hud.fitText(font, hud.copyText(&clipped, value), width, size));

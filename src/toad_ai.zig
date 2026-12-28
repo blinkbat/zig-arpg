@@ -231,10 +231,15 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
                     aim.distance += std.math.clamp(delta, -1.2 * tick, 1.2 * tick);
                 }
             }
-            if (f.toadProgress(t) <= toad.snap or f.landed or !prey.vulnerable) return .{};
+            if (f.toadProgress(t) <= toad.snap) return .{};
             const pose = f.toadPose(false);
             past.action = .attack(.lash, @max(start, toad.snap), 0);
-            if (!lashes(past, pose, prey, area)) return .{};
+            const caught = !f.landed and prey.vulnerable and lashes(past, pose, prey, area);
+            for (toad.head_order) |paired| {
+                const tongue = pose.tongue(paired);
+                @import("game_props.zig").sweep(effects, area, f.pos, past.tongue(paired).tip(), tongue.tip(), tongue.tip_radius);
+            }
+            if (!caught) return .{};
             f.landed = true;
             var hit = f.hitOf(blow, calc.faceToward(f.pos, prey.pos, f.face));
             if (wriggling) hit.damage = toad.wriggle_damage;
@@ -244,11 +249,14 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             const beat = toad.Slap.at(t);
             if (t <= beat.start() or before >= beat.end) return .{};
             if (before <= beat.start()) f.landed = false;
-            if (t >= beat.end) {
+            defer if (t >= beat.end) {
                 const palm = area.walkingPoint(f.toadPose(false).slapEdge(beat.side)[0]);
-                if (combat.sameLevel(f.pos, palm) and combat.clearTorso(f.pos, palm, area))
-                    clods.kick(palm, calc.leftXZ(f.face).scale(-beat.side), 0.62, effects, area);
-            }
+                const props = @import("game_props.zig");
+                if (!props.blockedSlam(effects, area, f.pos, palm)) {
+                    if (combat.sameLevel(f.pos, palm)) clods.kick(palm, calc.leftXZ(f.face).scale(-beat.side), 0.62, effects, area);
+                    props.blast(effects, area, palm, 0.235 * f.toad_build.size);
+                }
+            };
             if (f.landed or !prey.vulnerable or !combat.sameLevel(f.pos, prey.pos)) return .{};
             const pose = f.toadPose(false);
             var past = pose;
@@ -294,6 +302,7 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             const reach = blow.reach * f.toad_build.size;
             impact(f.pos, reach, effects, area);
             const caught = prey.vulnerable and combat.radialReach(f.pos, prey.pos, reach + prey.radius, area);
+            @import("game_props.zig").blast(effects, area, f.pos, reach);
             if (backward) f.landed = caught;
             return .{
                 .tremor = .{ .at = f.pos, .strength = if (backward) 0.85 else 1.15 },

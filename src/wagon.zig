@@ -20,7 +20,6 @@ const floor_y: f32 = 0.74;
 const bed_x: f32 = 0.5;
 const bed_z: f32 = 0.82;
 pub const hitch: f32 = 2.24;
-// The lantern hangs here whatever the recipe says, clear of the wagon's sight box.
 pub const lantern_hook = v(0.52, 1.62, 1.08);
 
 pub const Pose = struct {

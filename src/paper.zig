@@ -6,6 +6,8 @@ const gl = rl.gl;
 const V = rl.Vector3;
 const file = @This();
 
+pub const Glow = struct { at: V, color: u24, power: f32, reach: f32, halo: f32, casts: bool = false };
+
 pub fn uv(band: wardrobe.Band, point: V) rl.Vector2 {
     return glowUv(band, point, 1);
 }
@@ -57,7 +59,7 @@ pub const Fixture = struct {
 
     // The ground-fixture tag preserves vertex colors in the terrain pass.
     pub fn uv(_: Fixture, band: wardrobe.Band, at: V) rl.Vector2 {
-        return if (band == 0) .{ .x = 0, .y = @import("ground_art.zig").Tag.plain.value() } else file.uv(band, at);
+        return if (band == 0) .{ .x = 0, .y = @import("surface_tags.zig").Tag.plain.value() } else file.uv(band, at);
     }
 };
 
@@ -188,6 +190,16 @@ pub fn ringFrom(comptime n: usize, center: V, rx: f32, rz: f32, start: f32) [n]V
         point.* = ellipsePoint(center, V.init(1, 0, 0), V.init(0, 0, 1), rx, rz, std.math.tau * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n)) + start);
     }
     return contour;
+}
+
+pub fn boxCorners(center: V, half: V) struct { low: [4]V, high: [4]V } {
+    var low: [4]V = undefined;
+    var high: [4]V = undefined;
+    for (&low, &high, [_][2]f32{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ -1, 1 } }) |*a, *b, at| {
+        a.* = center.add(V.init(at[0] * half.x, -half.y, at[1] * half.z));
+        b.* = center.add(V.init(at[0] * half.x, half.y, at[1] * half.z));
+    }
+    return .{ .low = low, .high = high };
 }
 
 pub fn circlePoint(center: V, radius: f32, a: f32) V {
@@ -613,10 +625,10 @@ test "ring emitters pose each point once and match face-by-face emission" {
 }
 
 // Anchor Z selects debris motion, plant footing, or shadow coverage with optional baked material coordinates.
-pub const Vertex = extern struct { p: V, c: rl.Color, uv: rl.Vector2, anchor: [3]f32 = .{ 0, 0, 0 }, arm: f32 = 0, stem: [3]f16 = .{ 0, 0, 0 }, unused: u16 = 0 };
+pub const Vertex = extern struct { p: V, c: rl.Color, uv: rl.Vector2, anchor: [3]f32 = .{ 0, 0, 0 }, arm: f32 = 0, stem: [3]f16 = .{ 0, 0, 0 }, negative_reach: f16 = 0 };
 comptime {
     // Bytewise comparisons require fully initialized vertices.
-    std.debug.assert(@sizeOf(Vertex) == @offsetOf(Vertex, "unused") + @sizeOf(u16));
+    std.debug.assert(@sizeOf(Vertex) == @offsetOf(Vertex, "negative_reach") + @sizeOf(f16));
 }
 const max_buffer_vertices: usize = std.math.maxInt(i32) / @sizeOf(Vertex);
 pub const shadow_anchor_offset: f32 = 2;
@@ -640,7 +652,7 @@ fn bindVertexLayout() void {
     // Tangent's location: raylib's own batches leave it at zero.
     gl.rlSetVertexAttribute(gl.rl_default_shader_attrib_location_tangent, 1, gl.rl_float, false, @sizeOf(Vertex), @offsetOf(Vertex, "arm"));
     gl.rlEnableVertexAttribute(gl.rl_default_shader_attrib_location_tangent);
-    gl.rlSetVertexAttribute(gl.rl_default_shader_attrib_location_normal, 3, gl_half_float, false, @sizeOf(Vertex), @offsetOf(Vertex, "stem"));
+    gl.rlSetVertexAttribute(gl.rl_default_shader_attrib_location_normal, 4, gl_half_float, false, @sizeOf(Vertex), @offsetOf(Vertex, "stem"));
     gl.rlEnableVertexAttribute(gl.rl_default_shader_attrib_location_normal);
     gl.rlSetVertexAttribute(gl.rl_default_shader_attrib_location_position, 3, gl.rl_float, false, @sizeOf(Vertex), @offsetOf(Vertex, "p"));
     gl.rlEnableVertexAttribute(gl.rl_default_shader_attrib_location_position);
@@ -661,11 +673,13 @@ pub const VertexArray = struct {
     }
 
     pub fn drawRuns(array: VertexArray, runs: anytype) void {
+        var run = runs.next() orelse return;
         _ = gl.rlEnableVertexArray(array.vao);
         defer gl.rlDisableVertexArray();
-        while (runs.next()) |run| {
+        while (true) {
             std.debug.assert(run.first + run.count <= array.count);
             gl.rlDrawVertexArray(@intCast(run.first), @intCast(run.count));
+            run = runs.next() orelse break;
         }
     }
 
@@ -714,7 +728,6 @@ test "an oversized vertex buffer is refused before touching GL" {
     try std.testing.expectError(error.VertexBufferTooLarge, loadVertexArray(&vertex, max_buffer_vertices + 1, false));
 }
 
-// Direct VAO draws share the scene depth and uniforms with the surrounding rlgl batch.
 pub fn beginVertexArrays(shader: rl.Shader, texture: u32) rl.Matrix {
     gl.rlDrawRenderBatchActive();
     gl.rlEnableShader(shader.id);
@@ -848,7 +861,19 @@ pub const FoeLook = struct { flash: bool = false, tell: bool = false };
 
 pub const Mesh = struct {
     pub const LayoutKey = struct {
-        shape: enum { hero, pib, golem, bloat_core, bloat_membrane, flock, rats, campers },
+        shape: union(enum) {
+            hero,
+            pib,
+            golem,
+            bloat_core,
+            bloat_membrane,
+            flock,
+            dragonflies,
+            rats,
+            campers,
+            quayside_scavenger,
+            fungal_brawler: struct { breed: @import("fungal_brawler.zig").Breed, seed: u64, recipe: @import("generation.zig").FungalBrawler },
+        },
         gear: [2]?@import("progression.zig").Item = @splat(null),
         lantern: bool = false,
         fitting: wardrobe.Fitting = .{},
@@ -919,6 +944,18 @@ pub const Mesh = struct {
         m.vertices.appendSlice(std.heap.page_allocator, vertices) catch {
             m.out_of_memory = true;
         };
+    }
+
+    pub fn feed(m: *const Mesh, sink: anytype) void {
+        if (m.out_of_memory) {
+            if (comptime std.meta.hasMethod(@TypeOf(sink), "outOfMemory")) sink.outOfMemory();
+            return;
+        }
+        var triangles = std.mem.window(Vertex, m.vertices.items, 3, 3);
+        while (triangles.next()) |tri| {
+            sink.face(wardrobe.partAt(tri[0].uv.x).?, tri[0].p, tri[1].p, tri[2].p, tri[0].c);
+            if (comptime std.meta.hasMethod(@TypeOf(sink), "inheritMotion")) sink.inheritMotion(tri);
+        }
     }
 
     pub fn upload(m: *Mesh) !void {

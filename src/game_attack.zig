@@ -7,11 +7,11 @@ const game_harm = @import("game_harm.zig");
 const game_hero = @import("game_hero.zig");
 const game_hook = @import("game_hook.zig");
 const game_projectiles = @import("game_projectiles.zig");
+const props = @import("game_props.zig");
 const hero_action = @import("hero_action.zig");
 const toad_ai = @import("toad_ai.zig");
 const foe_model = @import("foe.zig");
 const combat = @import("combat.zig");
-const arc = @import("arc.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const sim_time = @import("sim_time.zig");
@@ -60,26 +60,9 @@ pub fn cost(hero: *const Traveler, action: Action, item: Weapon) f32 {
     };
 }
 
-pub fn castManaCost(hero: *const Traveler, charged: bool) f32 {
+pub fn castManaCost(hero: *const Traveler) f32 {
     const spell = hero.memorized orelse return 0;
-    return hero_action.spellTuning(spell, charged).mana * hero.stats.factor(.mana_cost);
-}
-
-pub fn castsCharged(charge: ?Charge) bool {
-    return if (charge) |c| c.source == .heavy else false;
-}
-
-// Tap and hold share a button, so defer the charge cost until held.
-pub fn payOffHandCharge(g: *Game) bool {
-    const charge = g.current.charge orelse return false;
-    if (charge.source != .off_hand or charge.phase != .held) return false;
-    const extra = castManaCost(&g.traveler, true) - castManaCost(&g.traveler, false);
-    if (g.traveler.mana < extra) {
-        game_hero.refuse(&g.feel, &g.feel.mana_flash, refused_kick);
-        return false;
-    }
-    g.traveler.mana -= extra;
-    return true;
+    return hero_action.spellTuning(spell).mana * hero.stats.factor(.mana_cost);
 }
 
 pub fn start(g: *Game, action: Action) void {
@@ -89,8 +72,12 @@ pub fn start(g: *Game, action: Action) void {
 
 pub fn startWith(g: *Game, action: Action, item: Weapon, left: bool, charge: ?Charge) void {
     beginAction(g, action, item, left, charge);
+    if (action.strike() != null) {
+        g.current.riposte = g.traveler.riposte > 0;
+        g.traveler.riposte = 0;
+    }
     g.traveler.stamina -= cost(&g.traveler, action, item);
-    if (action == .cast) g.traveler.mana -= castManaCost(&g.traveler, castsCharged(charge));
+    if (action == .cast) g.traveler.mana -= castManaCost(&g.traveler);
     g.traveler.rest = g.current.duration + action_recovery_delay;
     if (action == .roll) {
         g.compact_body = true;
@@ -119,6 +106,8 @@ pub fn beginAction(g: *Game, action: Action, item: Weapon, left: bool, charge: ?
         .roll_heading = g.current.roll_heading,
         .roots = if (action.strike() != null) @as([trail_ticks]V, @splat(g.pos)) else g.current.roots,
     };
+    if (action == .roll) @import("sound_bank.zig").emit(.roll);
+    if (action == .parry) @import("sound_bank.zig").emit(.parry_attempt);
     g.current = next;
     g.drinking = null;
     g.guard = false;
@@ -152,7 +141,9 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
                 g.face = turnToward(g.current.roll_heading, aim, turn);
             }
             const velocity = rl.math.vector3Lerp(forward, stride, exit);
-            g.pos = game_bodies.moveHero(g, g.pos, offset(g.pos, velocity, tick), area);
+            const to = offset(g.pos, velocity, tick);
+            if (progress < hero_action.roll_recovery_start) props.charge(&g.fx, area, g.pos, to, g.bodyRadius());
+            g.pos = game_bodies.moveHero(g, g.pos, to, area);
             walking.* = progress >= hero_action.roll_recovery_start and input.moving();
         },
         .swing, .heavy => {
@@ -165,6 +156,7 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
             if (push > 0) g.pos = game_bodies.moveHero(g, g.pos, offset(g.pos, g.face, w.advance * push), area);
             const crossing = before < w.contact and progress >= w.contact;
             if (crossing) {
+                @import("sound_bank.zig").emit(if (heavy) .heavy_swing else .swing);
                 game_harm.jolt(&g.feel, .{ .high = w.rumble });
                 if (g.current.bridge_chop orelse interaction.nearbyBridge(g.pos, g.face, area, swing_arc)) |i| {
                     area.fellBridge(i);
@@ -199,6 +191,7 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
                     if (landed) |body| strike(g, i, g.current.action, body, area);
                 }
                 cutVines(g, heavy, area);
+                if (crossing) props.swing(&g.fx, area, g.pos, g.face, reach - arena.actor_radius, if (spear) 0.94 else swing_arc);
             }
         },
         .quick_shot, .charged_shot, .cast => projectile: {
@@ -219,11 +212,10 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
                             break :projectile;
                         }
                     }
-                    const charged = castsCharged(g.current.charge) or (shot == null and payOffHandCharge(g));
                     g.current.charge = null;
                     if (shot) |w| game_projectiles.fireArrow(g, w, area) else {
                         g.face = g.lockedFacing(g.face) orelse g.face;
-                        castSpell(g, charged, area);
+                        castSpell(g, area);
                     }
                 }
             }
@@ -238,8 +230,8 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
                 if (progress >= contact) game_hook.fire(g, area);
             }
         },
-        .drink => if (g.current.timer == 0) {
-            if (g.drinking) |flask| game_hero.finishDrink(g, flask);
+        .drink => if (before < hero_action.drink_effect and progress >= hero_action.drink_effect) {
+            if (g.drinking) |item| game_hero.finishUse(g, item);
         },
         .idle, .stagger, .parry => {},
     }
@@ -255,6 +247,7 @@ pub fn cutVines(g: *Game, heavy: bool, area: *arena.Arena) void {
         const offset_x = std.math.clamp(c.at.across(g.pos), -c.at.half, c.at.half);
         const touch = c.at.target().add(calc.rightXZ(c.at.into).scale(offset_x));
         if (!torsoStrike(g.pos, g.face, touch, hero_action.strikeReach(g.current.weapon), if (heavy) 0.58 else 0.02, area)) continue;
+        @import("sound_bank.zig").emit(.cut_vines);
         g.current.struck_vines.set(i);
         c.hp = if (heavy) 0 else c.hp - 1;
         c.hit = g.time;
@@ -264,7 +257,8 @@ pub fn cutVines(g: *Game, heavy: bool, area: *arena.Arena) void {
 
 pub fn strike(g: *Game, index: usize, action: Action, contact: Contact, area: *arena.Arena) void {
     const w = strikeWeight(g.current.weapon, action).?;
-    const damage = g.traveler.stats.weaponDamage(g.current.weapon, w.damage);
+    const riposte: f64 = if (g.current.riposte) g.traveler.stats.factor(.riposte_damage) else 1;
+    const damage = riposte * g.traveler.stats.weaponDamage(g.current.weapon, w.damage);
     var hit = w.hit;
     hit.stun *= g.traveler.stats.factor(.stun);
     hit.knockback *= g.traveler.stats.factor(.knockback);
@@ -274,19 +268,17 @@ pub fn strike(g: *Game, index: usize, action: Action, contact: Contact, area: *a
 
 pub fn landWeaponHit(g: *Game, index: usize, effect: HitEffect, damage: f64, contact: Contact, direction: V, landed: Feedback, area: *arena.Arena) void {
     const f = &g.foes[index];
-    // One strike of an Arc can fell a foe the next was aimed at.
     if (f.hp == 0 or f.disguised()) return;
     const t = f.tune();
     if (deflects(g, f, direction, damage, landed, area)) return;
     const weakness = if (contact.part == .weak) f.weakness() else 1;
-    const before = f.hp;
-    f.wound(damage * weakness);
+    const lost = f.woundFrom(effect.element, damage * weakness);
     if (f.hp > 0 and f.lantern_motion == null) f.provoke();
     if (f.lantern_motion) |*m| m.flinch(weakness > 1);
     f.velocity = offset(f.velocity, direction, effect.knockback * t.knockback_scale);
     if (f.hp != 0) {
         game_foes.dazeFoe(&g.traveler.passives, f, effect.stun);
-        f.staggerFromHit(before - f.hp);
+        f.staggerFromHit(lost);
     }
     _ = game_foes.resolveWound(g, index, direction, area);
     const spray: usize = @intFromFloat(@round(@as(f32, @floatFromInt(effect.spray)) * t.wound_scale));
@@ -308,7 +300,7 @@ pub fn landWeaponHit(g: *Game, index: usize, effect: HitEffect, damage: f64, con
             spatter(&g.fx, f, contact, direction, weakness, spray, effect.spray_power);
             for (0..4) |_| g.fx.drip(contact.pos, 0.3, t.fluid);
         },
-        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .larva, .sporeling, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => {
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .larva, .sporeling, .fire_imp, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => {
             spatter(&g.fx, f, contact, direction, weakness, spray, effect.spray_power);
         },
     }
@@ -334,7 +326,7 @@ fn deflects(g: *Game, f: *Foe, direction: V, damage: f64, landed: Feedback, area
             }
             return true;
         },
-        .pib, .slime, .regal_slime, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => return false,
+        .pib, .slime, .regal_slime, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .fire_imp, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => return false,
     }
 }
 
@@ -345,10 +337,9 @@ fn spatter(effects: *fx.Effects, f: *const Foe, contact: Contact, direction: V, 
     } else effects.burst(kind, f.pos.add(v(0, f.hop_height, 0)), direction, spray, power);
 }
 
-pub fn castSpell(g: *Game, charged: bool, area: *arena.Arena) void {
+pub fn castSpell(g: *Game, area: *arena.Arena) void {
     switch (g.traveler.memorized orelse return) {
         .firebolt => game_projectiles.fireBolt(g, area),
-        .arc => dischargeArc(g, charged, area),
     }
 }
 
@@ -358,22 +349,4 @@ pub fn castPoint(g: *const Game) V {
 
 pub fn spellDamage(g: *const Game, spell: *const hero_action.SpellTuning) f64 {
     return g.traveler.stats.weaponDamage(g.current.weapon, spell.damage.of(g.current.weapon));
-}
-
-pub fn arcCaster(g: *const Game) arc.Caster {
-    return .{ .pos = g.pos, .face = g.face, .foes = &g.foes, .target = g.lockedFoe(), .target_tail = g.target_tail };
-}
-
-pub fn dischargeArc(g: *Game, charged: bool, area: *arena.Arena) void {
-    const tip = game_projectiles.spellTip(g, area) orelse return;
-    const spell = hero_action.spellTuning(.arc, charged);
-    const damage = spellDamage(g, spell);
-    const result = arc.discharge(arcCaster(g), tip, charged, g.fx.random(), area);
-    for (result.bolts.constSlice()) |bolt| g.arcs.append(bolt) catch break;
-    for (result.strikes.constSlice()) |*strike_at| {
-        g.fx.burstAt(.shock, strike_at.mark, strike_at.direction, 6, 0.75);
-        landWeaponHit(g, strike_at.index, spell.hit, damage, strike_at.contact, strike_at.direction, if (charged) .heavy_hit else .hit, area);
-    }
-    if (result.strikes.len == 0) g.fx.burstAt(.shock, result.bolts.constSlice()[0].to, g.face.negate(), 5, 0.6);
-    if (result.shocks_hero and game_harm.vulnerable(g)) game_harm.receiveHit(g, null, .{ .damage = arc.self_damage, .away = zero, .crushing = true }, area);
 }

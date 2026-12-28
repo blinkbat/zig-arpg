@@ -120,7 +120,6 @@ pub const Stool = struct {
     fn grip(s: Stool) V {
         const flank = v(-0.42, 0.6, -0.14);
         const held = flank.lerp(s.top().add(v(-0.6 * radius, 0.02, 0.1)), s.drawn);
-        // His hand goes around the coat rather than through it.
         const out = @max(1, 0.44 / std.math.hypot(held.x, held.z));
         return v(held.x * out, held.y, held.z * out);
     }
@@ -221,7 +220,6 @@ fn clothes(p: Paper, r: Recipe, w: Wear, sit: f32) void {
     const coat = camp.ink(p, .luido_coat);
     const leather = camp.ink(p, .luido_leather);
     camp.ink(p, .luido_linen).quad(v(-0.12, 0.45, 0.325), v(0.12, 0.45, 0.325), v(0.12, 0.8, 0.34), v(-0.12, 0.8, 0.34), 1);
-    // A worn scarf hides the top of the coat, so the cloth under it stops inside the wrap.
     const tuck = if (r.scarf == .bare) std.math.inf(f32) else (scarf[0].y + scarf[1].y) / 2;
     var bust = chest;
     bust[2] = rowAt(chest[1], chest[2], @min(chest[2].y, tuck));

@@ -5,7 +5,7 @@ const placement = @import("placement.zig");
 const rl = @import("raylib");
 const gen = @import("generation.zig");
 const foe_kinds = @import("foe_kind.zig");
-const render_target = @import("render_target.zig");
+const liquids = @import("liquids.zig");
 
 const foe_models = foe_kinds.placementTable(Model);
 
@@ -52,7 +52,7 @@ pub const Pattern = enum {
         return tiles.get(p)[y % tile_side][x % tile_side] - '0';
     }
 
-    fn meanInk(p: Pattern) [3]f32 {
+    pub fn meanInk(p: Pattern) [3]f32 {
         var sum = [3]f32{ 0, 0, 0 };
         for (0..tile_side) |y| for (0..tile_side) |x| {
             for (&sum, stains[p.pixel(x, y)]) |*total, value| total.* += value;
@@ -138,7 +138,6 @@ pub const Model = enum {
     larva,
     mushroom_cluster,
     puffballs,
-    shelf_fungus,
     broadcap,
     bellcap,
     tablecap,
@@ -150,6 +149,7 @@ pub const Model = enum {
     fire_imp,
     skeleton_warrior,
     mimic,
+    quayside_scavenger,
     stalagmite,
     rock_shelf,
     basalt_columns,
@@ -165,8 +165,11 @@ pub const Model = enum {
     floor_crystals,
     wall_crystals,
     corruptor,
+    brain_mushroom,
     fungal_warden,
-    fungal_brawler,
+    fungal_oaf,
+    fungal_ravager,
+    fungal_shambler,
     luido,
     wunda,
     wolf,
@@ -182,6 +185,13 @@ pub const Model = enum {
     ricochet_stone,
     hook_pole,
     explosive_barrel,
+    huddled_corpse,
+    lying_corpse,
+    pointing_corpse,
+    huddled_skeleton,
+    lying_skeleton,
+    pointing_skeleton,
+    dragonfly,
 
     pub fn fullName(m: Model) [:0]const u8 {
         return switch (m) {
@@ -195,6 +205,7 @@ pub const Model = enum {
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
             .bird => "Bird",
+            .dragonfly => "Dragonfly",
             .rat => "Rat",
             .fish => "Fish",
             .fireflies => "Fireflies",
@@ -206,9 +217,13 @@ pub const Model = enum {
             .skeleton_warrior => "Skeleton Warrior",
             .fire_imp => "Fire Imp",
             .mimic => "Mimic",
+            .quayside_scavenger => "Quayside Scavenger",
             .corruptor => "Murkwater Corruptor",
+            .brain_mushroom => "Brain Mushroom",
             .fungal_warden => "Fungal Warden",
-            .fungal_brawler => "Fungal Brawler",
+            .fungal_oaf => "Fungal Oaf",
+            .fungal_ravager => "Fungal Ravager",
+            .fungal_shambler => "Fungal Shambler",
             .golem => "Mud Golem",
             .spine_spitter => "Spine Spitter",
             .twinned_centipede => "Twinned Centipede",
@@ -228,6 +243,12 @@ pub const Model = enum {
             .sack => "Sack",
             .weapon_rack => "Weapon rack",
             .goods_table => "Goods table",
+            .huddled_corpse => "Huddled corpse",
+            .lying_corpse => "Lying corpse",
+            .pointing_corpse => "Pointing corpse",
+            .huddled_skeleton => "Huddled skeleton",
+            .lying_skeleton => "Lying skeleton",
+            .pointing_skeleton => "Pointing skeleton",
             .bedroll => "Bedroll",
             .ricochet_stone => "Ricochet stone",
             .hook_pole => "Hook-pole",
@@ -278,7 +299,6 @@ pub const Model = enum {
             .floating_plank => "Floating plank",
             .mushroom_cluster => "Mushroom cluster",
             .puffballs => "Puffballs",
-            .shelf_fungus => "Shelf fungus",
             .broadcap => "Broadcap",
             .bellcap => "Bellcap",
             .tablecap => "Tablecap",
@@ -313,11 +333,12 @@ pub const Model = enum {
 
     pub fn group(m: Model) Group {
         return switch (m) {
-            .hero, .bird, .fish, .rat, .fireflies, .great_twinned_toad, .luido, .wunda, .wolf => .units,
-            .tree, .bush, .snag, .fungal_snag, .stump, .arch, .pier, .wall, .gate, .boulder, .rock, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table => .props,
-            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll, .plank, .floating_crate, .floating_barrel, .floating_plank, .cliff_vines => .decor,
+            .hero, .bird, .dragonfly, .fish, .rat, .fireflies, .great_twinned_toad, .luido, .wunda, .wolf => .units,
+            .tree, .bush, .snag, .fungal_snag, .stump, .arch, .pier, .wall, .gate, .boulder, .rock, .shipwreck, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .wagon, .tent, .campfire, .lantern_post, .log_seat, .huddled_corpse, .lying_corpse, .pointing_corpse => .props,
+            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll, .floating_crate, .floating_barrel, .floating_plank, .cliff_vines => .decor,
             .floor => .ground,
             .chest, .cracked_fragment, .crystal, .crystalline_bud, .cave, .iron_gate, .fog_door, .ladder, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .hook_pole, .brazier, .standing_torch, .wall_torch, .frost_bowl, .ricochet_stone, .explosive_barrel => .interactables,
+            .crate, .barrel, .plank, .sack, .weapon_rack, .goods_table, .huddled_skeleton, .lying_skeleton, .pointing_skeleton => .interactables,
             inline else => |model| if (comptime model.foeKind() != null) .units else @compileError("missing model group for " ++ @tagName(model)),
         };
     }
@@ -355,7 +376,7 @@ pub const Model = enum {
     }
 
     pub fn tailored(m: Model) bool {
-        return m.parts().len != 0 and m != .hero and m != .floor and m != .crystalline_bud;
+        return m.parts().len != 0 and m != .hero and m != .floor and m != .crystalline_bud and m != .dragonfly;
     }
 
     pub fn parts(m: Model) []const Part {
@@ -371,14 +392,19 @@ pub const Model = enum {
             .ladder => &.{ .ladder_wood, .ladder_iron },
             .crystalline_bud => &.{ .bud_crystal, .bud_stem, .bud_motes },
             .bird => &.{.plumage},
+            .dragonfly => &.{ .dragonfly_body, .dragonfly_wings },
             .rat => &.{.fur},
             .corruptor => &.{ .corruptor_skin, .corruptor_bulbs },
+            .brain_mushroom => &.{ .brain_folds, .brain_skull, .brain_flesh, .brain_eyes, .brain_shrooms },
             .fungal_warden => &.{ .neruj_cap, .neruj_spots, .neruj_gills, .neruj_flesh, .neruj_fringe, .neruj_crystal, .neruj_eyes, .neruj_spores },
-            .fungal_brawler => &.{ .brawler_oyster, .brawler_chanterelle, .brawler_gills, .brawler_flesh },
+            .fungal_oaf => &.{ .oaf_cap, .oaf_gills, .oaf_flesh },
+            .fungal_ravager => &.{ .ravager_cap, .ravager_flesh },
+            .fungal_shambler => &.{ .shambler_bone, .shambler_cap, .shambler_gills, .shambler_shelf, .shambler_spores },
             .bloat => &.{ .sac, .tendrils, .bloat_eye },
             .sporeling => &.{ .sporeling_cap, .sporeling_spots, .sporeling_gills, .sporeling_stem },
             .skeleton_warrior => &.{ .warrior_bone, .warrior_iron, .warrior_shield },
             .fire_imp => &.{ .imp_skin, .imp_horns, .imp_wings },
+            .quayside_scavenger => &.{ .scavenger_down, .scavenger_wings, .scavenger_bill, .scavenger_pouch, .scavenger_fangs, .scavenger_eyes, .scavenger_legs },
             .golem => &.{ .mud, .drips },
             .spine_spitter => &.{ .snail_flesh, .snail_shell, .snail_spines },
             .twinned_centipede => &.{ .centipede_shell, .centipede_legs, .centipede_pincers },
@@ -430,7 +456,6 @@ pub const Model = enum {
             .flowers => &.{ .stems, .petals },
             .mushroom_cluster => &.{ .fungus_cap, .fungus_gills, .fungus_stalk },
             .puffballs => &.{.puffball_cap},
-            .shelf_fungus => &.{ .shelf_cap, .shelf_gills, .shelf_stalk },
             .broadcap => &.{ .broadcap_cap, .broadcap_gills, .broadcap_stalk },
             .bellcap => &.{ .bellcap_cap, .bellcap_gills, .bellcap_stalk },
             .tablecap => &.{ .tablecap_cap, .tablecap_gills, .tablecap_stalk },
@@ -452,6 +477,12 @@ pub const Model = enum {
             .sack => &.{ .sack_cloth, .sack_cord },
             .weapon_rack => &.{ .weapon_rack_wood, .weapon_rack_steel, .weapon_rack_brass, .weapon_rack_grips, .weapon_rack_paint },
             .goods_table => &.{ .goods_table_wood, .goods_table_cloth, .goods_table_steel, .goods_table_brass, .goods_table_glass, .goods_table_paint },
+            .huddled_corpse => &.{ .huddled_corpse_tunic, .huddled_corpse_leather, .huddled_corpse_skin },
+            .lying_corpse => &.{ .lying_corpse_tunic, .lying_corpse_leather, .lying_corpse_skin },
+            .pointing_corpse => &.{ .pointing_corpse_tunic, .pointing_corpse_leather, .pointing_corpse_skin },
+            .huddled_skeleton => &.{.huddled_skeleton_bone},
+            .lying_skeleton => &.{.lying_skeleton_bone},
+            .pointing_skeleton => &.{.pointing_skeleton_bone},
             .bedroll => &.{ .bedroll_blanket, .bedroll_lining, .bedroll_strap },
             .ricochet_stone => &.{ .ricochet_frame, .ricochet_plate },
             .hook_pole => &.{ .hook_pole_wood, .hook_pole_iron, .hook_pole_wrap, .hook_pole_stone },
@@ -573,9 +604,6 @@ pub const Part = enum {
     fungus_gills,
     fungus_stalk,
     puffball_cap,
-    shelf_cap,
-    shelf_gills,
-    shelf_stalk,
     broadcap_cap,
     broadcap_gills,
     broadcap_stalk,
@@ -611,6 +639,13 @@ pub const Part = enum {
     imp_skin,
     imp_horns,
     imp_wings,
+    scavenger_down,
+    scavenger_wings,
+    scavenger_bill,
+    scavenger_pouch,
+    scavenger_fangs,
+    scavenger_eyes,
+    scavenger_legs,
     warrior_bone,
     warrior_iron,
     warrior_shield,
@@ -630,6 +665,11 @@ pub const Part = enum {
     wall_shard,
     corruptor_skin,
     corruptor_bulbs,
+    brain_folds,
+    brain_skull,
+    brain_flesh,
+    brain_eyes,
+    brain_shrooms,
     neruj_cap,
     neruj_spots,
     neruj_gills,
@@ -638,10 +678,16 @@ pub const Part = enum {
     neruj_crystal,
     neruj_eyes,
     neruj_spores,
-    brawler_oyster,
-    brawler_chanterelle,
-    brawler_gills,
-    brawler_flesh,
+    oaf_cap,
+    oaf_gills,
+    oaf_flesh,
+    ravager_cap,
+    ravager_flesh,
+    shambler_bone,
+    shambler_cap,
+    shambler_gills,
+    shambler_shelf,
+    shambler_spores,
     luido_hide,
     luido_coat,
     luido_trousers,
@@ -732,12 +778,26 @@ pub const Part = enum {
     ricochet_plate,
     explosive_barrel_wood,
     explosive_barrel_trim,
+    huddled_corpse_tunic,
+    huddled_corpse_leather,
+    huddled_corpse_skin,
+    lying_corpse_tunic,
+    lying_corpse_leather,
+    lying_corpse_skin,
+    pointing_corpse_tunic,
+    pointing_corpse_leather,
+    pointing_corpse_skin,
+    huddled_skeleton_bone,
+    lying_skeleton_bone,
+    pointing_skeleton_bone,
+    dragonfly_body,
+    dragonfly_wings,
 
     pub fn savedPart(p: Part) Part {
         return switch (p) {
-            .fungus_cap, .puffball_cap, .shelf_cap, .broadcap_cap, .bellcap_cap, .tablecap_cap => .fungus_cap,
-            .fungus_gills, .shelf_gills, .broadcap_gills, .bellcap_gills, .tablecap_gills => .fungus_gills,
-            .fungus_stalk, .shelf_stalk, .broadcap_stalk, .bellcap_stalk, .tablecap_stalk => .fungus_stalk,
+            .fungus_cap, .puffball_cap, .broadcap_cap, .bellcap_cap, .tablecap_cap => .fungus_cap,
+            .fungus_gills, .broadcap_gills, .bellcap_gills, .tablecap_gills => .fungus_gills,
+            .fungus_stalk, .broadcap_stalk, .bellcap_stalk, .tablecap_stalk => .fungus_stalk,
             .spar, .crown_spar, .cluster_spar, .ridge_spar => .spar,
             .basalt, .column_basalt, .row_basalt, .trio_basalt, .stubs_basalt => .basalt,
             .boulder_rock, .rock => .rock,
@@ -758,7 +818,10 @@ pub const Part = enum {
             .bridge_rope => "Rope",
             .bridge_frame => "Frame",
             .sporeling_cap => "Cap",
-            .warrior_bone => "Bone",
+            .huddled_corpse_skin, .lying_corpse_skin, .pointing_corpse_skin => "Skin",
+            .huddled_corpse_leather, .lying_corpse_leather, .pointing_corpse_leather => "Leather",
+            .huddled_corpse_tunic, .lying_corpse_tunic, .pointing_corpse_tunic => "Tunic",
+            .warrior_bone, .huddled_skeleton_bone, .lying_skeleton_bone, .pointing_skeleton_bone => "Bone",
             .warrior_iron => "Axe",
             .warrior_shield => "Shield",
             .sporeling_spots => "Spots",
@@ -767,7 +830,16 @@ pub const Part = enum {
             .imp_skin => "Skin",
             .imp_horns => "Horns",
             .imp_wings => "Wings",
+            .scavenger_down => "Down",
+            .scavenger_wings => "Flight feathers",
+            .scavenger_bill => "Bill",
+            .scavenger_pouch => "Bare skin",
+            .scavenger_fangs => "Fangs",
+            .scavenger_eyes => "Eyes",
+            .scavenger_legs => "Legs",
             .plumage => "Plumage",
+            .dragonfly_body => "Body",
+            .dragonfly_wings => "Wings",
             .luido_hide => "Hide",
             .luido_coat => "Greatcoat",
             .luido_trousers => "Trousers",
@@ -883,6 +955,11 @@ pub const Part = enum {
             .lantern_claws => "Claws",
             .lantern_tail => "Tail",
             .corruptor_skin => "Skin",
+            .brain_folds => "Brain",
+            .brain_skull => "Skull",
+            .brain_flesh => "Flesh",
+            .brain_eyes => "Eyes",
+            .brain_shrooms => "Exploding mushrooms",
             .neruj_cap => "Cap",
             .neruj_spots => "Bumps",
             .neruj_gills => "Gills",
@@ -891,10 +968,15 @@ pub const Part = enum {
             .neruj_crystal => "Crystal",
             .neruj_eyes => "Eyes",
             .neruj_spores => "Spores",
-            .brawler_oyster => "Oyster cap",
-            .brawler_chanterelle => "Chanterelle cap",
-            .brawler_gills => "Gills",
-            .brawler_flesh => "Flesh",
+            .oaf_cap => "Oyster cap",
+            .oaf_gills => "Gills",
+            .ravager_cap => "Chanterelle cap",
+            .oaf_flesh, .ravager_flesh => "Flesh",
+            .shambler_bone => "Bone",
+            .shambler_cap => "Horn, trumpet and foot",
+            .shambler_gills => "Gills",
+            .shambler_shelf => "Shelves",
+            .shambler_spores => "Spores",
             .corruptor_bulbs, .lantern_bulbs => "Bulbs",
             .lantern_hole => "Hole",
             .larva_shell => "Shell",
@@ -965,9 +1047,9 @@ pub const Part = enum {
             .rest_crystal, .bud_crystal => "Crystal",
             .bud_stem => "Plant",
             .bud_motes => "Motes",
-            .fungus_cap, .puffball_cap, .shelf_cap, .broadcap_cap, .bellcap_cap, .tablecap_cap => "Caps",
-            .fungus_gills, .shelf_gills, .broadcap_gills, .bellcap_gills, .tablecap_gills => "Gills",
-            .fungus_stalk, .shelf_stalk, .broadcap_stalk, .bellcap_stalk, .tablecap_stalk => "Stem",
+            .fungus_cap, .puffball_cap, .broadcap_cap, .bellcap_cap, .tablecap_cap => "Caps",
+            .fungus_gills, .broadcap_gills, .bellcap_gills, .tablecap_gills => "Gills",
+            .fungus_stalk, .broadcap_stalk, .bellcap_stalk, .tablecap_stalk => "Stem",
         };
     }
 
@@ -994,19 +1076,24 @@ pub const Part = enum {
         return part_models.get(p) == .fog_door;
     }
 
-    // Luido keeps his stool out of sight until he uses it, so previews of its parts draw it in his hand.
     pub fn stool(p: Part) bool {
         return p == .luido_stool_bark or p == .luido_stool_seat;
     }
 
-    // Parts out of sight until something calls for them, which a check has to bring out to see.
+    pub fn crystal(p: Part) bool {
+        return switch (part_models.get(p)) {
+            .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals => true,
+            else => false,
+        };
+    }
+
     pub fn staged(p: Part) bool {
-        return p.fogDoor() or p.stool() or p == .neruj_spores or p == .brawler_chanterelle or p == .ladder_iron;
+        return p.fogDoor() or p.stool() or p == .neruj_spores or p == .shambler_spores or p == .brain_shrooms or p == .ladder_iron;
     }
 
     pub fn colorOnly(p: Part) bool {
         return switch (p) {
-            .pickup_glow, .rest_crystal, .rest_glow, .bud_crystal, .bud_stem, .bud_motes, .lantern_eyes, .lantern_bulbs, .larva_eyes, .corruptor_bulbs, .neruj_crystal, .neruj_eyes, .neruj_spores => true,
+            .pickup_glow, .rest_crystal, .rest_glow, .bud_crystal, .bud_stem, .bud_motes, .lantern_eyes, .lantern_bulbs, .larva_eyes, .corruptor_bulbs, .brain_eyes, .brain_shrooms, .neruj_crystal, .neruj_eyes, .neruj_spores, .shambler_spores => true,
             else => false,
         };
     }
@@ -1019,7 +1106,7 @@ pub const Part = enum {
         return placement.sameTag(Part, c).?;
     }
 
-    fn tufts(p: Part) f32 {
+    pub fn tufts(p: Part) f32 {
         return if (p.cover()) |c| cover_looks.get(c).tufts else 0;
     }
 
@@ -1036,6 +1123,12 @@ pub const Part = enum {
             .wood_planks => 0xad8054,
             .bridge_frame => 0x674532,
             .sporeling_cap => 0x6950c9,
+            .huddled_skeleton_bone, .lying_skeleton_bone, .pointing_skeleton_bone => 0xb2a789,
+            .huddled_corpse_skin, .lying_corpse_skin, .pointing_corpse_skin => 0x958269,
+            .huddled_corpse_leather, .lying_corpse_leather, .pointing_corpse_leather => 0x503831,
+            .huddled_corpse_tunic => 0x52626b,
+            .lying_corpse_tunic => 0x783f35,
+            .pointing_corpse_tunic => 0x827047,
             .warrior_bone => 0xb2a789,
             .warrior_iron => 0x3e3e45,
             .warrior_shield => 0x5b3029,
@@ -1045,7 +1138,16 @@ pub const Part = enum {
             .imp_skin => 0x50343d,
             .imp_horns => 0xad7857,
             .imp_wings => 0xa04731,
+            .scavenger_down => 0x9c9484,
+            .scavenger_wings => 0x4a4650,
+            .scavenger_bill => 0x957a4c,
+            .scavenger_pouch => 0xa5655c,
+            .scavenger_fangs => 0xd8caa0,
+            .scavenger_eyes => 0x271535,
+            .scavenger_legs => 0x6e6658,
             .plumage => 0xf6f3e9,
+            .dragonfly_body => 0x3f8088,
+            .dragonfly_wings => 0xb9c4b6,
             .luido_hide => 0xa67062,
             .luido_coat => 0x37585c,
             .luido_trousers => 0x56565d,
@@ -1153,11 +1255,21 @@ pub const Part = enum {
             .neruj_crystal => 0x58cfe0,
             .neruj_eyes => 0xffd45a,
             .neruj_spores => 0x4f86ff,
-            .brawler_oyster => 0x6d6a78,
-            .brawler_chanterelle => 0xa06d34,
-            .brawler_gills => 0xc2b08f,
-            .brawler_flesh => 0xa3927a,
+            .oaf_cap => 0x6d6a78,
+            .oaf_gills => 0xc2b08f,
+            .ravager_cap => 0xa06d34,
+            .oaf_flesh, .ravager_flesh => 0xa3927a,
+            .shambler_bone => 0xb2a789,
+            .shambler_cap => 0xa3596b,
+            .shambler_gills => 0xd8b08f,
+            .shambler_shelf => 0x80593d,
+            .shambler_spores => 0xff5f86,
             .corruptor_bulbs => 0xe9f58c,
+            .brain_folds => 0x703626,
+            .brain_skull => 0xd9cda9,
+            .brain_flesh => 0xc9b48c,
+            .brain_eyes => 0x7dffd8,
+            .brain_shrooms => Part.neruj_crystal.pigment(),
             .lantern_hole => 0x4b3c30,
             .larva_shell => 0x71838a,
             .larva_head => 0xb8b29a,
@@ -1243,9 +1355,9 @@ pub const Part = enum {
             .bud_crystal => 0x6ab7f4,
             .bud_stem => 0x71985b,
             .bud_motes => 0xa1dcff,
-            .fungus_cap, .puffball_cap, .shelf_cap, .broadcap_cap, .bellcap_cap, .tablecap_cap => 0xa97e55,
-            .fungus_gills, .shelf_gills, .broadcap_gills, .bellcap_gills, .tablecap_gills => 0xb9a587,
-            .fungus_stalk, .shelf_stalk, .broadcap_stalk, .bellcap_stalk, .tablecap_stalk => 0xbda987,
+            .fungus_cap, .puffball_cap, .broadcap_cap, .bellcap_cap, .tablecap_cap => 0xa97e55,
+            .fungus_gills, .broadcap_gills, .bellcap_gills, .tablecap_gills => 0xb9a587,
+            .fungus_stalk, .broadcap_stalk, .bellcap_stalk, .tablecap_stalk => 0xbda987,
         };
     }
 
@@ -1267,7 +1379,7 @@ pub const Part = enum {
     }
 
     // Cells per hero paper unit or per metre elsewhere, doubled at slider midpoint.
-    fn density(p: Part) f32 {
+    pub fn density(p: Part) f32 {
         if (p.onHero()) return 23;
         return if (p.cover() != null) 9 else 11;
     }
@@ -1285,9 +1397,12 @@ pub const Part = enum {
             .sac, .snail_shell, .snail_spines => neutral,
             .sporeling_cap => 86,
             .neruj_cap => 96,
-            .brawler_oyster, .brawler_chanterelle => 72,
+            .oaf_cap, .ravager_cap, .shambler_cap => 72,
             .corruptor_skin => 148,
+            .brain_folds => 118,
             .imp_horns => 56,
+            .dragonfly_body => 140,
+            .dragonfly_wings => 96,
             .spar, .crown_spar, .cluster_spar, .ridge_spar, .prism, .floor_shard, .wall_shard => 123,
             .warrior_iron => 212,
             .toad_skin => 154,
@@ -1333,7 +1448,7 @@ pub const Part = enum {
             .hat => m.pattern = .ash,
             .coat => m.pattern = .peat,
             .cape => m.pattern = .moss,
-            .corruptor_skin, .neruj_cap, .brawler_oyster, .brawler_chanterelle, .toad_skin, .toad_heads, .toad_warts => {
+            .corruptor_skin, .brain_folds, .neruj_cap, .oaf_cap, .ravager_cap, .shambler_cap, .toad_skin, .toad_heads, .toad_warts => {
                 m.pattern = .mottled;
                 m.variance = 43;
             },
@@ -1345,7 +1460,7 @@ pub const Part = enum {
                 m.pattern = .pebbles;
                 m.variance = 24;
             },
-            .snail_flesh, .snail_shell, .snail_spines, .centipede_shell, .centipede_legs, .centipede_pincers, .lantern_head, .lantern_antennae, .lantern_thorax, .lantern_body, .lantern_legs, .lantern_claws, .lantern_tail, .lantern_hole, .larva_shell, .larva_head, .larva_lip, .larva_teeth, .larva_legs, .neruj_gills, .neruj_flesh, .neruj_fringe, .brawler_gills, .brawler_flesh => {
+            .snail_flesh, .snail_shell, .snail_spines, .centipede_shell, .centipede_legs, .centipede_pincers, .lantern_head, .lantern_antennae, .lantern_thorax, .lantern_body, .lantern_legs, .lantern_claws, .lantern_tail, .lantern_hole, .larva_shell, .larva_head, .larva_lip, .larva_teeth, .larva_legs, .neruj_gills, .neruj_flesh, .neruj_fringe, .brain_skull, .brain_flesh, .oaf_gills, .oaf_flesh, .ravager_flesh, .shambler_gills, .shambler_shelf => {
                 m.pattern = .ash;
                 m.variance = 32;
             },
@@ -1367,6 +1482,11 @@ pub const Part = enum {
                 m.pattern = if (p == .imp_skin) .mottled else .flaked;
                 m.variance = 78;
                 m.size = 63;
+            },
+            .scavenger_down, .scavenger_wings, .scavenger_pouch, .scavenger_legs => {
+                m.pattern = if (p == .scavenger_down or p == .scavenger_wings) .flaked else .mottled;
+                m.variance = 52;
+                m.size = 40;
             },
             .fungal_snag_wood => {
                 m.pattern = .wood_grain;
@@ -1477,7 +1597,7 @@ pub const Part = enum {
                 m.pattern = .herringbone;
                 m.variance = 26;
             },
-            .tent_bedding, .log_seat_cloth, .bedroll_blanket => {
+            .tent_bedding, .log_seat_cloth, .bedroll_blanket, .huddled_corpse_tunic, .lying_corpse_tunic, .pointing_corpse_tunic => {
                 m.pattern = .crosshatch;
                 m.variance = 28;
             },
@@ -1513,7 +1633,7 @@ pub const Part = enum {
                 m.pattern = .mottled;
                 m.variance = 30;
             },
-            .bedroll_strap => {
+            .bedroll_strap, .huddled_corpse_leather, .lying_corpse_leather, .pointing_corpse_leather => {
                 m.pattern = .mottled;
                 m.variance = 24;
             },
@@ -1526,7 +1646,7 @@ pub const Part = enum {
 // Clumps per metre. Zero leaves the cover flat.
 const CoverLook = struct { tufts: f32 = 0, edge_scale: [2]u8, pattern: Pattern, variance: u8, smoothness: ?u8 = null, size: ?u8 = null };
 
-const cover_looks = std.EnumArray(terrain.Cover, CoverLook).init(.{
+pub const cover_looks = std.EnumArray(terrain.Cover, CoverLook).init(.{
     .moss = .{ .edge_scale = .{ 5, 5 }, .pattern = .moss, .variance = 11 },
     .loam = .{ .tufts = 1.3, .edge_scale = .{ 12, 3 }, .pattern = .moss, .variance = 26 },
     .dirt = .{ .edge_scale = .{ 3, 3 }, .pattern = .pebbles, .variance = 40 },
@@ -1542,7 +1662,7 @@ const cover_looks = std.EnumArray(terrain.Cover, CoverLook).init(.{
     .dark_fungal_dirt = .{ .edge_scale = .{ 6, 8 }, .pattern = .mottled, .variance = 94, .smoothness = 153, .size = 111 },
 });
 
-const part_models = blk: {
+pub const part_models = blk: {
     @setEvalBranchQuota(10_000);
     var owners = std.EnumArray(Part, Model).initUndefined();
     var assigned = std.EnumSet(Part).initEmpty();
@@ -1562,10 +1682,10 @@ const part_models = blk: {
     break :blk owners;
 };
 
-const first_cloth_band: u8 = 1;
+pub const first_cloth_band: u8 = 1;
 pub const golem_tooth_band: u8 = 4;
 pub const steel_band: u8 = 5;
-const band_stride: u8 = 8;
+pub const band_stride: u8 = 8;
 pub const Band = u16;
 
 pub fn bandAt(u: f32) i32 {
@@ -1583,7 +1703,10 @@ pub fn bandOffset(band: Band) f32 {
     return @floatFromInt(@as(u32, band) * band_stride);
 }
 
-// Folds a pattern coordinate back at the band's edges, so a far-reaching part keeps its own material.
+pub fn sampledBandUV(band: Band, sample: [2]u8) rl.Vector2 {
+    return .init(bandOffset(band) + unit(sample[0]), unit(sample[1]));
+}
+
 pub fn withinBand(u: f32) f32 {
     const edge = 0.49 * @as(f32, band_stride);
     if (@abs(u) <= edge) return u;
@@ -1599,10 +1722,19 @@ test "a pattern coordinate stays in its band however far a part reaches" {
     }
 }
 
+pub fn variationSample(seed: u64) [2]u8 {
+    return .{ @truncate(seed >> 8), @truncate(seed >> 16) };
+}
+
 pub const neutral_sample = [2]u8{ neutral, neutral };
 
 pub fn hexColor(hex: u24, alpha: u8) rl.Color {
     return .{ .r = @truncate(hex >> 16), .g = @truncate(hex >> 8), .b = @truncate(hex), .a = alpha };
+}
+
+pub fn hexRgb(hex: u24) [3]f32 {
+    const color = hexColor(hex, 255);
+    return .{ unit(color.r), unit(color.g), unit(color.b) };
 }
 
 pub fn hexOf(c: rl.Color) u24 {
@@ -1612,9 +1744,9 @@ pub fn hexOf(c: rl.Color) u24 {
 pub fn blendHex(a: u24, b: u24, t: f32) u24 {
     return hexOf(rl.colorLerp(hexColor(a, 255), hexColor(b, 255), std.math.clamp(t, 0, 1)));
 }
-const hero_parts: u8 = Model.hero.parts().len;
-const prop_band_start: u8 = 6;
-const part_count = std.meta.fields(Part).len;
+pub const hero_parts: u8 = Model.hero.parts().len;
+pub const prop_band_start: u8 = 6;
+pub const part_count = std.meta.fields(Part).len;
 pub const eye_glow_band = prop_band_start + part_count - hero_parts;
 // Above the eye's 0–1 V range, this tag emits vertex color day and night.
 pub const own_glow: f32 = 2;
@@ -1626,19 +1758,13 @@ comptime {
     if (max_cuts + solid_parts.len > @as(usize, uncut_alpha) + 1) @compileError("a solid part's cut must fit below the alphas that name the uncut parts");
 }
 
-const stains = [_][3]f32{
+pub const stains = [_][3]f32{
     .{ 0.41, 0.36, 0.32 }, .{ 0.64, 0.59, 0.52 },
     .{ 0.88, 0.83, 0.74 }, .{ 1.10, 1.05, 0.93 },
 };
 pub const ink_levels = stains.len;
-const ink_bits = std.math.log2_int_ceil(usize, ink_levels);
-const ink_mask = (1 << ink_bits) - 1;
-comptime {
-    std.debug.assert(std.math.isPowerOfTwo(tile_side));
-    std.debug.assert(tile_side * ink_bits <= @bitSizeOf(u16));
-}
-const ink_neutral: f32 = 0.82;
-const ink_variance: f32 = 1.38;
+pub const ink_neutral: f32 = 0.82;
+pub const ink_variance: f32 = 1.38;
 
 test "minified ink preserves each tile's color across its repeated cells" {
     for (std.enums.values(Pattern)) |pattern| {
@@ -1654,138 +1780,8 @@ test "minified ink preserves each tile's color across its repeated cells" {
     }
 }
 
-const PartFlags = packed struct {
-    plant: bool,
-    local_uv: bool,
-    paper: bool,
-    varied: bool,
-    masonry: bool,
-
-    fn mask(comptime field: []const u8) u32 {
-        return 1 << @bitOffsetOf(PartFlags, field);
-    }
-};
-
-fn glslInk(comptime c: [3]f32) []const u8 {
-    return std.fmt.comptimePrint("vec3({s},{s},{s})", .{ render_target.glslFloat(c[0]), render_target.glslFloat(c[1]), render_target.glslFloat(c[2]) });
-}
-
-pub const shader_material_data = blk: {
-    @setEvalBranchQuota(100_000);
-    const fmt = std.fmt.comptimePrint;
-    const source = fmt(
-        "const int clothStart = {d}, heroParts = {d}, partCount = {d}, propBandStart = {d}, steelBand = {d}, bandStride = {d}, tileSide = {d}, tilePhaseBits = {d}, eyeGlowBand = {d}, inkBits = {d}, inkMask = {d};\n" ++
-            "const int cutBandStart = {d}, maxCuts = {d}, uncutAlpha = {d}, solidPartCount = {d};\n" ++
-            "const int settingsRow = {d}, dyeRow = {d}, rangeRow = {d}, finishRow = {d}, gradeRow = {d};\n" ++
-            "const float authoredShininess = {s};\n" ++
-            "const float inkNeutral = {s}, inkVariance = {s}, ownGlow = {s};\n",
-        .{
-            first_cloth_band,                      hero_parts,                        part_count,  prop_band_start, steel_band,                         band_stride,                   tile_side,                       std.math.log2_int(usize, tile_side), eye_glow_band,                   ink_bits,                               ink_mask,
-            cut_band_start,                        max_cuts,                          uncut_alpha, solid_parts.len, @intFromEnum(MaterialRow.settings), @intFromEnum(MaterialRow.dye), @intFromEnum(MaterialRow.range), @intFromEnum(MaterialRow.finish),    @intFromEnum(MaterialRow.grade), render_target.glslFloat(unit(neutral)), render_target.glslFloat(ink_neutral),
-            render_target.glslFloat(ink_variance), render_target.glslFloat(own_glow),
-        },
-    );
-    var inks: [stains.len][]const u8 = undefined;
-    for (stains, &inks) |c, *ink| ink.* = glslInk(c);
-    var dyes: [part_count][]const u8 = undefined;
-    var traits: [part_count][]const u8 = undefined;
-    for (std.enums.values(Part), &dyes, &traits) |part, *dye, *trait| {
-        const c = Material.fromPigment(part.pigment());
-        dye.* = fmt("vec4({d},{d},{d},{s})", .{ c.red, c.green, c.blue, render_target.glslFloat(part.density()) });
-        const uv: enum { paper, local, world } = switch (part_models.get(part)) {
-            .fish, .fireflies => unreachable,
-            .cracked_fragment, .crystal, .crystalline_bud, .chest, .mimic, .iron_gate, .fog_door, .cave, .cliff_vines => .local,
-            .rope_bridge, .wood_bridge => .local,
-            .ladder => .world,
-            .hero, .pib, .golem => .paper,
-            .corruptor, .fungal_warden, .fungal_brawler, .skeleton_warrior, .bird, .rat, .bloat, .sporeling, .fire_imp, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
-            .tree, .bush, .snag, .fungal_snag, .grass, .arch, .pier, .wall, .gate, .brazier, .standing_torch, .wall_torch, .frost_bowl, .trunk_bridge, .snag_bridge, .floor, .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .crate, .barrel, .explosive_barrel, .plank, .floating_crate, .floating_barrel, .floating_plank, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole => .world,
-        };
-        const cover_slot: u32 = if (part.cover()) |painted| @as(u32, @intFromEnum(painted)) + 1 else 0;
-        const flags = PartFlags{ .plant = part.procedural(), .local_uv = uv != .world, .paper = uv == .paper, .varied = part.varied(), .masonry = part_models.get(part).ruin() };
-        const bits: std.meta.Int(.unsigned, @bitSizeOf(PartFlags)) = @bitCast(flags);
-        trait.* = fmt("{d}", .{bits | cover_slot << @bitSizeOf(PartFlags)});
-    }
-    const covers = std.enums.values(terrain.Cover);
-    var cover_parts: [covers.len][]const u8 = undefined;
-    var cover_tufts: [covers.len][]const u8 = undefined;
-    var edge_scales: [covers.len][]const u8 = undefined;
-    for (covers, &edge_scales) |c, *scale| scale.* = render_target.glslVec(cover_looks.get(c).edge_scale);
-    const edge_scale_list = edge_scales;
-    for (covers, &cover_parts, &cover_tufts) |c, *part, *tuft| {
-        part.* = fmt("{d}", .{@intFromEnum(Part.ofCover(c))});
-        tuft.* = render_target.glslFloat(Part.ofCover(c).tufts());
-    }
-    const cover_part_list = cover_parts;
-    const cover_tuft_list = cover_tufts;
-    const patterns = std.enums.values(Pattern);
-    var means: [patterns.len][]const u8 = undefined;
-    var rows: [patterns.len * tile_side][]const u8 = undefined;
-    for (patterns, 0..) |pattern, i| {
-        means[i] = glslInk(pattern.meanInk());
-        for (0..tile_side) |y| {
-            var bits: u16 = 0;
-            for (0..tile_side) |x| {
-                const ink = pattern.pixel(x, y);
-                std.debug.assert(ink < ink_levels);
-                bits |= @as(u16, ink) << @intCast(ink_bits * x);
-            }
-            rows[i * tile_side + y] = fmt("{d}", .{bits});
-        }
-    }
-    const ink_list = inks;
-    const mean_list = means;
-    const dye_list = dyes;
-    // NVIDIA gives every array element its own register, so four parts share an ivec4.
-    var packed_traits: [std.math.divCeil(usize, part_count, 4) catch unreachable][]const u8 = undefined;
-    for (&packed_traits, 0..) |*group, i| {
-        var lanes: [4][]const u8 = @splat("0");
-        for (&lanes, 0..) |*lane, k| if (4 * i + k < part_count) {
-            lane.* = traits[4 * i + k];
-        };
-        group.* = fmt("ivec4({s},{s},{s},{s})", .{ lanes[0], lanes[1], lanes[2], lanes[3] });
-    }
-    const trait_list = packed_traits;
-    var solid_ids: [solid_parts.len][]const u8 = undefined;
-    for (solid_parts, &solid_ids) |part, *id| id.* = fmt("{d}", .{@intFromEnum(part)});
-    const solid_part_list = solid_ids;
-    const row_list = rows;
-    const array = render_target.glslArray;
-    break :blk source ++ render_target.glslEnum(terrain.Border, "border") ++ render_target.glslEnum(terrain.Cover, "cover") ++
-        array("vec3", "stains", fmt("{d}", .{stains.len}), &ink_list) ++
-        array("vec3", "meanInk", fmt("{d}", .{patterns.len}), &mean_list) ++
-        array("vec4", "partDye", "partCount", &dye_list) ++
-        fmt("const int cliffPart = {d};\n", .{@intFromEnum(Part.cliff)}) ++
-        array("int", "solidParts", "solidPartCount", &solid_part_list) ++
-        fmt("const int sacPart = {d}, bloatEyePart = {d};\n", .{ @intFromEnum(Part.sac), @intFromEnum(Part.bloat_eye) }) ++
-        fmt("const int snailShellPart = {d}, snailSpinesPart = {d}, golemToothBand = {d};\n", .{ @intFromEnum(Part.snail_shell), @intFromEnum(Part.snail_spines), golem_tooth_band }) ++
-        fmt("const int toadIrisPart = {d}, toadPupilPart = {d};\n", .{ @intFromEnum(Part.toad_eyes), @intFromEnum(Part.toad_pupils) }) ++
-        fmt("const int fogMistPart = {d}, fogSealedPart = {d};\n", .{ @intFromEnum(Part.fog_mist), @intFromEnum(Part.fog_sealed) }) ++
-        fmt("const int coverCount = {d}, baseCover = {d};\n", .{ covers.len, @intFromEnum(terrain.Cover.base) }) ++
-        array("int", "coverParts", "coverCount", &cover_part_list) ++
-        array("vec2", "coverEdgeScale", "coverCount", &edge_scale_list) ++
-        array("float", "coverTufts", "coverCount", &cover_tuft_list) ++
-        array("ivec4", "partTraits", fmt("{d}", .{trait_list.len}), &trait_list) ++
-        "int partTrait(int p) { return partTraits[p >> 2][p & 3]; }\n" ++
-        fmt("bool partPlant(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
-            "bool partLocalUV(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
-            "bool partPaper(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
-            "bool partVaried(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
-            "bool partMasonry(int p) {{ return (partTrait(p) & {d}) != 0; }}\n" ++
-            "int partCover(int p) {{ return (partTrait(p) >> {d}) - 1; }}\n", .{
-            PartFlags.mask("plant"), PartFlags.mask("local_uv"), PartFlags.mask("paper"), PartFlags.mask("varied"), PartFlags.mask("masonry"), @bitSizeOf(PartFlags),
-        }) ++
-        array("int", "clothRows", fmt("{d}", .{rows.len}), &row_list);
-};
-
-pub const material_glsl = shader_material_data ++ render_target.luma_glsl ++
-    "const vec3 gradeLuma = " ++ render_target.glslVec(grade_luma) ++ ";\n" ++
-    render_target.glslChannels(Strata.Factors, "strata") ++ render_target.glslChannels(MaterialSettings, "material") ++
-    render_target.glslChannels(VariationRange, "range") ++ @embedFile("hero_material.glsl");
-
 pub const FlameMode = enum(u8) { coal, stream, orb, tongue, brazier };
-// Saturation pivots on Rec. 709 luminance.
-const grade_luma = render_target.rec709_weights;
+pub const grade_luma = @import("render_target.zig").rec709_weights;
 
 pub const Slider = enum {
     hue,
@@ -1887,6 +1883,20 @@ comptime {
     }
 }
 
+pub const grade_rows = 3;
+
+pub fn colorBasis(angle: f32, saturation: f32) [grade_rows][3]f32 {
+    const c = @cos(angle);
+    const t = (1 - c) / 3;
+    const s = @sin(angle) / @sqrt(@as(f32, 3));
+    var rows = [grade_rows][3]f32{ .{ t + c, t - s, t + s }, .{ t + s, t + c, t - s }, .{ t - s, t + s, t + c } };
+    for (&rows) |*row| for (row, grade_luma) |*channel_value, luma| {
+        channel_value.* = std.math.lerp(luma, channel_value.*, saturation);
+    };
+    return rows;
+}
+
+pub const VariationRange = extern struct { hue_low: f32, hue_high: f32, value_low: f32, value_high: f32 };
 pub const Material = struct {
     pub const blank: Material = .{ .red = 0, .green = 0, .blue = 0 };
     pattern: Pattern = .ash,
@@ -1907,7 +1917,7 @@ pub const Material = struct {
     metalness: u8 = 0,
     shininess: u8 = 0,
 
-    fn fromPigment(hex: u24) Material {
+    pub fn fromPigment(hex: u24) Material {
         const c = hexColor(hex, 255);
         return .{ .red = c.r, .green = c.g, .blue = c.b };
     }
@@ -1917,23 +1927,12 @@ pub const Material = struct {
     }
 
     // The shaders apply these same affine rows to every painted texel.
-    fn grade(m: Material) [grade_rows]rl.Vector4 {
-        const angle = signedUnit(m.hue) * std.math.pi;
-        const c = @cos(angle);
-        const t = (1 - c) / 3;
-        const s = @sin(angle) / @sqrt(@as(f32, 3));
-        const sat = 1 + signedUnit(m.saturation);
+    pub fn grade(m: Material) [grade_rows]rl.Vector4 {
         const gain = 1 + signedUnit(m.contrast);
         const bias = (1 - gain) * 0.5 + signedUnit(m.brightness);
-        const rot = [3][3]f32{ .{ t + c, t - s, t + s }, .{ t + s, t + c, t - s }, .{ t - s, t + s, t + c } };
         var rows: [grade_rows]rl.Vector4 = undefined;
-        for (rot, &rows) |row, *out| {
-            out.* = .{
-                .x = gain * std.math.lerp(grade_luma[0], row[0], sat),
-                .y = gain * std.math.lerp(grade_luma[1], row[1], sat),
-                .z = gain * std.math.lerp(grade_luma[2], row[2], sat),
-                .w = bias,
-            };
+        for (colorBasis(signedUnit(m.hue) * std.math.pi, 1 + signedUnit(m.saturation)), &rows) |row, *out| {
+            out.* = .init(gain * row[0], gain * row[1], gain * row[2], bias);
         }
         return rows;
     }
@@ -1942,18 +1941,18 @@ pub const Material = struct {
         return rl.Color.init(m.red, m.green, m.blue, 255);
     }
 
-    fn dyeUnit(m: Material) [3]f32 {
+    pub fn dyeUnit(m: Material) [3]f32 {
         return .{ unit(m.red), unit(m.green), unit(m.blue) };
     }
 
-    fn hsv(m: Material) rl.Vector3 {
+    pub fn hsv(m: Material) rl.Vector3 {
         var out = rl.colorToHSV(m.dye());
         // raylib gives black a NaN hue.
         if (std.math.isNan(out.x)) out.x = 0;
         return out;
     }
 
-    fn variationRange(m: Material) VariationRange {
+    pub fn variationRange(m: Material) VariationRange {
         return .{
             .hue_low = 0.5 * signedUnit(m.hue_low),
             .hue_high = 0.5 * signedUnit(m.hue_high),
@@ -2008,7 +2007,7 @@ pub const Material = struct {
         return result;
     }
 
-    fn textureVariance(m: Material, part: Part) f32 {
+    pub fn textureVariance(m: Material, part: Part) f32 {
         const amount = unit(m.variance);
         return if (part_models.get(part) == .mother_lantern) amount * std.math.lerp(@as(f32, 0.25), 1, amount) else amount;
     }
@@ -2051,9 +2050,9 @@ pub const Strata = struct {
         return if (slider == .spacing) std.math.exp2(spacing_octaves * amount) else 1 + amount;
     }
 
-    const Factors = extern struct { spacing: f32, banding: f32, waviness: f32, grit: f32 };
+    pub const Factors = extern struct { spacing: f32, banding: f32, waviness: f32, grit: f32 };
 
-    fn factors(s: Strata) Factors {
+    pub fn factors(s: Strata) Factors {
         var out: Factors = undefined;
         inline for (strata_sliders) |slider| @field(out, @tagName(slider)) = factor(slider, @field(s, @tagName(slider)));
         return out;
@@ -2063,7 +2062,6 @@ const spacing_octaves: f32 = 1.5;
 
 pub const WaterLook = struct {
     reflection: f32 = 100,
-    transparency: f32 = 50,
     refraction: f32 = 100,
     ripples: f32 = 100,
     fade_height: f32 = 4,
@@ -2076,7 +2074,6 @@ pub const WaterLook = struct {
 
     pub const Control = enum {
         reflection,
-        transparency,
         refraction,
         ripples,
         fade_height,
@@ -2084,16 +2081,15 @@ pub const WaterLook = struct {
         pub fn label(c: Control) [:0]const u8 {
             return switch (c) {
                 .reflection => "Reflection",
-                .transparency => "Transparency",
                 .refraction => "Refraction",
                 .ripples => "Ripple strength",
                 .fade_height => "Fade height",
             };
         }
 
-        pub fn range(c: Control) struct { lo: f32, hi: f32, step: f32 } {
+        pub fn range(c: Control) liquids.Range {
             return switch (c) {
-                .transparency, .refraction => .{ .lo = 0, .hi = 100, .step = 1 },
+                .refraction => .{ .lo = 0, .hi = 100, .step = 1 },
                 .reflection, .ripples => .{ .lo = 0, .hi = 150, .step = 1 },
                 .fade_height => .{ .lo = 0.5, .hi = 16, .step = 0.1 },
             };
@@ -2117,7 +2113,7 @@ pub const WaterLook = struct {
 
         fn valueFormat(comptime c: Control) []const u8 {
             return switch (c) {
-                .reflection, .transparency, .refraction, .ripples => "{d:.0}%",
+                .reflection, .refraction, .ripples => "{d:.0}%",
                 .fade_height => "{d:.1} m",
             };
         }
@@ -2131,7 +2127,6 @@ pub const WaterLook = struct {
 
     pub const Factors = extern struct {
         reflection: f32,
-        transparency: f32,
         refraction: f32,
         ripples: f32,
     };
@@ -2153,11 +2148,12 @@ pub fn valueOf(looks: Looks, part: Part, s: Slider) u8 {
 }
 
 pub const Looks = blk: {
-    @setEvalBranchQuota(3000);
+    @setEvalBranchQuota(4000);
     const shared = [_]std.builtin.Type.StructField{
         lookField("generators", gen.Recipes{}),
         lookField("strata", Strata{}),
         lookField("water", WaterLook{}),
+        lookField("liquids", liquids.Liquids{}),
     };
     var fields: [part_count + shared.len]std.builtin.Type.StructField = undefined;
     for (std.enums.values(Part), fields[0..part_count]) |part, *field| field.* = lookField(@tagName(part), part.defaults());
@@ -2332,12 +2328,8 @@ pub const Fitting = struct {
         return if (f.cutOf(part)) |cut| cut_band_start + cut else part.band();
     }
 
-    pub fn texCoord(f: Fitting, part: Part) f32 {
-        return bandOffset(f.band(part));
-    }
-
     pub fn sampledUV(f: Fitting, part: Part, sample: [2]u8) rl.Vector2 {
-        return .init(f.texCoord(part) + unit(sample[0]), unit(sample[1]));
+        return sampledBandUV(f.band(part), sample);
     }
 
     // Fog occupies UVs, so alpha encodes the cut. Top values select model defaults.
@@ -2354,7 +2346,7 @@ pub const solid_parts = [_]Part{ .stone, .rock, .boulder_rock, .calcite, .ledge_
 fn uncutAlphaOf(part: Part) u8 {
     return uncut_alpha - @as(u8, @intCast(std.mem.indexOfScalar(Part, &solid_parts, part).?));
 }
-const cut_band_start: Band = eye_glow_band + 1;
+pub const cut_band_start: Band = eye_glow_band + 1;
 pub const max_cuts = 199;
 
 pub const Cuts = struct {
@@ -2455,107 +2447,6 @@ pub const Cuts = struct {
     };
 };
 
-const MaterialRow = enum { settings, dye, range, finish, grade };
-const grade_rows = 3;
-const material_rows = @as(usize, @intFromEnum(MaterialRow.grade)) + grade_rows;
-const material_columns = part_count + max_cuts;
-const MaterialTexels = [material_rows][material_columns][4]f32;
-const MaterialSettings = extern struct { pattern: f32, smoothness: f32, variance: f32, size: f32 };
-const VariationRange = extern struct { hue_low: f32, hue_high: f32, value_low: f32, value_high: f32 };
-
-fn writeMaterial(texels: *MaterialTexels, column: usize, part: Part, m: Material) void {
-    const hsv = m.hsv();
-    const dye = if (part.varied()) [3]f32{ hsv.x, hsv.y, hsv.z } else m.dyeUnit();
-    const settings = MaterialSettings{
-        .pattern = @floatFromInt(@intFromEnum(m.pattern)),
-        .smoothness = unit(m.smoothness),
-        .variance = m.textureVariance(part),
-        .size = unit(m.size),
-    };
-    texels[@intFromEnum(MaterialRow.settings)][column] = @bitCast(settings);
-    texels[@intFromEnum(MaterialRow.dye)][column] = .{ dye[0], dye[1], dye[2], @floatFromInt(@intFromEnum(part)) };
-    texels[@intFromEnum(MaterialRow.range)][column] = @bitCast(m.variationRange());
-    texels[@intFromEnum(MaterialRow.finish)][column] = .{ unit(m.metalness), unit(m.shininess), 0, 0 };
-    for (m.grade(), 0..) |g, i| texels[@intFromEnum(MaterialRow.grade) + i][column] = .{ g.x, g.y, g.z, g.w };
-}
-
-fn materialTexels(looks: Looks, cuts: *const Cuts, texels: *MaterialTexels) void {
-    for (texels) |*r| @memset(r, .{ 0, 0, 0, 0 });
-    for (std.enums.values(Part), 0..) |part, i| writeMaterial(texels, i, part, materialOf(looks, part));
-    for (&cuts.slots, part_count..) |*slot, column| if (slot.*) |cut| {
-        writeMaterial(texels, column, cut.part, cut.tailor.over(materialOf(looks, cut.part)));
-    };
-}
-
-fn sameMaterials(a: *const Looks, b: *const Looks) bool {
-    inline for (comptime std.enums.values(Part)) |part| {
-        const name = @tagName(part);
-        if (!std.meta.eql(@field(a.*, name), @field(b.*, name))) return false;
-    }
-    return true;
-}
-
-pub const Finishes = struct {
-    uniforms: render_target.Locations(Uniform),
-    texture: ?rl.Texture2D = null,
-    uploaded: ?struct { looks: Looks, cuts: Cuts } = null,
-
-    const Uniform = enum { cliffStrata };
-
-    pub fn require(shader: rl.Shader) !Finishes {
-        return .{ .uniforms = try render_target.requireLocations(Uniform, shader) };
-    }
-
-    pub fn deinit(f: *Finishes) void {
-        if (f.texture) |t| rl.unloadTexture(t);
-        f.* = .{ .uniforms = f.uniforms };
-    }
-
-    pub fn apply(f: *Finishes, shader: rl.Shader, looks: Looks, cuts: *const Cuts) !void {
-        var materials_changed = true;
-        var strata_changed = true;
-        if (f.uploaded) |*previous| {
-            materials_changed = !sameMaterials(&previous.looks, &looks) or !std.meta.eql(previous.cuts, cuts.*);
-            strata_changed = !std.meta.eql(previous.looks.strata, looks.strata);
-        }
-        if (materials_changed) {
-            var texels: MaterialTexels = undefined;
-            materialTexels(looks, cuts, &texels);
-            try render_target.uploadFloat(&f.texture, &texels, material_columns, material_rows);
-        }
-        if (strata_changed) f.uniforms.put(shader, .cliffStrata, @as(rl.Vector4, @bitCast(looks.strata.factors())));
-        if (materials_changed or strata_changed) f.uploaded = .{ .looks = looks, .cuts = cuts.* };
-    }
-};
-
-test "Mother Lantern's texture is soft at low variance and keeps the full editing range" {
-    var m = Part.lantern_head.defaults();
-    var texels: MaterialTexels = undefined;
-    writeMaterial(&texels, 0, .lantern_head, m);
-    const settings: MaterialSettings = @bitCast(texels[@intFromEnum(MaterialRow.settings)][0]);
-    try std.testing.expect(settings.variance > 0 and settings.variance < unit(m.variance) * 0.4);
-    const shell = m.inks(.lantern_head);
-    const other = m.inks(.larva_shell);
-    try std.testing.expect(shell[3].r - shell[0].r < (other[3].r - other[0].r) / 2);
-    try std.testing.expectEqual(unit(m.variance), m.textureVariance(.larva_shell));
-    m.variance = 0;
-    try std.testing.expectEqual(0, m.textureVariance(.lantern_head));
-    m.variance = 255;
-    try std.testing.expectEqual(1, m.textureVariance(.lantern_head));
-}
-
-test "material texture inputs ignore generator, water, and strata edits" {
-    const original = Looks{};
-    var changed = original;
-    changed.generators.tree.trunk_height = if (original.generators.tree.trunk_height == .tall) .short else .tall;
-    changed.water.reflection += 1;
-    changed.strata.spacing ^= 1;
-    try std.testing.expect(sameMaterials(&original, &changed));
-
-    changed.bark.red ^= 1;
-    try std.testing.expect(!sameMaterials(&original, &changed));
-}
-
 pub const unit = @import("calc.zig").fromByte;
 
 pub const neutral: u8 = 128;
@@ -2573,10 +2464,10 @@ pub fn normalizeRanges(looks: *Looks) void {
     for (std.enums.values(Part)) |part| material(looks, part).orderRanges(Unowned{});
     const defaults = WaterLook{};
     for (std.enums.values(WaterLook.Control)) |control| {
-        const limits = control.range();
         const value = control.channel(&looks.water);
-        value.* = if (std.math.isFinite(value.*)) std.math.clamp(value.*, limits.lo, limits.hi) else control.channel(&defaults).*;
+        value.* = control.range().settle(value.*, control.channel(&defaults).*);
     }
+    looks.liquids.normalize();
 }
 
 const terrain = @import("terrain_grid.zig");
@@ -2670,77 +2561,4 @@ test "strata midpoints are neutral" {
     try std.testing.expectEqual(@as(f32, 0), s.factors().banding);
     s.channel(.grit).* = 7;
     try std.testing.expectEqual(@as(u8, 7), s.grit);
-}
-
-fn ownRed(p: *placement.Placement, part: Part, red: u8) void {
-    const own = p.tailoring.at(part);
-    own.set.insert(.red);
-    own.values.red = red;
-}
-
-test "worn cuts keep their slots, a freed slot is reused, and the texture holds each cut after the parts" {
-    var placements = [_]placement.Placement{
-        .{ .kind = .tree, .x = 0, .z = 0 },
-        .{ .kind = .tree, .x = 1, .z = 0 },
-        .{ .kind = .gate, .x = 2, .z = 0 },
-    };
-    ownRed(&placements[0], .leaves, 10);
-    ownRed(&placements[1], .leaves, 20);
-    ownRed(&placements[2], .gate_stone, 30);
-    var cuts = Cuts{};
-    try cuts.sync(&placements);
-    try std.testing.expectEqual(cut_band_start + 1, cuts.fitting(placements[1]).band(.leaves));
-    try std.testing.expectEqual(Part.bark.band(), cuts.fitting(placements[1]).band(.bark));
-    try std.testing.expectEqual(@as(u8, 2), cuts.fitting(placements[2]).solidAlpha(.gate_stone));
-    try std.testing.expectEqual(uncut_alpha, (Fitting{}).solidAlpha(.stone));
-    try std.testing.expectEqual(uncut_alpha - 1, (Fitting{}).solidAlpha(.rock));
-
-    placements[0].tailoring = .{};
-    try cuts.sync(&placements);
-    try std.testing.expectEqual(Part.leaves.band(), cuts.fitting(placements[0]).band(.leaves));
-    try std.testing.expectEqual(cut_band_start + 1, cuts.fitting(placements[1]).band(.leaves));
-    ownRed(&placements[0], .bark, 40);
-    try cuts.sync(&placements);
-    try std.testing.expectEqual(cut_band_start, cuts.fitting(placements[0]).band(.bark));
-
-    var texels: MaterialTexels = undefined;
-    const looks = Looks{};
-    materialTexels(looks, &cuts, &texels);
-    const dye = @intFromEnum(MaterialRow.dye);
-    try std.testing.expectEqual(@as(f32, @floatFromInt(@intFromEnum(Part.leaves))), texels[dye][part_count + 1][3]);
-    var expected: MaterialTexels = undefined;
-    var leaves = looks.leaves;
-    leaves.red = 20;
-    writeMaterial(&expected, 0, .leaves, leaves);
-    for (0..material_rows) |row| try std.testing.expectEqual(expected[row][0], texels[row][part_count + 1]);
-}
-
-test "new cuts reuse holes in first-seen order even when a retained cut appears late" {
-    var p = [_]placement.Placement{.{ .kind = .tree, .x = 0, .z = 0 }} ** 4;
-    for (&p, 0..) |*tree, i| ownRed(tree, .leaves, @intCast(i + 1));
-    var cuts = Cuts{};
-    try cuts.sync(p[0..2]);
-    try cuts.sync(&.{ p[2], p[2], p[1], p[3] });
-    try std.testing.expectEqual(cut_band_start, cuts.fitting(p[2]).band(.leaves));
-    try std.testing.expectEqual(cut_band_start + 1, cuts.fitting(p[1]).band(.leaves));
-    try std.testing.expectEqual(cut_band_start + 2, cuts.fitting(p[3]).band(.leaves));
-}
-
-test "a map wearing more distinct looks than the shader holds is refused" {
-    var crowd: [max_cuts + 1]placement.Placement = undefined;
-    for (&crowd, 0..) |*p, i| {
-        p.* = .{ .kind = .grass, .x = 0, .z = 0 };
-        const own = p.tailoring.at(.blades);
-        own.set = .initMany(&.{ .red, .green });
-        own.values.red = @intCast(i % 256);
-        own.values.green = @intCast(i / 256);
-    }
-    var cuts = Cuts{};
-    try std.testing.expectError(error.TooManyLooks, cuts.sync(&crowd));
-    try std.testing.expectEqualDeep(Cuts{}, cuts);
-    try cuts.sync(crowd[0..max_cuts]);
-    try std.testing.expectEqual(cut_band_start + max_cuts - 1, cuts.fitting(crowd[max_cuts - 1]).band(.blades));
-    const before = cuts;
-    try std.testing.expectError(error.TooManyLooks, cuts.sync(&crowd));
-    try std.testing.expectEqualDeep(before, cuts);
 }

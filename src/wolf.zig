@@ -380,14 +380,12 @@ const Rig = struct {
         const up_front = still * fore_end.upright();
         const down = 1 - @min(up_rear, up_front) - pace;
         const shift = Shift.at(t);
-        // Each girdle vaults highest over its own supporting leg, twice a stride.
         const fore_vault = @cos(2 * tau * (phaseOf(p, 1, true) - duty / 2));
         const hind_vault = @cos(2 * tau * (phaseOf(p, 1, false) - duty / 2));
         const fore_side = @sin(tau * phaseOf(p, 1, true));
         const hind_side = @sin(tau * phaseOf(p, 1, false));
         const hips_at = rear_from.hips.lerp(rear_to.hips, hind_end.k);
         const chest_y = lerp(front_from.chest_y, front_to.chest_y, fore_end.k);
-        // The spine keeps its length, so the chest follows from the hips and its own height.
         const spine = girdleRest(true).subtract(girdleRest(false));
         const rise = chest_y - hips_at.y;
         const chest_at = v(0, chest_y, hips_at.z + @sqrt(@max(0, spine.y * spine.y + spine.z * spine.z - rise * rise)));

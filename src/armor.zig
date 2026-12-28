@@ -1,5 +1,5 @@
 const std = @import("std");
-const EnumFieldStruct = std.enums.EnumFieldStruct;
+const enum_fields = @import("enum_fields.zig");
 
 pub const Slot = enum {
     head,
@@ -48,38 +48,26 @@ pub const Piece = enum {
 const halving_rating = 100;
 
 pub const Outfit = struct {
-    pub const every_piece: Outfit = all: {
-        var outfit = Outfit{};
-        for (std.enums.values(Piece)) |piece| outfit.collect(piece);
-        break :all outfit;
-    };
+    pub const every_piece: Outfit = .{ .owned = enum_fields.every(Piece) };
 
-    owned: EnumFieldStruct(Piece, bool, false) = .{},
-    worn: EnumFieldStruct(Slot, ?Piece, @as(?Piece, null)) = .{},
+    owned: enum_fields.Flags(Piece) = .{},
+    worn: std.enums.EnumFieldStruct(Slot, ?Piece, @as(?Piece, null)) = .{},
 
     pub fn collect(o: *Outfit, piece: Piece) void {
-        switch (piece) {
-            inline else => |tag| @field(o.owned, @tagName(tag)) = true,
-        }
+        enum_fields.at(&o.owned, piece).* = true;
     }
 
     pub fn owns(o: Outfit, piece: Piece) bool {
-        return switch (piece) {
-            inline else => |tag| @field(o.owned, @tagName(tag)),
-        };
+        return enum_fields.at(&o.owned, piece).*;
     }
 
     pub fn at(o: Outfit, slot: Slot) ?Piece {
-        return switch (slot) {
-            inline else => |tag| @field(o.worn, @tagName(tag)),
-        };
+        return enum_fields.at(&o.worn, slot).*;
     }
 
     pub fn wear(o: *Outfit, slot: Slot, piece: ?Piece) void {
         if (piece) |p| if (!o.owns(p) or p.slot() != slot) return;
-        switch (slot) {
-            inline else => |tag| @field(o.worn, @tagName(tag)) = piece,
-        }
+        enum_fields.at(&o.worn, slot).* = piece;
     }
 
     pub fn valid(o: Outfit) bool {

@@ -238,14 +238,14 @@ pub fn middleY(box: rl.Rectangle, size: f32) f32 {
 pub fn button(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, colors: RowColors, size: f32) void {
     rl.drawRectangleRec(box, colors.fill);
     hoverOutline(box);
-    const actual = @import("dialog_view.zig").fit(font, label, size, box.width - 6);
+    const actual = hud.fitSize(font, label, size, box.width - 6);
     text(font, label, centeredX(font, box, label, actual), middleY(box, actual), actual, colors.ink);
 }
 
 pub fn labeledTile(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, inset: f32, colors: RowColors, size: f32) void {
     rl.drawRectangleRec(box, colors.fill);
     hoverOutline(box);
-    const actual = @import("dialog_view.zig").fit(font, label, size, box.width - inset - 4);
+    const actual = hud.fitSize(font, label, size, box.width - inset - 4);
     text(font, label, box.x + inset, middleY(box, actual), actual, colors.ink);
 }
 

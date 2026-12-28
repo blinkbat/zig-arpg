@@ -1,4 +1,6 @@
 const std = @import("std");
+const enum_fields = @import("enum_fields.zig");
+const liquids = @import("liquids.zig");
 const map_bundle = @import("map_bundle.zig");
 const map_format = @import("map_format.zig");
 const map_items = @import("map_items.zig");
@@ -76,7 +78,8 @@ const groupStep = editor_panel.groupStep;
 const groupTab = editor_panel.groupTab;
 const group_edits = editor_panel.group_edits;
 const inside = editor_panel.inside;
-const itemButton = editor_prompt.itemButton;
+const ItemPick = editor_prompt.ItemPick;
+const itemButton = ItemPick.itemButton;
 const leave_choices = editor_prompt.leave_choices;
 const lightPreviewRow = editor_panel.lightPreviewRow;
 const linkInput = editor_links.linkInput;
@@ -110,10 +113,12 @@ const shapeButton = editor_panel.shapeButton;
 const shownMapTitle = editor_panel.shownMapTitle;
 const skyPreviewRow = editor_panel.skyPreviewRow;
 const tabButton = editor_panel.tabButton;
-const tunesWater = editor_panel.tunesWater;
+const tunedLiquid = editor_panel.tunedLiquid;
 const v2 = rl.Vector2.init;
 const warn = ui.warn;
 const water_controls = editor_panel.water_controls;
+const liquid_controls = editor_panel.liquid_controls;
+const liquidReset = editor_panel.liquidReset;
 
 test "each rail menu fits above the group controls and file buttons" {
     const view = ui.view(hud.View.reference);
@@ -201,49 +206,27 @@ test "the palette lists one cave door and each other placeable kind once" {
     }
 }
 
-test "Units places each brawler head repeatedly and keeps the shared choice separate" {
-    const area = try arena.testArena();
-    defer area.destroy();
+test "Units lists the Fungal Oaf and Fungal Ravager as units with their own Looks and Generator" {
     var e = editor.Editor.init(null);
     defer e.deinit();
-    var panel = Panel{ .palette_group = .units };
-    defer panel.deinit();
-    var look = editor_look.Look{};
-    look.selectModel(.fungal_brawler);
-    var draft = wardrobe.Looks{};
-    const size = @import("menu.zig").min_window;
-    const view = ui.view(size);
-    const heads = std.enums.values(gen.FungalBrawler.Head);
-    for (heads, 0..) |head, i| {
-        const row = for (palette, 0..) |entry, j| {
-            if (entry.armed == .brawler and entry.armed.brawler == head) break j;
-        } else return error.MissingBrawler;
-        panel.palette_focus.first = row;
-        const box = panel.railLayout(&e, &look, view).row(row).?;
-        _ = try panel.update(&e, &look, &draft, .{ .pointer = inside(view, box), .menu = .{ .mouse_pressed = true } }, size, 0, area);
-        try std.testing.expect(palette[row].lit(e.armed));
-        try std.testing.expectEqual(Kind.fungal_brawler, e.armedKind().?);
-        e.rollGhost(if (i == 0) -4 else 4, 2);
-        try std.testing.expectEqual(head, e.ghost.?.style.?.fungal_brawler.head.?);
+    const view = ui.view(@import("menu.zig").min_window);
+    for ([_]Kind{ .fungal_oaf, .fungal_ravager }, [_]Kind{ .fungal_ravager, .fungal_oaf }, [_][:0]const u8{ "Fungal Oaf", "Fungal Ravager" }, [_]f32{ -4, 4 }) |kind, other, name, x| {
+        const model = Model.of(kind);
+        const entry = for (foe_entries) |entry| {
+            if (entry.model == model) break entry;
+        } else return error.MissingUnit;
+        try std.testing.expectEqualStrings(name, model.name());
+        for (model.parts()) |part| try std.testing.expect(std.mem.indexOfScalar(wardrobe.Part, Model.of(other).parts(), part) == null);
+        try std.testing.expect(model.generator().? != Model.of(other).generator().?);
+        e.arm(entry.armed);
+        e.rollGhost(x, 2);
         const id = (try e.placeGhost()).?;
-        try std.testing.expectEqual(head, e.ghost.?.style.?.fungal_brawler.head.?);
-        _ = try e.undo();
-        _ = try e.redo();
-        try std.testing.expectEqual(head, e.map.get(id).?.style.?.fungal_brawler.head.?);
+        try std.testing.expectEqual(kind, e.map.at(id).?.kind);
+        try std.testing.expect(e.map.at(id).?.style == null);
+        var hover = Hover{ .pointer = .init(view.w / 2, view.h / 2) };
+        Panel.placementTip(view, &e.map, id, &hover);
+        try std.testing.expect(std.mem.startsWith(u8, hover.message.constSlice(), name));
     }
-    e.arm(.{ .kind = .fungal_brawler });
-    e.rollGhost(0, 2);
-    try std.testing.expect(e.ghost.?.style == null);
-    var text = std.ArrayList(u8).init(std.testing.allocator);
-    defer text.deinit();
-    try map_format.write(&e.map, text.writer());
-    var loaded = try map_format.parse(text.items);
-    defer loaded.deinit();
-    try area.loadPlayable(&loaded, null);
-    var game = @import("game.zig").Game{};
-    defer game.deinit();
-    game.placeFoes(area.spawns(), area);
-    for (heads, 0..) |head, i| try std.testing.expectEqual(head, game.foes[i].brawler_build.recipe.head);
 }
 
 test "a kind uses the Object tab's detail rows for at most one purpose" {
@@ -278,7 +261,7 @@ test "right-click loot edits a bundle on either kind and applies it as one undo"
     var panel = Panel{};
     defer panel.deinit();
     const view = ui.view(hud.View.reference);
-    const box = promptBox(view);
+    const box = ItemPick.box(view);
     const area = try arena.testArena();
     defer area.destroy();
     for ([_]u32{ pickup, chest }, [_]editor.Action{ .set_item, .set_contents }) |id, action| {
@@ -287,6 +270,11 @@ test "right-click loot edits a bundle on either kind and applies it as one undo"
         panel.openPrompt(.{ .menu = m });
         _ = try panel.updatePrompt(&e, view, clickAt(view, menuRow(view, m, row)), area);
         try std.testing.expectEqual(@as(?u32, id), panel.prompt.?.item.id);
+        const other = panel.prompt.?.item.matches(.cracked_fragment)[0];
+        try std.testing.expect(other.map.len == 0 and other.id != id);
+        for (panel.prompt.?.item.matches(.arrows)) |target| {
+            if (target.map.len == 0) try std.testing.expect(id == chest and target.id == pickup);
+        }
         const apply = newButton(box, .create);
         _ = try panel.updatePrompt(&e, view, clickAt(view, lootStep(itemButton(box, @intFromEnum(map_items.Item.cracked_fragment)), false)), area);
         _ = try panel.updatePrompt(&e, view, clickAt(view, apply), area);
@@ -302,6 +290,7 @@ test "right-click loot edits a bundle on either kind and applies it as one undo"
         try std.testing.expect(panel.prompt == null);
         const loot = e.map.at(id).?.loot;
         try std.testing.expectEqual(@as(u8, 2), loot.count(.arrows));
+        try std.testing.expectEqual(@as(u8, 1), loot.count(.empty_flask));
         try std.testing.expectEqual(@as(u16, map_items.Loot.items.len + 1), loot.total());
     }
     _ = try e.undo();
@@ -313,6 +302,36 @@ test "right-click loot edits a bundle on either kind and applies it as one undo"
     defer loaded.deinit();
     try std.testing.expect(loaded.placements.items[0].loot.eql(e.map.at(pickup).?.loot));
     try std.testing.expect(loaded.placements.items[1].loot.eql(.default));
+}
+
+test "the contents editor counts other placements once per bundle and skips every edit target" {
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    const chest = try e.place(.{ .kind = .chest, .x = 1, .z = 1, .loot = .one(.bow) });
+    const pickup = try e.place(.{ .kind = .cracked_fragment, .x = 2, .z = 1, .loot = .one(.sword) });
+    _ = try e.place(.{ .kind = .tree, .x = 4, .z = 1 });
+    _ = try e.place(.{ .kind = .chest, .x = 6, .z = 1, .loot = .{ .counts = .{ .arrows = 12, .bow = 1 } } });
+    _ = try e.place(.{ .kind = .cracked_fragment, .x = 8, .z = 1, .loot = .one(.arrows) });
+    e.select(chest, false);
+    e.select(pickup, true);
+    var pick = ItemPick{ .id = null, .action = .set_contents, .loot = e.firstPlacement().?.loot };
+    defer pick.deinit();
+    try pick.scan(&e, .{}, &e.map);
+    try std.testing.expectEqual(0, pick.matches(.cracked_fragment).len);
+    try std.testing.expectEqual(0, pick.matches(.sword).len);
+    try std.testing.expectEqual(1, pick.matches(.bow).len);
+    try std.testing.expectEqual(2, pick.matches(.arrows).len);
+    const view = ui.view(hud.View.reference);
+    const panel = Panel{ .prompt = .{ .item = pick } };
+    const row = itemButton(ItemPick.box(view), @intFromEnum(map_items.Item.arrows));
+    var hover = Hover{ .pointer = view.toView(inside(view, row)) };
+    panel.menuTip(view, &hover);
+    try std.testing.expect(std.mem.endsWith(u8, hover.message.constSlice(), "Other placements   2"));
+    _ = try e.undo();
+    var after = ItemPick{ .id = chest, .action = .set_contents, .loot = pick.loot };
+    defer after.deinit();
+    try after.scan(&e, .{}, &e.map);
+    try std.testing.expectEqual(1, after.matches(.arrows).len);
 }
 
 test "a right-clicked object joins the Favorites tab by name and places identical copies" {
@@ -363,7 +382,8 @@ test "a right-clicked object joins the Favorites tab by name and places identica
         try std.testing.expect(e.map.at((try e.placeGhost()).?).?.same(want));
     }
 
-    try std.testing.expect(panel.updateFavorites(&e, &look, view, .{ .pointer = inside(view, railItem(0)) }, true));
+    _ = try panel.update(&e, &look, &draft, .{ .pointer = inside(view, railItem(0)), .right_mouse = .{ .pressed = true } }, size, 0, area);
+    try std.testing.expect(panel.prompt.? == .favorite_menu);
     const screen = panel.prompt.?.favorite_menu.screen;
     const remove = clickAt(view, menuCell(view, screen, FavoriteAction.all.len, @intFromEnum(FavoriteAction.remove)));
     _ = try panel.updatePrompt(&e, view, remove, area);
@@ -374,7 +394,8 @@ test "a right-clicked object joins the Favorites tab by name and places identica
     key.escape = true;
     _ = try panel.updatePrompt(&e, view, key, area);
     try std.testing.expect(panel.prompt == null and e.armed == .favorite and e.favorites.items().len == 1);
-    try std.testing.expect(panel.updateFavorites(&e, &look, view, .{ .pointer = screen }, true));
+    _ = try panel.update(&e, &look, &draft, .{ .pointer = screen, .right_mouse = .{ .pressed = true } }, size, 0, area);
+    try std.testing.expect(panel.prompt.? == .favorite_menu);
     _ = try panel.updatePrompt(&e, view, remove, area);
     _ = try panel.updatePrompt(&e, view, apply, area);
     try std.testing.expect(panel.prompt == null and e.armed == .none and e.favorites.items().len == 0);
@@ -898,7 +919,7 @@ test "cancel and a failed replacement leave the current map intact" {
     p.prompt = .{ .unsaved = .open };
     const cancel = promptButton(box, @intFromEnum(LeaveChoice.cancel), leave_choices);
     try std.testing.expect((try p.updatePrompt(&e, view, clickAt(view, cancel), area)) == .none);
-    try std.testing.expect(p.prompt == null and e.dirty);
+    try std.testing.expect(p.prompt == null and e.dirty());
 
     p.chooseMap(&e, .open);
     const folder = clickAt(view, listRow(box, 0));
@@ -915,14 +936,14 @@ test "cancel and a failed replacement leave the current map intact" {
     } else return error.MissingTestMap;
     open.focus.reveal(index, open_rows);
     try std.testing.expect((try p.updatePrompt(&e, view, clickAt(view, listRow(box, index - open.focus.first)), area)) == .none);
-    try std.testing.expect(e.dirty and e.map.floor_w == 42);
+    try std.testing.expect(e.dirty() and e.map.floor_w == 42);
     try std.testing.expectEqualStrings(map_bundle.fixtureName("keep_me"), e.name.constSlice());
     var over_cap = world.World{};
     defer over_cap.deinit();
     for (0..arena.max_braziers + 1) |_| _ = try over_cap.add(.{ .kind = .brazier, .x = 0, .z = 0 });
     try e.store.save(&over_cap, map_bundle.fixtureName("over_cap"));
     try std.testing.expectError(error.TooManyBraziers, e.open(map_bundle.fixtureName("over_cap"), area));
-    try std.testing.expect(e.dirty and e.map.floor_w == 42);
+    try std.testing.expect(e.dirty() and e.map.floor_w == 42);
     try std.testing.expectEqualStrings(map_bundle.fixtureName("keep_me"), e.name.constSlice());
 }
 
@@ -948,7 +969,7 @@ test "new map and save as refuse an existing map name even if the file is malfor
             panel.openPrompt(.{ .new = .{ .name = map_names.boundedName(name), .w = 40, .d = 40, .save_as = save_as } });
             try std.testing.expectEqual(.none, try panel.updatePrompt(&e, view, create, area));
             try std.testing.expectEqual(@as(?anyerror, error.MapNameInUse), panel.prompt.?.new.name_error);
-            try std.testing.expect(e.dirty and e.name.len == 0 and e.map.floor_w == 42 and e.map.floor_d == 44);
+            try std.testing.expect(e.dirty() and e.name.len == 0 and e.map.floor_w == 42 and e.map.floor_d == 44);
         }
     }
     var buffer: [32]u8 = undefined;
@@ -1214,6 +1235,75 @@ test "location tint swatches respond to a click and night preview stays out of u
     try std.testing.expect(preview_button.y + preview_button.height <= view.h);
 }
 
+test "the relief tool offers each style and remembers the last one" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    var panel = Panel{ .tab = .look };
+    var look = editor_look.Look{};
+    look.selectModel(.floor);
+    var draft = wardrobe.Looks{};
+    const size = hud.View.reference;
+    const view = ui.view(size);
+    const click = controls.MenuInput{ .mouse_pressed = true };
+    const entry = for (palette, 0..) |entry, i| {
+        if (entry.armed == .relief) break PaletteLayout.init(view, .ground, false).row(i).?;
+    } else unreachable;
+    _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, entry) }, size, 0, area);
+    try std.testing.expect(panel.tab == .object and std.meta.eql(e.armed, .{ .relief = .smooth }));
+    for (std.enums.values(terrain.Relief)) |relief| {
+        _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, editor_panel.reliefButton(view, relief)) }, size, 0, area);
+        try std.testing.expectEqual(relief, e.armed.relief);
+    }
+    e.arm(.none);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, entry) }, size, 0, area);
+    try std.testing.expectEqual(terrain.Relief.rumpled, e.armed.relief);
+}
+
+test "map options edit the day cycle and weather, preserve cave overrides and undo a reset" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    e.setSkybox(.{ .stars = 80 });
+    var panel = Panel{ .tab = .look };
+    var look = editor_look.Look{};
+    look.selectModel(.floor);
+    var draft = wardrobe.Looks{};
+    const size = hud.View.reference;
+    const view = ui.view(size);
+    const click = controls.MenuInput{ .mouse_pressed = true };
+    for (palette, 0..) |entry, i| {
+        if (entry.armed != .map_options) continue;
+        _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, PaletteLayout.init(view, .ground, false).row(i).?) }, size, 0, area);
+        break;
+    }
+    try std.testing.expect(panel.tab == .object and e.armed == .map_options and !e.dirty());
+    try std.testing.expectEqual(6, gaugesFor(&e).len);
+    for ([_]usize{ 1, 2, 3, 4, 5, 0 }) |row| {
+        const track = gaugeTrack(view, row);
+        const end = pixels(view, track.x + track.width, track.y + 6);
+        _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = inside(view, track) }, size, 0, area);
+        _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = end }, size, 0, area);
+    }
+    try std.testing.expect(e.dirty() and e.map.climate == .cave);
+    const edited = e.map.options;
+    try std.testing.expectEqual(map_settings.Options{ .weather = .swamp, .night_weather = .moonbeams, .cycle = .fixed, .hour = 23, .day_minutes = 60 }, edited);
+    try std.testing.expectEqual(4, gaugesFor(&e).len);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, extraButton(view, 0, gaugesFor(&e).len)) }, size, 0, area);
+    try std.testing.expectEqual(map_settings.Options{}, e.map.options);
+    try std.testing.expect(e.map.climate == .clear and e.map.skybox.stars == 80);
+    _ = try e.undo();
+    try std.testing.expectEqual(edited, e.map.options);
+    try std.testing.expect(e.map.climate == .cave);
+    _ = try e.undo();
+    try std.testing.expect(e.map.climate == .clear and gaugesFor(&e).len == 6);
+    try std.testing.expectEqual(edited, e.map.options);
+    _ = try e.redo();
+    try std.testing.expect(e.map.climate == .cave);
+}
+
 test "the skybox tool isolates map settings and groups a color drag for undo" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -1231,13 +1321,13 @@ test "the skybox tool isolates map settings and groups a color drag for undo" {
         _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, PaletteLayout.init(view, .ground, false).row(i).?) }, size, 0, area);
         break;
     }
-    try std.testing.expect(panel.tab == .object and e.armed == .skybox and !e.dirty);
+    try std.testing.expect(panel.tab == .object and e.armed == .skybox and !e.dirty());
     const open = gaugesFor(&e);
     try std.testing.expectEqual(map_settings.Skybox.Channel.stars, open.constSlice()[4].setting.sky);
     _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, dayNightButton(skyPreviewRow(view, open.len), true)) }, size, 0, area);
-    try std.testing.expect(e.sky_preview_night and !e.preview_night and !e.dirty);
+    try std.testing.expect(e.sky_preview_night and !e.preview_night and !e.dirty());
     _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, SkyButton.cavern.box(view, open.len)) }, size, 0, area);
-    try std.testing.expect(e.map.skybox.mode == .cavern and e.dirty and e.map.climate == .clear);
+    try std.testing.expect(e.map.skybox.mode == .cavern and e.dirty() and e.map.climate == .clear);
     const cave = gaugesFor(&e);
     try std.testing.expectEqual(map_settings.Skybox.Channel.stalactites, cave.constSlice()[4].setting.sky);
     const track = gaugeTrack(view, 0);
@@ -1258,7 +1348,7 @@ test "the skybox tool isolates map settings and groups a color drag for undo" {
     try std.testing.expectEqual(wardrobe.Looks{}, draft);
 }
 
-test "the water tool opens shared appearance sliders without editing terrain" {
+test "each liquid brush tunes and resets its own shared look without editing terrain" {
     const area = try arena.testArena();
     defer area.destroy();
     var e = editor.Editor.init(null);
@@ -1269,23 +1359,30 @@ test "the water tool opens shared appearance sliders without editing terrain" {
     var draft = wardrobe.Looks{};
     const size = hud.View.reference;
     const view = ui.view(size);
-    for (palette, 0..) |entry, i| {
-        if (!tunesWater(entry.armed)) continue;
-        _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, PaletteLayout.init(view, .ground, false).row(i).?) }, size, 0, area);
-        break;
+    var brushes: usize = 0;
+    for (palette, 0..) |entry, row| {
+        const place = tunedLiquid(entry.armed) orelse continue;
+        brushes += 1;
+        panel.tab = .look;
+        _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, PaletteLayout.init(view, .ground, false).row(row).?) }, size, 0, area);
+        try std.testing.expect(panel.tab == .object and std.meta.eql(place, tunedLiquid(e.armed).?));
+        const gauges = gaugesFor(&e);
+        var expected = wardrobe.Looks{};
+        for (liquid_controls) |control| {
+            const gauge = Gauge{ .setting = .{ .liquid = .{ .place = place, .control = control } } };
+            const track = gaugeTrack(view, gauge.index(gauges.constSlice()).?);
+            const left = pixels(view, track.x, track.y + track.height * 0.5);
+            _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = inside(view, track) }, size, 0, area);
+            try std.testing.expect(panel.adjustingLiquid());
+            _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = left }, size, 0, area);
+            enum_fields.at(place.look(&expected.liquids), control).* = place.range(control).lo;
+            try std.testing.expectEqual(expected.liquids, draft.liquids);
+        }
+        _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, liquidReset(view, place, gauges.len)) }, size, 0, area);
+        try std.testing.expectEqual(wardrobe.Looks{}, draft);
+        try std.testing.expect(!panel.adjustingLiquid() and !e.dirty() and e.gesture == null);
     }
-    try std.testing.expect(panel.tab == .object and tunesWater(e.armed));
-    const gauges = gaugesFor(&e);
-    const i = (Gauge{ .setting = .{ .water = .transparency } }).index(gauges.constSlice()).?;
-    const track = gaugeTrack(view, i);
-    const mid = inside(view, track);
-    const right = pixels(view, track.x + track.width, track.y + track.height * 0.5);
-    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = mid }, size, 0, area);
-    try std.testing.expect(panel.adjustingWater());
-    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = right }, size, 0, area);
-    try std.testing.expectEqual(@as(f32, 100), draft.water.transparency);
-    try std.testing.expectEqual((wardrobe.WaterLook{}).reflection, draft.water.reflection);
-    try std.testing.expect(!panel.adjustingWater() and !e.dirty and e.gesture == null);
+    try std.testing.expectEqual(std.enums.values(terrain.WaterKind).len * std.enums.values(liquids.Depth).len, brushes);
 }
 
 test "the group rotation button orbits both props in one undo step" {
@@ -1336,6 +1433,13 @@ test "New seed on a tree-led selection leaves a ramp in it unseeded" {
 test "Object actions, generator help, terrain and loot fit the minimum window" {
     const view = ui.view(@import("menu.zig").min_window);
     const limit = view.h - 16;
+    var tool = editor.Editor.init(null);
+    defer tool.deinit();
+    for (palette) |entry| {
+        const place = tunedLiquid(entry.armed) orelse continue;
+        tool.arm(entry.armed);
+        try std.testing.expect(editor_panel.liquidHintTop(view, place, gaugesFor(&tool).len) + 40 < limit);
+    }
     for (std.enums.values(Kind)) |kind| {
         const fields = editor_fields.kindFields(kind).len;
         const extras = editor.extras(&.{ .kind = kind, .x = 0, .z = 0 }).len;
@@ -1361,9 +1465,10 @@ test "Object actions, generator help, terrain and loot fit the minimum window" {
     }
     const border = borderButton(view, borders.len - 1);
     try std.testing.expect(border.y + border.height < limit);
-    const box = promptBox(view);
+    const box = ItemPick.box(view);
     const loot = itemButton(box, map_items.Loot.items.len - 1);
     try std.testing.expect(loot.y + loot.height <= newButton(box, .create).y);
+    try std.testing.expect(box.x >= 0 and box.y >= 0 and box.y + box.height <= view.h);
 }
 
 test "clicking a tree's generator row steps it forward from the right half and back from the left" {
@@ -1421,13 +1526,27 @@ test "hover lists the current contents of a pickup or chest without selecting it
     var hover = Hover{ .pointer = .init(view.w / 2, view.h / 2) };
     const pickup = try map.add(.{ .kind = .cracked_fragment, .x = 0, .z = 0 });
     Panel.placementTip(view, &map, pickup, &hover);
-    try std.testing.expectEqualStrings("Pickup\nCracked Fragment   1", hover.message.constSlice());
+    try std.testing.expectEqualStrings("Pickup\nCracked Fragment   1\n    Gives 20 Fragments when used", hover.message.constSlice());
     const chest = try map.add(.{ .kind = .chest, .x = 2, .z = 0, .loot = .{ .counts = .{ .arrows = 12, .cracked_fragment = 3 } } });
     Panel.placementTip(view, &map, chest, &hover);
-    try std.testing.expectEqualStrings("Chest\nCracked Fragment   3\nArrows   12", hover.message.constSlice());
+    try std.testing.expectEqualStrings("Chest\nCracked Fragment   3\n    Gives 20 Fragments when used\nArrows   12\n    Ammunition for the bow", hover.message.constSlice());
     for (map_items.Loot.items) |item| map.get(chest).?.loot.set(item, 255);
     Panel.placementTip(view, &map, chest, &hover);
     try std.testing.expectEqual(map_items.Loot.items.len, std.mem.count(u8, hover.message.constSlice(), "   255"));
+}
+
+test "every row of the loot dialog shows that item's facts" {
+    const item_facts = @import("item_facts.zig");
+    const view = ui.view(hud.View.reference);
+    const panel = Panel{ .prompt = .{ .item = .{ .id = null, .action = .set_contents, .loot = .default } } };
+    for (map_items.Loot.items, 0..) |item, i| {
+        var hover = Hover{ .pointer = view.toView(inside(view, itemButton(ItemPick.box(view), i))) };
+        panel.menuTip(view, &hover);
+        var rows = std.mem.splitScalar(u8, hover.message.constSlice(), '\n');
+        try std.testing.expectEqualStrings(item.name(), rows.next().?);
+        for (item_facts.lines(item)) |line| try std.testing.expectEqualStrings(line, rows.next().?);
+        try std.testing.expect(rows.next() == null);
+    }
 }
 
 test "foe tooltip shows placement overrides and species defaults without selecting" {
@@ -1438,16 +1557,20 @@ test "foe tooltip shows placement overrides and species defaults without selecti
     var hover = Hover{ .pointer = .init(view.w / 2, view.h / 2) };
     const pib = try map.add(.{ .kind = .pib, .x = 0, .z = 0, .ai = .idle, .spawn_time = .night });
     Panel.placementTip(view, &map, pib, &hover);
-    try std.testing.expectEqualStrings(comptime std.fmt.comptimePrint("Pib   {d} HP\nAI   Idle\nSpawn time   Night", .{tuning(.pib).hp}), hover.message.constSlice());
+    try std.testing.expectEqualStrings(comptime std.fmt.comptimePrint("Pib   {d} HP, {d} Fragments\nAI   Idle\nSpawn time   Night", .{ tuning(.pib).hp, tuning(.pib).fragments }), hover.message.constSlice());
     const toad = try map.add(.{ .kind = .great_twinned_toad, .x = 5, .z = 0 });
     Panel.placementTip(view, &map, toad, &hover);
-    try std.testing.expectEqualStrings(comptime std.fmt.comptimePrint("Amphis, Great Twinned Toad   {d} HP\nAI   Idle neutral\nSpawn time   Any time", .{tuning(.great_twinned_toad).hp}), hover.message.constSlice());
+    try std.testing.expectEqualStrings(comptime std.fmt.comptimePrint("Amphis, Great Twinned Toad   {d} HP, {d} Fragments\nAI   Idle neutral\nSpawn time   Any time", .{ tuning(.great_twinned_toad).hp, tuning(.great_twinned_toad).fragments }), hover.message.constSlice());
 }
 
 test "editor tooltip distinguishes placement rules and spawn schedules" {
     for (foe_entries) |entry| try std.testing.expect(entry.tip() != null);
     for (water_controls) |water| {
         const gauge = Gauge{ .setting = .{ .water = water } };
+        try std.testing.expect(gauge.tip(null) != null);
+    }
+    for (liquid_controls) |control| {
+        const gauge = Gauge{ .setting = .{ .liquid = .{ .place = .{ .kind = .lava, .depth = .deep }, .control = control } } };
         try std.testing.expect(gauge.tip(null) != null);
     }
     const spawn = Gauge{ .field = .spawn_time };

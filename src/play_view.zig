@@ -120,6 +120,7 @@ pub const MenuView = struct {
     picker: bool = false,
     prompt: ?std.meta.Tag(@import("editor_panel.zig").Prompt) = null,
     script: bool = false,
+    sounds: ?bool = null,
     modal: ?@import("editor_script.zig").Workspace.Modal = null,
     portraits: ?struct { modal: ?@import("editor_portraits.zig").Desk.Modal } = null,
     favorites: bool = false,
@@ -259,7 +260,7 @@ pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, pha
     if (mode == .reuse) {
         try renderer.presentFrozen(film, fx_time, g);
     } else {
-        try renderer.draw(g, camera, phase, film, fx_time, ui.looks, area);
+        try renderer.draw(g, camera, phase, film, .{ .scene = g.time, .film = fx_time }, ui.looks, area);
         if (mode == .checkpoint) {
             mode.checkpoint.* = @import("save_preview.zig").capture(seated, film) catch |err| missing: {
                 std.log.warn("Could not capture save preview ({s})", .{@errorName(err)});

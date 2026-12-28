@@ -71,7 +71,6 @@ pub fn reset(e: *Editor, map: World, name: []const u8) void {
     e.deselect();
     e.changes.clearRetainingCapacity();
     e.floor_changed = true;
-    e.dirty = false;
     e.ghost = null;
     _ = e.groundNow();
     e.orbit.target = e.startPosition();
@@ -96,7 +95,9 @@ pub fn rebaseName(e: *Editor, name: []const u8, moved_file: bool) void {
     }
     const from = e.name;
     e.setName(name);
-    if (from.len != 0 and !std.mem.eql(u8, from.constSlice(), e.name.constSlice())) {
+    if (std.mem.eql(u8, from.constSlice(), e.name.constSlice())) return;
+    const copied_here = map_files.sameName(e.clipboard_map.constSlice(), from.constSlice());
+    if (from.len != 0) {
         for (e.map.placements.items) |*p| {
             if (rebaseDoor(p, from.constSlice(), e.name)) e.touch(p.id, p.kind);
         }
@@ -104,12 +105,11 @@ pub fn rebaseName(e: *Editor, name: []const u8, moved_file: bool) void {
             rebaseDoors(entry.before, from.constSlice(), e.name);
             rebaseDoors(entry.after, from.constSlice(), e.name);
         }
-        const copied_here = map_files.sameName(e.clipboard_map.constSlice(), from.constSlice());
         if (moved_file or copied_here) {
             for (e.clipboard.items) |*p| _ = rebaseDoor(p, from.constSlice(), e.name);
         }
-        if (copied_here) e.clipboard_map = e.name;
     }
+    if (copied_here) e.clipboard_map = e.name;
 }
 
 pub fn rebaseDoor(p: *Placement, from: []const u8, to: map_names.Name) bool {
@@ -139,12 +139,16 @@ pub fn newMap(e: *Editor, name: []const u8, w: f32, d: f32) void {
     e.reset(map, name);
     e.new_name = true;
     e.history.saved_revision = null;
-    e.dirty = true;
 }
 
 pub fn open(e: *Editor, name: []const u8, area: *arena.Arena) !void {
+    return openChecked(e, name, area, null);
+}
+
+pub fn openChecked(e: *Editor, name: []const u8, area: *arena.Arena, target: anytype) !void {
     var map = try e.store.load(name);
     errdefer map.deinit();
+    if (@TypeOf(target) != @TypeOf(null)) try target.validate(&map);
     try area.validateEditor(&map);
     e.reset(map, name);
 }
@@ -266,5 +270,4 @@ pub fn markSaved(e: *Editor) void {
     e.new_name = false;
     e.rememberDoorNames();
     e.history.saved_revision = e.history.map_revision;
-    e.dirty = false;
 }

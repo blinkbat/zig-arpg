@@ -4,11 +4,14 @@ const wardrobe = @import("wardrobe.zig");
 const paper = @import("paper.zig");
 const melee = @import("melee.zig");
 const calc = @import("calc.zig");
-const Foe = @import("foe.zig").Foe;
+const Foe = foes.Foe;
 const ai = @import("foe_ai.zig");
 const arena = @import("arena.zig");
 const combat = @import("combat.zig");
-const tick = @import("sim_time.zig").tick;
+const fx = @import("fx.zig");
+const foes = @import("foe.zig");
+const sim_time = @import("sim_time.zig");
+const tick = sim_time.tick;
 const V = rl.Vector3;
 const v = V.init;
 const vm = rl.math;
@@ -41,11 +44,116 @@ pub const rest_stretch: f32 = 0.75;
 pub const heal_mote_count = 12;
 const crystal_glow_center = v(0.14, 0.30, 0.14);
 const crown_roll = calc.Rotation.of(-0.19);
+const crown_seat: f32 = 1.06;
 
 pub fn spitsBetween(before: f32, now: f32) bool {
     if (before >= shudder_time) return false;
     return @floor(@min(now, shudder_time) / spit_interval) > @floor(before / spit_interval);
 }
+
+pub const Warp = struct {
+    pub const windup: f32 = 1.7;
+    pub const under: f32 = 0.45;
+    pub const rise: f32 = 0.75;
+    pub const cooldown: f32 = 14;
+    const coil_share: f32 = 0.62;
+    const unwind: f32 = 5;
+    const berth = [_]f32{ Regal.spacing + 1.3, Regal.spacing + 0.4 };
+    const fan = [_]f32{ 0, 0.55, -0.55, 1.1, -1.1, 1.65, -1.65 };
+    const mote_rate: f32 = 34;
+
+    stage: enum { still, draining, under, rising } = .still,
+    left: f32 = 0,
+    wait: f32 = 0,
+    coil: f32 = 0,
+    depth: f32 = 0,
+
+    pub fn active(w: *const Warp) bool {
+        return w.stage != .still;
+    }
+
+    fn enter(w: *Warp, stage: @FieldType(Warp, "stage"), duration: f32) void {
+        w.stage = stage;
+        w.left = duration;
+    }
+
+    fn landing(f: *Foe, hero: V, hero_face: V, mirrored: bool, peers: *ai.Peers, area: *arena.Arena) ?V {
+        const behind = hero_face.negate();
+        for (fan) |angle| {
+            const dir = calc.Rotation.of(if (mirrored) -angle else angle).yaw(behind);
+            for (berth) |distance| {
+                const target = calc.offsetXZ(hero, dir, distance);
+                const reached = area.move(hero, target);
+                if (calc.distXZ(reached, target) > arena.touch_eps) continue;
+                const at = area.walkingPoint(reached);
+                if (calc.distXZ(at, f.home) > ai.leash_radius or !combat.sameLevel(hero, at)) continue;
+                if (!combat.clearTorso(hero, at, area) or combat.acrossMist(hero, at, area) or !peers.clearAt(f, at)) continue;
+                return at;
+            }
+        }
+        return null;
+    }
+
+    fn begin(f: *Foe, hero: V, hero_face: V, peers: *ai.Peers, area: *arena.Arena) bool {
+        if (f.warp.wait > 0 or f.fall > 0 or landing(f, hero, hero_face, false, peers, area) == null) return false;
+        f.heal_charge = 0;
+        f.warp.enter(.draining, windup);
+        return true;
+    }
+
+    fn advance(f: *Foe, hero: V, hero_face: V, peers: *ai.Peers, area: *arena.Arena, random: std.Random, effects: *fx.Effects) void {
+        const w = &f.warp;
+        sim_time.countDown(&w.left);
+        switch (w.stage) {
+            .still => unreachable,
+            .draining => {
+                const t = 1 - w.left / windup;
+                w.coil = calc.ease(t, 0, coil_share);
+                w.depth = calc.ease(t, coil_share, 1);
+                if (w.depth > 0) shimmer(f, area, effects);
+                if (w.left > 0) return;
+                f.pos = landing(f, hero, hero_face, random.boolean(), peers, area) orelse f.pos;
+                f.face = calc.faceToward(f.pos, hero, f.face);
+                f.pursuit = .{};
+                w.enter(.under, under);
+            },
+            .under => {
+                shimmer(f, area, effects);
+                if (w.left == 0) w.enter(.rising, rise);
+            },
+            .rising => {
+                const t = 1 - w.left / rise;
+                const before = w.depth;
+                w.depth = 1 - calc.ease(t, 0, 0.8);
+                w.coil = 1 - calc.ease(t, 0.3, 1);
+                if (before > 0.5 and w.depth <= 0.5) _ = fx.splashAt(effects, f.pos, area, 9, 1);
+                if (w.left == 0) {
+                    w.stage = .still;
+                    w.wait = cooldown;
+                }
+            },
+        }
+    }
+
+    fn shimmer(f: *const Foe, area: *arena.Arena, effects: *fx.Effects) void {
+        const random = effects.random();
+        if (random.float(f32) >= mote_rate * tick) return;
+        const out = calc.randomHeading(random);
+        const rim = calc.offsetXZ(f.pos, out, 0.4 * f.tune().size);
+        if (!fx.splashAt(effects, rim, area, 2, 0.6)) effects.burstScaled(.crystal_mote, rim, calc.leftXZ(out), 1, 0.5, 1.3);
+    }
+
+    fn settle(f: *Foe) void {
+        const w = &f.warp;
+        if (w.active() and f.state != .chase) {
+            w.wait = cooldown * if (w.stage == .draining) foes.interrupted_wait else 1;
+            w.stage = .still;
+        }
+        if (w.active()) return;
+        w.coil = calc.approach(w.coil, 0, unwind * tick, 0);
+        w.depth = calc.approach(w.depth, 0, unwind * tick, 0);
+    }
+};
 
 pub const Regal = struct {
     const spacing = 3.5;
@@ -55,7 +163,12 @@ pub const Regal = struct {
     const cooldown: f32 = 5;
     pub const afterglow: f32 = 0.66;
 
-    pub fn updateHealingGlow(f: *Foe) void {
+    pub fn settle(f: *Foe) void {
+        updateHealingGlow(f);
+        Warp.settle(f);
+    }
+
+    fn updateHealingGlow(f: *Foe) void {
         if (f.state != .idle and f.state != .chase) f.heal_charge = 0;
         const charge = calc.ramp(f.heal_charge, 0, windup);
         const pulse = calc.ramp(f.heal_wait, cooldown - afterglow, cooldown);
@@ -92,22 +205,25 @@ pub const Regal = struct {
         }
     }
 
-    pub fn advance(f: *Foe, hero: V, distance: f32, peers: *ai.Peers, area: *arena.Arena, random: std.Random) bool {
+    pub fn advance(f: *Foe, hero: V, hero_face: V, distance: f32, peers: *ai.Peers, area: *arena.Arena, random: std.Random, effects: *fx.Effects) bool {
         switch (f.state) {
             .idle => {
                 heal(f, peers, area);
                 if (f.heal_charge == 0) return false;
                 f.wander.goal = null;
             },
-            .chase => if (!retreatOrLunge(f, hero, distance, area, random)) heal(f, peers, area),
+            .chase => if (f.warp.active()) {
+                Warp.advance(f, hero, hero_face, peers, area, random, effects);
+            } else if (!evade(f, hero, hero_face, distance, peers, area, random)) heal(f, peers, area),
             else => return false,
         }
         return true;
     }
 
-    fn retreatOrLunge(f: *Foe, hero: V, distance: f32, area: *arena.Arena, random: std.Random) bool {
+    fn evade(f: *Foe, hero: V, hero_face: V, distance: f32, peers: *ai.Peers, area: *arena.Arena, random: std.Random) bool {
         if (distance >= spacing or !combat.sameLevel(f.pos, hero) or !combat.clearTorso(f.pos, hero, area)) return false;
         f.face = calc.faceToward(f.pos, hero, f.face);
+        if (Warp.begin(f, hero, hero_face, peers, area)) return true;
         const away = f.face.negate();
         const t = f.tune();
         const step = t.speed * f.hopDrive() * tick;
@@ -138,17 +254,19 @@ test "an idle regal slime stops wandering and checks reach again when the pulse 
     var peers = ai.Peers{ .slots = &slots };
     var prng = std.Random.DefaultPrng.init(1);
     const hero = v(0, 0, 8);
+    const face = v(0, 0, -1);
+    var effects = fx.Effects{};
     const caster = &slots[0];
     caster.ai = .idle_junkyard_dog;
     caster.wander.goal = v(0, 0, 1);
     for (slots[1..]) |*ally| ally.hp -= 1;
-    try std.testing.expect(Regal.advance(caster, hero, 8, &peers, area, prng.random()));
+    try std.testing.expect(Regal.advance(caster, hero, face, 8, &peers, area, prng.random(), &effects));
     try std.testing.expect(caster.wander.goal == null);
     try std.testing.expectEqual(tick, caster.heal_charge);
 
     std.mem.swap(V, &slots[1].pos, &slots[2].pos);
     caster.heal_charge = Regal.windup - tick / 2;
-    try std.testing.expect(!Regal.advance(caster, hero, 8, &peers, area, prng.random()));
+    try std.testing.expect(!Regal.advance(caster, hero, face, 8, &peers, area, prng.random(), &effects));
     try std.testing.expectEqual(slots[1].max_hp - 1, slots[1].hp);
     try std.testing.expectEqual(slots[2].max_hp, slots[2].hp);
     try std.testing.expectEqual(heal_mote_time, slots[2].heal_motes);
@@ -164,7 +282,6 @@ pub const Pose = struct {
     lean: f32 = 0,
     reach: f32 = 1,
     jiggle: f32 = 0,
-    // 1 with the eye shut.
     shut: f32 = 0,
     clock: f32 = 0,
     fitting: wardrobe.Fitting = .{},
@@ -172,6 +289,21 @@ pub const Pose = struct {
     crown_glow: f32 = 0,
     heal_motes: f32 = 0,
     heal_phase: f32 = 0,
+    coil: f32 = 0,
+    drain: f32 = 0,
+
+    fn whirl(p: Pose, up: f32) calc.Rotation {
+        if (p.coil == 0 and p.drain == 0) return .{};
+        return .of(1.7 * p.coil * up + p.drain * (1.25 * tau + 1.9 * up));
+    }
+
+    fn drainWidth(p: Pose) f32 {
+        return 1 + 0.4 * calc.ease(p.drain, 0, 0.5) - 1.1 * calc.ease(p.drain, 0.45, 1);
+    }
+
+    fn drainHeight(p: Pose) f32 {
+        return 1 - 0.95 * calc.ease(p.drain, 0, 0.85);
+    }
 
     fn bodyRadius(p: Pose) f32 {
         return body_share * p.size;
@@ -185,12 +317,13 @@ pub const Pose = struct {
     }
 
     fn crownSeat(p: Pose) V {
-        return p.point(v(0, p.height() * 1.06, 0));
+        const seat = p.point(v(0, p.height() * crown_seat, 0));
+        return v(seat.x, seat.y - 0.95 * p.size * calc.ease(p.drain, 0.45, 1), seat.z);
     }
 
     fn crownPoint(p: Pose, seat: V, a: V) V {
         const leaned = crown_roll.rollAbout(a, 0);
-        return melee.bodyPoint(seat, p.face, 0, 0, v(leaned.x, leaned.y * p.height_scale, leaned.z).scale(p.size));
+        return melee.bodyPoint(seat, p.face, 0, 0, p.whirl(crown_seat).yaw(v(leaned.x, leaned.y * p.height_scale, leaned.z)).scale(p.size));
     }
 
     pub fn crownGlowCenter(p: Pose) V {
@@ -207,7 +340,7 @@ pub const Pose = struct {
 
     fn shellSpan(p: Pose) f32 {
         const across = (1 + 0.09 * p.jiggle) / @sqrt(@max(0.3, p.stretch));
-        return shellRadius(p.size) * across;
+        return shellRadius(p.size) * across * p.drainWidth();
     }
 
     pub fn healMoteFringe(p: Pose, mote: HealMote, right: V) f32 {
@@ -266,10 +399,11 @@ pub const Pose = struct {
         const h = p.height();
         const up = std.math.clamp(a.y / h, 0, 1.2);
         const wobble = if (p.jiggle == 0) 0 else p.jiggle * 0.09 * @sin(p.clock * 31 + up * 4.5 + a.x * 6);
-        const across = (1 + wobble) / @sqrt(@max(0.3, p.stretch));
-        const x = a.x * across;
-        const z = a.z * across * p.reach + p.lean * h * up * up;
-        const y = a.y * p.stretch * (1 - wobble) * p.height_scale + p.lift();
+        const across = (1 + wobble) / @sqrt(@max(0.3, p.stretch)) * p.drainWidth();
+        const turned = p.whirl(up).yaw(a);
+        const x = turned.x * across;
+        const z = turned.z * across * p.reach + p.lean * h * up * up;
+        const y = a.y * p.stretch * (1 - wobble) * p.height_scale * p.drainHeight() + p.lift();
         return melee.bodyPoint(p.pos, p.face, 0, 0, v(x, y, z));
     }
 };
@@ -572,7 +706,6 @@ test "the gel shell stays in bounds and above its lift through squash, stretch a
 }
 
 test "every slime size keeps its eye and veins inside the gel at rest" {
-    const foes = @import("foe.zig");
     var kind: ?foes.FoeKind = .slime;
     while (kind) |k| : (kind = k.split()) {
         const size = foes.tuning(k).size;

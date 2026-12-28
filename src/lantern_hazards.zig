@@ -4,10 +4,13 @@ const map_format = @import("map_format.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const combat = @import("combat.zig");
+const foe_model = @import("foe.zig");
 const fx = @import("fx.zig");
+const projectiles = @import("projectile.zig");
 const Fitting = @import("wardrobe.zig").Fitting;
 const time = @import("sim_time.zig");
 
+const Foe = foe_model.Foe;
 const V = @import("raylib").Vector3;
 const v = V.init;
 const tick = time.tick;
@@ -19,6 +22,8 @@ pub const Source = struct {
     slot: usize = 0,
     fitting: Fitting = .{},
 };
+
+pub const Splash = struct { foot: V, source: Source, direct: ?usize, reach: f32 = Gob.splash };
 
 pub const Gob = struct {
     pub const radius: f32 = 0.27;
@@ -34,7 +39,6 @@ pub const Gob = struct {
     age: f32 = 0,
     doused: ?f32 = null,
 
-    // At the top of its flight over one spot.
     pub fn hanging(over: V) Gob {
         var g = Gob{ .from = over, .to = over, .seed = 0 };
         g.age = 0.5 * g.span();
@@ -68,24 +72,30 @@ pub const Gob = struct {
         if (g.doused == null) g.doused = 0;
     }
 
-    pub const Flight = union(enum) { flying, gone, landed: struct { foot: V, struck: ?V } };
+    pub const Flight = union(enum) { flying, gone, landed: struct { foot: V, struck: ?V, splash: ?Splash } };
 
-    pub fn advance(g: *Gob, hero: ?Target, area: *arena.Arena) Flight {
+    pub fn advance(g: *Gob, hero: ?Target, foes: []const Foe, area: *arena.Arena) Flight {
         if (g.doused) |*age| {
             age.* += tick;
             return if (g.shown() == 0) .gone else .flying;
         }
         const before = g.pos();
         g.age += tick;
-        const now = g.pos();
-        const blocked = !area.clearStrike(before, now);
+        const next = g.pos();
+        const blocked = !area.clearStrike(before, next);
+        const caught = if (blocked) null else (projectiles.Targets{ .foes = foes, .radius = radius, .spare = g.source.slot }).nearest(before, next, area);
+        const now = if (caught) |hit| before.lerp(next, hit.contact.fraction) else next;
         const struck = if (hero) |target| !blocked and target.vulnerable and now.y <= target.pos.y + combat.hero_height and now.y >= target.pos.y - combat.level_reach and
             calc.segmentReachesXZ(before, now, target.pos, radius + target.radius) else false;
-        if (!blocked and !struck and g.progress() < 1) return .flying;
+        if (!blocked and !struck and caught == null and g.progress() < 1) return .flying;
         const foot = area.walkingPoint(if (blocked) before else now);
         const splashed = if (hero) |target| target.vulnerable and !blocked and combat.sameLevel(foot, target.pos) and distXZ(foot, target.pos) <= splash else false;
         const clear = (struck or splashed) and area.clearStrike(now, combat.torso(hero.?.pos));
-        return .{ .landed = .{ .foot = foot, .struck = if (clear) calc.dirXZ(g.from, hero.?.pos) else null } };
+        return .{ .landed = .{
+            .foot = foot,
+            .struck = if (clear) calc.dirXZ(g.from, hero.?.pos) else null,
+            .splash = if (blocked) null else .{ .foot = foot, .source = g.source, .direct = if (caught) |hit| hit.index else null },
+        } };
     }
 
     pub fn shown(g: Gob) f32 {
@@ -149,7 +159,6 @@ pub const Thread = struct {
         return calc.window(t.age, 0, 0.3, glint, landed);
     }
 
-    // How much of the strand has come down, 0 to 1.
     pub fn dropped(t: Thread) f32 {
         const u = calc.ramp(t.age, glint, landed);
         return u * u;
@@ -170,10 +179,18 @@ pub const root_grace: f32 = 1;
 const tug_fade: f32 = 0.22;
 pub const burn_interval: f32 = 0.4;
 pub const burn_damage: u8 = 30;
+pub const foe_burn_damage: u8 = 10;
 const flash_wait: f32 = 2;
 
 pub const Target = struct { pos: V, radius: f32, vulnerable: bool, dodging: bool };
-pub const Outcome = struct { struck: ?V = null, burn: u8 = 0, snared: bool = false };
+pub const Outcome = struct {
+    struck: ?V = null,
+    burn: u8 = 0,
+    snared: bool = false,
+    sears: bool = false,
+    splashes: std.BoundedArray(Splash, Hazards.gob_capacity) = .{},
+    landings: std.BoundedArray(V, Hazards.gob_capacity) = .{},
+};
 pub const Pit = struct { pos: V, radius: f32, source: Source = .{} };
 
 pub fn pushEvicting(list: anytype, item: @TypeOf(list.buffer[0])) void {
@@ -190,9 +207,9 @@ pub const Hazards = struct {
     puddles: std.BoundedArray(Puddle, puddle_capacity) = .{},
     threads: std.BoundedArray(Thread, thread_capacity) = .{},
     burn: f32 = 0,
+    sear: f32 = 0,
     root: f32 = 0,
     grace: f32 = 0,
-    // Web visibility and strength of the last tug.
     held: f32 = 0,
     held_source: Source = .{},
     tug: f32 = 0,
@@ -215,6 +232,15 @@ pub const Hazards = struct {
 
     pub fn pool(h: *Hazards, at: V, seed: f32, source: Source) void {
         pushEvicting(&h.puddles, .{ .pos = at, .seed = seed, .source = source });
+    }
+
+    pub fn poolUnder(h: *const Hazards, foe: *const Foe, slot: usize, area: *arena.Arena) ?*const Puddle {
+        for (h.puddles.constSlice()) |*puddle| {
+            if (!puddle.burns() or puddle.source.slot == slot or !foe.contactsNear(puddle.pos, puddle.pos, puddle.size())) continue;
+            var bodies = foe.contacts();
+            while (bodies.next()) |body| if (body.withinBodyAt(puddle.pos.y) and puddle.covers(body.pos, area)) return puddle;
+        }
+        return null;
     }
 
     pub fn hang(h: *Hazards, hero: V, count: usize, pit: Pit, area: *arena.Arena, random: std.Random) void {
@@ -276,9 +302,9 @@ pub const Hazards = struct {
         };
     }
 
-    pub fn step(h: *Hazards, hero: ?Target, area: *arena.Arena, effects: *fx.Effects) Outcome {
+    pub fn step(h: *Hazards, hero: ?Target, foes: []const Foe, area: *arena.Arena, effects: *fx.Effects) Outcome {
         var out = Outcome{};
-        h.stepGobs(hero, area, effects, &out);
+        h.stepGobs(hero, foes, area, effects, &out);
         h.stepPuddles(hero, area, &out);
         h.stepThreads(hero, area, effects, &out);
         if (h.rooted()) h.slacken(tick) else countDown(&h.grace);
@@ -287,16 +313,18 @@ pub const Hazards = struct {
         return out;
     }
 
-    fn stepGobs(h: *Hazards, hero: ?Target, area: *arena.Arena, effects: *fx.Effects, out: *Outcome) void {
+    fn stepGobs(h: *Hazards, hero: ?Target, foes: []const Foe, area: *arena.Arena, effects: *fx.Effects, out: *Outcome) void {
         var i = h.gobs.len;
         while (i > 0) {
             i -= 1;
             const gob = &h.gobs.slice()[i];
-            switch (gob.advance(hero, area)) {
+            switch (gob.advance(hero, foes, area)) {
                 .flying => continue,
                 .gone => {},
                 .landed => |landing| {
                     out.struck = landing.struck orelse out.struck;
+                    out.landings.appendAssumeCapacity(landing.foot);
+                    if (landing.splash) |splash| out.splashes.appendAssumeCapacity(splash);
                     if (area.floorClearance(landing.foot) > 0 and !fx.splashAt(effects, landing.foot, area, 16, 0.9))
                         h.pool(landing.foot, gob.seed, gob.source);
                 },
@@ -307,6 +335,7 @@ pub const Hazards = struct {
 
     fn stepPuddles(h: *Hazards, hero: ?Target, area: *arena.Arena, out: *Outcome) void {
         var standing = false;
+        var burning = false;
         var i = h.puddles.len;
         while (i > 0) {
             i -= 1;
@@ -316,10 +345,16 @@ pub const Hazards = struct {
                 _ = h.puddles.orderedRemove(i);
                 continue;
             }
+            burning = burning or puddle.burns();
             if (hero) |target| if (puddle.covers(target.pos, area)) {
                 standing = standing or !target.dodging;
                 h.tear();
             };
+        }
+        h.sear = if (burning) h.sear + tick else 0;
+        if (h.sear >= burn_interval) {
+            h.sear -= burn_interval;
+            out.sears = true;
         }
         h.burn = if (standing) h.burn + tick else 0;
         if (h.burn < burn_interval) return;
@@ -381,7 +416,7 @@ const Yard = struct {
     fn run(y: *Yard, hero: ?Target, seconds: f32) Outcome {
         var total = Outcome{};
         for (0..time.ticksOf(seconds)) |_| {
-            const out = y.h.step(hero, y.area, &y.effects);
+            const out = y.h.step(hero, &.{}, y.area, &y.effects);
             total.burn += out.burn;
             total.struck = total.struck orelse out.struck;
             total.snared = total.snared or out.snared;
@@ -404,7 +439,7 @@ test "gobs evict the oldest survivor after a landing or quench" {
             y.h.quench(first.source.slot);
             first.doused = Gob.cool_time - tick;
         } else first.age = first.span() - tick;
-        _ = y.h.step(null, y.area, &y.effects);
+        _ = y.h.step(null, &.{}, y.area, &y.effects);
         try std.testing.expectEqual(Hazards.gob_capacity - 1, y.h.gobs.len);
         for (Hazards.gob_capacity..Hazards.gob_capacity + 2) |i| y.h.spit(mouth, zero, 0, .{ .slot = i });
         for (y.h.gobs.constSlice(), 2..) |gob, i| try std.testing.expectEqual(i, gob.source.slot);
@@ -444,7 +479,7 @@ test "a gob lands where it was aimed, hits a hero who stays and misses one who w
         var struck = false;
         while (y.h.gobs.len != 0) {
             if (walks) hero.pos.z += @import("hero_motion.zig").walk_speed * tick;
-            struck = struck or y.h.step(hero, y.area, &y.effects).struck != null;
+            struck = struck or y.h.step(hero, &.{}, y.area, &y.effects).struck != null;
         }
         try std.testing.expectEqual(!walks, struck);
         try std.testing.expectEqual(@as(usize, 1), y.h.puddles.len);
@@ -559,7 +594,7 @@ test "a thread landing in goo dissolves before catching the hero" {
     defer y.close();
     y.h.pool(zero, 1, .{});
     y.h.threads.appendAssumeCapacity(.{ .pos = zero, .seed = 0, .age = Thread.landed - tick / 2 });
-    const out = y.h.step(bare(zero), y.area, &y.effects);
+    const out = y.h.step(bare(zero), &.{}, y.area, &y.effects);
     try std.testing.expect(!out.snared and !y.h.rooted() and y.h.threads.constSlice()[0].gone != null);
 }
 

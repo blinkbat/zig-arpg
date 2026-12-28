@@ -5,6 +5,7 @@ const Looks = wardrobe.Looks;
 const Pattern = wardrobe.Pattern;
 const material = wardrobe.material;
 const normalizeRanges = wardrobe.normalizeRanges;
+const splitLooks = @import("retired_brawler.zig").splitLooks;
 
 const file_name = "looks.json";
 const max_looks_bytes = 256 * 1024;
@@ -25,28 +26,43 @@ fn readFrom(dir: std.fs.Dir) !Looks {
 }
 
 fn bundledLooks() !Looks {
-    const value = try std.json.parseFromSlice(Looks, allocator, bundled_json, .{ .ignore_unknown_fields = true });
-    defer value.deinit();
-    var looks = value.value;
-    normalizeRanges(&looks);
+    var looks = Looks{};
+    try applyLooks(&looks, bundled_json, .bundled);
     return looks;
 }
 
+fn adoptTransparency(looks: *Looks, saved: std.json.Value) !void {
+    if (saved.object.contains("liquids")) return;
+    const water = saved.object.get("water") orelse return;
+    const percent = water.object.get("transparency") orelse return;
+    looks.liquids.adoptTransparency(try std.json.parseFromValueLeaky(f32, allocator, percent, .{}));
+}
+
 fn parseLooks(data: []const u8) !Looks {
-    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, data, .{});
-    defer parsed.deinit();
     var looks = try bundledLooks();
-    try applySavedFields(&looks, parsed.value);
+    try applyLooks(&looks, data, .disk);
+    return looks;
+}
+
+fn applyLooks(looks: *Looks, data: []const u8, source: enum { bundled, disk }) !void {
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, data, .{});
+    defer parsed.deinit();
+    try splitLooks(&parsed.value);
+    try applySavedFields(looks, parsed.value);
+    try adoptTransparency(looks, parsed.value);
+    if (source == .disk) inheritMissing(looks, parsed.value.object);
+    normalizeRanges(looks);
+}
+
+fn inheritMissing(looks: *Looks, fields: std.json.ObjectMap) void {
     for (std.enums.values(wardrobe.Part)) |part| {
         const old = part.savedPart();
-        if (old == part or parsed.value.object.contains(@tagName(part))) continue;
-        if (parsed.value.object.contains(@tagName(old))) material(&looks, part).* = material(&looks, old).*;
+        if (old == part or fields.contains(@tagName(part))) continue;
+        if (fields.contains(@tagName(old))) material(looks, part).* = material(looks, old).*;
     }
-    if (parsed.value.object.get("generators")) |saved| if (saved == .object) {
+    if (fields.get("generators")) |saved| if (saved == .object) {
         if (saved.object.contains("tree") and !saved.object.contains("bush")) looks.generators.bush = looks.generators.tree;
     };
-    normalizeRanges(&looks);
-    return looks;
 }
 
 // Older saves inherit newly introduced settings from the authored models.
@@ -216,6 +232,19 @@ test "old mushroom materials carry over until a species has its own saved look" 
     try std.testing.expect(looks.generators.tablecap.cap_shape == .natural);
 }
 
+test "the old shared brawler settings carry over to the Oaf and the Ravager until each has its own" {
+    const looks = try parseLooks(
+        \\{"brawler_oyster":{"red":1,"green":2,"blue":3},"brawler_chanterelle":{"red":4,"green":5,"blue":6},"brawler_flesh":{"red":7,"green":8,"blue":9},"ravager_flesh":{"red":10,"green":11,"blue":12},
+        \\"generators":{"fungal_brawler":{"head":"chanterelle","build":"heavy","seed_variation":4},"fungal_oaf":{"build":"lean"}}}
+    );
+    try std.testing.expectEqual(1, looks.oaf_cap.red);
+    try std.testing.expectEqual(4, looks.ravager_cap.red);
+    try std.testing.expectEqual(7, looks.oaf_flesh.red);
+    try std.testing.expectEqual(10, looks.ravager_flesh.red);
+    try std.testing.expect(looks.generators.fungal_oaf.build == .lean and looks.generators.fungal_ravager.build == .heavy);
+    try std.testing.expectEqual(4, looks.generators.fungal_ravager.seed_variation);
+}
+
 test "an unreadable looks file loads the bundled models and is never overwritten" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -264,7 +293,7 @@ test "saves replace the previous looks and a legacy hero outfit migrates" {
     var next = migrated;
     material(&next, .stone).red = 9;
     next.leaves.pattern = .peat;
-    next.water.transparency = 64;
+    next.liquids.murkwater.shallows = .{ .opacity = 64, .hue = -120, .red = 35 };
     next.water.fade_height = 2.5;
     try saveTo(next, tmp.dir);
     try std.testing.expectEqual(next, try readFrom(tmp.dir));
@@ -286,9 +315,11 @@ test "old looks inherit bundled strata, water and material finishes" {
     const old = try parseLooks("{}");
     try std.testing.expectEqual(bundled.strata, old.strata);
     try std.testing.expectEqual(bundled.water, old.water);
+    try std.testing.expectEqual(bundled.liquids, old.liquids);
     const customized = try parseLooks("{\"water\":{\"reflection\":0,\"transparency\":200},\"snail_shell\":{\"red\":144,\"green\":115,\"blue\":87},\"cape\":{\"red\":145,\"green\":162,\"blue\":115,\"metalness\":23,\"shininess\":171}}");
     try std.testing.expectEqual(@as(f32, 0), customized.water.reflection);
-    try std.testing.expectEqual(@as(f32, 100), customized.water.transparency);
+    try std.testing.expectEqual(@as(f32, 0), customized.liquids.clear.deep.opacity);
+    try std.testing.expectEqual(bundled.liquids.murkwater, customized.liquids.murkwater);
     try std.testing.expectEqual(bundled.water.fade_height, customized.water.fade_height);
     try std.testing.expectEqual(wardrobe.neutral, customized.snail_shell.shininess);
     try std.testing.expectEqual(@as(u8, 23), customized.cape.metalness);

@@ -137,7 +137,10 @@ pub fn closeLadders(ground: *terrain.Ground, layout: *const Layout) bool {
 
 pub fn fitsIn(c: *const Layout, ground: *const terrain.Ground, p: V, radius: f32, passage: ?usize) bool {
     if (!c.floor.inset(radius).contains(p.x, p.z)) return false;
-    const deck = bridgeSupport(c, p, p.y);
+    return fitsWithDeck(c, ground, p, bridgeSupport(c, p, p.y), radius, passage);
+}
+
+fn fitsWithDeck(c: *const Layout, ground: *const terrain.Ground, p: V, deck: ?f32, radius: f32, passage: ?usize) bool {
     if (deck) |y| {
         if (!ground.clearsAboveWithRadius(p.x, p.z, y, radius)) return false;
     } else if (!ground.fitsBodyWithRadius(p.x, p.z, p.y, radius)) return false;
@@ -172,11 +175,7 @@ pub fn nearestInWindow(c: *const Layout, ground: *const terrain.Ground, target: 
         const x, const z = terrain.center(index);
         const d = distSquaredXZ(v(x, 0, z), target);
         if (d >= distance) continue;
-        var pos = v(x, ground.rise(x, z), z);
-        if (allow != null) {
-            if (bridgeSupport(c, pos, target.y)) |deck| pos.y = @max(pos.y, deck);
-        }
-        if (!fitsIn(c, ground, pos, actor_radius, null)) continue;
+        const pos = groundLanding(c, ground, x, z, if (allow != null) target.y else null) orelse continue;
         if (allow) |accept| if (!accept(context, pos)) continue;
         best = pos;
         distance = d;
@@ -213,19 +212,23 @@ pub fn startIn(c: *const Layout, ground: *const terrain.Ground, target: V) ?V {
             const tolerance = for (c.bridges.constSlice()) |span| {
                 if (span.planks != null and span.support(p.x, p.z, target.y) == deck) break bridge.max_flex + touch_eps;
             } else touch_eps;
-            if (@abs(deck - target.y) <= tolerance and
-                ground.clearsAboveWithRadius(p.x, p.z, p.y, actor_radius) and
-                clearOfPropsAbove(c, ground, p, deck, actor_radius)) return p;
+            if (@abs(deck - target.y) <= tolerance and fitsWithDeck(c, ground, p, deck, actor_radius, null)) return p;
         }
     }
     var x = target.x;
     var z = target.z;
     c.walkable().clamp(&x, &z);
     const start = v(x, ground.rise(x, z), z);
-    var p = moveStep(c, ground, start, start, actor_radius);
-    p.y = ground.rise(p.x, p.z);
-    if (!ground.fitsBody(p.x, p.z, p.y) or !clearOfProps(c, ground, p)) return null;
-    return p;
+    const p = moveStep(c, ground, start, start, actor_radius);
+    return groundLanding(c, ground, p.x, p.z, null);
+}
+
+fn groundLanding(c: *const Layout, ground: *const terrain.Ground, x: f32, z: f32, height: ?f32) ?V {
+    if (!c.walkable().contains(x, z)) return null;
+    var p = v(x, ground.rise(x, z), z);
+    const deck = bridgeSupport(c, p, @max(p.y, height orelse p.y));
+    if (deck) |y| p.y = @max(p.y, y);
+    return if (fitsWithDeck(c, ground, p, deck, actor_radius, null)) p else null;
 }
 
 pub fn displaced(a: V, b: V) bool {
@@ -383,6 +386,13 @@ pub const Interval = struct {
 
 pub fn segmentNear(a: V, b: V, x: f32, z: f32, rx: f32, rz: f32) bool {
     return terrain.Rect.spanning(a, b).overlaps(.around(x, z, rx, rz));
+}
+
+pub fn boxContact(from: V, to: V, box: Block, radius: f32, low: f32, high: f32) ?Interval {
+    if (!segmentNearBox(from, to, box, radius * std.math.sqrt2)) return null;
+    var t = Interval{};
+    if (!t.footprint(from, to, box, radius, radius) or !t.slab(from.y, to.y, low, high)) return null;
+    return t;
 }
 
 pub fn segmentNearBox(a: V, b: V, box: Block, pad: f32) bool {

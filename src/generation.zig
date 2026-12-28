@@ -94,7 +94,6 @@ pub const GreatTwinnedToad = struct {
     seed_variation: u16 = 0,
 };
 
-// The factor for a three-step choice whose middle step is the plain size.
 pub fn sized(choice: anytype, small: f32, large: f32) f32 {
     return switch (@intFromEnum(choice)) {
         0 => small,
@@ -121,10 +120,7 @@ pub const FungalWarden = struct {
 };
 
 pub const FungalBrawler = struct {
-    pub const Head = enum { oyster, chanterelle };
-
     pose: enum { rest, guard, hook, pound } = .rest,
-    head: Head = .oyster,
     build: enum { lean, stout, heavy } = .stout,
     cap: enum { small, broad, huge } = .broad,
     frill: enum { smooth, wavy, ragged } = .wavy,
@@ -257,8 +253,8 @@ pub const Kind = std.meta.FieldEnum(Recipes);
 
 pub fn specimen(kind: Kind) bool {
     return switch (kind) {
-        .tree, .bush, .snag, .fungal_snag, .grass, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .hook_pole => true,
-        .mother_lantern, .fungal_warden, .fungal_brawler => false,
+        .tree, .bush, .snag, .fungal_snag, .grass, .flowers, .mushroom_cluster, .puffballs, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .hook_pole => true,
+        .mother_lantern, .fungal_warden, .fungal_oaf, .fungal_ravager => false,
     };
 }
 
@@ -291,13 +287,13 @@ pub const Style = union(enum) {
     flowers: Override(Flowers),
     mushroom_cluster: Override(Mushroom),
     puffballs: Override(Puffballs),
-    shelf_fungus: Override(Mushroom),
     broadcap: Override(Mushroom),
     bellcap: Override(Mushroom),
     tablecap: Override(Mushroom),
     great_twinned_toad: Override(GreatTwinnedToad),
     fungal_warden: Override(FungalWarden),
-    fungal_brawler: Override(FungalBrawler),
+    fungal_oaf: Override(FungalBrawler),
+    fungal_ravager: Override(FungalBrawler),
     luido: Override(Luido),
     wunda: Override(Wunda),
     wolf: Override(Wolf),
@@ -410,14 +406,14 @@ pub const Recipes = struct {
     flowers: Flowers = .{},
     mushroom_cluster: Mushroom = .{},
     puffballs: Puffballs = .{},
-    shelf_fungus: Mushroom = .{},
     broadcap: Mushroom = .{},
     bellcap: Mushroom = .{},
     tablecap: Mushroom = .{},
     mother_lantern: MotherLantern = .{},
     great_twinned_toad: GreatTwinnedToad = .{},
     fungal_warden: FungalWarden = .{},
-    fungal_brawler: FungalBrawler = .{},
+    fungal_oaf: FungalBrawler = .{},
+    fungal_ravager: FungalBrawler = .{},
     luido: Luido = .{},
     wunda: Wunda = .{},
     wolf: Wolf = .{},
@@ -482,6 +478,9 @@ pub const Recipes = struct {
 
     pub fn description(recipes: Recipes, kind: Kind, row: usize) [:0]const u8 {
         const seed = "Vary each specimen at its\nexisting site.";
+        const limbs = "Angle the dead limbs\nalong their length.";
+        const crown = "Change the number of\nprongs at the break.";
+        const roots = "Shape the exposed roots\nwhere they meet the ground.";
         return switch (kind) {
             .tree, .bush => switch (rowField(Tree, row)) {
                 .trunk => "Shape the main stem\nfrom root to crown.",
@@ -506,16 +505,16 @@ pub const Recipes = struct {
             },
             .snag => switch (rowField(Snag, row)) {
                 .trunk => "Change the path of\nthe broken trunk.",
-                .limbs => "Angle the dead limbs\nalong their length.",
-                .crown => "Change the number of\nprongs at the break.",
-                .roots => "Shape the exposed roots\nwhere they meet the ground.",
+                .limbs => limbs,
+                .crown => crown,
+                .roots => roots,
                 .seed_variation => seed,
             },
             .fungal_snag => switch (rowField(FungalSnag, row)) {
                 .trunk => "Change the path of\nthe rotting trunk.",
-                .limbs => "Angle the dead limbs\nalong their length.",
-                .crown => "Change the number of\nprongs at the break.",
-                .roots => "Shape the exposed roots\nwhere they meet the ground.",
+                .limbs => limbs,
+                .crown => crown,
+                .roots => roots,
                 .spread => "Set how far the fungus\nhas climbed the trunk.",
                 .shelves => "Size the shelves growing\nfrom the trunk.",
                 .caps => "Change the number of mushrooms\nat the foot and the break.",
@@ -525,7 +524,7 @@ pub const Recipes = struct {
                 .petal_shape => "Choose the outline of each petal.",
                 .bloom_size => "Scale the bloom at the stem tip.",
             },
-            .mushroom_cluster, .shelf_fungus, .broadcap, .bellcap, .tablecap => switch (rowField(Mushroom, row)) {
+            .mushroom_cluster, .broadcap, .bellcap, .tablecap => switch (rowField(Mushroom, row)) {
                 .cap_shape => "Shape the top of each cap.",
                 .cap_width => "Spread or narrow the caps.",
                 .stem_shape => "Change the thickness of the\nstem above its base.",
@@ -567,9 +566,8 @@ pub const Recipes = struct {
                 .growths => "Change the number of\nshelf mushrooms.",
                 .seed_variation => "Vary the skin, the bumps and\nthe edge of the cap.",
             },
-            .fungal_brawler => switch (rowField(FungalBrawler, row)) {
+            .fungal_oaf, .fungal_ravager => switch (rowField(FungalBrawler, row)) {
                 .pose => "Hold a pose from one of\nits attacks.",
-                .head => "Choose a one-sided oyster\nfan or a chanterelle trumpet.",
                 .build => "Change the girth of the body.",
                 .cap => "Size the cap.",
                 .frill => "Change how far the edge of\nthe cap ripples.",

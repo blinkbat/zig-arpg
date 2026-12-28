@@ -1,3 +1,4 @@
+const SceneView = @import("scene_view.zig").View;
 const World = @import("world.zig").World;
 const std = @import("std");
 const map_bundle = @import("map_bundle.zig");
@@ -19,25 +20,25 @@ const centipede = @import("twinned_centipede.zig");
 const melee = @import("melee.zig");
 const stone_art = @import("stone_art.zig");
 const figure_pose = @import("figure_pose.zig");
-const effects_art = @import("effects_art.zig");
+const effect_layer = @import("effect_layer.zig");
+const swipe_trail = @import("swipe_trail.zig");
+const effect_visibility = @import("effect_visibility.zig");
 const fungal_art = @import("fungal_hazard_art.zig");
 const hero_action = @import("hero_action.zig");
-const ailment_model = @import("ailments.zig");
 const wardrobe = @import("wardrobe.zig");
 const foe_model = @import("foe.zig");
 const cave = @import("cave.zig");
 const foe_kind = @import("foe_kind.zig");
 const progression = @import("progression.zig");
 
-const Layer = effects_art.Layer;
-const trail_segments = effects_art.trail_segments;
-const appendFoeSwooshes = effects_art.appendFoeSwooshes;
+const Layer = effect_layer.Layer;
+const trail_segments = swipe_trail.trail_segments;
+const appendFoeSwooshes = swipe_trail.appendFoeSwooshes;
 const FoePose = figure_pose.FoePose;
-const LampFace = stone_art.LampFace;
+const LampFace = @import("scene_view.zig").LampFace;
 const Props = stone_art.Props;
 const V = rl.Vector3;
 const v = V.init;
-const particleColor = @import("fx.zig").particleColor;
 
 const tau: f32 = std.math.tau;
 const canvas = @import("canvas.zig");
@@ -50,18 +51,18 @@ const ground_art = @import("ground_art.zig");
 
 pub const Pass = enum { view, sun };
 
-pub fn passView(scene: Props) grove_mesh.View {
+pub fn passView(scene: Props) SceneView {
     if (!scene.cull) return .all;
     return .of(rl.gl.rlGetMatrixProjection().m15 == 1, render_target.activeViewProjection());
 }
 
-pub fn world(grove: *const grove_mesh.Mesh, view: grove_mesh.View, pass: Pass, shader: rl.Shader, scene: Props) void {
+pub fn world(grove: *const grove_mesh.Mesh, view: SceneView, pass: Pass, shader: rl.Shader, scene: Props) void {
     // Raylib's untextured triangles inherit the last UV, including during shadow passes.
     rl.gl.rlTexCoord2f(0, 0);
     drawWorldCasters(grove, view, pass == .sun, shader, scene);
 }
 
-fn drawWorldCasters(grove: *const grove_mesh.Mesh, view: grove_mesh.View, casting: bool, shader: rl.Shader, scene: Props) void {
+fn drawWorldCasters(grove: *const grove_mesh.Mesh, view: SceneView, casting: bool, shader: rl.Shader, scene: Props) void {
     ground_art.ground(scene.ground, view, shader);
     stone_art.drawGateway(view, shader, scene);
     grove.draw(shader, view, if (casting) .static_shadows else .scene);
@@ -96,8 +97,43 @@ test "the regal slime's meshes stay within bounds through movement, a lunge, hea
     }
 }
 
-pub const ShadowUniform = enum { opacity, vertexOpacity, sceneryTime };
-pub const ShadowUniforms = render_target.Locations(ShadowUniform);
+test "a teleporting regal slime drains into the ground with its crown last and stays within bounds" {
+    var foe = foe_model.Foe.spawn(.regal_slime, v(2, 1, 3));
+    foe.state = .chase;
+    var body = paper.Mesh{};
+    defer body.deinit();
+    var membrane = paper.Mesh{};
+    defer membrane.deinit();
+    const rest = try slimeHeights(&foe, &body, &membrane);
+    foe.warp.coil = 1;
+    const coiled = try slimeHeights(&foe, &body, &membrane);
+    try std.testing.expect(coiled.gel > 1.1 * rest.gel and coiled.crown > rest.crown);
+    var last = coiled;
+    for (1..25) |step| {
+        foe.warp.depth = f(step) / 24;
+        const now = try slimeHeights(&foe, &body, &membrane);
+        try std.testing.expect(now.gel <= last.gel + 0.02 and now.crown <= last.crown + 0.02);
+        if (step <= 12) try std.testing.expect(now.crown > now.gel);
+        last = now;
+    }
+    try std.testing.expect(last.gel < 0.1 and last.crown < 0);
+}
+
+const SlimeHeights = struct { gel: f32, crown: f32 };
+
+fn slimeHeights(foe: *const foe_model.Foe, body: *paper.Mesh, membrane: *paper.Mesh) !SlimeHeights {
+    const pose = figure_pose.slimePose(foe.*, 0.3);
+    slime.dress(pose, .{}, body, membrane);
+    var top = SlimeHeights{ .gel = 0, .crown = pose.crownGlowCenter().y - foe.pos.y };
+    for (body.vertices.items) |vertex| try std.testing.expect(pose.bounds().contains(vertex.p));
+    for (membrane.vertices.items) |vertex| {
+        try std.testing.expect(pose.bounds().contains(vertex.p) and vertex.p.y >= foe.pos.y);
+        top.gel = @max(top.gel, vertex.p.y - foe.pos.y);
+    }
+    return top;
+}
+
+const ShadowUniforms = render_target.ShadowUniforms;
 
 const membrane_shadow: f32 = 0.5;
 
@@ -107,6 +143,7 @@ pub fn solidShadows(shader: rl.Shader, uniforms: ShadowUniforms) void {
 
 const bird = @import("bird.zig");
 const BirdPose = bird.Pose;
+const dragonfly = @import("dragonfly.zig");
 const RatPose = @import("rat.zig").Pose;
 const ChestPose = @import("chest.zig").Pose;
 const camper = @import("camper.zig");
@@ -341,7 +378,7 @@ test "fog door shows a moving veil on its own sight blocker and fades its shadow
         }
     }
     g.pos = v(0, 0, 25);
-    actors.prepare(&g, null, null, area);
+    actors.prepare(&g, .{}, area);
     try std.testing.expect(actors.fog_doors[0] == null);
 }
 
@@ -481,7 +518,8 @@ pub const Actors = struct {
     fog_doors: [arena.max_drawn_gates]?FogDoor = @splat(null),
     loose: std.BoundedArray(grove_mesh.Mesh.LoosePose, arena.max_props) = .{},
     boulder_count: usize = 0,
-    blasts: std.BoundedArray(effects_art.ShownBlast, effects_art.ShownBlast.capacity) = .{},
+    fragile_start: usize = 0,
+    blasts: std.BoundedArray(effect_visibility.ShownBlast, effect_visibility.ShownBlast.capacity) = .{},
     ladders: ground_art.Hanging = .{},
     mouths: [game.cave_capacity]?cave.Pose = @splat(null),
     vines: [game.cave_capacity]?cave.Pose = @splat(null),
@@ -489,8 +527,9 @@ pub const Actors = struct {
     vine_shadows: bool = false,
     foes: [foe_kind.slots]?Foe,
     visibility: [foe_kind.slots]f32,
-    fireballs: std.BoundedArray(effects_art.ShownFire, game.fireball_slots) = .{},
+    fireballs: std.BoundedArray(effect_visibility.ShownFire, game.fireball_slots) = .{},
     fade: ?*const @import("vision.zig").TerrainFade = null,
+    dragonflies: dragonfly.Swarm = @splat(null),
 
     pub const Foe = struct {
         pose: FoePose,
@@ -507,18 +546,27 @@ pub const Actors = struct {
 
     pub fn init(g: *const game.Game, area: *arena.Arena) Actors {
         var result: Actors = undefined;
-        result.prepare(g, null, null, area);
+        result.prepare(g, .{}, area);
         return result;
     }
 
     pub const Preview = struct { bridges: []const arena.bridge.Span, gates: []const arena.Gate, ground: ?*const arena.terrain.Ground = null };
 
-    pub fn prepare(result: *Actors, g: *const game.Game, fade: ?*const @import("vision.zig").TerrainFade, preview: ?Preview, area: *arena.Arena) void {
+    pub const Options = struct {
+        fade: ?*const @import("vision.zig").TerrainFade = null,
+        preview: ?Preview = null,
+        looks: ?*const wardrobe.Looks = null,
+        phase: f32 = 0,
+    };
+
+    pub fn prepare(result: *Actors, g: *const game.Game, options: Options, area: *arena.Arena) void {
+        const fade = options.fade;
+        const preview = options.preview;
         const hero = figure_pose.prepareHero(g, area);
         const ground = if (preview) |edit| edit.ground orelse area.groundMap() else area.groundMap();
         result.* = .{ .hero = hero.pose, .rig = hero.rig, .foes = undefined, .visibility = undefined, .fade = fade };
         for (g.fireballs.constSlice(), 0..) |ball, i| {
-            const shown = effects_art.visibleOpacity(g, ball.flight.tip, ball.opacity(), fade, area);
+            const shown = effect_visibility.visibleOpacity(g, ball.flight.tip, ball.opacity(), fade, area);
             if (shown > 0) result.fireballs.appendAssumeCapacity(.{ .index = i, .shown = shown });
         }
         for (&result.foes, &result.visibility, &g.foes, 0..) |*actor, *opacity, *foe, slot| {
@@ -526,20 +574,26 @@ pub const Actors = struct {
             opacity.* = 0;
             const shown = foe.bodyShown();
             if (shown == 0 or (preview == null and g.veiledInCloseUp(slot, area))) continue;
-            const seen = if (g.vision.everything) shown else effects_art.visibleOpacity(g, g.nearestPart(foe), shown, fade, area);
+            const seen = if (g.vision.everything) shown else effect_visibility.visibleOpacity(g, g.nearestPart(foe), shown, fade, area);
             opacity.* = if (seen == shown) seen else @max(seen, shown * g.beacon(foe, area));
             if (opacity.* == 0) continue;
-            const pose: FoePose = switch (foe.family()) {
+            var pose: FoePose = switch (foe.family()) {
                 .slime => .{ .slime = figure_pose.slimePose(foe.*, g.time) },
                 .pib => .{ .pib = figure_pose.pibPose(foe.*, g.time, area) },
                 .bloat => .{ .bloat = figure_pose.bloatPose(foe.*, g.time) },
                 .sporeling => .{ .sporeling = @import("sporeling.zig").Pose.of(foe, g.time) },
                 .corruptor => .{ .corruptor = @import("corruptor.zig").Pose.of(foe, g.time, preview != null).onGround(ground) },
+                .fungal_shambler => .{ .fungal_shambler = @import("fungal_shambler.zig").Pose.of(foe, g.time) },
+                .brain_mushroom => .{ .brain_mushroom = @import("brain_mushroom.zig").Pose.of(foe, g.time) },
                 .fungal_warden => .{ .fungal_warden = @import("fungal_warden.zig").Pose.of(foe, preview != null, g.time) },
-                .fungal_brawler => .{ .fungal_brawler = @import("fungal_brawler.zig").Pose.of(foe, g.time) },
+                inline .fungal_oaf, .fungal_ravager => |family| @unionInit(FoePose, @tagName(family), @import("fungal_brawler.zig").Pose.of(foe, g.time)),
                 .mimic => blk: {
                     const pose = @import("mimic.zig").Pose.of(foe, g.time);
                     break :blk .{ .mimic = if (g.grabber() == foe) pose.around(g.pos) else pose };
+                },
+                .quayside_scavenger => blk: {
+                    const pose = @import("quayside_scavenger.zig").Pose.of(foe, g.time);
+                    break :blk .{ .quayside_scavenger = if (g.grabber() == foe) pose.around(g.pos) else pose };
                 },
                 .fire_imp => .{ .fire_imp = @import("fire_imp.zig").Pose.of(foe, g.time, area) },
                 .skeleton_warrior => .{ .skeleton_warrior = @import("skeleton_warrior.zig").Pose.of(foe, g.time, area) },
@@ -550,6 +604,7 @@ pub const Actors = struct {
                 .larva => .{ .larva = foe.larvaPose(g.time) },
                 .great_twinned_toad => .{ .great_twinned_toad = foe.toadPose(preview != null).onGround(ground) },
             };
+            if (options.looks) |looks| dressFoe(&pose, looks, area.cuts(), options.phase);
             actor.* = .at(pose);
         }
         for (g.birds.constSlice(), 0..) |perched, i| {
@@ -567,12 +622,21 @@ pub const Actors = struct {
             pose.shadow_opacity = opacity;
             result.rats[i] = pose;
         }
+        if (preview == null) {
+            const vision = @import("vision.zig");
+            const rain = g.local_weather.mix(g.weather).landing().strength;
+            dragonfly.gather(&result.dragonflies, .{ .pos = g.pos, .vision = &g.vision, .fade = fade }, g.time, vision.hourOf(options.phase), rain, area);
+        }
         result.shrooms = fungal_art.shroomPoses(g, fade, area);
+        if (options.looks) |looks| for (&result.shrooms) |*optional| {
+            if (optional.*) |*pose| pose.glow = area.cuts().dyed(pose.fitting, pose.strain.crystal(), looks);
+        };
         const farthest = @import("vision.zig").day_radius + 2 * play_camera.height;
         for (g.campers.constSlice(), 0..) |*c, i| {
             var pose = c.pose(g.time);
             if (preview == null and !g.vision.everything and calc.distSquaredXZ(g.pos, pose.pos) > farthest * farthest) continue;
             pose.shadow_opacity = if (preview != null) 1 else g.vision.renderOpacity(g.pos, pose.pos, fade, area);
+            if (options.looks) |looks| pose.wear(looks.generators);
             result.campers[i] = pose;
         }
         for (g.chests.constSlice(), 0..) |c, i| {
@@ -614,7 +678,8 @@ pub const Actors = struct {
         const boulders = area.dropBoulders();
         const kegs = area.kegs();
         result.boulder_count = boulders.len;
-        result.loose.resize(boulders.len + kegs.len) catch unreachable;
+        result.fragile_start = boulders.len + kegs.len;
+        result.loose.resize(result.fragile_start + area.fragile().len) catch unreachable;
         for (boulders, result.loose.slice()[0..boulders.len]) |*b, *pose| {
             const motion = b.pose(area.groundMap());
             var sight = b.impactPoint();
@@ -635,7 +700,11 @@ pub const Actors = struct {
                 .opacity = b.presence * if (preview == null) g.vision.renderOpacity(g.pos, sight.subtract(v(0, arena.floor_y, 0)), fade, area) else 1,
             };
         }
-        for (kegs, result.loose.slice()[boulders.len..]) |*k, *pose| {
+        for (area.fragile(), result.loose.slice()[result.fragile_start..]) |*prop, *pose| {
+            const opacity = if (preview != null) 1 else if (prop.opacity == 0) 0 else prop.opacity * g.vision.renderOpacity(g.pos, prop.center(), fade, area);
+            pose.* = .{ .id = prop.id, .rolling = preview == null and prop.opacity < 1, .opacity = opacity };
+        }
+        for (kegs, result.loose.slice()[boulders.len..result.fragile_start]) |*k, *pose| {
             const seen = if (preview == null) g.vision.renderOpacity(g.pos, k.foot(), fade, area) else 1;
             pose.* = .{
                 .id = k.id,
@@ -645,7 +714,7 @@ pub const Actors = struct {
                 .opacity = k.presence() * seen,
             };
             const spent = k.flare() orelse continue;
-            if (seen > 0) result.blasts.append(.{ .at = k.heart(), .ground = k.box.bottom, .spent = spent, .seed = k.seed, .shown = seen }) catch {};
+            if (seen > 0) result.blasts.appendAssumeCapacity(.{ .at = k.heart(), .ground = k.box.bottom, .spent = spent, .seed = k.seed, .shown = seen });
         }
         for (g.caves.constSlice(), 0..) |c, i| {
             const sight = g.vision.renderOpacity(g.pos, c.at.target(), fade, area);
@@ -667,34 +736,16 @@ pub const Actors = struct {
         return @intFromFloat(@ceil(255 * unit));
     }
 
-    pub fn wear(a: *Actors, looks: *const wardrobe.Looks, cuts: *const wardrobe.Cuts, phase: f32) void {
-        for (&a.foes) |*optional| if (optional.*) |*actor| switch (actor.pose) {
-            .mother_lantern => |*pose| {
-                pose.look = .of(looks, cuts, pose.fitting);
-                actor.bounds = pose.bounds();
-            },
-            .great_twinned_toad => |*pose| {
-                if (pose.action) |*action| {
-                    if (action.idle > 0) {
-                        action.sleep = action.idle * placement.SpawnTime.night.weight(@import("vision.zig").hourOf(phase));
-                        action.squat -= action.sleep * 0.18;
-                    }
-                } else pose.recipe = looks.generators.with(pose.build.style).great_twinned_toad;
-                actor.bounds = pose.bounds();
-            },
-            .corruptor => |*pose| pose.bulbs = cuts.dyed(pose.fitting, .corruptor_bulbs, looks),
-            .fungal_warden => |*pose| {
-                pose.wear(cuts, looks);
-                actor.bounds = pose.bounds();
-            },
-            .fungal_brawler => |*pose| pose.wear(looks),
-            .larva => |*pose| pose.eyes = cuts.dyed(pose.fitting, .larva_eyes, looks),
-            else => {},
-        };
-        for (&a.shrooms) |*optional| if (optional.*) |*pose| {
-            pose.glow = cuts.dyed(pose.fitting, .neruj_crystal, looks);
-        };
-        for (&a.campers) |*optional| if (optional.*) |*pose| pose.wear(looks.generators);
+    fn dressFoe(foe: *FoePose, looks: *const wardrobe.Looks, cuts: *const wardrobe.Cuts, phase: f32) void {
+        foe.wear(looks, cuts);
+        if (foe.* != .great_twinned_toad) return;
+        const pose = &foe.great_twinned_toad;
+        if (pose.action) |*action| {
+            if (action.idle > 0) {
+                action.sleep = action.idle * placement.SpawnTime.night.weight(@import("vision.zig").hourOf(phase));
+                action.squat -= action.sleep * 0.18;
+            }
+        } else pose.recipe = looks.generators.with(pose.build.style).great_twinned_toad;
     }
 
     pub fn lantern(a: *const Actors) V {
@@ -706,35 +757,30 @@ pub const Actors = struct {
     }
 
     pub fn loosePoses(a: *const Actors) grove_mesh.Mesh.LoosePoses {
-        return .{ .boulders = a.boulderPoses(), .kegs = a.loose.constSlice()[a.boulder_count..] };
+        return .{
+            .boulders = a.boulderPoses(),
+            .kegs = a.loose.constSlice()[a.boulder_count..a.fragile_start],
+            .fragile = a.loose.constSlice()[a.fragile_start..],
+        };
     }
 
     pub fn sameCasters(a: *const Actors, b: *const Actors) bool {
         inline for (std.meta.fields(Actors)) |field| {
-            if (comptime std.mem.eql(u8, field.name, "loose") or std.mem.eql(u8, field.name, "fireballs") or std.mem.eql(u8, field.name, "blasts")) continue;
+            if (comptime std.mem.eql(u8, field.name, "loose") or std.mem.eql(u8, field.name, "fireballs") or std.mem.eql(u8, field.name, "blasts") or std.mem.eql(u8, field.name, "dragonflies")) continue;
             if (!std.meta.eql(@field(a, field.name), @field(b, field.name))) return false;
         }
         return calc.sameItems(grove_mesh.Mesh.LoosePose, a.loose.constSlice(), b.loose.constSlice());
     }
 
-    pub fn castShadows(a: *const Actors, figures: *const Figures, view: grove_mesh.View, shader: rl.Shader, uniforms: ShadowUniforms) void {
+    pub fn castShadows(a: *const Actors, figures: *const Figures, view: SceneView, shader: rl.Shader, uniforms: ShadowUniforms) void {
         solidShadows(shader, uniforms);
         ground_art.hangingLadders(&a.ladders, view, shader, null);
         _ = paper.beginVertexArrays(shader, rl.gl.rlGetTextureIdDefault());
         const hero_visible = view != .lamp or a.hero.inView(view.lamp);
-        var faded = std.BoundedArray(*const paper.Mesh, Figures.shadow_batches.len){};
-        inline for (Figures.shadow_batches) |name| {
-            const batch = &@field(figures, name);
-            if (batch.bounds) |bounds| {
-                if (view.seesSphere(bounds.center, bounds.radius)) faded.appendAssumeCapacity(&batch.mesh);
-            }
-        }
-        if (hero_visible or faded.len != 0 or a.chest_shadows or a.mouth_shadows or a.vine_shadows) {
+        const faded = figures.shadowMeshes(a, view);
+        if (hero_visible or faded.len != 0) {
             uniforms.put(shader, .vertexOpacity, true);
             for (faded.constSlice()) |mesh| mesh.drawBound();
-            if (a.mouth_shadows) figures.mouths.mesh.drawBound();
-            if (a.vine_shadows) figures.vines.mesh.drawBound();
-            if (a.chest_shadows) figures.chests.mesh.drawBound();
             if (hero_visible) figures.hero.drawBound();
             uniforms.put(shader, .vertexOpacity, false);
         }
@@ -768,7 +814,7 @@ pub const Actors = struct {
     }
 
     pub fn castLamp(a: *const Actors, grove: *const grove_mesh.Mesh, figures: *const Figures, face: LampFace, shader: rl.Shader, uniforms: ShadowUniforms, scene: Props) void {
-        const view: grove_mesh.View = .{ .lamp = face };
+        const view: SceneView = .{ .lamp = face };
         drawWorldCasters(grove, view, true, shader, scene);
         grove.drawMovingShadows(shader, view, a.loosePoses(), uniforms);
         a.castShadows(figures, view, shader, uniforms);
@@ -834,6 +880,7 @@ pub fn Fixtures(comptime Figure: type, comptime slots: usize, comptime emit: fn 
 pub const Figures = struct {
     birds: Crowd(BirdPose, game.flock_capacity) = .{},
     flyers: Crowd(BirdPose, weather.mixed_flyers) = .{},
+    dragonflies: Crowd(dragonfly.Pose, dragonfly.capacity) = .{},
     rats: Crowd(RatPose, game.pack_capacity) = .{},
     shrooms: Fixtures(fungal_art.ShroomPose, @import("fungal_hazards.zig").Fungi.shroom_capacity, fungal_art.ShroomPose.append) = .{},
     campers: Cached(camper.Pose, game.camper_capacity, struct {
@@ -906,18 +953,30 @@ pub const Figures = struct {
         workers.each(changed.slots.len, &Dress{ .figures = figures, .changed = changed }, Dress.run);
     }
 
-    const shadow_batches = .{ "birds", "rats", "shrooms", "campers", "bridges", "iron_gates", "fog_doors" };
+    const shadow_batches = .{ "birds", "rats", "shrooms", "campers", "bridges", "iron_gates", "fog_doors", "mouths", "vines", "chests" };
+    const ShadowMeshes = std.BoundedArray(*const paper.Mesh, shadow_batches.len);
+
+    fn shadowMeshes(figures: *const Figures, a: *const Actors, view: SceneView) ShadowMeshes {
+        const flags = .{ .mouths = a.mouth_shadows, .vines = a.vine_shadows, .chests = a.chest_shadows };
+        var visible = ShadowMeshes{};
+        inline for (shadow_batches) |name| {
+            const batch = &@field(figures, name);
+            const enabled = if (@hasField(@TypeOf(flags), name)) @field(flags, name) else true;
+            if (enabled) if (batch.bounds) |bounds| {
+                if (view.seesSphere(bounds.center, bounds.radius)) visible.appendAssumeCapacity(&batch.mesh);
+            };
+        }
+        return visible;
+    }
 
     pub fn build(figures: *Figures, a: *const Actors, g: *const game.Game) !void {
         inline for (shadow_batches) |name| try @field(figures, name).rebuild(&@field(a, name), true);
         try figures.flyers.build(&g.local_weather.mix(g.weather).flyers());
-        try figures.chests.build(&a.chests);
-        try figures.mouths.build(&a.mouths);
-        try figures.vines.build(&a.vines);
+        try figures.dragonflies.build(&a.dragonflies);
         try figures.built.update(figures, a, g);
     }
 
-    pub fn buildFish(figures: *Figures, g: *const game.Game, fade: ?*const @import("vision.zig").TerrainFade, region: ?*const effects_art.Region) !void {
+    pub fn buildFish(figures: *Figures, g: *const game.Game, fade: ?*const @import("vision.zig").TerrainFade, region: ?*const effect_layer.Region) !void {
         const mesh = figures.fish.start();
         @import("fish.zig").appendAll(g.schools.constSlice(), g.time, &g.vision, fade, region, mesh);
         try mesh.upload();
@@ -1006,13 +1065,13 @@ test "chest vertices fade their shadow with sight and keep their surface color" 
     defer mesh.deinit();
     var time: f32 = 0;
     for ([_]V{ nearby, distant }, [_]f32{ 1, 0 }) |pos, expected| {
-        actors.prepare(&g, &fade, null, area);
+        actors.prepare(&g, .{ .fade = &fade }, area);
         const before = actors.chests[0].?.shadow_opacity;
         g.pos = pos;
         g.vision.reveal(g.pos, area);
         time += vision.TerrainFade.seconds / 2;
         _ = fade.update(&g.vision, time, area.version());
-        actors.prepare(&g, &fade, null, area);
+        actors.prepare(&g, .{ .fade = &fade }, area);
         const step = actors.chests[0].?;
         try std.testing.expect(step.shadow_opacity > 0 and step.shadow_opacity < 1);
         try std.testing.expect(actors.chest_shadows);
@@ -1024,7 +1083,7 @@ test "chest vertices fade their shadow with sight and keep their surface color" 
         }
         time += vision.TerrainFade.seconds;
         _ = fade.update(&g.vision, time, area.version());
-        actors.prepare(&g, &fade, null, area);
+        actors.prepare(&g, .{ .fade = &fade }, area);
         try std.testing.expectEqual(expected, actors.chests[0].?.shadow_opacity);
         try std.testing.expectEqual(expected > 0, actors.chest_shadows);
     }
@@ -1045,7 +1104,7 @@ test "a cave door and its vines stay whole out of sight and take their fog from 
     g.pos = site.point(0, 0, 14);
     try std.testing.expectEqual(@as(f32, 0), g.vision.renderOpacity(g.pos, site.target(), null, area));
     var actors: Actors = undefined;
-    actors.prepare(&g, null, null, area);
+    actors.prepare(&g, .{}, area);
     try std.testing.expect(!actors.mouth_shadows and !actors.vine_shadows);
     var found: usize = 0;
     for (actors.mouths, actors.vines) |mouth, vine| for ([_]?cave.Pose{ mouth, vine }, 0..) |optional, part| {
@@ -1074,14 +1133,14 @@ test "a cave door and its vines stay whole out of sight and take their fog from 
         g.vision.reveal(pos, area);
         time += vision.TerrainFade.seconds / 2;
         _ = fade.update(&g.vision, time, area.version());
-        actors.prepare(&g, &fade, null, area);
+        actors.prepare(&g, .{ .fade = &fade }, area);
         const shadow = actors.mouths[index].?.shadow_opacity;
         try std.testing.expect(shadow > 0 and shadow < 255);
         try std.testing.expectEqual(shadow, actors.vines[index].?.shadow_opacity);
         try std.testing.expect(actors.mouth_shadows and actors.vine_shadows);
         time += vision.TerrainFade.seconds;
         _ = fade.update(&g.vision, time, area.version());
-        actors.prepare(&g, &fade, null, area);
+        actors.prepare(&g, .{ .fade = &fade }, area);
         try std.testing.expectEqual(visible, actors.mouth_shadows);
         try std.testing.expectEqual(visible, actors.vine_shadows);
     }
@@ -1111,7 +1170,7 @@ test "a felled bridge keeps its terrain coverage beyond the lantern" {
     var actors: Actors = undefined;
     for ([_]f32{ vision.TerrainFade.seconds / 2, vision.TerrainFade.seconds * 2 }) |time| {
         _ = fade.update(&g.vision, time, area.version());
-        actors.prepare(&g, &fade, null, area);
+        actors.prepare(&g, .{ .fade = &fade }, area);
         const landed = actors.bridges[0] orelse return error.TestUnexpectedResult;
         try std.testing.expect(landed.span.landed());
         try std.testing.expect(actors.bridges[1] == null);
@@ -1249,6 +1308,25 @@ test "figure uploads follow individual poses and retry only unfinished meshes" {
     try std.testing.expectEqual([2]usize{ 3, 4 }, uploads.foes);
 }
 
+test "lamp face culling respects cave and chest shadow flags and draw order" {
+    const figures = try std.testing.allocator.create(Figures);
+    defer std.testing.allocator.destroy(figures);
+    inline for (Figures.shadow_batches) |name| @field(figures, name).bounds = null;
+    figures.mouths.bounds = .{ .center = v(0, 0, 6), .radius = 1 };
+    figures.vines.bounds = figures.mouths.bounds;
+    figures.chests.bounds = .{ .center = v(0, 0, -6), .radius = 1 };
+    var actors: Actors = undefined;
+    actors.mouth_shadows = true;
+    actors.vine_shadows = false;
+    actors.chest_shadows = true;
+    const view = SceneView{ .lamp = .{ .origin = v(0, 0, 0), .direction = v(0, 0, 1), .near = 0.24, .far = 8 } };
+    const front = figures.shadowMeshes(&actors, view);
+    try std.testing.expectEqualSlices(*const paper.Mesh, &.{&figures.mouths.mesh}, front.constSlice());
+    actors.vine_shadows = true;
+    const all = figures.shadowMeshes(&actors, .all);
+    try std.testing.expectEqualSlices(*const paper.Mesh, &.{ &figures.mouths.mesh, &figures.vines.mesh, &figures.chests.mesh }, all.constSlice());
+}
+
 test "lamp face culling keeps straddling geometry, rolled swords and fallen figures" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -1300,7 +1378,7 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     try std.testing.expectEqual(2 * trail_segments, layers.items.len);
     const alpha = layers.items[0].color.a;
     try std.testing.expect(alpha > 0);
-    const tips = effects_art.foeEdges(.twinned_centipede, foe, null, g.time, area);
+    const tips = swipe_trail.foeEdges(.twinned_centipede, foe, null, g.time, area);
     for (tips.constSlice(), 0..) |edge, side| {
         try std.testing.expectEqual(edge[1], layers.items[side * trail_segments].shape.quad[1]);
     }
@@ -1319,17 +1397,17 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     var actors: Actors = undefined;
     g.vision.fillRows(0, vision.side, .blank);
     _ = fade.update(&g.vision, 0, 1);
-    actors.prepare(&g, &fade, null, area);
+    actors.prepare(&g, .{ .fade = &fade }, area);
     try std.testing.expect(actors.foes[0] == null);
     g.vision.fillRows(0, vision.side, .white);
     const duration = vision.TerrainFade.seconds;
     _ = fade.update(&g.vision, duration * 0.5, 1);
-    actors.prepare(&g, &fade, null, area);
+    actors.prepare(&g, .{ .fade = &fade }, area);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), actors.visibility[0], 0.005);
     _ = fade.update(&g.vision, duration, 1);
     g.vision.fillRows(0, vision.side, .blank);
     _ = fade.update(&g.vision, duration * 1.5, 1);
-    actors.prepare(&g, &fade, null, area);
+    actors.prepare(&g, .{ .fade = &fade }, area);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), actors.visibility[0], 0.005);
     g.vision.revealAll();
     foe.hp = 0;
@@ -1337,49 +1415,6 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), Actors.init(&g, area).visibility[0], 0.001);
     foe.slain = centipede.corpse_hold + centipede.fade_time;
     try std.testing.expect(Actors.init(&g, area).foes[0] == null);
-}
-
-test "every effect layer's bounds hold the points it paints" {
-    var g = game.Game{};
-    g.gas[0] = .{ .remaining = ailment_model.GasCloud.lifetime };
-    const camera = play_camera.at(g.pos, 10);
-    const area = try arena.testArena();
-    defer area.destroy();
-    var effects: effects_art.EffectLayers = undefined;
-    effects.prepare(&g, camera, area.braziers(), &@splat(1), area, null, null, .{});
-    var puffs: usize = 0;
-    for (effects.buffer[0..effects.count]) |layer| {
-        const b = layer.bounds();
-        switch (layer.shape) {
-            .bubble => unreachable,
-            .puff => |puff| {
-                puffs += 1;
-                for (effects_art.blob(2, 5, puff.center, puff.radii, puff.turn)) |row| for (row) |p| try std.testing.expect(rl.math.vector3Distance(p, b.center) <= b.radius + 1e-5);
-            },
-            .vapor, .quad => |points| {
-                const up = rl.math.vector3Subtract(points[0], b.center);
-                const right = rl.math.vector3Subtract(points[1], b.center);
-                for (0..16) |k| {
-                    const a = tau * f(k) / 16;
-                    const rim = rl.math.vector3Add(b.center, rl.math.vector3Add(rl.math.vector3Scale(right, @cos(a)), rl.math.vector3Scale(up, @sin(a))));
-                    if (layer.shape == .vapor) try std.testing.expect(rl.math.vector3Distance(rim, b.center) <= b.radius + 1e-5);
-                }
-                for (points) |p| try std.testing.expect(rl.math.vector3Distance(p, b.center) <= b.radius + 1e-5);
-            },
-        }
-    }
-    try std.testing.expect(puffs > 0 and effects.count > puffs);
-}
-
-test "particle highlights cool and fade through the tail of a brief burst" {
-    const base = rgb(effects_art.blood_color);
-    const start = particleColor(base, 1);
-    const mid = particleColor(base, 0.5);
-    const tail = particleColor(base, 0.02 / 0.14);
-    try std.testing.expect(start.r > mid.r and mid.r > tail.r);
-    try std.testing.expect(f(tail.b) / f(tail.r) > f(base.b) / f(base.r));
-    try std.testing.expect(start.a == 255 and tail.a > 0 and tail.a < mid.a);
-    try std.testing.expectEqual(@as(u8, 0), particleColor(base, 0).a);
 }
 
 test "the textured heavy blade agrees with gameplay contact geometry through impact" {
@@ -1423,7 +1458,7 @@ test "spear thrusts keep the model, trail and hit segment together at contact" {
 
         var buffer: [trail_segments]Layer = undefined;
         var layers = std.ArrayListUnmanaged(Layer).initBuffer(&buffer);
-        effects_art.appendSwoosh(&g, g.face, &layers, .preview);
+        swipe_trail.appendSwoosh(&g, g.face, &layers, .preview);
         try std.testing.expectEqual(trail_segments, layers.items.len);
         try std.testing.expect(rl.math.vector3Distance(tip, layers.items[0].shape.quad[1]) < 0.0001);
     }

@@ -97,7 +97,7 @@ test "the sword tip waits for the Tome to close and follows a left-hand equip" {
     try std.testing.expect(!g.traveler.tips.sword.active);
 }
 
-test "bow and buckler tips pause once per pickup and dismiss separately" {
+test "bow, buckler and flask tips pause once per pickup and dismiss separately" {
     const hud = @import("hud.zig");
     const hud_tips = @import("hud_tips.zig");
     var g = Game{};
@@ -106,8 +106,9 @@ test "bow and buckler tips pause once per pickup and dismiss separately" {
     try std.testing.expect(!g.tutorialPauses());
     var loot = Loot.one(.bow);
     loot.set(.buckler, 1);
+    loot.set(.empty_flask, 1);
     game_hero.acquire(&g.traveler, loot);
-    inline for (.{ Game.Tutorial.bow, Game.Tutorial.buckler }) |tip| {
+    inline for (.{ Game.Tutorial.bow, Game.Tutorial.buckler, Game.Tutorial.empty_flask }) |tip| {
         try std.testing.expectEqual(tip, g.tutorial(true).?);
         try std.testing.expect(hud_tips.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade / 2));
         try std.testing.expectEqual(tip, g.tutorial(false).?);
@@ -150,6 +151,51 @@ test "first pickups stack, repeat toasts stack by item and both expire independe
     try std.testing.expectEqual(@as(f32, 0), g.traveler.loot_notices.time);
     game_hero.acquire(&g.traveler, .one(.cracked_fragment));
     try std.testing.expect(g.traveler.loot_notices.popups.len == 0 and g.traveler.loot_notices.toasts.len == 1);
+}
+
+test "the mana flask stays locked until a second charge, then joins the belt once" {
+    const BeltItem = @import("consumables.zig").BeltItem;
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    for ([_]progression.Character{ .new_game, .{ .flask_life = 0, .belt = .{ .index = 1 } } }) |saved| {
+        game_rest.restoreCharacter(&g, saved);
+        const hero = &g.traveler;
+        try std.testing.expect(!hero.hasManaFlask() and hero.belt.slotOf(.mana) == null);
+        try std.testing.expectEqual(BeltItem.life, hero.belt.current().?);
+        try std.testing.expect(hero.life_flasks == hero.flask_capacity and hero.mana_flasks == 0);
+        game_fixture.seatedAtCrystal(&g);
+        try std.testing.expect(!game_rest.allotFlasks(&g, 0));
+
+        game_hero.acquire(hero, .one(.empty_flask));
+        try std.testing.expect(hero.hasManaFlask() and hero.belt.slotOf(.mana) != null);
+        try std.testing.expectEqual(BeltItem.life, hero.belt.current().?);
+        try std.testing.expect(game_rest.allotFlasks(&g, 0));
+        try std.testing.expectEqual(hero.flask_capacity, hero.mana_flasks);
+
+        hero.belt.remove(.mana);
+        game_hero.acquire(hero, .one(.empty_flask));
+        try std.testing.expect(hero.belt.slotOf(.mana) == null);
+    }
+}
+
+test "Empty Flasks add only available capacity and leave spent charges empty" {
+    var g = Game{};
+    game_rest.restoreCharacter(&g, .{ .flask_capacity = 254, .flask_life = 0 });
+    g.traveler.mana_flasks = 0;
+    const loot = Loot{ .counts = .{ .empty_flask = 2 } };
+    game_hero.acquire(&g.traveler, loot);
+    try std.testing.expectEqual(@as(u8, 255), g.traveler.flask_capacity);
+    try std.testing.expectEqual(@as(u8, 1), g.traveler.flask_life);
+    try std.testing.expectEqual(@as(u8, 0), g.traveler.life_flasks);
+    try std.testing.expectEqual(@as(u8, 0), g.traveler.mana_flasks);
+    try std.testing.expectEqual(@as(u16, 1), g.traveler.loot_notices.popups.constSlice()[0].count);
+    game_hero.acquire(&g.traveler, loot);
+    try std.testing.expectEqual(@as(usize, 0), g.traveler.loot_notices.toasts.len);
+    game_rest.refillFlasks(&g.traveler);
+    try std.testing.expectEqual(@as(u8, 1), g.traveler.life_flasks);
+    try std.testing.expectEqual(@as(u8, 254), g.traveler.mana_flasks);
 }
 
 test "a full pouch leaves no loot notice and a full purse keeps the item" {
@@ -240,14 +286,6 @@ test "ranged hits wake night sleepers and restart pursuit beyond normal sight ra
     try std.testing.expect(f.pos.z < 8);
 
     g.current.weapon = .wand;
-    f.* = .spawn(.spine_spitter, v(0, 0, 4));
-    for (0..ticksOf(1)) |_| game_foes.advanceFoe(&g, f, area);
-    try std.testing.expectEqual(@as(f32, 1), f.sleep_weight);
-    game_attack.dischargeArc(&g, false, area);
-    try std.testing.expect(f.state == .stagger);
-    for (0..ticksOf(stagger_time)) |_| game_foes.advanceFoe(&g, f, area);
-    try std.testing.expect(f.hp < f.max_hp and f.state == .chase);
-
     f.* = .spawn(.golem, v(0, 0, 8));
     f.headHome();
     game_projectiles.fireBolt(&g, area);
@@ -264,6 +302,9 @@ test "crystal gains, spells and loadout survive death while carried fragments go
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.fresh(area);
+    game_hero.acquire(&g.traveler, .{ .counts = .{ .empty_flask = 2 } });
+    try std.testing.expectEqual(@as(u8, 3), g.traveler.flask_capacity);
+    try std.testing.expectEqual(@as(u8, 1), g.traveler.life_flasks);
     const spare = 11;
     g.traveler.fragments = spare;
     var priced = g.traveler.passives;
@@ -279,6 +320,8 @@ test "crystal gains, spells and loadout survive death while carried fragments go
     try std.testing.expect(game_rest.allocatePassive(&g, .vitality));
     try std.testing.expect(g.traveler.stats.maxHp() > before.maxHp());
     try std.testing.expect(game_rest.memorize(&g, .firebolt));
+    try std.testing.expectEqual(@as(u8, 3), g.traveler.life_flasks);
+    try std.testing.expect(!game_rest.allotFlasks(&g, 4));
     try std.testing.expect(game_rest.allotFlasks(&g, 1));
     g.traveler.loadout.put(.right, 0, .mace);
     g.traveler.pouch.counts.cracked_fragment = 6;
@@ -289,8 +332,8 @@ test "crystal gains, spells and loadout survive death while carried fragments go
     try std.testing.expectEqual(@as(u16, spare), game_rest.localBud(&g).?.fragments);
     try std.testing.expectEqual(Weapon.mace, g.weapon());
     try std.testing.expectEqual(progression.Spell.firebolt, g.traveler.memorized.?);
-    try std.testing.expectEqual(@as(u8, 1), game_hero.flaskCharges(&g.traveler, .life));
-    try std.testing.expectEqual(@as(u8, 2), game_hero.flaskCharges(&g.traveler, .mana));
+    try std.testing.expectEqual(1, g.traveler.beltCount(.life));
+    try std.testing.expectEqual(2, g.traveler.beltCount(.mana));
     try std.testing.expect(g.traveler.passives.has(.strength) and g.traveler.passives.has(.vitality));
     try std.testing.expectEqual(g.traveler.stats.maxHp(), g.traveler.hp);
 }
@@ -418,6 +461,33 @@ test "a later death replaces the bud on clear ground or clears it with no Fragme
     game_rest.rise(&g, area);
     game_harm.die(&g, area);
     try std.testing.expect(g.traveler.bud == null);
+}
+
+test "a worn Mourner's Ring keeps every Fragment through one death, then breaks" {
+    var map = World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    var rings = g.traveler.rings;
+    rings.unlocked = 3;
+    rings.collect(.mourners_ring);
+    rings.wear(2, .mourners_ring);
+    g.traveler.editRings(rings);
+    g.traveler.fragments = 0;
+    game_harm.die(&g, area);
+    game_rest.rise(&g, area);
+    try std.testing.expectEqual(@as(?usize, 2), g.traveler.rings.slotOf(.mourners_ring));
+    g.traveler.fragments = 137;
+    game_harm.die(&g, area);
+    game_rest.rise(&g, area);
+    try std.testing.expectEqual(@as(@TypeOf(g.traveler.fragments), 137), g.traveler.fragments);
+    try std.testing.expect(g.traveler.bud == null and !g.traveler.rings.owns(.mourners_ring));
+    try std.testing.expect(g.traveler.rings.valid());
+    game_harm.die(&g, area);
+    game_rest.rise(&g, area);
+    try std.testing.expect(g.traveler.fragments == 0 and g.traveler.bud.?.fragments == 137);
 }
 
 test "resting moves the crystal seat clear of a returning fog door" {
@@ -683,7 +753,7 @@ test "the first damage popup waits through the hit reaction, then pauses once" {
     const time = g.time;
     const timer = g.current.timer;
     const paused_phase = phase;
-    driver.run(&g, &phase, 1, .{ .drink_flask = true }, true, null, area);
+    driver.run(&g, &phase, 1, .{ .use_item = true }, true, null, area);
     try std.testing.expectEqual(time, g.time);
     try std.testing.expectEqual(timer, g.current.timer);
     try std.testing.expectEqual(paused_phase, phase);

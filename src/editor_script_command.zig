@@ -162,7 +162,7 @@ pub fn actionTip(action: script.ActionKind) ?[]const u8 {
     return switch (action) {
         .open_dialog => "Start at the chosen line. Later actions wait for the dialogue to close.",
         .open_shop => "Open a shop. Later actions wait for it to close.",
-        .clear_equipment => "Remove gear, arrows and the memorized spell. The player must collect equipment to unlock it again.",
+        .clear_equipment => "Remove gear, arrows and spell scrolls. The player must collect equipment and scrolls to use them again.",
         .collapse_boulders => "Take over the fall from the usual entry event. Wait for the group to settle before continuing.",
         .face_boulders => "Turn the hero toward the center of the linked group.",
         .collect_chest_item => "Give the hero the contents of the chest that fired this trigger.",

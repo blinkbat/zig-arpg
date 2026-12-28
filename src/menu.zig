@@ -885,7 +885,7 @@ test "the game menu returns to the title instead of quitting" {
 
 test "new game and continue select separate slots and replacing asks for confirmation" {
     var s = State{};
-    s.slots[0] = .{ .ready = .{ .area = map_names.boundedName("Mirevein Coast") } };
+    s.slots[0] = .{ .ready = .{ .area = map_names.boundedName("Brinewake Coast") } };
     const pos = v2(0, 0);
     const select = MenuInput{ .confirm = true };
     _ = s.update(select, true, pos, min_window, 0);
@@ -919,7 +919,7 @@ test "the slot image and text share a click target at compact and wide sizes" {
     for ([_]rl.Vector2{ min_window, v2(1920, 1080) }) |size| {
         const view = hud.View.fromPixels(size);
         var s = State{ .screen = .slots, .slot_mode = .continue_game };
-        s.slots[1] = .{ .ready = .{ .area = map_names.boundedName("Mirevein Coast") } };
+        s.slots[1] = .{ .ready = .{ .area = map_names.boundedName("Brinewake Coast") } };
         const box = s.slotLayout(view);
         const row = box.rowAt(1);
         try std.testing.expect(row.height >= Layout.thumbnail_height and row.x + row.width <= view.w);

@@ -244,7 +244,6 @@ pub const Settings = struct {
     }
 };
 
-// The film over the crystal close-up, whatever filter is chosen for play.
 pub const crystal_scene = blk: {
     @setEvalBranchQuota(10_000);
     var s = Settings{};
@@ -458,7 +457,6 @@ pub const Screen = struct {
         try s.prepareTarget(.{ .width = width, .height = height }, strength == 0);
     }
 
-    // An inset picture fills about a quarter of the screen, so it gets a quarter of the raster lines.
     const inset_share = 4;
 
     pub fn prepareSquare(s: *Screen, settings: *const Settings, side: i32) !f32 {

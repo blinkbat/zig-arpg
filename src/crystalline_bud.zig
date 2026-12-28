@@ -141,7 +141,7 @@ pub const Pose = struct {
     }
 
     pub fn drawGlow(p: Pose, camera: rl.Camera3D, time: f32, look: Look) void {
-        const effects = @import("effects_art.zig");
+        const effects = @import("effect_layer.zig");
         const forward = @import("render_target.zig").cameraForward(camera);
         const frame = effects.facing(forward);
         const at = p.center();

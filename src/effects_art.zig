@@ -15,7 +15,7 @@ const larva = @import("larva.zig");
 const mother_lantern = @import("mother_lantern.zig");
 const hazard_art = @import("lantern_hazard_art.zig");
 const fungal_art = @import("fungal_hazard_art.zig");
-const melee = @import("melee.zig");
+const pod_art = @import("volatile_spore_art.zig");
 const stone_art = @import("stone_art.zig");
 const figure_pose = @import("figure_pose.zig");
 const wardrobe = @import("wardrobe.zig");
@@ -25,12 +25,10 @@ const art = @import("art.zig");
 const ailment_model = @import("ailments.zig");
 const imp = @import("fire_imp.zig");
 const mimic = @import("mimic.zig");
-const warrior = @import("skeleton_warrior.zig");
-const arc = @import("arc.zig");
+const brain = @import("brain_mushroom.zig");
 const foe_kind = @import("foe_kind.zig");
 const foe_model = @import("foe.zig");
 const projectiles = @import("projectile.zig");
-
 const V = rl.Vector3;
 const v = V.init;
 const Color = rl.Color;
@@ -38,8 +36,6 @@ const fx = @import("fx.zig");
 const vision = @import("vision.zig");
 const TerrainFade = vision.TerrainFade;
 const toad = @import("great_twinned_toad.zig");
-const fungal = @import("fungal_warden.zig");
-const brawler = @import("fungal_brawler.zig");
 const camp = @import("camp.zig");
 const particleColor = fx.particleColor;
 const rgb = canvas.rgb;
@@ -49,9 +45,28 @@ const texCoord = canvas.texCoord;
 const quad = canvas.quad;
 const tint = paper.tint;
 const f = calc.number;
-
 const tau: f32 = std.math.tau;
 const Actors = art.Actors;
+
+const effect_layer = @import("effect_layer.zig");
+const liquids = @import("liquids.zig");
+const Region = effect_layer.Region;
+const reachesRegion = effect_layer.reachesRegion;
+const Layer = effect_layer.Layer;
+const deeperFirst = effect_layer.deeperFirst;
+const facing = effect_layer.facing;
+const paintHalo = effect_layer.paintHalo;
+const paintLayers = effect_layer.paintLayers;
+const cornerBounds = effect_layer.cornerBounds;
+const dropletReach = effect_layer.dropletReach;
+const paintDroplet = effect_layer.paintDroplet;
+const swipe_trail = @import("swipe_trail.zig");
+const trail_segments = swipe_trail.trail_segments;
+const max_foe_trails = swipe_trail.max_foe_trails;
+const appendSwoosh = swipe_trail.appendSwoosh;
+const appendFoeSwooshes = swipe_trail.appendFoeSwooshes;
+const effect_visibility = @import("effect_visibility.zig");
+const visibleOpacity = effect_visibility.visibleOpacity;
 
 fn fireClock(time: f32, bowl: arena.Brazier) f32 {
     return time + f(bowl.seed % 8191) * 0.007 + @mod(bowl.foot.x * 0.73 + bowl.foot.z * 0.47, tau);
@@ -102,44 +117,6 @@ pub fn drawCoals(time: f32, braziers: []const arena.Brazier, region: ?*const Reg
     }
 }
 
-fn solid(comptime rings: usize, comptime sides: usize, points: *const [rings][sides]V, colors: [rings]Color, forward: V) void {
-    var inside = v(0, 0, 0);
-    for (points) |row| for (row) |p| {
-        inside = rl.math.vector3Add(inside, p);
-    };
-    inside = rl.math.vector3Scale(inside, 1 / f(rings * sides));
-    for (0..rings - 1) |i| for (0..sides) |j| {
-        const k = (j + 1) % sides;
-        facet(.{ points[i][j], points[i][k], points[i + 1][k] }, .{ colors[i], colors[i], colors[i + 1] }, inside, forward);
-        facet(.{ points[i][j], points[i + 1][k], points[i + 1][j] }, .{ colors[i], colors[i + 1], colors[i + 1] }, inside, forward);
-    };
-}
-
-pub fn facesEye(corners: [3]V, inside: V, forward: V) bool {
-    const a, const b, const c = corners;
-    const n = paper.triNormal(a, b, c);
-    const outward = rl.math.vector3DotProduct(n, rl.math.vector3Subtract(paper.triCenter(a, b, c), inside));
-    return outward * rl.math.vector3DotProduct(n, forward) < 0;
-}
-
-fn facet(corners: [3]V, colors: [3]Color, inside: V, forward: V) void {
-    if (!facesEye(corners, inside, forward)) return;
-    for (corners, colors) |p, color| paper.colorVertex(p, color);
-}
-
-pub fn blob(comptime bands: usize, comptime sides: usize, center: V, radii: V, turn: f32) [bands + 1][sides]V {
-    var points: [bands + 1][sides]V = undefined;
-    for (&points, 0..) |*row, i| {
-        const theta = std.math.pi * f(i) / bands;
-        const stagger: f32 = if (i % 2 == 1) 0.5 else 0;
-        for (row, 0..) |*p, j| {
-            const a = turn + tau * (f(j) + stagger) / sides;
-            p.* = v(center.x + @sin(theta) * @cos(a) * radii.x, center.y + @cos(theta) * radii.y, center.z + @sin(theta) * @sin(a) * radii.z);
-        }
-    }
-    return points;
-}
-
 pub const FireMote = struct {
     pub const count = 5;
     const curl_width: f32 = 0.08;
@@ -179,9 +156,7 @@ const FireMotes = struct {
     bounds: paper.Bounds,
     cubes: [FireMote.count]struct { bounds: paper.Bounds, size: V, color: Color },
 
-    fn prepare(bowl: arena.Brazier, time: f32, sight: f32, region: ?*const Region) ?FireMotes {
-        const bounds = FireMote.bounds(bowl);
-        if (!reachesRegion(region, bounds)) return null;
+    fn prepare(bowl: arena.Brazier, time: f32, sight: f32, bounds: paper.Bounds) FireMotes {
         var motes = FireMotes{ .bounds = bounds, .cubes = undefined };
         const clock = fireClock(time, bowl);
         const tones: [2]u24 = if (bowl.flames()) .{ 0xff8939, 0xffce62 } else .{ 0x9fd0ec, 0xe2f5ff };
@@ -210,298 +185,6 @@ pub fn cubeBounds(center: V, size: V) paper.Bounds {
     return .{ .center = center, .radius = 0.5 * rl.math.vector3Length(size) };
 }
 
-pub const Region = @import("grove.zig").View;
-
-pub fn reachesRegion(region: ?*const Region, b: paper.Bounds) bool {
-    const view = region orelse return true;
-    return view.seesSphere(b.center, b.radius);
-}
-
-const Puff = struct {
-    center: V,
-    radii: V,
-    turn: f32,
-
-    fn bounds(puff: Puff) paper.Bounds {
-        return .{ .center = puff.center, .radius = @max(puff.radii.x, puff.radii.y, puff.radii.z) };
-    }
-};
-
-pub const Layer = struct {
-    shape: Shape,
-    color: Color,
-    depth: f32,
-
-    const Shape = union(enum) { quad: [4]V, vapor: [4]V, puff: Puff, bubble: Bubble };
-
-    fn init(shape: Shape, color: Color, forward: V) Layer {
-        const depth = switch (shape) {
-            .quad, .vapor => |points| sum: {
-                var depth: f32 = 0;
-                for (points) |p| depth += rl.math.vector3DotProduct(p, forward);
-                break :sum depth * 0.25;
-            },
-            .puff => |puff| rl.math.vector3DotProduct(puff.center, forward),
-            .bubble => |bubble| rl.math.vector3DotProduct(bubble.dome.center, forward),
-        };
-        return .{ .shape = shape, .color = color, .depth = depth };
-    }
-
-    pub fn vapor(center: V, right: V, up: V, color: Color, forward: V) Layer {
-        return init(.{ .vapor = .{ center.add(up), center.add(right), center.subtract(up), center.subtract(right) } }, color, forward);
-    }
-
-    pub fn bounds(layer: Layer) paper.Bounds {
-        return switch (layer.shape) {
-            .quad, .vapor => |points| cornerBounds(&points),
-            .puff => |puff| puff.bounds(),
-            .bubble => |bubble| bubble.dome.bounds(),
-        };
-    }
-};
-
-pub fn deeperFirst(comptime T: type) fn (void, T, T) bool {
-    return struct {
-        fn order(_: void, a: T, b: T) bool {
-            return a.depth > b.depth;
-        }
-    }.order;
-}
-
-pub const trail_segments = 8;
-const trail_inner: f32 = 0.82;
-const trail_fractions = [2]f32{ trail_inner, 1 };
-const trail_narrow: f32 = 0.98;
-const trail_glint = 0xf5e9ca;
-const trail_alpha: f32 = 145;
-
-// Newest first, inner then outer world point.
-const TrailEdges = [trail_segments + 1][2]V;
-const max_foe_trails: usize = @max(toad.head_order.len, @typeInfo(centipede.Pincers).array.len);
-
-fn appendTrail(edges: *const TrailEdges, color: u24, opacity: f32, forward: V, layers: *std.ArrayListUnmanaged(Layer)) void {
-    if (opacity <= 0) return;
-    const taper = (trail_narrow - trail_inner) / (1 - trail_inner);
-    for (0..trail_segments) |i| {
-        const tail = f(i) / trail_segments;
-        const age = f(i + 1) / trail_segments;
-        var glint = rgb(color);
-        glint.a = @intFromFloat(trail_alpha * (1 - tail) * opacity);
-        layers.appendAssumeCapacity(Layer.init(.{ .quad = .{
-            rl.math.vector3Lerp(edges[i][0], edges[i][1], taper * tail), edges[i][1],
-            edges[i + 1][1],                                             rl.math.vector3Lerp(edges[i + 1][0], edges[i + 1][1], taper * age),
-        } }, glint, forward));
-    }
-}
-
-pub fn appendSwoosh(g: *const game.Game, forward: V, layers: *std.ArrayListUnmanaged(Layer), space: enum { world, preview }) void {
-    if (g.current.action.strike() == null) return;
-    const t = g.actionProgress();
-    const swing = melee.swing(g.current.action == .heavy);
-    const start = swing.start;
-    const end = swing.end;
-    if (t <= start or t >= end) return;
-    const breath = g.motion.breathLift();
-    var edges: TrailEdges = undefined;
-    for (&edges, 0..) |*edge, i| {
-        const earlier = @max(start, t - f(i) / trail_segments * game.trail_fraction);
-        var stroke = figure_pose.heroStroke(g, earlier);
-        stroke.reach = melee.swipeReach(g.current.weapon, stroke.reach);
-        var body = figure_pose.heroBody(g, earlier, stroke);
-        if (space == .world and i > 0) body.pos = g.attackRootAt(earlier);
-        const blade = stroke.fittedBlade(g.current.left, breath);
-        for (edge, trail_fractions) |*out, fraction| {
-            out.* = body.pt(blade.point(fraction));
-        }
-        if (earlier == start) {
-            @memset(edges[i + 1 ..], edge.*);
-            break;
-        }
-    }
-    appendTrail(&edges, trail_glint, calc.window(t, start, start + 0.025, end - 0.038, end), forward, layers);
-}
-
-const SwipePhase = @FieldType(@import("foe.zig").FoeSwipe, "phase");
-
-// Seconds into the fast swing and since impact.
-const FoeSwing = struct { family: foe_kind.SwipeFamily, into: f32, after: f32, trail: f32 };
-
-pub fn foeSwing(foe: *const foe_model.Foe) ?FoeSwing {
-    const swipe = foe.swipe() orelse return null;
-    const family = swipe.family;
-    const blow = foe.attack();
-    const trail = game.trail_fraction * blow.tell;
-    const fast_from: f32 = switch (family) {
-        .fire_imp => return cutSwing(foe),
-        .great_twinned_toad => fast: {
-            if (foe.long_lash) return lashSwing(foe, swipe.phase);
-            if (foe.toadMove() == .slaps) return slapSwing(foe, swipe.phase, trail);
-            break :fast toad.snap;
-        },
-        .pib => figure_pose.pib_slam_start,
-        .mimic => mimic.commit,
-        .fungal_warden => fast: {
-            if (foe.currentMove(fungal.Move) == .slaps) return flurrySwing(foe, swipe.phase);
-            break :fast fungal.Whip.lash;
-        },
-        .fungal_brawler => foe.currentMove(brawler.Move).commit(),
-        .skeleton_warrior => warrior.Move.of(foe).commit(),
-        .golem => foe_model.golemCommit(foe.golemBlow().?),
-        .twinned_centipede => centipede.snapStart(blow.lunge > 0),
-        .larva => larva.snap_start,
-        .mother_lantern => mother_lantern.fastFrom(foe.lanternMove()),
-    };
-    const swing = blow.tell * (1 - fast_from);
-    return switch (swipe.phase) {
-        .windup => if (foe.attackProgress() <= fast_from) null else .{ .family = family, .into = blow.tell * (foe.attackProgress() - fast_from), .after = 0, .trail = trail },
-        .recover => recovering: {
-            const after = blow.recover * foe.recoverProgress();
-            break :recovering if (after >= trail) null else .{ .family = family, .into = swing + after, .after = after, .trail = trail };
-        },
-    };
-}
-
-fn cutSwing(foe: *const foe_model.Foe) ?FoeSwing {
-    const elapsed = foe.attackElapsed();
-    for (imp.cuts) |cut| {
-        const into = elapsed - cut.open;
-        const after = @max(0, elapsed - cut.close);
-        if (into > 0 and after < imp.slash_half) return .{ .family = .fire_imp, .into = into, .after = after, .trail = imp.slash_half };
-    }
-    return null;
-}
-
-fn lashSwing(foe: *const foe_model.Foe, phase: SwipePhase) ?FoeSwing {
-    if (phase == .recover) return null;
-    const elapsed = foe.attackProgress() * foe.attack().tell;
-    const into = elapsed - toad.snap * toad.lash_time;
-    const after = @max(0, elapsed - toad.lash_time);
-    const trail = game.trail_fraction * toad.lash_time;
-    if (into <= 0 or after >= trail) return null;
-    return .{ .family = .great_twinned_toad, .into = into, .after = after, .trail = trail };
-}
-
-fn flurrySwing(foe: *const foe_model.Foe, phase: SwipePhase) ?FoeSwing {
-    const t = foe.attackProgress();
-    const beat = fungal.Slaps.at(t) orelse return null;
-    const into = t * fungal.Slaps.tell - beat.start + if (phase == .recover) foe.attack().recover * foe.recoverProgress() else 0;
-    const after = @max(0, into - beat.time);
-    const trail = 0.6 * beat.time;
-    if (into <= 0 or after >= trail) return null;
-    return .{ .family = .fungal_warden, .into = into, .after = after, .trail = trail };
-}
-
-fn slapSwing(foe: *const foe_model.Foe, phase: SwipePhase, trail: f32) ?FoeSwing {
-    const blow = foe.attack();
-    const t = foe.attackProgress();
-    const beat = toad.Slap.at(t);
-    const elapsed = blow.tell * (t - beat.end) + if (phase == .recover) blow.recover * foe.recoverProgress() else 0;
-    const into = elapsed + blow.tell * toad.Slap.duration;
-    if (into <= 0 or elapsed >= trail) return null;
-    return .{ .family = .great_twinned_toad, .into = into, .after = @max(0, elapsed), .trail = trail };
-}
-
-fn rewind(past: *foe_model.Foe, foe: *const foe_model.Foe, seconds: f32, anchor: ?centipede.Head) void {
-    past.state = foe.state;
-    past.timer = foe.timer;
-    past.pos = if (anchor) |at| at.pos else foe.pos;
-    past.face = if (anchor) |at| at.face else foe.face;
-    if (foe.state == .recover) {
-        const blow = foe.attack();
-        const after = blow.recover * foe.recoverProgress();
-        if (seconds > after) {
-            past.state = .windup;
-            past.setWindupProgress(1 - (seconds - after) / blow.tell);
-            return;
-        }
-    }
-    past.timer += seconds;
-}
-
-pub fn foeEdges(family: foe_kind.SwipeFamily, past: *const foe_model.Foe, anchor: ?centipede.Head, time: f32, area: *arena.Arena) std.BoundedArray([2]V, max_foe_trails) {
-    var edges = std.BoundedArray([2]V, max_foe_trails){};
-    switch (family) {
-        .fire_imp => edges.appendAssumeCapacity(imp.Pose.of(past, time, area).edge()),
-        .mimic => {
-            const pose = mimic.Pose.of(past, time);
-            switch (past.currentMove(mimic.Move)) {
-                .reveal, .grab => {},
-                .bite => edges.appendAssumeCapacity(pose.jaw()),
-                .lash, .backhand => edges.appendAssumeCapacity(pose.edge(pose.side)),
-            }
-        },
-        .pib => edges.appendAssumeCapacity(figure_pose.pibPose(past.*, time, area).bladePoints(trail_fractions)),
-        .skeleton_warrior => edges.appendAssumeCapacity(warrior.Pose.of(past, time, area).blade()),
-        .golem => edges.appendAssumeCapacity(golem.swingPoints(golem.of(past.*, time), past.golemBlow().?, trail_fractions)),
-        .great_twinned_toad => {
-            const pose = past.toadPose(false).onGround(area.groundMap());
-            if (past.toadMove() == .slaps) {
-                const edge = pose.slapEdge(toad.Slap.at(past.attackProgress()).side);
-                edges.appendAssumeCapacity(.{ pose.fitPoint(edge[0], 0), pose.fitPoint(edge[1], 0) });
-                return edges;
-            }
-            for (toad.head_order) |paired| {
-                const tongue = pose.tongue(paired);
-                const offset = v(0, tongue.tip_radius * 0.83, 0);
-                edges.appendAssumeCapacity(.{ pose.fitPoint(tongue.tip().subtract(offset), 0), pose.fitPoint(tongue.tip().add(offset), 0) });
-            }
-        },
-        .larva => edges.appendAssumeCapacity(past.larvaPose(time).jaws()),
-        .fungal_warden => {
-            const pose = fungal.Pose.swinging(past);
-            const beat = if (past.currentMove(fungal.Move) == .slaps) fungal.Slaps.at(past.attackProgress()) else null;
-            const swung = if (beat) |b| b.side else fungal.whip_side;
-            for (0..fungal.sides.len) |side| if (swung == null or swung.? == side) edges.appendAssumeCapacity(pose.lashEdge(side));
-        },
-        .fungal_brawler => for (brawler.Pose.of(past, time).edges(past.currentMove(brawler.Move)).constSlice()) |edge| edges.appendAssumeCapacity(edge),
-        .mother_lantern => {
-            const pose = past.lanternPose();
-            const stabbing = past.lanternMove() == .stab;
-            edges.appendAssumeCapacity(if (stabbing) pose.spike() else pose.clawEdge(if (past.lantern_motion) |m| m.claw else 1, trail_fractions));
-        },
-        .twinned_centipede => {
-            const pose = past.centipedePose();
-            for (pose.pincers(anchor orelse past.centipedeHead(), pose.lead)) |jaw| {
-                edges.appendAssumeCapacity(.{ rl.math.vector3Lerp(jaw[1], jaw[2], 0.52), jaw[2] });
-            }
-        },
-    }
-    return edges;
-}
-
-pub fn appendFoeSwooshes(g: *const game.Game, visibility: *const [foe_kind.slots]f32, forward: V, layers: *std.ArrayListUnmanaged(Layer), area: *arena.Arena) void {
-    for (&g.foes, visibility, &g.foe_trails) |*foe, shown, *motion| {
-        if (shown == 0) continue;
-        const swing = foeSwing(foe) orelse continue;
-        var edges: [max_foe_trails]TrailEdges = undefined;
-        var count: usize = max_foe_trails;
-        var past = foe.*;
-        for (0..trail_segments + 1) |i| {
-            const back = @min(swing.into, f(i) / trail_segments * swing.trail);
-            const anchor = motion.previous(foe, back);
-            rewind(&past, foe, back, anchor);
-            const at = foeEdges(swing.family, &past, anchor, g.time - back, area);
-            count = @min(count, at.len);
-            for (at.constSlice(), 0..) |edge, j| edges[j][i] = edge;
-            if (back == swing.into) {
-                for (edges[0..count]) |*trail| @memset(trail[i + 1 ..], trail[i]);
-                break;
-            }
-        }
-        const opacity = calc.ramp(swing.into, 0, swing.trail) * (1 - calc.ramp(swing.after, 0, swing.trail));
-        const color: u24 = switch (swing.family) {
-            .mother_lantern => mother_lantern.flash_tint,
-            .great_twinned_toad => toad.swipe_tint,
-            .fire_imp => imp.swipe_tint,
-            .mimic => mimic.swipe_tint,
-            .fungal_warden => fungal.swipe_tint,
-            .fungal_brawler => brawler.swipe_tint,
-            .skeleton_warrior, .pib, .golem, .twinned_centipede, .larva => trail_glint,
-        };
-        for (edges[0..count]) |*edge| appendTrail(edge, color, shown * opacity, forward, layers);
-    }
-}
-
 pub fn previewSwoosh(g: *const game.Game, camera: rl.Camera3D) void {
     var buffer: [trail_segments]Layer = undefined;
     var layers = std.ArrayListUnmanaged(Layer).initBuffer(&buffer);
@@ -509,104 +192,6 @@ pub fn previewSwoosh(g: *const game.Game, camera: rl.Camera3D) void {
     appendSwoosh(g, forward, &layers, .preview);
     std.sort.block(Layer, layers.items, {}, deeperFirst(Layer));
     paintLayers(layers.items, forward, null);
-}
-
-pub fn facing(forward: V) paper.Basis {
-    return paper.basis(forward, v(0, 1, 0), 0.95);
-}
-
-pub fn paintHalo(center: V, right: V, up: V, color: rl.Color, forward: V, region: ?*const Region) void {
-    paintLayers(&.{Layer.vapor(center, right, up, color, forward)}, forward, region);
-}
-
-pub fn paintLayers(layers: []const Layer, forward: V, region: ?*const Region) void {
-    const vapor_rim = comptime rim: {
-        var directions: [9]rl.Vector2 = undefined;
-        for (&directions, 0..) |*d, k| {
-            const a = tau * f(k) / (directions.len - 1);
-            d.* = .{ .x = @cos(a), .y = @sin(a) };
-        }
-        break :rim directions;
-    };
-    for (layers) |layer| if (region == null or reachesRegion(region, layer.bounds())) switch (layer.shape) {
-        .quad => |p| quad(p[0], p[1], p[2], p[3], layer.color),
-        .puff => |puff| {
-            const points = blob(2, 5, puff.center, puff.radii, puff.turn);
-            rl.gl.rlBegin(rl.gl.rl_triangles);
-            solid(points.len, points[0].len, &points, @splat(layer.color), forward);
-            rl.gl.rlEnd();
-        },
-        .bubble => |bubble| @call(.never_inline, paintWaterBubble, .{ bubble, calc.fromByte(layer.color.a), forward }),
-        .vapor => |p| {
-            const gl = rl.gl;
-            const center = rl.math.vector3Scale(rl.math.vector3Add(p[0], p[2]), 0.5);
-            const up = rl.math.vector3Subtract(p[0], center);
-            const right = rl.math.vector3Subtract(p[1], center);
-            const c = layer.color;
-            const center_color = tint(c, 0.82);
-            var rim: [vapor_rim.len]paper.FeatherEdge = undefined;
-            for (&rim, vapor_rim) |*vertex, d| {
-                const edge = rl.math.vector3Add(rl.math.vector3Scale(right, d.x), rl.math.vector3Scale(up, d.y));
-                const sun = 0.55 * d.y - 0.35 * d.x;
-                vertex.* = .{
-                    .inner = paper.along(center, edge, 0.57 + 0.11 * d.x * d.y),
-                    .outer = rl.math.vector3Add(center, edge),
-                    .color = tint(c, 1.0 + 0.38 * sun),
-                };
-                vertex.color.a = @intFromFloat(f(c.a) * (0.76 + 0.21 * sun));
-            }
-            gl.rlBegin(gl.rl_triangles);
-            for (rim[0 .. rim.len - 1], rim[1..]) |a, b| {
-                paper.featheredSector(center, center_color, c, a, b);
-            }
-            gl.rlEnd();
-        },
-    };
-}
-
-const Bubble = struct { dome: Puff, liquid: fx.Belch.Liquid };
-const Film = struct { body: V, rim: V };
-const bubble_films = std.EnumArray(fx.Belch.Liquid, Film).init(.{
-    .murkwater = .{ .body = v(0.30, 0.44, 0.27), .rim = v(0.92, 0.94, 0.74) },
-    .fungal_soup = .{ .body = v(0.64, 0.40, 0.22), .rim = v(1.00, 0.93, 0.76) },
-});
-
-fn paintWaterBubble(shown: Bubble, opacity: f32, forward: V) void {
-    const bubble = shown.dome;
-    const film = bubble_films.get(shown.liquid);
-    const sides = 12;
-    const rows = 4;
-    const points = blob(2 * (rows - 1), sides, bubble.center, bubble.radii, bubble.turn);
-    const toward_eye = forward.scale(-1);
-    const shine = rl.math.vector3Normalize(toward_eye.add(v(-0.56, 0.92, 0.25)));
-    var shades: [rows][sides]Color = undefined;
-    for (&shades, points[0..rows]) |*strip, positions| for (strip, positions) |*color, point| {
-        const d = point.subtract(bubble.center);
-        const r = bubble.radii;
-        const normal = rl.math.vector3Normalize(v(d.x / (r.x * r.x), d.y / (r.y * r.y), d.z / (r.z * r.z)));
-        const rim = calc.ease(1 - rl.math.vector3DotProduct(normal, toward_eye), 0.30, 1);
-        const highlight = calc.ease(rl.math.vector3DotProduct(normal, shine), 0.80, 1);
-        const light = @max(0.55 * rim, highlight);
-        color.* = Color.init(
-            calc.toByte(std.math.lerp(film.body.x, film.rim.x, light)),
-            calc.toByte(std.math.lerp(film.body.y, film.rim.y, light)),
-            calc.toByte(std.math.lerp(film.body.z, film.rim.z, light)),
-            calc.toByte(opacity * (0.16 + 0.33 * rim + 0.52 * highlight)),
-        );
-    };
-    rl.gl.rlBegin(rl.gl.rl_triangles);
-    defer rl.gl.rlEnd();
-    for (0..rows - 1) |i| {
-        const top = &points[i];
-        const bottom = &points[i + 1];
-        const upper = &shades[i];
-        const lower = &shades[i + 1];
-        for (0..sides) |j| {
-            const k = (j + 1) % sides;
-            facet(.{ top[j], top[k], bottom[k] }, .{ upper[j], upper[k], lower[k] }, bubble.center, forward);
-            facet(.{ top[j], bottom[k], bottom[j] }, .{ upper[j], lower[k], lower[j] }, bubble.center, forward);
-        }
-    }
 }
 
 const VisibleProjectile = struct {
@@ -657,10 +242,27 @@ const DropStyle = struct {
     }
 };
 
+fn liquidPlace(kind: arena.terrain.WaterKind, at: V, area: *arena.Arena) liquids.Place {
+    return .{ .kind = kind, .depth = if (area.groundMap().shallowsAt(at.x, at.z) != null) .shallows else .deep };
+}
+
+fn dyed(color: Color, p: *const fx.Particle, area: *arena.Arena, dyes: *const liquids.Liquids) Color {
+    const kind = fx.Effects.dyedLiquid(p.kind) orelse return color;
+    return liquidPlace(kind, p.source, area).look(dyes).dyeColor(color);
+}
+
 const crystal_tone = wardrobe.Part.neruj_crystal.pigment();
 
 const ParticleArt = union(enum) { vapor: Vapor, drop: DropStyle, cinder };
 const particle_art = std.EnumArray(fx.Kind, ParticleArt).init(.{
+    .bone = .{ .drop = .{ .pigment = 0xc7b89a, .radius = 1, .fade = .brief } },
+    .skull = .{ .drop = .{ .pigment = 0xcebd9f, .radius = 1, .fade = .brief } },
+    .board = .{ .drop = .{ .pigment = 0xa56a3e, .radius = 1, .fade = .brief } },
+    .hoop = .{ .drop = .{ .pigment = 0x647080, .radius = 1, .fade = .brief } },
+    .blade = .{ .drop = .{ .pigment = 0x9daaba, .radius = 1, .fade = .brief } },
+    .ware = .{ .drop = .{ .pigment = 0xd59c53, .fade = .brief } },
+    .cloth = .{ .drop = .{ .pigment = 0xc09f69, .fade = .brief } },
+    .leaf = .{ .drop = .{ .pigment = 0x77a33e, .fade = .brief } },
     .cave_smoke = .{ .vapor = .{ .peak = 0.42, .rise = 0.14, .shades = .{ 0xa89a89, 0x786f65, 0x978271 } } },
     .murk_gas = .{ .vapor = .{ .peak = 0.34, .rise = 0.09, .fade_fraction = 0.37, .shades = .{ 0xc6cc87, 0x9da765, 0xb1bd73 } } },
     .soup_gas = .{ .vapor = .{ .peak = 0.52, .rise = 0.09, .fade_fraction = 0.37, .shades = .{ 0xcab089, 0xa98a63, 0xbb9e76 } } },
@@ -669,7 +271,6 @@ const particle_art = std.EnumArray(fx.Kind, ParticleArt).init(.{
     .toad_blood = .{ .drop = .{ .pigment = 0x11564c, .radius = 0.42 } },
     .toad_bleed = .{ .drop = .{ .pigment = 0x146255, .radius = 0.6, .streak = 0.03 } },
     .spark = .{ .drop = .{ .pigment = 0xffc563, .streak = 0.025 } },
-    .shock = .{ .drop = .{ .pigment = 0xa9d4ff, .streak = 0.025 } },
     .dust = .{ .drop = .{ .pigment = dust_pigment } },
     .landing_dust = .{ .drop = .{ .pigment = dust_pigment, .fade = .brief } },
     .ember = .{ .drop = .{ .pigment = 0xff8f3b } },
@@ -683,6 +284,8 @@ const particle_art = std.EnumArray(fx.Kind, ParticleArt).init(.{
     .mud = .{ .drop = .{ .pigment = 0x6b5641, .radius = 0.6 } },
     .spore = .{ .drop = .{ .pigment = 0xd6a4c6 } },
     .violet_spore = .{ .drop = .{ .pigment = 0x968cff, .fade = .brief } },
+    .volatile_spore = .{ .drop = .{ .pigment = 0xff7d98, .fade = .brief } },
+    .volatile_smoke = .{ .vapor = .{ .peak = 0.66, .rise = 0.05, .shades = .{ 0xc98a92, 0x96606f, 0xb17582 } } },
     .splash = .{ .drop = .{ .pigment = 0xc8e8eb, .radius = 0.6, .fade = .splash } },
     .lava_splash = .{ .drop = .{ .pigment = 0xd8733f, .radius = 0.51, .fade = .splash } },
     .murk_splash = .{ .drop = .{ .pigment = 0xa3b972, .radius = 0.6, .fade = .splash } },
@@ -698,22 +301,12 @@ const particle_art = std.EnumArray(fx.Kind, ParticleArt).init(.{
     .splinter = .{ .drop = .{ .pigment = 0xbc7f49, .radius = 0.67, .streak = 0.041, .fade = .brief } },
 });
 
-pub const ShownFire = struct { index: usize, shown: f32 };
+const ShownFire = effect_visibility.ShownFire;
+const ShownBlast = effect_visibility.ShownBlast;
 
-pub const ShownBlast = struct {
-    at: V,
-    ground: f32,
-    spent: f32,
-    seed: u64,
-    shown: f32,
-
-    pub const capacity = 8;
+const BlastSprite = struct {
     const span: f32 = 2.4;
     const tongues = 7;
-
-    pub fn power(b: ShownBlast) f32 {
-        return calc.ease(b.spent, 0, 0.09) * (1 - calc.ease(b.spent, 0.25, 1));
-    }
 
     // Slides a puff toward the eye until its lower edge clears the ground, so the ground never slices it.
     fn clear(b: ShownBlast, at: V, radius: f32, view: anytype) V {
@@ -722,7 +315,7 @@ pub const ShownBlast = struct {
     }
 
     fn puff(b: ShownBlast, offset: V, radius: f32, spent: f32, opacity: f32, view: anytype) void {
-        fireSprite(b.clear(b.at.add(offset), radius, view), view.right.scale(radius), view.up.scale(radius), spent, opacity);
+        fireSprite(clear(b, b.at.add(offset), radius, view), view.right.scale(radius), view.up.scale(radius), spent, opacity);
     }
 };
 
@@ -731,20 +324,20 @@ pub fn drawBlasts(camera: rl.Camera3D, blasts: []const ShownBlast, region: ?*con
     const view = render_target.cameraBasis(camera);
     rl.gl.rlBegin(rl.gl.rl_quads);
     for (blasts) |blast| {
-        if (!reachesRegion(region, .{ .center = blast.at, .radius = ShownBlast.span })) continue;
+        if (!reachesRegion(region, .{ .center = blast.at, .radius = BlastSprite.span })) continue;
         const opacity = blast.shown * calc.ramp(blast.spent, 0, 0.09);
         const grown = calc.ease(blast.spent, 0, 0.4);
         const phase = f(blast.seed % 97);
-        for (0..ShownBlast.tongues) |i| {
+        for (0..BlastSprite.tongues) |i| {
             const turn = calc.goldenTurn(phase, i);
-            const lift = f(i) / ShownBlast.tongues;
+            const lift = f(i) / BlastSprite.tongues;
             const out = v(@cos(turn), 0.25 + 0.85 * lift, @sin(turn)).scale(0.95 * grown);
             const radius = (0.3 + 0.42 * grown) * (1.12 - 0.42 * lift);
             const spent = calc.ramp(blast.spent, 0.06 * f(i % 3), 1);
-            blast.puff(out, radius, spent, opacity, view);
+            BlastSprite.puff(blast, out, radius, spent, opacity, view);
         }
         const core = 0.45 + 0.75 * grown;
-        blast.puff(v(0, 0.3 * grown, 0), core, blast.spent, opacity, view);
+        BlastSprite.puff(blast, v(0, 0.3 * grown, 0), core, blast.spent, opacity, view);
     }
     rl.gl.rlEnd();
     texCoord(0, 0);
@@ -834,7 +427,7 @@ pub const EffectLayers = struct {
         return .{ .center = pos.add(v(0, low + half, 0)), .radius = @sqrt(reach * reach + half * half) + width };
     }
 
-    pub fn prepare(effects: *EffectLayers, g: *const game.Game, camera: rl.Camera3D, braziers: []const arena.Brazier, foe_visibility: *const [foe_kind.slots]f32, area: *arena.Arena, region: ?*const Region, fade: ?*const TerrainFade, hazard_visibility: hazard_art.Visibility) void {
+    pub fn prepare(effects: *EffectLayers, g: *const game.Game, camera: rl.Camera3D, braziers: []const arena.Brazier, foe_visibility: *const [foe_kind.slots]f32, area: *arena.Arena, region: ?*const Region, fade: ?*const TerrainFade, hazard_visibility: hazard_art.Visibility, dyes: *const liquids.Liquids) void {
         effects.hazard_visibility = hazard_visibility;
         effects.camera = camera;
         effects.cinders.len = 0;
@@ -867,7 +460,7 @@ pub const EffectLayers = struct {
             if (!reachesRegion(region, .{ .center = b.pos, .radius = size })) continue;
             const visible = visibleOpacity(g, b.pos, calc.ease(progress, 0, 0.22), fade, area);
             const color = Color.init(255, 255, 255, calc.toByte(visible));
-            if (color.a != 0) layers.appendAssumeCapacity(Layer.init(.{ .bubble = .{ .dome = .{ .center = b.pos, .radii = v(size, size * 0.73, size * 0.92), .turn = b.pos.x + b.pos.z }, .liquid = b.liquid } }, color, forward));
+            if (color.a != 0) layers.appendAssumeCapacity(Layer.init(.{ .bubble = .{ .dome = .{ .center = b.pos, .radii = v(size, size * 0.73, size * 0.92), .turn = b.pos.x + b.pos.z }, .film = .of(b.liquid, liquidPlace(b.liquid.kind(), b.pos, area).look(dyes)) } }, color, forward));
         }
         for (&g.gas) |*cloud| {
             if (cloud.remaining == 0) continue;
@@ -912,16 +505,14 @@ pub const EffectLayers = struct {
             if (p.life <= 0) continue;
             const vapor = switch (particle_art.getPtrConst(p.kind).*) {
                 .cinder => {
+                    if (!reachesRegion(region, cinderBounds(p))) continue;
                     const shown = visibleOpacity(g, p.pos, cinderOpacity(p), fade, area);
                     if (shown > 0) effects.cinders.appendAssumeCapacity(.{ .index = i, .shown = shown });
                     continue;
                 },
                 .vapor => |vapor| vapor,
                 .drop => |style| {
-                    const opacity = g.vision.renderOpacity(g.pos, p.pos, fade, area);
-                    if (opacity > 0) {
-                        if (VisibleParticle.prepare(i, p, style, opacity, area, region)) |visible| effects.particles.appendAssumeCapacity(visible);
-                    }
+                    if (VisibleParticle.prepare(g, i, style, fade, area, region, dyes)) |visible| effects.particles.appendAssumeCapacity(visible);
                     continue;
                 },
             };
@@ -932,7 +523,7 @@ pub const EffectLayers = struct {
             if (!reachesRegion(region, bounds)) continue;
             const sight = g.vision.renderOpacity(g.pos, p.pos, fade, area);
             const opacity = vapor.peak * calc.ease(age, 0, vapor.rise) * calc.ease(1 - progress, 0, vapor.fade_fraction) * sight;
-            var color = rgb(vapor.shades[if (p.seed < 2.2) 0 else if (p.seed < 4.4) 1 else 2]);
+            var color = dyed(rgb(vapor.shades[if (p.seed < 2.2) 0 else if (p.seed < 4.4) 1 else 2]), p, area, dyes);
             color.a = calc.toByte(opacity);
             if (color.a == 0) continue;
             const dx = right.scale(size);
@@ -940,11 +531,15 @@ pub const EffectLayers = struct {
             layers.appendAssumeCapacity(Layer.vapor(p.pos, dx, dy, color, forward));
         }
         for (braziers) |bowl| {
+            if (bowl.heat == 0 or (bowl.flames() and bowl.fire().smoke == 0)) continue;
+            const smoke = bowl.flames() and (region == null or reachesRegion(region, smokeBounds(bowl)));
+            const bounds = FireMote.bounds(bowl);
+            const motes = reachesRegion(region, bounds);
+            if (!smoke and !motes) continue;
             const sight = g.vision.renderOpacity(g.pos, bowl.pos, fade, area);
             if (sight == 0) continue;
-            if (bowl.heat == 0 or (bowl.flames() and bowl.fire().smoke == 0)) continue;
-            if (bowl.flames()) if (region == null or reachesRegion(region, smokeBounds(bowl))) appendSmoke(bowl, g.time, sight, forward, &layers);
-            if (FireMotes.prepare(bowl, g.time, sight, region)) |motes| effects.fire_motes.appendAssumeCapacity(motes);
+            if (smoke) appendSmoke(bowl, g.time, sight, forward, &layers);
+            if (motes) effects.fire_motes.appendAssumeCapacity(.prepare(bowl, g.time, sight, bounds));
         }
         appendSwoosh(g, forward, &layers, .world);
         appendFoeSwooshes(g, foe_visibility, forward, &layers, area);
@@ -958,17 +553,19 @@ pub const EffectLayers = struct {
         drawStains(g, effects.stains.constSlice(), region, fade);
         hazard_art.draw(g, actors, &effects.hazard_visibility, area, effects.forward, region);
         fungal_art.draw(g, &effects.hazard_visibility.fungi, effects.forward, region);
+        pod_art.draw(g, &effects.hazard_visibility.pods, effects.forward, region);
         drawSpines(g, effects.spines.constSlice(), region, effects.forward);
         drawArrows(g, effects.arrows.constSlice(), region);
         drawCourse(effects, region);
         drawFirebolts(g, effects.firebolts.constSlice(), region);
         if (effects.hook) |*hook| hook.draw(region);
-        drawArcs(g, area, effects.forward, region, fade);
         const glint = g.bowGlint();
         if (glint > 0) drawBowGlint(glint, actors.rig.bowGlintPoint(), effects.forward, region);
         drawParticles(g, effects.particles.constSlice(), effects.forward, region);
         const visible = effects.visible_foes.constSlice();
         drawCorruptors(g, actors, visible, area, effects.forward, region);
+        drawShamblers(actors, visible, effects.forward, region);
+        drawWails(g, actors, visible, area, region);
         drawRegalHealing(g, actors, visible, area, effects.forward, region);
         drawFlies(effects, g, actors, visible, area, effects.forward, region);
         drawCentipedeEyes(actors, visible, effects.forward, region);
@@ -1106,7 +703,6 @@ fn drawMucus(g: *const game.Game, stain: *const fx.Stain, fade: ?*const TerrainF
 pub const Dent = struct {
     pub const sides = 13;
     const Ring = struct { out: f32, rise: f32, uneven: f32 };
-    // From the open ground in over the raised lip and down to the pressed floor.
     pub const rings = [_]Ring{
         .{ .out = 1.0, .rise = 0, .uneven = 0.34 },
         .{ .out = 0.72, .rise = 0.24, .uneven = 0.20 },
@@ -1222,7 +818,6 @@ fn drawCourse(effects: *const EffectLayers, region: ?*const Region) void {
 
 const rime_tones = [_]u24{ 0xe4f6ff, 0xa9d5ee, 0xc7e8f8, 0x8fc0de, 0xd3eefb };
 
-// Ice grown over the arrowhead, longer behind the point than ahead of it.
 fn drawRime(flight: projectiles.Flight, opacity: f32) void {
     const frame = paper.basis(flight.dir, v(0, 1, 0), 0.9);
     const point = flight.tip.add(flight.dir.scale(0.07));
@@ -1278,38 +873,6 @@ fn drawFirebolts(g: *const game.Game, visible: []const VisibleProjectile, region
         const bolt = &g.firebolts.constSlice()[shot.index];
         rl.drawCylinderEx(bolt.flight.tip, fireboltTail(bolt), 0.094, 0, 5, rgb(0xef7b35).fade(0.72 * shot.opacity));
         rl.drawSphereEx(bolt.flight.tip, 0.075, 3, 5, rgb(0xffd99a).fade(shot.opacity));
-    }
-}
-
-const ArcInk = struct { half_width: f32, color: u24, alpha: f32 };
-const arc_inks = [_]ArcInk{
-    .{ .half_width = 0.115, .color = 0x4d86ff, .alpha = 0.26 },
-    .{ .half_width = 0.052, .color = 0x86bcff, .alpha = 0.62 },
-    .{ .half_width = 0.021, .color = 0xf2f9ff, .alpha = 1 },
-};
-
-fn drawArcs(g: *const game.Game, area: *arena.Arena, forward: V, region: ?*const Region, fade: ?*const TerrainFade) void {
-    texCoord(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow);
-    defer texCoord(0, 0);
-    for (g.arcs.constSlice()) |*bolt| {
-        const length = rl.math.vector3Distance(bolt.from, bolt.to);
-        if (!reachesRegion(region, cylinderBounds(bolt.from, bolt.to, arc_inks[0].half_width + 2 * arc.Bolt.sway * length))) continue;
-        const opacity = visibleOpacity(g, rl.math.vector3Lerp(bolt.from, bolt.to, 0.5), bolt.opacity(), fade, area);
-        if (opacity == 0) continue;
-        const path = bolt.path();
-        const thin: f32 = if (bolt.skims) 0.75 else 1;
-        for (arc_inks) |ink| {
-            const color = wardrobe.hexColor(ink.color, calc.toByte(ink.alpha * opacity));
-            var sides: [arc.Bolt.joints]V = undefined;
-            for (&sides, 0..) |*side, i| {
-                const along = path[@min(i + 1, path.len - 1)].subtract(path[i -| 1]);
-                const taper = 0.35 + 0.65 * calc.arch(f(i) / f(path.len - 1));
-                side.* = rl.math.vector3Normalize(rl.math.vector3CrossProduct(along, forward)).scale(ink.half_width * thin * taper);
-            }
-            for (path[0 .. path.len - 1], path[1..], sides[0 .. sides.len - 1], sides[1..]) |a, b, from, to| {
-                quad(a.subtract(from), b.subtract(to), b.add(to), a.add(from), color);
-            }
-        }
     }
 }
 
@@ -1404,17 +967,6 @@ pub fn drawPickupGlows(lights: []const rl.Vector4, colors: []const wardrobe.Colo
 }
 
 // Self-lit shapes remain visible beyond night sight.
-pub fn selfLitOpacity(g: *const game.Game, at: V, opacity: f32, fade: ?*const TerrainFade, area: *arena.Arena) f32 {
-    if (opacity == 0) return 0;
-    const seen = visibleOpacity(g, at, opacity, fade, area);
-    if (seen == opacity) return opacity;
-    return @max(seen, opacity * g.glowSeen(at, area));
-}
-
-pub fn visibleOpacity(g: *const game.Game, at: V, opacity: f32, fade: ?*const TerrainFade, area: *arena.Arena) f32 {
-    return if (opacity == 0) 0 else opacity * g.vision.renderOpacity(g.pos, at, fade, area);
-}
-
 pub fn drawCrackedFragment(center: V, time: f32, opacity: f32, look: wardrobe.ColorLook) void {
     const phase = time + center.x * 0.37 + center.z * 0.61;
     const core = v(center.x, center.y + 0.035 * @sin(phase * 3), center.z);
@@ -1439,15 +991,6 @@ fn flameQuad(right: V, up: V, origin: V, width: f32, rise: f32) [flame_uvs.len]V
         at.* = paper.along(side, up, (uv[1] - 0.13) * rise);
     }
     return corners;
-}
-
-fn cornerBounds(corners: []const V) paper.Bounds {
-    var center = v(0, 0, 0);
-    for (corners) |p| center = rl.math.vector3Add(center, p);
-    center = rl.math.vector3Scale(center, 1 / f(corners.len));
-    var radius_sq: f32 = 0;
-    for (corners) |p| radius_sq = @max(radius_sq, rl.math.vector3DistanceSqr(p, center));
-    return .{ .center = center, .radius = @sqrt(radius_sq) };
 }
 
 fn flameVertexColor(mode: wardrobe.FlameMode, red: u8, blue: u8, opacity: f32) void {
@@ -1517,6 +1060,8 @@ fn cinderFadeOut(p: *const fx.Particle) f32 {
 
 const cinder_sway = 0.048;
 const cinder_height = 1.62;
+const cinder_scale = 1.08;
+const cinder_pulse = 0.21;
 const ember_count = 3;
 const ember_gap = 0.14;
 const ember_width = 0.74;
@@ -1527,7 +1072,14 @@ fn emberSize(i: usize) f32 {
 }
 
 fn cinderBounds(p: *const fx.Particle) paper.Bounds {
-    return .{ .center = p.pos, .radius = cinder_sway + 1.29 * cinder_height * p.size };
+    const peak = (cinder_scale + cinder_pulse) * p.size;
+    return .{ .center = p.pos, .radius = cinder_sway + fire_corona * cinder_height * peak };
+}
+
+test "a cinder's culling sphere includes the outer glow at peak size" {
+    const p = fx.Particle{ .kind = .cinder, .size = 0.038 };
+    const height_at_peak = p.size * (cinder_scale + cinder_pulse) * cinder_height;
+    try std.testing.expect(cinderBounds(&p).contains(v(cinder_sway, fire_corona * height_at_peak, 0)));
 }
 
 fn fireballBounds(ball: Fireball) paper.Bounds {
@@ -1543,7 +1095,7 @@ pub fn drawFlyingFire(effects: *const EffectLayers, fireballs: []const ShownFire
         const p = &g.fx.particles[cinder.index];
         if (!reachesRegion(region, cinderBounds(p))) continue;
         const age = p.max_life - p.life;
-        const size = p.size * (1.08 + 0.21 * @sin(age * 19 + p.seed)) * (0.57 + 0.43 * cinderFadeOut(p));
+        const size = p.size * (cinder_scale + cinder_pulse * @sin(age * 19 + p.seed)) * (0.57 + 0.43 * cinderFadeOut(p));
         const center = p.pos.add(view.right.scale(cinder_sway * @sin(age * 9 + p.seed)));
         fireSprite(center, view.right.scale(size), view.up.scale(cinder_height * size), null, cinder.shown);
     }
@@ -1586,47 +1138,13 @@ pub fn drawFlames(camera: rl.Camera3D, braziers: []const arena.Brazier, region: 
     texCoord(0, 0);
 }
 
-const droplet_bands = 4;
-const droplet_sides = 7;
-const droplet_lump: f32 = 0.12;
-const droplet_skew: f32 = 0.18;
-const droplet_stretch: f32 = 0.12;
-const droplet_max_stretch: f32 = 1.7;
-const droplet_crown: f32 = 1.15;
-const droplet_underside: f32 = 0.7;
-
-pub fn droplet(center: V, radius: f32, velocity: V, seed: f32) [droplet_bands + 1][droplet_sides]V {
-    const radii = v(
-        radius * (1 + droplet_skew * @sin(seed * 3.1)),
-        radius * (1 + droplet_skew * @sin(seed * 5.3 + 1.2)),
-        radius * (1 + droplet_skew * @sin(seed * 7.7 + 2.4)),
-    );
-    var points = blob(droplet_bands, droplet_sides, v(0, 0, 0), radii, seed);
-    const speed = rl.math.vector3Length(velocity);
-    const along_flight = if (speed > 0) rl.math.vector3Scale(velocity, 1 / speed) else v(0, 1, 0);
-    const stretch = @min(droplet_max_stretch, 1 + droplet_stretch * speed) - 1;
-    for (&points, 0..) |*row, i| for (row, 0..) |*q, j| {
-        const pole = i == 0 or i == droplet_bands;
-        const bump = 1 + droplet_lump * @sin(seed * 11.0 + f(i) * 2.3 + (if (pole) 0 else f(j) * 1.9));
-        const lumped = rl.math.vector3Scale(q.*, bump);
-        const reach = rl.math.vector3DotProduct(lumped, along_flight) * stretch;
-        q.* = rl.math.vector3Add(center, paper.along(lumped, along_flight, reach));
-    };
-    return points;
-}
-
-pub fn dropletReach(radius: f32, velocity: V) f32 {
-    const stretch = @min(droplet_max_stretch, 1 + droplet_stretch * rl.math.vector3Length(velocity));
-    return radius * (1 + droplet_skew) * (1 + droplet_lump) * stretch;
-}
-
 fn drawCentipedeEyes(actors: *const Actors, visible: []const usize, forward: V, region: ?*const Region) void {
     const frame = facing(forward);
     const spread = 0.15;
     for (visible) |slot| {
         const shown = actors.visibility[slot];
-        const foe = (actors.foes[slot] orelse continue).pose;
-        if (foe != .twinned_centipede) continue;
+        const foe = if (actors.foes[slot]) |*drawn| &drawn.pose else continue;
+        if (foe.* != .twinned_centipede) continue;
         const glow = shown * foe.twinned_centipede.eyeGlow();
         if (glow == 0) continue;
         for (centipede.eyes(foe.twinned_centipede)) |eye| {
@@ -1657,7 +1175,7 @@ pub const LastSpit = struct {
         };
     }
 
-    fn draw(pose: mother_lantern.Pose, g: *const game.Game, actors: *const Actors, slot: usize, area: *arena.Arena, forward: V, region: ?*const Region) void {
+    fn draw(pose: *const mother_lantern.Pose, g: *const game.Game, actors: *const Actors, slot: usize, area: *arena.Arena, forward: V, region: ?*const Region) void {
         const shown = actors.visibility[slot];
         const t = (pose.slain orelse return) - mother_lantern.last_spit_time;
         if (t <= 0 or t >= duration or shown <= 0) return;
@@ -1680,14 +1198,16 @@ fn drawLanternGlows(g: *const game.Game, actors: *const Actors, visible: []const
     const frame = facing(forward);
     for (visible) |slot| {
         const shown = actors.visibility[slot];
-        const foe = (actors.foes[slot] orelse continue).pose;
-        if (foe == .mother_lantern) LastSpit.draw(foe.mother_lantern, g, actors, slot, area, forward, region);
-        switch (foe) {
-            inline else => |pose| if (@hasDecl(@TypeOf(pose), "glows")) for (pose.glows()) |glow| {
+        const foe = if (actors.foes[slot]) |*drawn| &drawn.pose else continue;
+        if (foe.* == .mother_lantern) LastSpit.draw(&foe.mother_lantern, g, actors, slot, area, forward, region);
+        switch (foe.*) {
+            inline .mother_lantern, .larva => |*pose| for (pose.glows()) |glow| {
+                if (glow.halo <= 0) continue;
                 const strength = shown * std.math.clamp(glow.power / mother_lantern.resting_bulb_power, 0, 1);
                 if (strength == 0 or !reachesRegion(region, .{ .center = glow.at, .radius = glow.halo })) continue;
                 paintHalo(glow.at, frame.x.scale(glow.halo), frame.y.scale(glow.halo), rgb(glow.color).fade(0.5 * strength), forward, region);
             },
+            else => {},
         }
     }
 }
@@ -1775,7 +1295,7 @@ fn toadPose(actors: *const Actors, slot: usize) ?*const toad.Pose {
     const actor = if (actors.foes[slot]) |*shown| shown else return null;
     return switch (actor.pose) {
         .great_twinned_toad => |*pose| pose,
-        .pib, .slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => null,
+        .pib, .slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => null,
     };
 }
 
@@ -1906,13 +1426,51 @@ fn drawCorruptors(g: *const game.Game, actors: *const Actors, visible: []const u
     }
 }
 
+fn drawWails(g: *const game.Game, actors: *const Actors, visible: []const usize, area: *arena.Arena, region: ?*const Region) void {
+    for (visible) |slot| {
+        const pose = switch (if (actors.foes[slot]) |*a| a.pose else continue) {
+            .brain_mushroom => |p| p,
+            else => continue,
+        };
+        const wail = pose.wail orelse continue;
+        const opacity = wail.opacity();
+        if (opacity == 0 or !reachesRegion(region, .{ .center = pose.pos, .radius = wail.radius() + 0.5 })) continue;
+        canvas.texCoord(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow);
+        defer canvas.texCoord(0, 0);
+        const Wail = brain.Wail;
+        for (Wail.echoes) |echo| {
+            var shown: [Wail.corners + 1]f32 = undefined;
+            var points: [Wail.corners + 1]V = undefined;
+            var sides: [Wail.corners + 1]V = undefined;
+            for (&points, &sides, 0..) |*at, *side, i| {
+                const corner = wail.corner(pose.pos, echo, i);
+                at.* = corner.at;
+                side.* = corner.out;
+                shown[i] = corner.strength * actors.shownAt(actors.visibility[slot], g, corner.at, area);
+            }
+            const front = echo.lag == 0;
+            if (front) fungal_art.softRibbon(&points, &sides, 0.24, fungal_art.ink(pose.eyes, 0.46 * opacity), &shown);
+            const color = if (front) wardrobe.blendHex(pose.eyes, 0xf0fff9, 0.58) else pose.eyes;
+            fungal_art.softRibbon(&points, &sides, echo.width, fungal_art.ink(color, echo.strength * opacity), &shown);
+        }
+    }
+}
+
+fn drawShamblers(actors: *const Actors, visible: []const usize, forward: V, region: ?*const Region) void {
+    const plane = facing(forward);
+    for (visible) |slot| {
+        const actor = if (actors.foes[slot]) |*a| a else continue;
+        if (actor.pose == .fungal_shambler) pod_art.drawBloom(&actor.pose.fungal_shambler, actors.visibility[slot], plane, forward, region);
+    }
+}
+
 fn drawRegalHealing(g: *const game.Game, actors: *const Actors, visible: []const usize, area: *arena.Arena, forward: V, region: ?*const Region) void {
     const frame = facing(forward);
     for (visible) |slot| {
         const shown = actors.visibility[slot];
-        const foe = (actors.foes[slot] orelse continue).pose;
-        if (foe != .slime) continue;
-        const pose = foe.slime;
+        const foe = if (actors.foes[slot]) |*drawn| &drawn.pose else continue;
+        if (foe.* != .slime) continue;
+        const pose = &foe.slime;
         if (pose.crownHalo()) |halo| {
             paintHalo(halo.center, frame.x.scale(halo.width), frame.y.scale(halo.height), rgb(0x61d2ff).fade(0.42 * pose.crown_glow * shown), forward, region);
         }
@@ -1942,17 +1500,20 @@ const VisibleParticle = struct {
     bounds: paper.Bounds,
     color: Color,
 
-    fn prepare(index: usize, p: *const fx.Particle, style: DropStyle, opacity: f32, area: *arena.Arena, region: ?*const Region) ?VisibleParticle {
+    fn prepare(g: *const game.Game, index: usize, style: DropStyle, fade: ?*const TerrainFade, area: *arena.Arena, region: ?*const Region, dyes: *const liquids.Liquids) ?VisibleParticle {
+        const p = &g.fx.particles[index];
         const age = p.life / p.max_life;
         const size = p.size * (0.60 + 0.40 * age);
         const radius = size * style.radius;
         const end: ?V = if (style.streak > 0) p.pos.subtract(p.velocity.scale(style.streak)) else null;
-        const bounds = if (end) |tail| cylinderBounds(p.pos, tail, radius) else paper.Bounds{
+        const bounds = if (end) |tail| cylinderBounds(p.pos, tail, radius) else if (p.kind == .skull) skullBounds(p.pos, radius) else paper.Bounds{
             .center = p.pos,
             .radius = if (p.kind == .membrane) radius else dropletReach(radius, p.velocity),
         };
         if (!reachesRegion(region, bounds)) return null;
-        var color = particleColor(style.color(p), p.visualLife(area));
+        const opacity = g.vision.renderOpacity(g.pos, p.pos, fade, area);
+        if (opacity == 0) return null;
+        var color = particleColor(dyed(style.color(p), p, area, dyes), p.visualLife(area));
         const fade_in = switch (style.fade) {
             .splash => calc.ease(1 - age, 0, 0.16),
             .brief => calc.ease(p.max_life - p.life, 0, 0.045),
@@ -1963,6 +1524,55 @@ const VisibleParticle = struct {
     }
 };
 
+fn skullHead(at: V, radius: f32) V {
+    return at.add(v(0, 0.9 * radius, 0));
+}
+
+fn skullBounds(at: V, radius: f32) paper.Bounds {
+    return .{ .center = skullHead(at, radius), .radius = 1.75 * radius };
+}
+
+fn drawDebris(p: *const fx.Particle, radius: f32, color: Color) void {
+    const yaw = p.seed;
+    const pitch = if (p.settled()) 0 else (p.max_life - p.life) * 10 + yaw;
+    const axis = v(@cos(yaw) * @cos(pitch), @sin(pitch), @sin(yaw) * @cos(pitch)).scale(radius);
+    const side = v(-@sin(yaw), 0, @cos(yaw)).scale(radius);
+    const at = p.pos.add(v(0, radius * 0.14, 0));
+    const a = at.subtract(axis);
+    const b = at.add(axis);
+    switch (p.kind) {
+        .bone => {
+            rl.drawCylinderEx(a, b, radius * 0.1, radius * 0.12, 5, color);
+            for ([_]V{ a, b }) |end| rl.drawSphereEx(end, radius * 0.17, 3, 5, color);
+        },
+        .skull => {
+            const head = skullHead(p.pos, radius);
+            rl.drawSphereEx(head, radius * 0.84, 4, 7, color);
+            const lower = head.add(axis.scale(0.51)).subtract(v(0, radius * 0.41, 0));
+            rl.drawCylinderEx(lower, lower.add(axis.scale(0.4)), radius * 0.54, radius * 0.4, 6, tint(color, 0.86));
+            for ([_]f32{ -0.35, 0.35 }) |s| rl.drawSphereEx(head.add(axis.scale(0.72)).add(side.scale(s)), radius * 0.22, 3, 5, tint(color, 0.32));
+        },
+        .board => rl.drawCylinderEx(a, b, radius * 0.18, radius * 0.12, 4, color),
+        .blade => {
+            const hilt = at.subtract(axis.scale(0.46));
+            rl.drawCylinderEx(a, hilt, radius * 0.055, radius * 0.06, 5, tint(color, 0.45));
+            const guard = side.scale(0.22);
+            rl.drawCylinderEx(hilt.subtract(guard), hilt.add(guard), radius * 0.055, radius * 0.055, 4, tint(color, 0.65));
+            rl.drawCylinderEx(hilt, b, radius * 0.11, radius * 0.018, 4, color);
+        },
+        .hoop => {
+            var prev = b;
+            for (1..11) |i| {
+                const angle = @as(f32, @floatFromInt(i)) * std.math.tau / 10;
+                const next = at.add(axis.scale(@cos(angle))).add(side.scale(@sin(angle)));
+                rl.drawCylinderEx(prev, next, radius * 0.08, radius * 0.08, 4, color);
+                prev = next;
+            }
+        },
+        else => unreachable,
+    }
+}
+
 fn drawParticles(g: *const game.Game, active: []const VisibleParticle, forward: V, region: ?*const Region) void {
     for (active) |*entry| {
         if (!reachesRegion(region, entry.bounds)) continue;
@@ -1971,10 +1581,12 @@ fn drawParticles(g: *const game.Game, active: []const VisibleParticle, forward: 
         const color = entry.color;
         if (entry.end) |tail| {
             rl.drawCylinderEx(p.pos, tail, radius, 0, if (p.kind == .ichor) 6 else 3, color);
-        } else if (p.kind == .membrane) {
+        } else if (p.kind == .board or p.kind == .hoop or p.kind == .blade or p.kind == .skull or p.kind == .bone) {
+            drawDebris(p, radius, color);
+        } else if (p.kind == .membrane or p.kind == .leaf or p.kind == .cloth) {
             const spin = (p.max_life - p.life) * 12 + p.velocity.x;
             const radial = rl.math.vector3Normalize(v(p.velocity.x, 0, p.velocity.z));
-            const wing = rl.math.vector3Scale(calc.leftXZ(radial), radius);
+            const wing = rl.math.vector3Scale(calc.leftXZ(radial), if (p.kind == .leaf) radius * 0.48 else radius);
             const fold = paper.along(p.pos, radial, 0.46 * radius);
             const tip = v(radial.x * @cos(spin) * radius, @sin(spin) * radius, radial.z * @cos(spin) * radius);
             const top = rl.math.vector3Add(p.pos, tip);
@@ -1989,18 +1601,12 @@ fn drawParticles(g: *const game.Game, active: []const VisibleParticle, forward: 
                 } else tri(face[0], face[1], face[2], ink);
             }
         } else {
+            const glows = p.kind == .volatile_spore;
+            if (glows) texCoord(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow);
+            defer if (glows) texCoord(0, 0);
             paintDroplet(p.pos, radius, p.velocity, p.seed, color, forward);
         }
     }
-}
-
-pub fn paintDroplet(center: V, radius: f32, velocity: V, seed: f32, color: Color, forward: V) void {
-    const points = droplet(center, radius, velocity, seed);
-    var colors: [droplet_bands + 1]Color = undefined;
-    for (&colors, 0..) |*c, i| c.* = tint(color, std.math.lerp(droplet_crown, droplet_underside, f(i) / droplet_bands));
-    rl.gl.rlBegin(rl.gl.rl_triangles);
-    solid(points.len, points[0].len, &points, colors, forward);
-    rl.gl.rlEnd();
 }
 
 fn cylinderBounds(a: V, b: V, radius: f32) paper.Bounds {

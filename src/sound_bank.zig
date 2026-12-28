@@ -1,0 +1,427 @@
+const std = @import("std");
+const mix = @import("sound_mix.zig");
+const io = @import("sound_io.zig");
+const store = @import("world_store.zig");
+const script = @import("map_script.zig");
+const Kind = @import("foe_kind.zig").Kind;
+const a = mix.alloc;
+const Name = mix.Name;
+
+pub const Group = enum { hero, combat, crystal, world, loot, foes, bosses, voices };
+pub const Cue = enum {
+    footstep,
+    splash,
+    roll,
+    drink,
+    hurt,
+    death,
+    revive,
+    last_stand,
+    swing,
+    heavy_swing,
+    bow_shot,
+    firebolt,
+    parry_attempt,
+    parry,
+    block,
+    guard_break,
+    hook_fire,
+    hook_catch,
+    hook_glance,
+    hook_land,
+    sit_at_crystal,
+    leave_crystal,
+    learn_passive,
+    refund_passive,
+    memorize_spell,
+    enter_cave,
+    open_gate,
+    cross_fog,
+    climb_ladder,
+    drop_ladder,
+    cut_vines,
+    inspect,
+    boulder_impact,
+    keg_explosion,
+    spore_explosion,
+    break_bones,
+    break_wood,
+    break_goods,
+    open_chest,
+    take_chest_loot,
+    pickup,
+    reclaim_bud,
+    pub fn group(c: Cue) Group {
+        return switch (c) {
+            .footstep, .splash, .roll, .drink, .hurt, .death, .revive, .last_stand => .hero,
+            .swing, .heavy_swing, .bow_shot, .firebolt, .parry_attempt, .parry, .block, .guard_break, .hook_fire, .hook_catch, .hook_glance, .hook_land => .combat,
+            .sit_at_crystal, .leave_crystal, .learn_passive, .refund_passive, .memorize_spell => .crystal,
+            .open_chest, .take_chest_loot, .pickup, .reclaim_bud => .loot,
+            .enter_cave, .open_gate, .cross_fog, .climb_ladder, .drop_ladder, .cut_vines, .inspect, .boulder_impact, .keg_explosion, .spore_explosion, .break_bones, .break_wood, .break_goods => .world,
+        };
+    }
+};
+pub const Action = enum { attack, hurt, death };
+pub const Key = script.List(u8, 96);
+pub fn foeKey(kind: Kind, action: Action) Key {
+    var buf: [Key.max]u8 = undefined;
+    return Key.fromSlice(std.fmt.bufPrint(&buf, "{s}/{s}", .{ @tagName(kind), @tagName(action) }) catch unreachable) catch unreachable;
+}
+pub fn lineKey(map: []const u8, id: u32) Key {
+    var buf: [Key.max]u8 = undefined;
+    const name = @import("map_names.zig").boundedName(map);
+    return Key.fromSlice(std.fmt.bufPrint(&buf, "line/{s}/{d}", .{ name.constSlice(), id }) catch unreachable) catch unreachable;
+}
+pub fn foeGroup(kind: Kind) Group {
+    return switch (kind) {
+        .great_twinned_toad, .twinned_centipede, .mother_lantern, .fungal_warden => .bosses,
+        else => .foes,
+    };
+}
+pub const Event = struct { key: Key, group: Group, label: Key };
+pub const Catalog = std.BoundedArray(Event, std.enums.values(Cue).len + std.enums.values(Kind).len * std.enums.values(Action).len + script.max_lines);
+pub fn catalog(map: []const u8, lines: []const script.Line) Catalog {
+    var list = Catalog{};
+    for (std.enums.values(Cue)) |cue| {
+        const key = Key.fromSlice(@tagName(cue)) catch unreachable;
+        list.appendAssumeCapacity(.{ .key = key, .group = cue.group(), .label = pretty(key, false) });
+    }
+    for ([_]Group{ .foes, .bosses }) |group| for (std.enums.values(Kind)) |kind| {
+        if (foeGroup(kind) != group) continue;
+        for (std.enums.values(Action)) |act| {
+            const key = foeKey(kind, act);
+            list.appendAssumeCapacity(.{ .key = key, .group = group, .label = pretty(key, true) });
+        }
+    };
+    if (map.len != 0) for (lines) |*line| {
+        var buf: [2048]u8 = undefined;
+        const words = std.fmt.bufPrint(&buf, "#{d}  {s}  {s}", .{ line.id, if (line.name.items().len != 0) line.name.items() else line.speaker.items(), line.text.items() }) catch line.name.items();
+        var label = Key.fromSlice(@import("text_format.zig").clip(words, Key.max)) catch unreachable;
+        std.mem.replaceScalar(u8, label.values.slice(), '\n', ' ');
+        list.appendAssumeCapacity(.{ .key = lineKey(map, line.id), .group = .voices, .label = label });
+    };
+    return list;
+}
+fn pretty(key: Key, title: bool) Key {
+    var name = key;
+    var upper = true;
+    for (name.values.slice()) |*c| {
+        if (c.* == '_' or c.* == '/') {
+            upper = title and c.* == '_';
+            c.* = ' ';
+        } else if (upper) {
+            c.* = std.ascii.toUpper(c.*);
+            upper = false;
+        }
+    }
+    return name;
+}
+const file = "sounds.bank";
+const magic = "WANDER1\n";
+const max_bytes = 256 * 1024 * 1024;
+const Entry = struct {
+    id: u64,
+    name: Name,
+    keys: []const Key,
+    data: mix.Samples,
+    fn deinit(e: Entry) void {
+        a.free(e.keys);
+        a.free(e.data);
+    }
+    pub fn has(e: Entry, key: []const u8) bool {
+        for (e.keys) |*k| if (std.mem.eql(u8, k.items(), key)) return true;
+        return false;
+    }
+};
+var live: ?*Bank = null;
+pub fn emit(cue: Cue) void {
+    if (live) |bank| bank.trigger(@tagName(cue), 1, false);
+}
+pub fn foe(kind: Kind, act: Action, pos: anytype) void {
+    const bank = live orelse return;
+    const gain = std.math.clamp((20 - @sqrt((pos.x - bank.x) * (pos.x - bank.x) + (pos.z - bank.z) * (pos.z - bank.z))) / 14, 0, 1);
+    if (gain > 0) bank.trigger(foeKey(kind, act).items(), gain, false);
+}
+
+const Variations = struct {
+    indices: std.ArrayListUnmanaged(usize) = .{},
+    turn: ?usize = null,
+};
+
+const Index = struct {
+    ids: std.AutoHashMapUnmanaged(u64, usize) = .{},
+    events: std.StringHashMapUnmanaged(Variations) = .{},
+
+    fn deinit(index: *Index) void {
+        var it = index.events.valueIterator();
+        while (it.next()) |group| group.indices.deinit(std.heap.smp_allocator);
+        index.events.deinit(a);
+        index.ids.deinit(a);
+    }
+
+    fn add(index: *Index, entry: Entry, i: usize) !void {
+        const id = try index.ids.getOrPut(a, entry.id);
+        if (id.found_existing) return error.BadBank;
+        id.value_ptr.* = i;
+        for (entry.keys) |*key| {
+            const group = try index.events.getOrPut(a, key.items());
+            if (!group.found_existing) group.value_ptr.* = .{};
+            const indices = &group.value_ptr.indices;
+            if (indices.getLastOrNull() != i) try indices.append(std.heap.smp_allocator, i);
+        }
+    }
+};
+
+pub const Bank = struct {
+    root: ?std.fs.Dir = null,
+    entries: std.ArrayListUnmanaged(Entry) = .{},
+    index: Index = .{},
+    speech: Key = .{},
+    x: f32 = 0,
+    z: f32 = 0,
+    blocked: bool = false,
+    listening: bool = false,
+
+    pub fn init(bank: *Bank, root: ?std.fs.Dir) void {
+        bank.root = root;
+        bank.read() catch |err| {
+            std.log.warn("Cannot load sounds ({s})", .{@errorName(err)});
+            bank.deinit();
+            bank.* = .{ .root = root, .blocked = true };
+        };
+        live = bank;
+    }
+    pub fn deinit(bank: *Bank) void {
+        if (live == bank) {
+            live = null;
+            io.shutdown();
+        }
+        bank.index.deinit();
+        for (bank.entries.items) |e| e.deinit();
+        bank.entries.deinit(a);
+        bank.* = .{};
+    }
+    pub fn listen(bank: *Bank, g: anytype, map: []const u8) void {
+        bank.listening = true;
+        bank.x = g.pos.x;
+        bank.z = g.pos.z;
+        if (!g.script.active or g.script.shown == 0) return bank.endLine();
+        const key = lineKey(map, g.script.shown);
+        if (std.mem.eql(u8, key.items(), bank.speech.items())) return;
+        bank.endLine();
+        bank.speech = key;
+        bank.trigger(key.items(), 1, true);
+    }
+    pub fn leavePlay(bank: *Bank) void {
+        if (!bank.listening) return;
+        bank.listening = false;
+        bank.speech = .{};
+        io.stop();
+    }
+    fn endLine(bank: *Bank) void {
+        if (bank.speech.items().len != 0) io.silenceSpeech();
+        bank.speech = .{};
+    }
+    fn trigger(bank: *Bank, key: []const u8, gain: f32, speech: bool) void {
+        const e = bank.next(key) orelse return;
+        io.play(e.data, gain, speech);
+    }
+    pub fn next(bank: *Bank, key: []const u8) ?Entry {
+        const group = bank.index.events.getPtr(key) orelse return null;
+        const indices = group.indices.items;
+        const turn = group.turn orelse 0;
+        group.turn = (turn + 1) % indices.len;
+        return bank.entries.items[indices[turn]];
+    }
+    pub fn variations(bank: *const Bank, key: []const u8) []const usize {
+        const group = bank.index.events.getPtr(key) orelse return &.{};
+        return group.indices.items;
+    }
+    pub fn find(bank: *const Bank, id: u64) ?Entry {
+        return bank.entries.items[bank.index.ids.get(id) orelse return null];
+    }
+    pub fn assigned(bank: *const Bank, id: u64, key: []const u8) bool {
+        return if (bank.find(id)) |e| e.has(key) else false;
+    }
+    fn read(bank: *Bank) !void {
+        const data = @import("looks_store.zig").readAsset(a, bank.root, file, max_bytes) catch |err| switch (err) {
+            error.FileNotFound => return bank.parse(@embedFile("assets/" ++ file)),
+            else => return err,
+        };
+        defer a.free(data);
+        try bank.parse(data);
+    }
+    fn parse(bank: *Bank, data: []const u8) !void {
+        if (!std.mem.startsWith(u8, data, magic)) return error.BadBank;
+        var stream = std.io.fixedBufferStream(data);
+        stream.pos = magic.len;
+        const r = stream.reader();
+        while (stream.pos < data.len) {
+            const id = try r.readInt(u64, .little);
+            if (id == 0 or bank.index.ids.contains(id)) return error.BadBank;
+            const name = try readName(Name, r);
+            const n = try r.readInt(u16, .little);
+            if (n == 0) return error.BadBank;
+            const keys = try a.alloc(Key, n);
+            errdefer a.free(keys);
+            for (keys) |*k| k.* = try readName(Key, r);
+            const frames = try r.readInt(u32, .little);
+            if (frames == 0 or frames > mix.limit or frames * 2 > data.len - stream.pos) return error.BadBank;
+            const samples = try a.alloc(f32, frames);
+            errdefer a.free(samples);
+            for (samples) |*v| v.* = mix.readPcm(try r.readInt(i16, .little));
+            const entry = Entry{ .id = id, .name = name, .keys = keys, .data = samples };
+            try bank.entries.ensureUnusedCapacity(a, 1);
+            try bank.index.add(entry, bank.entries.items.len);
+            bank.entries.appendAssumeCapacity(entry);
+        }
+    }
+    fn readName(comptime T: type, r: anytype) !T {
+        var buf: [T.max]u8 = undefined;
+        const n = try r.readByte();
+        if (n == 0 or n > buf.len) return error.BadBank;
+        try r.readNoEof(buf[0..n]);
+        if (!std.unicode.utf8ValidateSlice(buf[0..n]) or std.mem.indexOfScalar(u8, buf[0..n], 0) != null) return error.BadBank;
+        return T.fromSlice(buf[0..n]);
+    }
+    fn write(entries: []const Entry, w: anytype) !void {
+        try w.writeAll(magic);
+        for (entries) |e| {
+            try w.writeInt(u64, e.id, .little);
+            try w.writeByte(@intCast(e.name.items().len));
+            try w.writeAll(e.name.items());
+            try w.writeInt(u16, @intCast(e.keys.len), .little);
+            for (e.keys) |*key| {
+                try w.writeByte(@intCast(key.items().len));
+                try w.writeAll(key.items());
+            }
+            try w.writeInt(u32, @intCast(e.data.len), .little);
+            try mix.writePcm(e.data, w);
+        }
+    }
+    pub fn change(bank: *Bank, id: u64, name: Name, samples: mix.Samples, toggle: ?Key) !void {
+        if (bank.blocked) return error.UnreadableBank;
+        const old = bank.find(id);
+        if (old == null and toggle == null) return;
+        var keys = std.ArrayList(Key).init(a);
+        defer keys.deinit();
+        if (samples.len != 0) {
+            if (old) |e| for (e.keys) |key| {
+                if (toggle == null or !std.mem.eql(u8, toggle.?.items(), key.items())) try keys.append(key);
+            };
+            if (toggle) |key| if (!bank.assigned(id, key.items())) {
+                try keys.append(key);
+            };
+        }
+        if (keys.items.len > std.math.maxInt(u16)) return error.TooManyLinks;
+        const fresh = Entry{ .id = id, .name = name, .keys = try keys.toOwnedSlice(), .data = undefined };
+        errdefer a.free(fresh.keys);
+        const pcm = try a.dupe(f32, if (fresh.keys.len > 0) samples else &.{});
+        errdefer a.free(pcm);
+        var replacement = fresh;
+        replacement.data = pcm;
+        var entries: std.ArrayListUnmanaged(Entry) = .{};
+        errdefer entries.deinit(a);
+        for (bank.entries.items) |e| {
+            if (e.id != id) try entries.append(a, e) else if (pcm.len != 0) try entries.append(a, replacement);
+        }
+        if (old == null and pcm.len != 0) try entries.append(a, replacement);
+        var index = Index{};
+        errdefer index.deinit();
+        for (entries.items, 0..) |entry, i| try index.add(entry, i);
+        var dir = try store.storeDir(bank.root, @import("looks_store.zig").asset_dir, true);
+        defer dir.close();
+        try store.publishFile(dir, file, entries.items, write, max_bytes, .replace);
+        if (live == bank) io.stop();
+        bank.index.deinit();
+        if (old) |e| e.deinit();
+        bank.entries.deinit(a);
+        bank.entries = entries;
+        bank.index = index;
+    }
+};
+
+test "assigned sounds rotate independently and unassignment removes unused audio from the build" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const key = foeKey(.pib, .attack);
+    const name = try Name.fromSlice("test_pib");
+    try bank.change(1, name, &.{0.2}, key);
+    try bank.change(2, name, &.{0.4}, key);
+    try bank.change(2, name, &.{0.4}, foeKey(.pib, .hurt));
+    var other = Bank{ .root = tmp.dir };
+    defer other.deinit();
+    try other.read();
+    try std.testing.expectEqual(@as(u64, 1), other.next(key.items()).?.id);
+    try std.testing.expectEqual(@as(u64, 2), other.next(key.items()).?.id);
+    try std.testing.expectEqual(@as(u64, 1), other.next(key.items()).?.id);
+    try other.change(1, name, &.{0.2}, key);
+    try std.testing.expect(other.find(1) == null and other.find(2).?.keys.len == 2);
+    try std.testing.expectEqualSlices(usize, &.{0}, other.variations(key.items()));
+    try std.testing.expectEqual(@as(u64, 2), other.next(key.items()).?.id);
+}
+
+test "a failed bank publication preserves the variations and next turn" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const key = try Key.fromSlice("footstep");
+    const name = try Name.fromSlice("step");
+    try bank.change(1, name, &.{0.2}, key);
+    try bank.change(2, name, &.{0.4}, key);
+    try std.testing.expectEqual(@as(u64, 1), bank.next(key.items()).?.id);
+    const path = @import("looks_store.zig").asset_dir ++ "/" ++ file;
+    try tmp.dir.deleteFile(path);
+    try tmp.dir.makeDir(path);
+    if (bank.change(2, name, &.{0.3}, key)) |_| return error.UnexpectedPublication else |_| {}
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, bank.variations(key.items()));
+    try std.testing.expectEqual(@as(u64, 2), bank.next(key.items()).?.id);
+    try std.testing.expectEqual(@as(f32, 0.4), bank.find(2).?.data[0]);
+}
+
+test "sound events follow a Pib winding up and losing health and the hero sitting at a crystal" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const name = try Name.fromSlice("test_hit");
+    for ([_][]const u8{ "pib/attack", "pib/hurt", "sit_at_crystal" }) |key| try bank.change(1, name, &.{0.1}, try Key.fromSlice(key));
+    live = &bank;
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    const fixture = @import("game_fixture.zig");
+    try fixture.crystalTestWorld(&map);
+    const area = try fixture.loadedArena(&map);
+    defer area.destroy();
+    var game = @import("game.zig").Game.fresh(area);
+    defer game.deinit();
+    var pib = @import("foe.zig").Foe.spawn(.pib, game.pos);
+    pib.windUp(0);
+    pib.wound(1);
+    try std.testing.expect(bank.index.events.get("pib/attack").?.turn != null);
+    try std.testing.expect(bank.index.events.get("pib/hurt").?.turn != null);
+    try std.testing.expect(bank.index.events.get("sit_at_crystal").?.turn == null);
+    @import("game_rest.zig").sit(&game, 0, area);
+    try std.testing.expect(bank.index.events.get("sit_at_crystal").?.turn != null);
+}
+
+test "sound catalogue keeps every trigger unique and voice lines specific to the map" {
+    const list = catalog("test_first", &.{.{ .id = 42 }});
+    for (list.constSlice(), 0..) |*event, i| {
+        for (list.constSlice()[0..i]) |*earlier| try std.testing.expect(!std.mem.eql(u8, earlier.key.items(), event.key.items()));
+    }
+    const line = list.constSlice()[list.len - 1];
+    try std.testing.expectEqualStrings("line/test_first/42", line.key.items());
+    try std.testing.expect(!std.mem.eql(u8, line.key.items(), lineKey("test_second", 42).items()));
+}
+
+test "sound bank refuses a truncated mix and protects unreadable files" {
+    var bank = Bank{};
+    defer bank.deinit();
+    try std.testing.expectError(error.EndOfStream, bank.parse(magic ++ "abc"));
+    bank.blocked = true;
+    try std.testing.expectError(error.UnreadableBank, bank.change(1, try Name.fromSlice("test_no_overwrite"), &.{0.25}, foeKey(.pib, .hurt)));
+}

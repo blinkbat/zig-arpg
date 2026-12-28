@@ -103,6 +103,7 @@ def mac_app(app, binaries, base, number):
         "CFBundleExecutable": binary.name,
         "CFBundleIdentifier": "com.blinkbat.wanderer",
         "CFBundleName": "Wanderer",
+        "NSMicrophoneUsageDescription": "Record takes in the Sounds editor.",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": base,
         "CFBundleVersion": number,

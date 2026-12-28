@@ -18,6 +18,7 @@ const editor_panel = @import("editor_panel.zig");
 const fx = @import("fx.zig");
 const generation = @import("generation.zig");
 const hero_action = @import("hero_action.zig");
+const BeltItem = @import("consumables.zig").BeltItem;
 const hud = @import("hud.zig");
 const hud_equipment = @import("hud_equipment.zig");
 const hud_play = @import("hud_play.zig");
@@ -59,9 +60,13 @@ const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(
     .bloat = "caustic-bloat-editor.png",
     .fire_imp = "fire-imp-editor.png",
     .mimic = "mimic-editor.png",
+    .quayside_scavenger = "quayside-scavenger-editor.png",
     .corruptor = "corruptor-editor.png",
+    .brain_mushroom = "brain-mushroom-editor.png",
     .fungal_warden = "fungal-warden-editor.png",
-    .fungal_brawler = "fungal-brawler-editor.png",
+    .fungal_oaf = "fungal-oaf-editor.png",
+    .fungal_ravager = "fungal-ravager-editor.png",
+    .fungal_shambler = "fungal-shambler-editor.png",
     .spine_spitter = "spine-spitter-editor.png",
     .twinned_centipede = "twinned-centipede-editor.png",
     .regal_slime = "regal-slime-editor.png",
@@ -70,14 +75,15 @@ const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(
     .great_twinned_toad = "great-twinned-toad-editor.png",
     .bird = "bird-editor.png",
     .rat = "rat-editor.png",
+    .dragonfly = "dragonfly-editor.png",
     .crystalline_bud = "crystalline-bud-editor.png",
 };
 const equipment_states = [_]shot_ui.EquipmentState{
     .{ .left = .empty, .right = .empty, .spell = null },
     .{ .left = .buckler, .right = .sword, .spell = .firebolt },
-    .{ .left = .bow, .right = .mace, .spell = .arc, .mana = 0, .flask = .mana },
+    .{ .left = .bow, .right = .mace, .spell = .firebolt, .mana = 0, .flask = .mana },
     .{ .left = .wand, .right = .bow, .spell = .firebolt, .arrows = 0 },
-    .{ .left = .staff, .right = .poleaxe, .spell = .arc, .flasks = 0 },
+    .{ .left = .staff, .right = .poleaxe, .spell = .firebolt, .flasks = 0 },
     .{ .left = .empty, .right = .spear, .spell = null, .flask = .mana, .flasks = 0 },
 };
 fn fallenTo(progress: f32, g: *const sim.Game) bool {
@@ -189,11 +195,11 @@ pub fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Lo
     var character = progression.Character{ .fragments = 75, .memorized = .firebolt };
     character.loadout.put(.right, 0, .staff);
     const path = [_]progression.NodeId{
-        .strength,     .vitality,     .fortitude,  .hardy,        .mending,
-        .dexterity,    .sure_footed,  .light_step, .open_stride,  .tumble,
-        .quickstep,    .soft_landing, .slipstream, .intelligence, .living_vessel,
-        .conservation, .font,         .deep_well,  .channel,      .economy,
-        .wellspring,
+        .strength,  .vitality,      .fortitude,    .hardy,      .mending,
+        .dexterity, .endurance,     .sure_footed,  .light_step, .open_stride,
+        .tumble,    .quickstep,     .soft_landing, .slipstream, .intelligence,
+        .luck,      .living_vessel, .conservation, .font,       .deep_well,
+        .channel,   .economy,       .wellspring,
     };
     character.tree.unspent = path.len + 1;
     for (path) |id| if (!character.tree.allocate(id)) return error.ProgressionFixture;
@@ -229,19 +235,17 @@ pub fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Lo
         try capture_image.saveScreen("play-saving.png");
     }
     ui.character.page = .spells;
-    ui.character.openSpellPicker(.firebolt);
+    ui.character.openSpellPicker(g.traveler.scrolls, .firebolt);
     try capture(renderer, font, &g, vision.morning, ui, "crystal-memory.png", area);
-    ui.character.openSpellPicker(.arc);
-    try capture(renderer, font, &g, vision.morning, ui, "crystal-memory-arc.png", area);
     ui.character.memory_pick = false;
     ui.character.page = .flasks;
     try capture(renderer, font, &g, vision.morning, ui, "crystal-flasks.png", area);
     ui.character.page = .passives;
     ui.character.focus = .mending;
     try capture(renderer, font, &g, vision.morning, ui, "progression-tree.png", area);
-    ui.character.focus = .endurance;
+    ui.character.focus = .dexterity_mastery;
     inline for ([_]f32{ 0.5, 1 }, [_][]const u8{ "progression-confirm-fading.png", "progression-confirm.png" }) |opacity, name| {
-        ui.character.purchase = .open(.endurance, &g);
+        ui.character.purchase = .open(.dexterity_mastery, &g);
         ui.character.purchase.?.opacity = opacity;
         try capture(renderer, font, &g, vision.morning, ui, name, area);
     }
@@ -272,6 +276,16 @@ pub fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Lo
     try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-armor.png", area);
     ui.character.gear = .{ .slot = progression.Loadout.slots.len + 1, .pick = 0 };
     try shot_scene.captureDevice(renderer, font, &g, vision.morning, ui, true, "progression-equipment-armor-picker.png", area);
+    var rings = @import("rings.zig").Rings.every_ring;
+    for ([_]@import("rings.zig").Ring{ .copper_band, .clouded_glass_ring, .duelists_ring, .mourners_ring }, 0..) |ring, slot| rings.wear(slot, ring);
+    g.traveler.editRings(rings);
+    const first_ring = @import("equipment_view.zig").first_ring;
+    ui.character.gear = .{ .slot = first_ring + 3 };
+    try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-rings.png", area);
+    inline for (comptime std.enums.values(@import("rings.zig").Ring)) |ring| {
+        ui.character.gear = .{ .slot = first_ring, .pick = @intFromEnum(ring) };
+        try shot_scene.captureDevice(renderer, font, &g, vision.morning, ui, false, "progression-equipment-ring-" ++ @tagName(ring) ++ ".png", area);
+    }
     ui.character.gear = .{ .slot = 1 };
     try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-bow.png", area);
     ui.screen = .playing;
@@ -335,7 +349,7 @@ pub fn captureCoordinates(renderer: *lighting.Renderer, font: rl.Font, play: men
     if (rl.math.vector3Distance(hit, spot) > 0.03) return error.CoordinateMarkerMismatch;
     const crown = pick.placementBound(ground.seat(tree)).center;
     const pointer = play.filter.projectWorld(crown, camera, size);
-    const selected = @import("debug_view.zig").draw(font, .play, map_bundle.fixture_map, map.placements.items, g.pos, camera, &play.filter, ground, pointer, 1);
+    const selected = @import("debug_view.zig").draw(font, .play, map_bundle.fixture_map, map.placements.items, g.pos, camera, &play.filter, area, pointer, 1);
     if (selected != index) return error.WrongTreeLabel;
     try capture_image.saveScreen("debug-coordinates.png");
 }
@@ -409,6 +423,40 @@ pub fn captureMapEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
     try session.shootFixture(renderer, viewer, font, area, "editor-favorite-name.png");
     session.panel.prompt = .{ .favorite_menu = .{ .screen = .init(150, 330), .index = 2 } };
     try session.shootFixture(renderer, viewer, font, area, "editor-favorite-menu.png");
+
+    const ItemPick = @import("editor_prompt.zig").ItemPick;
+    var contents = ItemPick{ .id = null, .action = .set_contents, .loot = .{ .counts = .{ .bow = 1, .arrows = 12, .moss_ring = 1 } } };
+    contents.initial = contents.loot;
+    session.panel.openPrompt(.{ .item = contents });
+    const picker = &session.panel.prompt.?.item;
+    try picker.add(.{ .item = .sword, .id = 1, .kind = .chest, .map = map_names.boundedName("test_cave"), .x = 6, .z = -3 });
+    try picker.add(.{ .item = .sword, .id = 2, .kind = .cracked_fragment, .x = -1, .z = -2 });
+    try picker.add(.{ .item = .arrows, .id = 2, .kind = .cracked_fragment, .x = -1, .z = -2 });
+    picker.selected = .sword;
+    const view = @import("editor_ui.zig").screen();
+    const tipped = [_]struct { @import("map_items.zig").Item, []const u8 }{ .{ .sword, "editor-loot-sword.png" }, .{ .mourners_ring, "editor-loot-ring.png" } };
+    inline for (tipped) |shot| {
+        const row = ItemPick.itemButton(ItemPick.box(view), @intFromEnum(shot[0]));
+        session.tooltip = .{};
+        session.tip_pointer = .init((row.x + 20) * view.scale, (row.y + row.height / 2) * view.scale);
+        session.tip_dt = 0.6;
+        try session.shootFixture(renderer, viewer, font, area, shot[1]);
+        if (session.tooltip.alpha != 1) return error.MissingLootTip;
+    }
+    session.tip_pointer = null;
+    session.tooltip = .{};
+    session.panel.closePrompt();
+    session.panel.favorites = false;
+    session.look.selectModel(.floor);
+    e.arm(.map_options);
+    try e.beginGesture();
+    var header = e.header();
+    header.climate = .showers;
+    header.options = .{ .weather = .acid_rain, .night_weather = .moonbeams, .cycle = .fixed, .hour = 17 };
+    e.applyHeader(header);
+    try e.endGesture();
+    try session.shootFixture(renderer, viewer, font, area, "editor-map-options.png");
+    if (session.view.phase != vision.phaseAtHour(17) or !std.meta.eql(area.mapOptions(), header.options)) return error.MapOptionsPreviewMismatch;
 }
 
 pub fn captureCombatTips(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
@@ -422,7 +470,7 @@ pub fn captureCombatTips(renderer: *lighting.Renderer, font: rl.Font, looks: Loo
             try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, i == 1, "sword-" ++ state ++ "-" ++ device ++ ".png", area);
         }
         g.traveler.tips.sword = .{};
-        inline for (.{ "bow", "buckler" }) |item| {
+        inline for (.{ "bow", "buckler", "empty_flask" }) |item| {
             const tip = &@field(g.traveler.tips, item);
             tip.* = .{ .active = true, .opacity = 1 };
             try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, i == 1, item ++ "-found-" ++ device ++ ".png", area);
@@ -433,14 +481,15 @@ pub fn captureCombatTips(renderer: *lighting.Renderer, font: rl.Font, looks: Loo
     inline for (.{ "dodge-keyboard.png", "dodge-controller.png" }, 0..) |name, i| try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, i == 1, name, area);
     g.traveler.tips.dodge = .{};
     g.traveler.hp = g.traveler.stats.maxHp() / 2;
+    try selectFlask(&g, .life);
     g.traveler.tips.damage = .{ .seen = true, .active = true, .opacity = 1 };
     try capture(renderer, font, &g, vision.noon, play, "damage-life-flask.png", area);
     try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, true, "damage-life-flask-controller.png", area);
-    g.traveler.selected_flask = .mana;
+    try selectFlask(&g, .mana);
     try capture(renderer, font, &g, vision.noon, play, "damage-switch-flask.png", area);
     try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, true, "damage-switch-flask-controller.png", area);
     g.traveler.tips.damage = .{};
-    g.traveler.selected_flask = .life;
+    try selectFlask(&g, .life);
     g.traveler.fragments = std.math.maxInt(u16);
     g.script.prompt_ready = true;
     try g.traveler.loot_notices.toasts.append(.init(.cracked_fragment, 0));
@@ -452,7 +501,7 @@ pub fn captureCombatTips(renderer: *lighting.Renderer, font: rl.Font, looks: Loo
     try capture(renderer, font, &g, vision.noon, play, "hud-loot-banner.png", area);
     try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, true, "hud-loot-banner-controller.png", area);
     try captureDrink(renderer, &g, looks, area);
-    g.update(.{ .drink_flask = true }, area);
+    g.update(.{ .use_item = true }, area);
     for (0..sim_time.ticksOf(hero_action.drink_time / 2)) |_| g.update(.{}, area);
     const eye = g.pos.add(v(2.5, 1.9, 4));
     const camera = lookFrom(eye, g.pos.add(v(0, 1.1, 0)), 2.4);
@@ -465,7 +514,7 @@ fn captureDrink(renderer: *lighting.Renderer, source: *const sim.Game, looks: Lo
     var g = try source.clone();
     defer g.deinit();
     g.face = v(0.8, 0, 0.6);
-    g.update(.{ .drink_flask = true }, area);
+    g.update(.{ .use_item = true }, area);
     const stages = [_]f32{ 0.06, 0.14, 0.24, 0.32, 0.45, 0.60, 0.76, 0.84, 0.94 };
     var close = capture_image.Sheet.init(stages.len, 3, 420, 420);
     defer close.deinit();
@@ -485,12 +534,18 @@ fn captureDrink(renderer: *lighting.Renderer, source: *const sim.Game, looks: Lo
     try play.save("drinking-stages-play.png");
 }
 
+fn selectFlask(g: *sim.Game, flask: BeltItem) !void {
+    const belt = &g.traveler.belt;
+    if (belt.slotOf(flask) == null) belt.add(flask);
+    belt.index = @intCast(belt.slotOf(flask) orelse return error.MissingFlask);
+}
+
 pub const EquipmentState = struct {
     left: progression.Item,
     right: progression.Item,
     spell: ?progression.Spell,
     mana: f32 = 1,
-    flask: hero_action.Flask = .life,
+    flask: BeltItem = .life,
     flasks: u8 = 3,
     arrows: u8 = 24,
 };
@@ -512,7 +567,7 @@ pub fn captureEquipmentStates(renderer: *lighting.Renderer, font: rl.Font, looks
         loadout.put(.right, 0, state.right);
         g.editLoadout(loadout);
         g.traveler.memorized = state.spell;
-        g.traveler.selected_flask = state.flask;
+        try selectFlask(&g, state.flask);
         g.traveler.life_flasks = state.flasks;
         g.traveler.mana_flasks = state.flasks;
         g.traveler.arrows = state.arrows;
@@ -551,8 +606,7 @@ pub fn captureEquipmentHud(renderer: *lighting.Renderer, font: rl.Font, looks: L
         try capture_image.saveScreen(name);
         if (!pad) {
             g.editLoadout(.{});
-            g.traveler.memorized = .arc;
-            g.traveler.selected_flask = .mana;
+            try selectFlask(&g, .mana);
             for (0..sim_time.ticksOf(0.4)) |_| g.update(.{}, area);
         }
     }

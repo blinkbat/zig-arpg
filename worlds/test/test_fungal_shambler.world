@@ -1,0 +1,10 @@
+version: 9
+name: Fungal Shambler
+floor: 30 30
+start: 0 7 180
+at: fungal_shambler 0 -3 0
+at: fungal_snag -6.2 -4.4 40 1.1 seed=512
+at: mushroom_cluster 4.8 -4.9 58 1.3 seed=641
+at: mushroom_cluster -5.4 1.2 12 1.1 seed=420
+at: rock -4.6 -6.4 110 0.9 seed=88
+at: rock 6.6 1.4 44 1.2 seed=6423

@@ -315,8 +315,8 @@ pub const bindings = struct {
     pub const parry = Binding.of(.{ .name = "Parry / Heavy left-hand sword strike", .key = .u, .mouse = .shift_right_click, .button = .LT, .show_alias = true });
     pub const roll = Binding.of(.{ .name = "Dodge", .key = .space, .button = .B });
     pub const run = roll;
-    pub const drink_flask = Binding.of(.{ .name = "Drink selected flask", .key = .q, .button = .X });
-    pub const cycle_flask = Binding.of(.{ .name = "Cycle flask", .key = .r, .button = .@"D-pad down" });
+    pub const use_item = Binding.of(.{ .name = "Use belt item", .key = .q, .button = .X });
+    pub const cycle_item = Binding.of(.{ .name = "Cycle belt item", .key = .r, .button = .@"D-pad down" });
     pub const interact = Binding.of(.{ .name = "Interact", .key = .e, .button = .Y });
     pub const advance = Binding.of(.{ .name = "Advance time", .key = .t, .button = .@"D-pad up" });
     pub const pause = Binding.of(.{ .name = "Game menu", .key = .escape, .button = .Select });
@@ -364,6 +364,7 @@ pub const MenuInput = struct {
     right_held: bool = false,
     confirm: bool = false,
     back: bool = false,
+    backspace_only: bool = false,
     pause: bool = false,
     tome: bool = false,
     help: bool = false,
@@ -374,6 +375,10 @@ pub const MenuInput = struct {
 
     pub fn backRequested(input: MenuInput) bool {
         return input.back or input.pause;
+    }
+
+    pub fn cancelEditing(input: MenuInput) bool {
+        return input.pause or (input.back and !input.backspace_only);
     }
 
     pub fn clicked(input: MenuInput, pointer: rl.Vector2, bounds: rl.Rectangle) bool {
@@ -409,6 +414,8 @@ pub const Frame = struct {
     tree_zoom: i8 = 0,
     any_button: bool = false,
     dodge_down: bool = false,
+    cycle_down: bool = false,
+    right_mouse: struct { pressed: bool = false, down: bool = false, released: bool = false } = .{},
     restart: bool = false,
     advance: bool = false,
 };
@@ -581,7 +588,7 @@ pub fn keyAxis(pos: Keys, neg: Keys) f32 {
 }
 
 const menu_presses = blk: {
-    const read_elsewhere = .{ "coarse", "help", "mouse_moved", "mouse_pressed", "mouse_down", "mouse_released" };
+    const read_elsewhere = .{ "coarse", "help", "mouse_moved", "mouse_pressed", "mouse_down", "mouse_released", "backspace_only" };
     var names: []const [:0]const u8 = &.{};
     for (std.meta.fields(MenuInput)) |field| {
         if (listed(read_elsewhere, field.name) or listed(directions, field.name)) continue;
@@ -600,8 +607,8 @@ const frame_presses = .{ "advance", "restart" };
 
 pub const action_bindings = blk: {
     const order = [_]hero_action.Input.Field{
-        .attack, .heavy,       .swap_weapon, .swap_left, .guard,       .parry,
-        .roll,   .drink_flask, .cycle_flask, .interact,  .toggle_lock, .switch_part,
+        .attack, .heavy,    .swap_weapon, .swap_left, .guard,       .parry,
+        .roll,   .use_item, .cycle_item,  .interact,  .toggle_lock, .switch_part,
     };
     var list: [order.len]struct { field: hero_action.Input.Field, binding: Binding, held: bool } = undefined;
     var seen = std.EnumSet(hero_action.Input.Field).initEmpty();
@@ -614,7 +621,7 @@ pub const action_bindings = blk: {
         if (field.type != bool) continue;
         const action = @field(hero_action.Input.Field, field.name);
         switch (action) {
-            .run, .heavy_held, .guard_pressed, .guard_aim_from_move => {},
+            .run, .heavy_held, .first_item, .guard_pressed, .guard_aim_from_move => {},
             else => if (!seen.contains(action)) @compileError("Missing action binding " ++ field.name),
         }
     }
@@ -656,6 +663,7 @@ fn holdToRun(held: *bool, input: *hero_action.Input, dodge: struct { down: bool,
 pub const Controls = struct {
     sprint_held: bool = false,
     key_sprint: bool = false,
+    belt_hold: ?f32 = null,
     parry_mouse: bool = false,
     guard_mouse: bool = false,
     flick_ready: bool = false,
@@ -686,6 +694,11 @@ pub const Controls = struct {
         const wheel = rl.getMouseWheelMove();
         var frame = Frame{
             .dialogue = DialogueInput.read(),
+            .right_mouse = .{
+                .pressed = rl.isMouseButtonPressed(.right),
+                .down = rl.isMouseButtonDown(.right),
+                .released = rl.isMouseButtonReleased(.right),
+            },
             .pointer = rl.getMousePosition(),
             .mouse_delta = mouse_delta,
             .wheel = wheel,
@@ -736,8 +749,22 @@ pub const Controls = struct {
         c.runButton(&pad, playing);
         c.targetFlick(&pad, playing and g.target != null);
         frame = c.combine(frame, pad);
-        if (g.state == .dead) frame.input.cycle_flask = false;
+        c.beltButton(&frame.input, playing, rl.isKeyDown(bindings.cycle_item.key) or pad.cycle_down, dt);
         return frame;
+    }
+
+    fn beltButton(c: *Controls, input: *hero_action.Input, playing: bool, down: bool, dt: f32) void {
+        const hold_time = 0.5;
+        if (!playing) input.cycle_item = false;
+        if (input.cycle_item) c.belt_hold = 0;
+        if (!playing or !down) c.belt_hold = null;
+        if (c.belt_hold) |*elapsed| {
+            elapsed.* += dt;
+            if (elapsed.* >= hold_time) {
+                input.first_item = true;
+                c.belt_hold = null;
+            }
+        }
     }
 
     fn rightMouse(c: *Controls, mouse: struct { down: bool, parry_pressed: bool = false }) bool {
@@ -782,6 +809,7 @@ pub const Controls = struct {
         frame.any_button = frame.any_button or pad.any_button;
         inline for (std.meta.fields(MenuInput)) |field|
             @field(frame.menu, field.name) = @field(frame.menu, field.name) or @field(pad.menu, field.name);
+        frame.menu.backspace_only = bindings.back.key == .backspace and desktop.menu.back and !pad.menu.back;
         inline for (frame_presses) |name| @field(frame, name) = @field(frame, name) or @field(pad, name);
         return frame;
     }
@@ -919,6 +947,7 @@ fn padButtons(move: V, aim: V, buttons: anytype) Frame {
     var frame = Frame{
         .input = .{ .move = move, .aim = aim },
         .dodge_down = buttons.down(bindings.roll.button),
+        .cycle_down = buttons.down(bindings.cycle_item.button),
         .tree_zoom = (Axis{ .minus = buttons.down(.@"D-pad down"), .plus = buttons.down(.@"D-pad up") }).step(),
         .menu = .{ .coarse = buttons.down(bindings.coarse.button) },
     };
@@ -1034,16 +1063,33 @@ test "controller edges, trigger threshold, and both motors" {
     try std.testing.expect(!nativeFrame(p, p).input.swap_left);
     p.buttons = @intFromEnum(Button.@"D-pad down");
     const flask = nativeFrame(p, idle);
-    try std.testing.expect(flask.input.cycle_flask and flask.menu.down and flask.input.cycle_target == 0);
-    try std.testing.expect(!nativeFrame(p, p).input.cycle_flask);
+    try std.testing.expect(flask.input.cycle_item and flask.menu.down and flask.input.cycle_target == 0);
+    try std.testing.expect(!nativeFrame(p, p).input.cycle_item);
     p.buttons = @intFromEnum(Button.X);
-    try std.testing.expect(nativeFrame(p, idle).input.drink_flask and !nativeFrame(p, p).input.drink_flask);
+    try std.testing.expect(nativeFrame(p, idle).input.use_item and !nativeFrame(p, p).input.use_item);
     inline for (.{ Button.LB, Button.RB }, .{ "page_left", "page_right" }) |bumper, page| {
         p.buttons = @intFromEnum(bumper);
         try std.testing.expect(@field(nativeFrame(p, idle).menu, page) and !@field(nativeFrame(p, p).menu, page));
     }
     try std.testing.expectEqual(@as(u16, 65535), motorSpeed(1));
     try std.testing.expectEqual(@as(u16, 0), motorSpeed(0));
+}
+
+test "holding the cycle binding selects the first belt item once and menus break the hold" {
+    var c = Controls{};
+    var input = hero_action.Input{ .cycle_item = true };
+    c.beltButton(&input, true, true, 0.25);
+    try std.testing.expect(input.cycle_item and !input.first_item);
+    input = .{};
+    c.beltButton(&input, true, true, 0.25);
+    try std.testing.expect(input.first_item and !input.cycle_item);
+    input = .{};
+    c.beltButton(&input, true, true, 1);
+    try std.testing.expect(!input.first_item);
+    input.cycle_item = true;
+    c.beltButton(&input, false, true, 0.1);
+    c.beltButton(&input, true, true, 1);
+    try std.testing.expect(!input.first_item and !input.cycle_item);
 }
 
 test "menu stick navigation requires a fresh tilt and controller buttons use press edges" {
@@ -1060,7 +1106,7 @@ test "menu stick navigation requires a fresh tilt and controller buttons use pre
     p.buttons = @intFromEnum(Button.Select) | @intFromEnum(Button.A) | @intFromEnum(Button.@"D-pad left");
     const first = nativeFrame(p, idle);
     try std.testing.expect(first.menu.pause and first.menu.confirm and first.menu.left and !first.menu.back and !first.menu.tome);
-    try std.testing.expect(!first.input.drink_flask);
+    try std.testing.expect(!first.input.use_item);
     const held = nativeFrame(p, p);
     try std.testing.expect(!held.menu.pause and !held.menu.confirm and !held.menu.left);
     p.buttons = @intFromEnum(Button.Start);
@@ -1090,6 +1136,16 @@ test "editor directions stay with the camera until a list takes the arrows" {
     var c = Controls{};
     const combined = c.combine(desktop, .{ .menu = .{ .up = true } });
     try std.testing.expect(combined.menu.up);
+}
+
+test "editor text keeps Backspace without swallowing Escape or controller Back" {
+    var controls = Controls{};
+    var desktop = Frame{ .menu = .{ .back = true } };
+    const typing = controls.combine(desktop, .{}).menu;
+    try std.testing.expect(typing.backRequested() and !typing.cancelEditing());
+    try std.testing.expect(controls.combine(desktop, .{ .menu = .{ .back = true } }).menu.cancelEditing());
+    desktop.menu.pause = true;
+    try std.testing.expect(controls.combine(desktop, .{}).menu.cancelEditing());
 }
 
 test "the editor copy chord leaves panel switching to a plain key or a controller" {

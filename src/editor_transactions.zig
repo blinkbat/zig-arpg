@@ -26,6 +26,7 @@ const Editor = editor.Editor;
 pub const Gesture = struct {
     before: []Record,
     header_before: Header,
+    look_room: ?struct { part: wardrobe.Part, serial: u64 } = null,
 
     fn headerMoved(g: Gesture, e: *const Editor) bool {
         return !std.meta.eql(g.header_before, e.header());
@@ -74,7 +75,7 @@ pub const GestureClaim = struct {
     }
 };
 
-fn snapshot(e: *const Editor, of: anytype) ![]Record {
+pub fn snapshot(e: *const Editor, of: anytype) ![]Record {
     const records = try gpa.alloc(Record, of.len);
     for (of, records) |item, *r| r.* = record(e, if (@TypeOf(item) == Record) item.id else item);
     return records;
@@ -115,17 +116,18 @@ pub fn pruneSelection(e: *Editor) void {
 }
 
 // Sorted IDs allow single-pass removal and reinsertion.
-pub fn applyRecords(e: *Editor, records: []const Record, prune_selection: bool) !void {
+pub fn applyRecords(e: *Editor, records: []const Record, opposite: []const Record, prune_selection: bool) !void {
     var gone = std.AutoHashMapUnmanaged(u32, void){};
     defer gone.deinit(gpa);
     var first_removed = e.map.placements.items.len;
     var returning = std.ArrayListUnmanaged(Placement){};
     defer returning.deinit(gpa);
-    for (records) |r| {
+    const removing = records.len == 0;
+    for (if (removing) opposite else records) |*r| {
         if (r.id == start_id) continue;
         const index = e.map.indexOf(r.id);
-        if (r.placement) |p| {
-            if (index == null) try returning.append(gpa, p);
+        if (!removing and r.placement != null) {
+            if (index == null) try returning.append(gpa, r.placement.?);
         } else if (index) |i| {
             try gone.put(gpa, r.id, {});
             first_removed = @min(first_removed, i);
@@ -191,10 +193,8 @@ pub fn reserveEdit(e: *Editor) !void {
 
 pub fn recordEdit(e: *Editor, entry: Entry) void {
     e.history.pushAssumeCapacity(entry);
-    if (entry.touchesMap()) e.dirty = true;
 }
 
-// Drain broken basins in the same undo step as the edit.
 fn drainStranded(e: *Editor, edits: ?[]CellEdit) !?[]CellEdit {
     const g = e.groundNow();
     if (!g.stranded_water) return edits;
@@ -246,7 +246,7 @@ fn step(e: *Editor, forward: bool) !?LookChange {
     if (e.gesture != null or e.stroke != null or !(if (forward) e.canRedo() else e.canUndo())) return null;
     const index = if (forward) e.history.cursor else e.history.cursor - 1;
     const entry = e.history.at(index);
-    try e.applyRecords(if (forward) entry.after else entry.before, true);
+    try e.applyRecords(if (forward) entry.after else entry.before, if (forward) entry.before else entry.after, true);
     e.history.cursor = if (forward) index + 1 else index;
     if (if (forward) entry.header_after else entry.header_before) |h| try e.setHeader(h);
     if (entry.title) |title| e.map.name = if (forward) title.after else title.before;
@@ -258,10 +258,9 @@ fn step(e: *Editor, forward: bool) !?LookChange {
     if (entry.areas) |*saved| std.mem.swap(area_map.Set, saved, &e.map.areas);
     if (entry.touchesMap()) {
         e.history.map_revision = if (forward) entry.after_revision else entry.before_revision;
-        e.dirty = e.history.saved_revision != e.history.map_revision;
     }
     const looks = entry.looks orelse return null;
-    return if (forward) looks else .{ .before = looks.after, .after = looks.before };
+    return if (forward) looks.* else .{ .before = looks.after, .after = looks.before };
 }
 
 pub fn changeLooks(e: *Editor, before: wardrobe.Looks, after: wardrobe.Looks) void {
@@ -270,9 +269,10 @@ pub fn changeLooks(e: *Editor, before: wardrobe.Looks, after: wardrobe.Looks) vo
 }
 
 pub fn bankLooks(e: *Editor) !void {
-    const change = e.pending_looks orelse return;
-    try e.history.push(.{ .looks = change });
-    e.pending_looks = null;
+    if (e.pending_looks) |*change| {
+        try e.history.pushLooks(change);
+        e.pending_looks = null;
+    }
 }
 
 pub fn beginGesture(e: *Editor) !void {
@@ -409,7 +409,7 @@ pub fn endGesture(e: *Editor) !void {
 
 pub fn cancelGesture(e: *Editor) !void {
     const g = e.gesture orelse return;
-    try e.applyRecords(g.before, true);
+    try e.applyRecords(g.before, &.{}, true);
     e.gesture = null;
     defer gpa.free(g.before);
     try e.setHeader(g.header_before);

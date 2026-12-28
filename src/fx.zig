@@ -8,7 +8,7 @@ const V = rl.Vector3;
 const v = V.init;
 const zero = calc.zero;
 
-pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, soup_splash, soup_gas, shock, violet_spore, cinder, splinter, lava_splash, scorch, crystal_mote, crystal_chip, crystal_smoke, frost_mist, rime, fall_mist };
+pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, soup_splash, soup_gas, violet_spore, volatile_spore, volatile_smoke, cinder, splinter, lava_splash, scorch, crystal_mote, crystal_chip, crystal_smoke, frost_mist, rime, fall_mist, board, hoop, cloth, blade, ware, leaf, bone, skull };
 
 pub fn splashAt(effects: *Effects, at: V, area: *const arena.Arena, count: usize, power: f32) bool {
     const ground = area.groundMap();
@@ -42,6 +42,7 @@ const Style = struct {
     fluid: ?Stain.Fluid = null,
     // Bounces once off the floor, keeping these fractions of its vertical and ground speed.
     bounce: ?struct { up: f32, keep: f32 } = null,
+    settle: bool = false,
     share: f32 = 1,
     drip: Drip = .{ .base = 0.018, .swell = 0.06, .cubed = true },
 };
@@ -51,18 +52,29 @@ const air_drag: f32 = 3.5;
 const belch_style = Style{ .life = .{ 1.35, 1.75 }, .height = .{ 0.05, 0.14 }, .size = .{ 0.14, 0.29 }, .gravity = -0.12, .drag = 1.35, .rise_cap = 0.55 };
 const splash_style = Style{ .height = .{ 0.01, 0.025 }, .size = .{ 0.038, 0.069 }, .gravity = 13 };
 
+fn debris(size: Range) Style {
+    return .{ .life = .{ 1.25, 1.95 }, .size = size, .gravity = 13, .bounce = .{ .up = 0.32, .keep = 0.49 }, .settle = true };
+}
+
 fn bloodStyle(fluid: Stain.Fluid, streak: bool) Style {
     if (streak) return .{ .life = .{ 0.55, 0.85 }, .size = .{ 0.05, 0.08 }, .gravity = 12, .fluid = fluid };
     return .{ .size = .{ 0.03, 0.06 }, .gravity = 14, .fluid = fluid };
 }
 
 const styles = std.EnumArray(Kind, Style).init(.{
+    .board = debris(.{ 0.21, 0.39 }),
+    .bone = debris(.{ 0.135, 0.26 }),
+    .skull = debris(.{ 0.14, 0.16 }),
+    .hoop = debris(.{ 0.26, 0.31 }),
+    .blade = debris(.{ 0.39, 0.51 }),
+    .ware = debris(.{ 0.07, 0.13 }),
+    .cloth = .{ .life = .{ 0.69, 1.15 }, .size = .{ 0.12, 0.23 }, .gravity = 6.5, .drag = 2 },
+    .leaf = .{ .life = .{ 0.65, 1.3 }, .size = .{ 0.055, 0.12 }, .gravity = 3, .drag = 2.3 },
     .blood = bloodStyle(.blood, false),
     .bleed = bloodStyle(.blood, true),
     .toad_blood = bloodStyle(.toad_blood, false),
     .toad_bleed = bloodStyle(.toad_blood, true),
     .spark = .{ .size = .{ 0.035, 0.085 }, .gravity = 14, .bounce = .{ .up = 0.38, .keep = 0.58 } },
-    .shock = .{ .life = .{ 0.16, 0.34 }, .size = .{ 0.03, 0.065 }, .gravity = 6 },
     .dust = .{ .life = .{ 0.14, 0.31 }, .height = .{ 0.04, 0.16 }, .gravity = 7 },
     .landing_dust = .{ .life = .{ 0.24, 0.48 }, .height = .{ 0.04, 0.12 }, .size = .{ 0.09, 0.19 }, .gravity = 4, .drag = air_drag },
     .cave_smoke = .{ .life = .{ 1.25, 2.35 }, .height = .{ 0.08, 0.28 }, .size = .{ 0.36, 0.68 }, .gravity = -0.40, .drag = air_drag, .rise_cap = 0.9 },
@@ -81,6 +93,8 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .goo = .{ .life = .{ 0.5, 0.9 }, .size = .{ 0.1, 0.2 }, .gravity = 11, .fluid = .goo, .share = 0.3 },
     .spore = .{ .life = .{ 1.4, 2.6 }, .height = .{ 0.3, 0.75 }, .size = .{ 0.018, 0.034 }, .gravity = -0.35, .drag = air_drag, .rise_cap = 0.45 },
     .violet_spore = .{ .life = .{ 0.45, 1.25 }, .height = .{ 0.28, 0.58 }, .size = .{ 0.03, 0.065 }, .gravity = -0.35, .drag = 6, .rise_cap = 0.65 },
+    .volatile_spore = .{ .life = .{ 0.9, 2.1 }, .height = .{ 0.15, 0.6 }, .size = .{ 0.022, 0.056 }, .gravity = -0.35, .drag = air_drag, .rise_cap = 0.6 },
+    .volatile_smoke = .{ .life = .{ 0.6, 1.4 }, .height = .{ 0.15, 0.6 }, .size = .{ 0.26, 0.52 }, .gravity = -0.35, .drag = 4.5, .rise_cap = 0.7 },
     .ichor = .{ .gravity = 11, .fluid = .ichor },
     .hemolymph = .{ .size = .{ 0.04, 0.09 }, .gravity = 11, .fluid = .hemolymph, .drip = .{ .base = 0.04, .swell = 0.05, .cubed = false } },
     .luminous = .{ .life = .{ 0.5, 0.85 }, .size = .{ 0.09, 0.18 }, .gravity = 10, .fluid = .luminous, .share = 1.6, .drip = .{ .base = 0.06, .swell = 0.06, .cubed = false } },
@@ -115,9 +129,16 @@ pub const Particle = struct {
     kind: Kind = .dust,
     bounced: bool = false,
     seed: f32 = 0,
+    // Liquid keeps the dye of the pool it left.
+    source: V = zero,
+
+    pub fn settled(p: Particle) bool {
+        return p.bounced and p.velocity.y == 0 and p.velocity.x == 0 and p.velocity.z == 0;
+    }
 
     pub fn visualLife(p: Particle, area: *arena.Arena) f32 {
         const remaining = p.life / p.max_life;
+        if (styles.getPtrConst(p.kind).settle) return remaining;
         if (p.velocity.y >= 0 or (styles.getPtrConst(p.kind).bounce != null and !p.bounced) or area.floorClearance(p.pos) <= 0) return remaining;
         const above = p.pos.y - area.floorBelow(p.pos);
         if (above < 0) return remaining;
@@ -218,6 +239,13 @@ pub const Belch = struct {
                 .murkwater => .murkwater,
                 .fungal_soup => .fungal_soup,
                 .clear, .lava => null,
+            };
+        }
+
+        pub fn kind(liquid: Liquid) arena.terrain.WaterKind {
+            return switch (liquid) {
+                .murkwater => .murkwater,
+                .fungal_soup => .fungal_soup,
             };
         }
 
@@ -336,6 +364,7 @@ pub const Effects = struct {
                 .velocity = breeze.add(v(spread * @cos(angle), e.between(0.28, 0.53), spread * @sin(angle))),
                 .size = if (i == 0) style.size[1] else e.pick(style.size),
                 .life = life,
+                .source = b.pos,
             });
         }
     }
@@ -411,6 +440,16 @@ pub const Effects = struct {
 
     const wade_drops = 9;
 
+    // Clear spray stays white, so only dyed liquids are listed.
+    pub fn dyedLiquid(kind: Kind) ?arena.terrain.WaterKind {
+        return switch (kind) {
+            .murk_splash, .murk_gas => .murkwater,
+            .soup_splash, .soup_gas => .fungal_soup,
+            .lava_splash => .lava,
+            else => null,
+        };
+    }
+
     pub fn wade(e: *Effects, surface: V, water: arena.terrain.WaterKind) void {
         e.splash(surface, water, wade_drops, 1);
     }
@@ -439,6 +478,7 @@ pub const Effects = struct {
                 .velocity = direction.scale(e.between(0.8, 1.6) * power).add(v(0, rise, 0)),
                 .size = e.pick(splash_style.size) * power,
                 .life = life,
+                .source = surface,
             });
         }
         if (water != .lava) e.ripple(surface, 0.86 * power, .footstep);
@@ -446,7 +486,6 @@ pub const Effects = struct {
 
     const plunge_mist: f32 = 0.2;
 
-    // Spray and mist thrown clear of the cliff where a fall lands.
     pub fn plunge(e: *Effects, foot: V, out: V, water: arena.terrain.WaterKind) void {
         const side = calc.leftXZ(out);
         if (water == .lava) return e.cinders(foot, out.scale(e.between(0.2, 0.9)), 1, 0.5);
@@ -457,6 +496,7 @@ pub const Effects = struct {
             .velocity = out.scale(e.between(0.25, 1.5)).add(side.scale(e.between(-0.8, 0.8))).add(v(0, rise, 0)),
             .size = e.pick(splash_style.size) * e.between(0.7, 1.25),
             .life = 2 * rise / splash_style.gravity,
+            .source = foot,
         });
         if (e.random().float(f32) >= plunge_mist) return;
         const drift = out.scale(e.between(0.2, 0.7)).add(side.scale(e.between(-0.25, 0.25)));
@@ -474,6 +514,7 @@ pub const Effects = struct {
             .velocity = drift.add(v(0, e.between(0.2, 0.5), 0)),
             .size = e.pick(style.size),
             .life = life,
+            .source = foot,
         });
     }
 
@@ -569,7 +610,6 @@ pub const Effects = struct {
         e.leaveStain(pos, direction, size, fluid, .slam, area);
     }
 
-    // Ground pressed in under a heavy foot.
     pub fn dent(e: *Effects, pos: V, direction: V, size: f32, area: *arena.Arena) void {
         e.leaveStain(pos, direction, size, .mud, .dent, area);
     }
@@ -606,6 +646,7 @@ pub const Effects = struct {
             if (p.life <= 0) continue;
             p.life = @max(0, p.life - dt);
             const style = styles.getPtrConst(p.kind);
+            if (p.settled()) continue;
             p.velocity.y -= style.gravity * dt;
             if (style.drag > 0) {
                 const keep = 1 / (1 + style.drag * dt);
@@ -646,6 +687,8 @@ pub const Effects = struct {
                 p.velocity.y = b.keep * slope_speed + b.up * (slope_speed - p.velocity.y);
                 p.velocity.x *= b.keep;
                 p.velocity.z *= b.keep;
+            } else if (style.settle) {
+                p.velocity = zero;
             } else p.life = 0;
         }
     }
@@ -793,15 +836,18 @@ test "a wading ripple fades in, widens and fades out" {
 test "shallows throw low droplets and only water makes footstep rings" {
     for (std.enums.values(arena.terrain.WaterKind)) |water| {
         var effects = Effects{};
-        effects.wade(zero, water);
+        const pool = v(2, 0, -3);
+        effects.wade(pool, water);
         var drops: usize = 0;
         var peak: f32 = 0;
         for (&effects.particles) |*p| {
             if (p.life <= 0) continue;
             drops += 1;
             try std.testing.expectEqual(Effects.splashKind(water), p.kind);
+            try std.testing.expectEqual(if (water == .clear) null else water, Effects.dyedLiquid(p.kind));
+            try std.testing.expectEqual(pool, p.source);
             peak = @max(peak, p.pos.y + p.velocity.y * p.velocity.y / (2 * splash_style.gravity));
-            try std.testing.expect(p.life < 0.25 and calc.dotXZ(p.pos, p.velocity) > 0);
+            try std.testing.expect(p.life < 0.25 and calc.dotXZ(p.pos.subtract(pool), p.velocity) > 0);
         }
         try std.testing.expectEqual(@as(usize, Effects.wade_drops), drops);
         try std.testing.expect(peak > 0.06 and peak < 0.11);
@@ -812,7 +858,7 @@ test "shallows throw low droplets and only water makes footstep rings" {
         }
         try std.testing.expect(ring.source == .footstep and ring.strength >= 0.72);
         try std.testing.expect(ring.life > 0 and ring.pos.y == 0);
-        try std.testing.expect(@abs(ring.pos.x) <= 0.08 and @abs(ring.pos.z) <= 0.08);
+        try std.testing.expect(@abs(ring.pos.x - pool.x) <= 0.08 and @abs(ring.pos.z - pool.z) <= 0.08);
     }
 }
 

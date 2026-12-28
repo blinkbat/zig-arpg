@@ -4,7 +4,8 @@ const art = @import("art.zig");
 const foe_kind = @import("foe_kind.zig");
 const paper = @import("paper.zig");
 const render_target = @import("render_target.zig");
-const effects_art = @import("effects_art.zig");
+const effect_layer = @import("effect_layer.zig");
+const relief = @import("relief.zig");
 
 const OrthoProjection = render_target.OrthoProjection;
 const V = rl.Vector3;
@@ -57,11 +58,11 @@ pub const PixelRect = struct {
         return @intFromFloat(std.math.clamp(padded, 0, extent));
     }
 
-    fn forSphere(projection: OrthoProjection, center: V, radius: f32, width: i32, height: i32) ?PixelRect {
-        return forExtents(projection.sphere(center, radius), width, height);
+    pub fn forActor(projection: OrthoProjection, bounds: OrthoProjection.Ellipse, width: i32, height: i32) ?PixelRect {
+        return forExtents(projection.raised(bounds), width, height);
     }
 
-    pub fn forExtents(b: OrthoProjection.Ellipse, width: i32, height: i32) ?PixelRect {
+    fn forExtents(b: OrthoProjection.Ellipse, width: i32, height: i32) ?PixelRect {
         return fromClipBounds(.init(b.x - b.rx, b.y - b.ry), .init(b.x + b.rx, b.y + b.ry), width, height);
     }
 
@@ -91,26 +92,26 @@ pub const FadedFoes = struct {
     pub const Entry = struct {
         foe: usize,
         rect: PixelRect,
-        region: effects_art.Region,
+        region: effect_layer.Region,
         depth: f32,
     };
     entries: std.BoundedArray(Entry, foe_kind.slots) = .{},
     batch_ends: std.BoundedArray(usize, foe_kind.slots) = .{},
     layers: usize = 0,
 
-    pub fn project(actors: *const art.Actors, camera: rl.Camera3D, screen: *const effects_art.Region, w: i32, h: i32) FadedFoes {
+    pub fn project(actors: *const art.Actors, camera: rl.Camera3D, screen: *const effect_layer.Region, w: i32, h: i32) FadedFoes {
         var faded = FadedFoes{};
         const forward = render_target.cameraForward(camera);
         for (actors.visibility, 0..) |opacity, i| {
             if (opacity <= 0 or opacity >= 1) continue;
             const bounds = actors.foes[i].?.bounds;
             const rect = if (screen.* == .ortho)
-                PixelRect.forSphere(screen.ortho, bounds.center, bounds.radius, w, h) orelse continue
-            else if (effects_art.reachesRegion(screen, bounds))
+                PixelRect.forActor(screen.ortho, screen.ortho.sphere(bounds.center, bounds.radius), w, h) orelse continue
+            else if (screen.seesRaised(bounds.center, bounds.radius))
                 PixelRect.init(0, 0, w, h)
             else
                 continue;
-            const region: effects_art.Region = if (screen.* == .ortho) .{ .ortho = rect.region(screen.ortho, w, h) } else screen.*;
+            const region: effect_layer.Region = if (screen.* == .ortho) .{ .ortho = rect.region(screen.ortho, w, h) } else screen.*;
             faded.entries.appendAssumeCapacity(.{ .foe = i, .rect = rect, .region = region, .depth = rl.math.vector3DotProduct(bounds.center, forward) });
         }
         faded.arrangeBatches();
@@ -146,7 +147,7 @@ pub const FadedFoes = struct {
                 batch_size = 0;
             }
             if (end - first > max_layers) {
-                std.mem.sort(Entry, entries[first..end], {}, effects_art.deeperFirst(Entry));
+                std.mem.sort(Entry, entries[first..end], {}, effect_layer.deeperFirst(Entry));
                 while (end - group_start > max_layers) {
                     group_start += max_layers;
                     faded.finishBatch(group_start);
@@ -238,7 +239,7 @@ test "offscreen fades do not split visible foes across batches" {
     var camera = rl.Camera3D{ .position = v(0, 0, 15), .target = v(0, 0, 0), .up = v(0, 1, 0), .fovy = 10, .projection = .orthographic };
     const view = rl.math.matrixLookAt(camera.position, camera.target, camera.up);
     const matrix = rl.math.matrixMultiply(view, rl.math.matrixOrtho(-5, 5, -5, 5, 0.1, 50));
-    const screen = effects_art.Region{ .ortho = .init(matrix) };
+    const screen = effect_layer.Region{ .ortho = .init(matrix) };
     const faded = FadedFoes.project(&actors, camera, &screen, 256, 256);
     try std.testing.expectEqual(@as(usize, 2), faded.entries.len);
     try std.testing.expectEqual(@as(usize, 2), faded.layers);
@@ -249,7 +250,7 @@ test "offscreen fades do not split visible foes across batches" {
     actors.visibility[max_layers] = 0;
     try std.testing.expectEqual(@as(usize, 0), FadedFoes.project(&actors, camera, &screen, 256, 256).layers);
     camera.projection = .perspective;
-    const portrait = effects_art.Region{ .perspective = .init(rl.math.matrixMultiply(view, rl.math.matrixPerspective(std.math.pi / 2.0, 1, 0.1, 50))) };
+    const portrait = effect_layer.Region{ .perspective = .init(rl.math.matrixMultiply(view, rl.math.matrixPerspective(std.math.pi / 2.0, 1, 0.1, 50))) };
     try std.testing.expectEqual(@as(usize, 0), FadedFoes.project(&actors, camera, &portrait, 256, 256).layers);
     actors.visibility[0] = 0.5;
     const visible = FadedFoes.project(&actors, camera, &portrait, 256, 256);
@@ -274,46 +275,61 @@ test "visible foes that can overlap stay in the same compositing batch" {
     try std.testing.expectEqual(max_layers, faded.entries.constSlice()[1].foe);
 }
 
+test "actor scissors include the full rise and fall of ground relief" {
+    const m = OrthoProjection.init(rl.math.matrixOrtho(-4, 4, -2, 2, 0.1, 20));
+    const bounds = m.box(.{ .min = v(-0.5, -1, -3), .max = v(0.5, 1, -2) });
+    const rect = PixelRect.forActor(m, bounds, 800, 400).?;
+    const rise: i32 = @intFromFloat(@ceil(100 * relief.highest));
+    try std.testing.expect(rect.contains(400, 100 - rise));
+    try std.testing.expect(rect.contains(400, 300 + rise));
+    try std.testing.expectEqual(102, rect.width);
+    const screen = effect_layer.Region{ .ortho = m };
+    const edge = paper.Bounds{ .center = v(0, 2.5 + relief.highest / 2, -3), .radius = 0.5 };
+    try std.testing.expect(!screen.seesSphere(edge.center, edge.radius));
+    try std.testing.expect(screen.seesRaised(edge.center, edge.radius));
+    try std.testing.expect(PixelRect.forActor(m, m.sphere(edge.center, edge.radius), 800, 400) != null);
+}
+
 test "fade layer clips orthographic silhouettes in framebuffer pixels" {
     const view = rl.math.matrixLookAt(v(1, 2, 3), v(1, 2, 0), v(0, 1, 0));
     const projection = rl.math.matrixOrtho(-4, 4, -2, 2, 0.1, 20);
     const m = OrthoProjection.init(rl.math.matrixMultiply(view, projection));
     inline for (.{ .{ 800, 400 }, .{ 320, 144 } }) |size| {
         const w, const h = size;
-        const rect = PixelRect.forSphere(m, v(3, 1, 0), 0.5, w, h).?;
+        const rect = PixelRect.forExtents(m.sphere(v(3, 1, 0), 0.5), w, h).?;
         try std.testing.expectEqual(PixelRect{
             .x = w * 11 / 16 - 1,
             .y = h / 8 - 1,
             .width = w / 8 + 2,
             .height = h / 4 + 2,
         }, rect);
-        const corner = PixelRect.forSphere(m, v(-3, 4, 0), 0.5, w, h).?;
+        const corner = PixelRect.forExtents(m.sphere(v(-3, 4, 0), 0.5), w, h).?;
         try std.testing.expectEqual(@as(i32, 0), corner.x);
         try std.testing.expectEqual(@as(i32, h), corner.y + corner.height);
-        try std.testing.expect(PixelRect.forSphere(m, v(7, 2, 0), 0.5, w, h) == null);
+        try std.testing.expect(PixelRect.forExtents(m.sphere(v(7, 2, 0), 0.5), w, h) == null);
     }
 }
 
-test "a fade layer's region keeps exactly the effects whose pixels can reach its rectangle" {
+test "a fade layer's region keeps exactly the effects whose pixels can reach its rectangle on raised ground" {
     const view = rl.math.matrixLookAt(v(1, 2, 3), v(1, 2, 0), v(0, 1, 0));
     const m = OrthoProjection.init(rl.math.matrixMultiply(view, rl.math.matrixOrtho(-4, 4, -2, 2, 0.1, 20)));
     const w = 800;
     const h = 400;
-    const rect = PixelRect.forSphere(m, v(3, 1, 0), 0.5, w, h).?;
-    const region = effects_art.Region{ .ortho = rect.region(m, w, h) };
+    const rect = PixelRect.forExtents(m.sphere(v(3, 1, 0), 0.5), w, h).?;
+    const region = effect_layer.Region{ .ortho = rect.region(m, w, h) };
     var kept: usize = 0;
     var culled: usize = 0;
     for (0..41) |i| for (0..21) |j| {
         const at = v(-3 + 0.2 * @as(f32, @floatFromInt(i)), 0.2 * @as(f32, @floatFromInt(j)), 0);
         const effect = paper.Bounds{ .center = at, .radius = 0.3 };
-        const center = PixelRect.forSphere(m, at, 0, w, h).?;
+        const center = PixelRect.forExtents(m.sphere(at, 0), w, h).?;
         if (std.meta.eql(rect.enclosing(center), rect)) {
-            try std.testing.expect(effects_art.reachesRegion(&region, effect));
+            try std.testing.expect(effect_layer.reachesRegion(&region, effect));
             kept += 1;
         }
-        const pixels = PixelRect.forSphere(m, at, effect.radius, w, h).?;
+        const pixels = PixelRect.forActor(m, m.sphere(at, effect.radius), w, h).?;
         if (!pixels.overlaps(rect)) {
-            try std.testing.expect(!effects_art.reachesRegion(&region, effect));
+            try std.testing.expect(!effect_layer.reachesRegion(&region, effect));
             culled += 1;
         }
     };

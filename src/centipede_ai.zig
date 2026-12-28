@@ -367,6 +367,7 @@ fn erupt(f: *Foe, prey: Prey, area: *arena.Arena, effects: *fx.Effects) Outcome 
         combat.radialReach(at, prey.pos, Centipede.eruption.radius + prey.radius, area);
     return .{
         .tremor = .{ .at = at, .strength = 1.15 },
+        .eruption = if (c.escaping) null else at,
         .hit = if (caught) .{ .damage = Centipede.eruption.damage, .away = faceToward(at, prey.pos, f.face), .crushing = true } else null,
     };
 }
@@ -411,6 +412,10 @@ pub fn strike(f: *Foe, prey: Prey, area: *arena.Arena, effects: *fx.Effects) ?Hi
                 break;
             }
         }
+    }
+    if (snap >= centipede.snap_hit_progress and centipede.snapProgress(before, charging) < centipede.snap_hit_progress) {
+        const next = c.lead.frame(&c.body);
+        @import("game_props.zig").swing(effects, area, next.pos, next.face, blow.reach, 0.5);
     }
     return hit;
 }

@@ -13,6 +13,9 @@ const crystalline_bud = @import("crystalline_bud.zig");
 const foe_kind = @import("foe_kind.zig");
 const fx = @import("fx.zig");
 const golem_model = @import("golem.zig");
+const shambler = @import("fungal_shambler.zig");
+const hazard_model = @import("lantern_hazards.zig");
+const imp = @import("fire_imp.zig");
 const Blast = @import("keg.zig").Blast;
 const sim_time = @import("sim_time.zig");
 
@@ -66,6 +69,7 @@ pub fn advanceSurroundings(g: *Game, area: *arena.Arena) Landings {
     const before_boulders = area.version();
     const boulder_landings = area.advanceBouldersWithClimbers(boulderOccupants(g, area, false), tick);
     const kegs_blown = area.advanceKegs(tick);
+    area.advanceProps(tick);
     if (g.traveler.bud) |*bud| {
         const retry = bud.waiting and g.time - bud.born >= crystalline_bud.grow_time;
         if (retry or area.version() != before_boulders or bridge_landings.count() != 0) game_rest.seatBud(g, area);
@@ -106,6 +110,7 @@ pub fn landImpacts(g: *Game, landings: Landings, area: *arena.Arena) void {
     var boulders_landed = landings.boulders.iterator(.{});
     while (boulders_landed.next()) |i| {
         const boulder = &area.dropBoulders()[i];
+        @import("sound_bank.zig").emit(.boulder_impact);
         const at = boulder.impactPoint();
         if (boulder.roll != null) {
             g.fx.burstScaled(.landing_dust, at, zero, 19, 1.4, 1.4);
@@ -125,36 +130,68 @@ fn blowKeg(g: *Game, i: usize, area: *arena.Arena) void {
     const keg = &area.kegs()[i];
     const blast = Blast{ .at = keg.foot() };
     const heart = keg.heart();
-    for (area.kegs(), 0..) |*other, j| {
-        if (!other.stands() or !combat.radialReach(blast.at, other.foot(), Blast.chain_reach, area)) continue;
-        area.lightKeg(j, Blast.chainDelay(distXZ(blast.at, other.foot())));
-    }
     g.fx.cinders(heart, zero, 30, 2.7);
+    @import("sound_bank.zig").emit(.keg_explosion);
     g.fx.burstAt(.spark, heart, zero, 24, 1.9);
     g.fx.burstAt(.splinter, heart, zero, 22, 1.7);
     g.fx.burstScaled(.landing_dust, blast.at, zero, 14, 1.5, 1.4);
     g.fx.burstScaled(.cave_smoke, heart, zero, 9, 1.2, 1.3);
     game_harm.groundImpact(g, .{ .at = blast.at, .strength = 2.1, .duration = 0.42 });
-    hurtFoesIn(g, .{ .blast = blast }, Blast.foe_damage, area);
-    if (g.state != .playing or g.resting != null or !game_harm.vulnerable(g)) return;
+    detonate(g, blast, .physical, area);
+}
+
+pub fn blowShambler(g: *Game, f: *const Foe, area: *arena.Arena) void {
+    const heart = shambler.Pose.of(f, g.time).heart();
+    g.pods.flash(heart, 1.7, game_foes.hazardSource(&g.foes, f), area);
+    @import("sound_bank.zig").emit(.spore_explosion);
+    g.fx.burstScaled(.volatile_smoke, f.pos, zero, 20, 3.4, 1.7);
+    g.fx.burstScaled(.volatile_spore, f.pos, zero, 40, 3.8, 1.4);
+    g.fx.burstScaled(.ichor, f.pos, zero, 20, 2, 1.3);
+    g.fx.burstScaled(.landing_dust, f.pos, zero, 14, 1.8, 1.4);
+    game_harm.groundImpact(g, .{ .at = f.pos, .strength = 1.9, .duration = 0.4 });
+    detonate(g, .{ .at = f.pos, .yield = Blast.spores }, .fire, area);
+}
+
+pub fn catchKegs(at: V, reach: f32, area: *arena.Arena) void {
+    for (area.kegs(), 0..) |*keg, i| {
+        if (!keg.stands() or !combat.sameLevel(at, keg.foot())) continue;
+        const distance = distXZ(at, keg.foot());
+        if (distance > reach or !area.clearToBox(combat.torso(at), combat.torso(keg.foot()), keg.box)) continue;
+        area.lightKeg(i, Blast.chainDelay(distance));
+    }
+}
+
+fn detonate(g: *Game, blast: Blast, damage_type: foe_model.DamageType, area: *arena.Arena) void {
+    const yield = blast.yield;
+    catchKegs(blast.at, Blast.chain_reach, area);
+    hurtFoesIn(g, .{ .blast = blast }, yield.foe_damage, area);
     const radius = g.bodyRadius();
-    if (!combat.radialReach(blast.at, g.pos, Blast.reach + radius, area)) return;
+    const hits_hero = g.state == .playing and g.resting == null and game_harm.vulnerable(g) and
+        combat.radialReach(blast.at, g.pos, yield.reach + radius, area);
+    @import("game_props.zig").blast(&g.fx, area, blast.at, yield.reach);
+    if (!hits_hero) return;
     game_harm.receiveHit(g, null, .{
-        .damage = Blast.dealt(Blast.hero_damage, distXZ(blast.at, g.pos) - radius),
+        .damage_type = damage_type,
+        .damage = yield.dealt(yield.hero_damage, distXZ(blast.at, g.pos) - radius),
+        .chaos_percent = yield.chaos_percent,
         .away = calc.faceToward(blast.at, g.pos, g.face.negate()),
         .crushing = true,
-        .afflictions = .{ .burning = true },
-        .shove = .{ .force = Blast.shove, .through_guard = true },
+        .afflictions = .{ .burning = yield.burning },
+        .shove = .{ .force = yield.shove, .through_guard = true },
     }, area);
 }
 
 pub fn heroWade(g: *Game, before: V, gait_before: f32, area: *const arena.Arena) void {
-    const water = area.wadingAt(g.pos) orelse return;
+    const water = area.wadingAt(g.pos) orelse {
+        if (g.motion.footfall(gait_before) != null) @import("sound_bank.zig").emit(.footstep);
+        return;
+    };
     const direction = calc.dirXZ(before, g.pos);
     if (direction.x == 0 and direction.z == 0 and before.y - g.pos.y <= arena.touch_eps) return;
     const entered = area.wadingAt(before) == null;
     const planted = g.motion.footfall(gait_before);
     if (!entered and planted == null) return;
+    @import("sound_bank.zig").emit(.splash);
     const side: f32 = planted orelse if (g.motion.gait < 0.5) 1 else -1;
     const foot = g.pos.add(calc.leftXZ(g.face).scale(side * 0.17)).add(direction.scale(0.18));
     if (area.wadingAt(foot)) |underfoot| {
@@ -253,13 +290,13 @@ pub fn advanceGas(g: *Game, area: *arena.Arena, can_hit: bool) void {
         }
         if (!can_hit or cloud.remaining == 0 or cloud.remaining % GasCloud.interval != 0) continue;
         if (g.traveler.hp != 0 and !game_harm.protected(g) and cloud.covers(g.pos, area)) {
-            game_harm.hurt(g, GasCloud.damage, .exposure, area);
+            game_harm.hurt(g, GasCloud.damage, .{ .exposure = .chaos }, area);
             game_harm.addPoison(&g.traveler, environmental_poison, GasCloud.poison_dose);
         }
         hurtFoesIn(g, .{ .gas = cloud }, GasCloud.foe_damage, area);
     }
     if (in_spores and g.traveler.hp > 0) {
-        const dose = g.traveler.stats.ailmentBuildup(null, ailment_model.spore_buildup_per_second * tick);
+        const dose = g.traveler.stats.ailmentBuildup(.confusion_resist, ailment_model.spore_buildup_per_second * tick);
         g.traveler.ailments.confused.add(ailment_model.confusion, dose);
     }
 }
@@ -268,25 +305,66 @@ pub const AreaHit = union(enum) {
     gas: *const GasCloud,
     slam: struct { source: *const Foe, impact: *const golem_model.SlamImpact },
     blast: Blast,
+    eruption: struct { source: *const Foe, at: V },
+    splash: hazard_model.Splash,
+    breath: struct { source: *const Foe, jet: *const imp.Jet },
+
+    fn spares(hit: AreaHit, foe: *const Foe, slot: usize) bool {
+        return switch (hit) {
+            .gas, .blast => false,
+            .splash => |splash| splash.source.slot == slot,
+            inline .slam, .eruption, .breath => |own| own.source == foe,
+        };
+    }
+
+    fn origin(hit: AreaHit) V {
+        return switch (hit) {
+            .gas => |cloud| cloud.pos,
+            .splash => |splash| splash.foot,
+            inline .blast, .eruption => |burst| burst.at,
+            inline .slam, .breath => |own| own.source.pos,
+        };
+    }
+
+    fn reach(hit: AreaHit) f32 {
+        return switch (hit) {
+            .gas => |cloud| cloud.radius(),
+            .slam => |slam| slam.impact.reachFrom(slam.source.pos),
+            .blast => |blast| blast.yield.reach,
+            .eruption => foe_model.Centipede.eruption.radius,
+            .splash => |splash| splash.reach,
+            .breath => |breath| distXZ(breath.source.pos, breath.jet.at(breath.jet.length)) + imp.Jet.radius(breath.jet.length),
+        };
+    }
+
+    fn element(hit: AreaHit) ?arena.Element {
+        return switch (hit) {
+            .breath => .fire,
+            .gas, .slam, .blast, .eruption, .splash => null,
+        };
+    }
+
+    fn cue(hit: AreaHit) ?struct { kind: ailment_model.Indicators.Kind, every: f32 } {
+        return switch (hit) {
+            .gas => .{ .kind = .poison, .every = GasCloud.pulse_time },
+            .breath => .{ .kind = .burning, .every = imp.scorch_interval },
+            .slam, .blast, .eruption, .splash => null,
+        };
+    }
 };
 
 pub fn hurtFoesIn(g: *Game, hit: AreaHit, damage: u16, area: *arena.Arena) void {
     var newborn = std.StaticBitSet(foe_slots).initEmpty();
-    const origin = switch (hit) {
-        .gas => |cloud| cloud.pos,
-        .slam => |slam| slam.source.pos,
-        .blast => |blast| blast.at,
-    };
-    const reach = switch (hit) {
-        .gas => |cloud| if (cloud.remaining == 0) return else cloud.radius(),
-        .slam => |slam| slam.impact.reachFrom(origin),
-        .blast => Blast.reach,
-    };
+    if (hit == .gas and hit.gas.remaining == 0) return;
+    const origin = hit.origin();
+    const reach = hit.reach();
+    const cue = hit.cue();
     for (&g.foes, 0..) |*foe, i| {
-        if (foe.hp == 0 or newborn.isSet(i) or (hit == .slam and foe == hit.slam.source)) continue;
+        if (foe.hp == 0 or newborn.isSet(i) or hit.spares(foe, i)) continue;
         if (!foe.contactsNear(origin, origin, reach)) continue;
         const hovers = foe.tune().gait == .float;
         var bodies = foe.contacts();
+        var nearest: ?f32 = if (hit == .splash and hit.splash.direct == i) 0 else null;
         while (bodies.next()) |body| {
             if (!body.withinBodyAt(origin.y)) continue;
             const out = (if (hovers) origin.distance(body.pos) else distXZ(origin, body.pos)) - body.radius;
@@ -294,12 +372,16 @@ pub fn hurtFoesIn(g: *Game, hit: AreaHit, damage: u16, area: *arena.Arena) void 
                 .gas => combat.radialReach(origin, body.pos, reach, area),
                 .slam => |slam| game_foes.slamReaches(slam.impact, origin, body.pos, body.radius, area),
                 .blast => (hovers or combat.sameLevel(origin, body.pos)) and out <= reach and combat.clearTorso(origin, body.pos, area),
+                .eruption, .splash => combat.radialReach(origin, body.pos, reach + body.radius, area),
+                .breath => |breath| (hovers or combat.sameLevel(origin, body.pos)) and breath.jet.reaches(body.pos, foe.bodySpan(body), body.radius, area),
             };
             if (!reaches) continue;
-            if (hit == .gas) foe.indicators.show(.poison, GasCloud.pulse_time + ailment_model.Indicators.fade_time);
-            const dealt = if (hit == .blast) Blast.dealt(damage, out) else damage;
-            if (game_foes.hurtFoeFrom(g, i, dealt, origin, hit != .gas, area)) |child| newborn.set(child);
-            break;
+            nearest = @min(nearest orelse out, out);
+            if (hit != .blast) break;
         }
+        const out = nearest orelse continue;
+        if (cue) |shown| foe.indicators.show(shown.kind, shown.every + ailment_model.Indicators.fade_time);
+        const dealt = if (hit == .blast) hit.blast.yield.dealt(damage, out) else damage;
+        if (game_foes.hurtFoeFrom(g, i, dealt, hit.element(), origin, cue == null, area)) |child| newborn.set(child);
     }
 }

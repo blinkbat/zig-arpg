@@ -99,13 +99,15 @@ pub const Draught = struct {
     gear: f32,
 
     pub const sip_start: f32 = 0.40;
-    pub const sip_end: f32 = 0.70;
+    pub const sip_end = hero_action.drink_effect;
     const gulps: f32 = 3;
     const belt = v(0.37, 0.86, -0.13);
-    const flung = v(0.62, 0.80, 0.10);
-    const flung_axis = v(-0.55, 0.80, -0.24);
-    const swing_out = v(0.24, 0, 0.13);
+    const flung = v(0.50, 0.83, 0.02);
+    const flung_axis = v(-0.35, 0.90, -0.16);
+    const swing_out = v(0.16, 0, 0.09);
     const balance_hand = v(-0.55, 0.94, -0.06);
+    const balance: f32 = 0.6;
+    const gasp: f32 = 0.6;
     const lips = v(0, 1.344, 0.252);
     const sip_axis = v(-0.26, 0.30, -0.92);
     const mouth_to_grip: f32 = 0.115;
@@ -129,18 +131,18 @@ pub const Draught = struct {
     }
 
     pub fn bob(d: Draught) f32 {
-        return -0.050 * d.load - 0.060 * d.exhale() - 0.012 * d.gulp;
+        return -0.032 * d.load - 0.038 * d.exhale() - 0.008 * d.gulp;
     }
 
     fn mouth(r: *const Rig) V {
         return r.torso(r.headLocal(lips));
     }
 
-    fn pose(d: Draught, r: *Rig, kind: hero_action.Flask) void {
+    fn pose(d: Draught, r: *Rig, kind: @import("consumables.zig").BeltItem) void {
         const breath_out = d.exhale();
-        r.bend = .of(r.bend.radians() + 0.24 * d.load - 0.27 * d.tip - 0.025 * d.gulp + 0.30 * breath_out);
-        r.twist = .of(r.twist.radians() + 0.22 * d.load - 0.26 * d.tip + 0.24 * breath_out);
-        r.head = .of(r.head.radians() + 0.16 * d.load - 0.56 * d.tip - 0.075 * d.gulp + 0.12 * breath_out);
+        r.bend = .of(r.bend.radians() + 0.15 * d.load - 0.17 * d.tip - 0.016 * d.gulp + 0.19 * breath_out);
+        r.twist = .of(r.twist.radians() + 0.14 * d.load - 0.16 * d.tip + 0.15 * breath_out);
+        r.head = .of(r.head.radians() + 0.10 * d.load - 0.42 * d.tip - 0.048 * d.gulp + 0.08 * breath_out);
 
         const at_lips = Draught.mouth(r);
         const tipped = rl.math.vector3Normalize(r.torso(r.headLocal(add(lips, sip_axis))).subtract(at_lips));
@@ -151,8 +153,8 @@ pub const Draught = struct {
         const carried = r.mainHandAxis();
         r.grip = rl.math.vector3Lerp(r.grip, flask_at, d.reach);
         r.axis = blendDirection(carried, flask_axis, d.reach);
-        r.hand = rl.math.vector3Lerp(r.hand, balance_hand, @max(d.tip, breath_out));
-        r.mood.mouth_open = breath_out;
+        r.hand = rl.math.vector3Lerp(r.hand, balance_hand, balance * @max(d.tip, breath_out));
+        r.mood.mouth_open = gasp * breath_out;
         r.flask = .{ .kind = kind, .opacity = d.flask };
         r.weapon_opacity *= d.gear;
     }
@@ -190,7 +192,7 @@ pub const Rig = struct {
     bow_draw: f32,
     nock_opacity: f32,
     hook_opacity: f32 = 1,
-    flask: ?struct { kind: hero_action.Flask, opacity: f32 } = null,
+    flask: ?struct { kind: @import("consumables.zig").BeltItem, opacity: f32 } = null,
     wake_hands: ?struct { forward: V, up: V, plant: f32, relax: f32 } = null,
     mood: expression.Expression = .{},
 
@@ -257,7 +259,7 @@ pub const Rig = struct {
         const sz = @sin(m.lamp_fore.value);
         const cz = @cos(m.lamp_fore.value);
         var r = Rig{
-            .frame = melee.bodyFrame(g.pos, f, tilt, bob),
+            .frame = shrunk(melee.bodyFrame(g.pos, f, tilt, bob), trapped.size),
             .floor = g.pos.y,
             .legs = undefined,
             .folds = m.folds(),
@@ -290,7 +292,7 @@ pub const Rig = struct {
         };
         r.hold(stroke);
         if (trapped.hold > 0) {
-            r.hand = r.hand.lerp(v(-0.43, 1.22 - 0.12 * trapped.struggle, 0.26), trapped.hold);
+            r.hand = r.hand.lerp(v(-0.43, 1.22 - 0.12 * trapped.struggle, 0.26).lerp(v(-0.24, 0.98, 0.22), trapped.tuck), trapped.hold);
             for (&r.folds[0]) |*fold| fold.* = fold.lerp(v(0, 0, 0.04), trapped.hold);
         }
         if (right_shield and !r.left_attack) r.grip = rl.math.vector3Lerp(r.grip, melee.inHand(add(off_block, hand_offset), true), guard);
@@ -493,6 +495,10 @@ pub const Rig = struct {
 
     fn edgeAcross(axis: V) V {
         return paper.basis(axis, v(0, 1, 0), 0.85).x;
+    }
+
+    fn shrunk(frame: Frame, size: f32) Frame {
+        return frame.scaled(size).at(along(frame.origin, frame.y, melee.pitch_pivot_y * (1 - size)));
     }
 
     fn localDelta(frame: Frame, delta: V) V {
@@ -1205,7 +1211,7 @@ pub fn loadPaper() !rl.Texture2D {
     return texture;
 }
 
-fn dress(rig: *const Rig, flash: bool, mesh: *paper.Mesh) void {
+pub fn dress(rig: *const Rig, flash: bool, mesh: *paper.Mesh) void {
     const Dress = struct {
         rig: *const Rig,
         flash: bool,
@@ -1245,6 +1251,18 @@ fn emit(figure: Paper) void {
     if (rig.off_weapon) |weapon| handGear(faded(p, rig.off_opacity), weapon, hand, off_axis, true);
     if (rig.flask) |flask| {
         p = faded(p, flask.opacity);
+        if (flask.kind.consumable()) |item| {
+            const tip = along(grip, main_axis, Draught.mouth_to_grip);
+            switch (item) {
+                .murkberry => {
+                    p.rod(grip, along(tip, main_axis, -0.045), 0.035, 0.067, 0x673769);
+                    p.rod(along(tip, main_axis, -0.045), tip, 0.067, 0.032, 0x995287);
+                    p.rod(grip, along(grip, main_axis, -0.052), 0.041, 0.012, 0x68934f);
+                },
+                .cracked_fragment => p.rod(along(grip, main_axis, -0.11), tip, 0.055, 0.015, 0x86bcba),
+            }
+            return;
+        }
         const pigment: u24 = if (flask.kind == .life) 0xae4739 else 0x427d9f;
         const bottom = along(grip, main_axis, -0.235);
         const belly = along(grip, main_axis, -0.175);

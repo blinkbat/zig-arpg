@@ -40,7 +40,6 @@ fn directionArrow(from: V, to: V, color: rl.Color) [3]Segment {
     };
 }
 
-// Outline geometry samples the ground per corner, so it is rebuilt only when what it outlines changes.
 pub const Outlines = struct {
     const Span = arena.bridge.Span;
 
@@ -195,9 +194,20 @@ pub const Outlines = struct {
     }
 
     fn draw(segments: []const Segment) void {
-        for (segments) |s| rl.drawLine3D(s.a, s.b, s.color);
+        for (segments) |s| worldLine(s.a, s.b, s.color);
     }
 };
+
+// Short pieces let a line rise with the ground it crosses.
+fn worldLine(a: V, b: V, color: rl.Color) void {
+    const steps = @max(1, arena.terrain.halfCellSteps(b.x - a.x, b.z - a.z));
+    var from = a;
+    for (1..steps + 1) |i| {
+        const to = a.lerp(b, @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps)));
+        rl.drawLine3D(from, to, color);
+        from = to;
+    }
+}
 
 fn cellEdges(e: *const editor.Editor, out: anytype) !void {
     const terrain = arena.terrain;
@@ -444,7 +454,7 @@ pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const edi
     Outlines.draw(&directionArrow(marker, v(marker.x + facing.x * reach, marker.y, marker.z + facing.z * reach), marker_color));
     Outlines.draw(segments[outlines.ghost_from..]);
     const rim = view.rim.constSlice();
-    if (rim.len > 1) for (rim[0 .. rim.len - 1], rim[1..]) |a, b| rl.drawLine3D(a, b, ui.floor_edge);
+    if (rim.len > 1) for (rim[0 .. rim.len - 1], rim[1..]) |a, b| worldLine(a, b, ui.floor_edge);
     if (e.armed == .area_border or tool.location.path.len != 0 or (e.armed == .none and e.leadKind() == .location)) {
         rl.gl.rlDrawRenderBatchActive();
         rl.gl.rlDisableDepthTest();
@@ -521,6 +531,38 @@ test "terrain outlines follow the grid edge and the hole inside a selection" {
     e.deselect();
     try outlines.track(&e, null, &.{});
     try std.testing.expectEqual(@as(usize, 0), outlines.segments.items.len);
+}
+
+test "color edits keep outlines and ghost clearance until geometry changes" {
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    const tree = try e.place(.{ .kind = .tree, .x = 5, .z = 0 });
+    e.select(tree, false);
+    _ = e.groundNow();
+    var outlines = Outlines{};
+    defer outlines.deinit();
+    try outlines.track(&e, null, &.{});
+    const ghost = Placement{ .kind = .tree, .x = 5, .z = 0 };
+    try std.testing.expectEqual(.overlap, e.checkGhost(ghost));
+    const footing = e.ghost_footing_of.?;
+    const base = (@import("wardrobe.zig").Looks{}).leaves;
+    for ([_]u8{ 9, 11 }) |red| {
+        try std.testing.expect(try e.tailor(.leaves, base, .{ .slider = .{ .which = .red, .value = red } }));
+        try std.testing.expectEqual(e.cuts_serial, e.gesture.?.look_room.?.serial);
+        try outlines.track(&e, null, &.{});
+        try std.testing.expectEqual(.overlap, e.checkGhost(ghost));
+        try std.testing.expectEqualDeep(footing, e.ghost_footing_of.?);
+        try std.testing.expectEqual(1, outlines.selection_builds);
+    }
+    try e.endGesture();
+    _ = try e.undo();
+    try outlines.track(&e, null, &.{});
+    try std.testing.expectEqual(1, outlines.selection_builds);
+    e.map.get(tree).?.x = -5;
+    e.touchGeometry(tree, .tree);
+    try outlines.track(&e, null, &.{});
+    try std.testing.expectEqual(.ok, e.checkGhost(ghost));
+    try std.testing.expectEqual(2, outlines.selection_builds);
 }
 
 test "outlines rebuild for placement changes but not for the hero start marker" {
@@ -714,7 +756,7 @@ const Drawn = struct {
     color: rl.Color,
 
     fn side(d: Drawn, a: V, b: V) error{}!void {
-        rl.drawLine3D(a, b, d.color);
+        worldLine(a, b, d.color);
     }
 };
 

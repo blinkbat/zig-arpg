@@ -26,7 +26,6 @@ pub fn gridDistance(a: usize, b: usize) f32 {
     return @max(di, dj) + (std.math.sqrt2 - 1) * @min(di, dj);
 }
 
-// Expand from the goal only as far as queried cells require.
 pub const Paths = struct {
     dist: [count]f32 = undefined,
     next: [count]CellId = undefined,
@@ -249,7 +248,6 @@ pub const Paths = struct {
     }
 };
 
-// Mutually reachable cells grouped by region, with one-way links between regions.
 pub const Regions = struct {
     of: [count]CellId = undefined,
     rank: [count]CellId = undefined,
@@ -257,7 +255,7 @@ pub const Regions = struct {
     held: [count]CellId = undefined,
     calls: [count]Call = undefined,
     ladders: bool = false,
-    // Sorted into << 32 | from pairs. into_first[r] starts incoming edges for r.
+    // Grouped into << 32 | from pairs. into_first[r] starts incoming edges for r.
     links: std.ArrayListUnmanaged(u64) = .{},
     into_first: std.ArrayListUnmanaged(u32) = .{},
     reaching: std.DynamicBitSetUnmanaged = .{},
@@ -431,23 +429,42 @@ pub const Regions = struct {
         }
         const regions = w.regions;
         r.walk = null;
-        for (r.links.items) |*l| l.* = link(@intCast(l.* >> 32), r.of[@as(CellId, @truncate(l.*))]);
-        std.mem.sort(u64, r.links.items, {}, std.sort.asc(u64));
-        var kept: usize = 0;
-        for (r.links.items, 0..) |l, i| {
-            if (i > 0 and l == r.links.items[kept - 1]) continue;
-            r.links.items[kept] = l;
-            kept += 1;
-        }
-        r.links.shrinkRetainingCapacity(kept);
         try r.into_first.resize(gpa, regions + 1);
-        var next: usize = 0;
-        for (r.into_first.items, 0..) |*first, region| {
-            while (next < kept and r.links.items[next] >> 32 < region) next += 1;
-            first.* = @intCast(next);
-        }
+        r.groupLinks(regions);
         try r.reaching.resize(gpa, regions, false);
         return true;
+    }
+
+    fn groupLinks(r: *Regions, regions: usize) void {
+        const first = r.into_first.items;
+        const links = r.links.items;
+        const next = r.rank[0..regions];
+        const seen = r.low[0..regions];
+        @memset(first, 0);
+        for (links) |l| first[(l >> 32) + 1] += 1;
+        for (0..regions) |i| first[i + 1] += first[i];
+        @memcpy(next, first[0..regions]);
+        @memset(seen, none);
+        var kept: u32 = 0;
+        for (0..regions) |i| {
+            const end = first[i + 1];
+            while (next[i] < end) {
+                const into = links[next[i]] >> 32;
+                if (into != i) std.mem.swap(u64, &links[next[i]], &links[next[into]]);
+                next[into] += 1;
+            }
+            const start = first[i];
+            first[i] = kept;
+            for (links[start..end]) |l| {
+                const from = r.of[@as(CellId, @truncate(l))];
+                if (seen[from] == i) continue;
+                seen[from] = @intCast(i);
+                links[kept] = link(@intCast(i), from);
+                kept += 1;
+            }
+        }
+        first[regions] = kept;
+        r.links.shrinkRetainingCapacity(kept);
     }
 
     fn spend(spare: ?*usize) bool {

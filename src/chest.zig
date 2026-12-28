@@ -36,7 +36,19 @@ pub const Pose = struct {
     shadow_opacity: f32 = 1,
     fitting: wardrobe.Fitting = .{},
 
-    const Pen = paper.Figure(paper.Fixture);
+    const Pen = paper.Figure(struct {
+        fixture: paper.Fixture,
+        pose: *const Pose,
+        lid: bool = false,
+
+        pub fn point(m: @This(), a: V) V {
+            return m.fixture.point(if (m.lid) m.pose.hinged(a) else m.pose.board(a));
+        }
+
+        pub fn uv(m: @This(), band: wardrobe.Band, a: V) rl.Vector2 {
+            return m.fixture.uv(band, a);
+        }
+    });
 
     pub fn hinged(s: Pose, a: V) V {
         const bend = s.warp * (0.073 * @abs(a.x) + 0.034 * a.x);
@@ -47,22 +59,18 @@ pub const Pose = struct {
 
     fn lidQuad(s: Pose, p: Pen, a: V, b: V, c: V, d: V, color: u24) void {
         if (s.warp != 0 and a.x < 0 and b.x > 0) {
-            const low = s.hinged(a.lerp(b, 0.5));
-            const high = s.hinged(d.lerp(c, 0.5));
-            p.quad(s.hinged(a), low, high, s.hinged(d), color);
-            p.quad(low, s.hinged(b), s.hinged(c), high, color);
+            const low = a.lerp(b, 0.5);
+            const high = d.lerp(c, 0.5);
+            p.quad(a, low, high, d, color);
+            p.quad(low, b, c, high, color);
             return;
         }
-        p.quad(s.hinged(a), s.hinged(b), s.hinged(c), s.hinged(d), color);
+        p.quad(a, b, c, d, color);
     }
 
     pub fn board(s: Pose, a: V) V {
         const flare = s.warp * a.y / body_height;
         return v(a.x * (1 + 0.085 * flare), a.y + 0.042 * flare * a.x, a.z * (1 + 0.074 * flare));
-    }
-
-    fn boardQuad(s: Pose, p: Pen, a: V, b: V, c: V, d: V, color: u24) void {
-        p.quad(s.board(a), s.board(b), s.board(c), s.board(d), color);
     }
 
     fn facetAngle(k: usize) f32 {
@@ -79,31 +87,35 @@ pub const Pose = struct {
     }
 
     pub fn draw(s: Pose, mesh: *paper.Mesh, flash: bool) void {
-        const p = (Pen{ .mesh = mesh, .map = .{ .foot = s.pos, .turn = s.turn }, .shadow_opacity = s.shadow_opacity, .fitting = s.fitting, .flash = flash }).painted(.chest_wood);
+        const p = (Pen{ .mesh = mesh, .map = .{ .fixture = .{ .foot = s.pos, .turn = s.turn }, .pose = &s }, .shadow_opacity = s.shadow_opacity, .fitting = s.fitting, .flash = flash }).painted(.chest_wood);
         const trim = p.painted(.chest_trim);
         const w = half_width;
         const d = half_depth;
         const h = body_height;
-        s.boardQuad(p, v(-w, 0, d), v(w, 0, d), v(w, h, d), v(-w, h, d), wood);
-        s.boardQuad(p, v(-w, 0, -d), v(-w, h, -d), v(w, h, -d), v(w, 0, -d), wood);
-        for ([_]f32{ -1, 1 }) |side| s.boardQuad(p, v(side * w, 0, -d), v(side * w, 0, d), v(side * w, h, d), v(side * w, h, -d), wood);
-        p.banded(0).quad(v(-w, 0.08, -d), v(w, 0.08, -d), v(w, 0.08, d), v(-w, 0.08, d), hollow);
+        p.quad(v(-w, 0, d), v(w, 0, d), v(w, h, d), v(-w, h, d), wood);
+        p.quad(v(-w, 0, -d), v(-w, h, -d), v(w, h, -d), v(w, 0, -d), wood);
+        for ([_]f32{ -1, 1 }) |side| p.quad(v(side * w, 0, -d), v(side * w, 0, d), v(side * w, h, d), v(side * w, h, -d), wood);
+        const floor = paper.Figure(paper.Fixture){ .mesh = mesh, .map = p.map.fixture, .shadow_opacity = s.shadow_opacity, .flash = flash };
+        floor.quad(v(-w, 0.08, -d), v(w, 0.08, -d), v(w, 0.08, d), v(-w, 0.08, d), hollow);
         for ([_]f32{ 0.15, 0.3 }) |y| {
-            s.boardQuad(p, v(-w, y - seam_half, d + proud), v(w, y - seam_half, d + proud), v(w, y + seam_half, d + proud), v(-w, y + seam_half, d + proud), seam);
+            p.quad(v(-w, y - seam_half, d + proud), v(w, y - seam_half, d + proud), v(w, y + seam_half, d + proud), v(-w, y + seam_half, d + proud), seam);
             for ([_]f32{ -1, 1 }) |side| {
                 const x = side * (w + proud);
-                s.boardQuad(p, v(x, y - seam_half, -d), v(x, y - seam_half, d), v(x, y + seam_half, d), v(x, y + seam_half, -d), seam);
+                p.quad(v(x, y - seam_half, -d), v(x, y - seam_half, d), v(x, y + seam_half, d), v(x, y + seam_half, -d), seam);
             }
         }
         const latch = 0.06;
-        s.boardQuad(trim, v(-latch, h - 0.12, d + 2 * proud), v(latch, h - 0.12, d + 2 * proud), v(latch, h, d + 2 * proud), v(-latch, h, d + 2 * proud), gold);
-        s.boardQuad(p, v(-0.028, h - 0.09, d + 3 * proud), v(0.028, h - 0.09, d + 3 * proud), v(0.028, h - 0.045, d + 3 * proud), v(-0.028, h - 0.045, d + 3 * proud), seam);
+        trim.quad(v(-latch, h - 0.12, d + 2 * proud), v(latch, h - 0.12, d + 2 * proud), v(latch, h, d + 2 * proud), v(-latch, h, d + 2 * proud), gold);
+        p.quad(v(-0.028, h - 0.09, d + 3 * proud), v(0.028, h - 0.09, d + 3 * proud), v(0.028, h - 0.045, d + 3 * proud), v(-0.028, h - 0.045, d + 3 * proud), seam);
 
+        var lid = p;
+        lid.map.lid = true;
+        const rim = lid.painted(.chest_trim);
         for (0..dome_facets) |k| {
             const a = profile(k);
             const b = profile(k + 1);
-            s.lidQuad(p, v(-w, a[1], a[0]), v(w, a[1], a[0]), v(w, b[1], b[0]), v(-w, b[1], b[0]), wood);
-            for ([_]f32{ -1, 1 }) |side| p.tri(s.hinged(v(side * w, h, 0)), s.hinged(v(side * w, a[1], a[0])), s.hinged(v(side * w, b[1], b[0])), wood);
+            s.lidQuad(lid, v(-w, a[1], a[0]), v(w, a[1], a[0]), v(w, b[1], b[0]), v(-w, b[1], b[0]), wood);
+            for ([_]f32{ -1, 1 }) |side| lid.tri(v(side * w, h, 0), v(side * w, a[1], a[0]), v(side * w, b[1], b[0]), wood);
         }
         for (1..dome_facets) |k| {
             const c = profile(k);
@@ -111,16 +123,16 @@ pub const Pose = struct {
             const out = v(0, @sin(angle) * proud, @cos(angle) * proud);
             const along = v(0, @cos(angle) * seam_half, -@sin(angle) * seam_half);
             const mid = v(0, c[1], c[0]).add(out);
-            s.lidQuad(p, v(-w, mid.y - along.y, mid.z - along.z), v(w, mid.y - along.y, mid.z - along.z), v(w, mid.y + along.y, mid.z + along.z), v(-w, mid.y + along.y, mid.z + along.z), seam);
+            s.lidQuad(lid, v(-w, mid.y - along.y, mid.z - along.z), v(w, mid.y - along.y, mid.z - along.z), v(w, mid.y + along.y, mid.z + along.z), v(-w, mid.y + along.y, mid.z + along.z), seam);
         }
         const band = 0.07;
         const lip = 0.012;
-        s.lidQuad(trim, v(-w - lip, h, d + lip), v(w + lip, h, d + lip), v(w + lip, h + band, d + lip), v(-w - lip, h + band, d + lip), gold);
+        s.lidQuad(rim, v(-w - lip, h, d + lip), v(w + lip, h, d + lip), v(w + lip, h + band, d + lip), v(-w - lip, h + band, d + lip), gold);
         for ([_]f32{ -1, 1 }) |side| {
             const x = side * (w + lip);
-            s.lidQuad(trim, v(x, h, -d - lip), v(x, h, d + lip), v(x, h + band, d + lip), v(x, h + band, -d - lip), gold);
+            s.lidQuad(rim, v(x, h, -d - lip), v(x, h, d + lip), v(x, h + band, d + lip), v(x, h + band, -d - lip), gold);
         }
-        s.lidQuad(trim, v(-0.07, h, d + lip + proud), v(0.07, h, d + lip + proud), v(0.07, h + 0.075, d + lip + proud), v(-0.07, h + 0.075, d + lip + proud), gold);
+        s.lidQuad(rim, v(-0.07, h, d + lip + proud), v(0.07, h, d + lip + proud), v(0.07, h + 0.075, d + lip + proud), v(-0.07, h + 0.075, d + lip + proud), gold);
     }
 };
 
@@ -135,6 +147,28 @@ test "the lid eases from shut to fully open over the open time and lifts its fro
     const raised = open.hinged(front);
     try std.testing.expect(raised.y > height and raised.z < 0);
     for (0..dome_facets + 1) |k| try std.testing.expect(Pose.profile(k)[1] <= height + 1e-6);
+}
+
+test "chest wood and trim stay attached as the lid opens" {
+    var closed = paper.Mesh{};
+    defer closed.deinit();
+    var moving = paper.Mesh{};
+    defer moving.deinit();
+    for ([_]f32{ 0, 1 }) |warp| {
+        var pose = Pose{ .pos = calc.zero, .warp = warp };
+        pose.append(closed.start());
+        for ([_]f32{ 0.5, 1 }) |open| {
+            pose.open = open;
+            pose.append(moving.start());
+            try std.testing.expectEqual(closed.vertices.items.len, moving.vertices.items.len);
+            var lifted = false;
+            for (closed.vertices.items, moving.vertices.items) |before, after| {
+                try std.testing.expectEqual(before.uv, after.uv);
+                if (after.p.y > before.p.y + half_depth) lifted = true;
+            }
+            try std.testing.expect(lifted);
+        }
+    }
 }
 
 test "a chest's mesh is turned and placed by its pose" {

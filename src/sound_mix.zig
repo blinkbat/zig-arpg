@@ -1,0 +1,368 @@
+const std = @import("std");
+const math = std.math;
+pub const rate = 48000;
+pub const frames_per_ms = rate / 1000;
+pub const limit = 60 * rate;
+pub const tracks = 6;
+pub const capacity = 96;
+pub const Name = @import("map_script.zig").Label;
+pub const alloc = std.heap.page_allocator;
+pub const Samples = []const f32;
+pub const min_gain = -36;
+pub const max_gain = 12;
+const pcm_peak = std.math.maxInt(i16);
+
+pub fn validGain(gain: f32) bool {
+    return gain >= min_gain and gain <= max_gain;
+}
+
+pub fn writePcm(data: Samples, w: anytype) !void {
+    var buffer: [2048]i16 = undefined;
+    var chunks = std.mem.window(f32, data, buffer.len, buffer.len);
+    while (chunks.next()) |chunk| {
+        const dest = buffer[0..chunk.len];
+        for (chunk, dest) |v, *dst| dst.* = std.mem.nativeToLittle(i16, @intFromFloat(@round(math.clamp(v, -1, 1) * pcm_peak)));
+        try w.writeAll(std.mem.sliceAsBytes(dest));
+    }
+}
+
+pub fn readPcm(sample: i16) f32 {
+    return float(sample) / pcm_peak;
+}
+
+pub fn float(n: anytype) f32 {
+    return @floatFromInt(n);
+}
+
+pub fn frames(n: f32) u32 {
+    return @intFromFloat(@round(std.math.clamp(n, 0, limit)));
+}
+
+pub fn db(x: f32) f32 {
+    return 20 * @log10(@max(0.00001, x));
+}
+
+pub fn amp(d: f32) f32 {
+    return @exp2(d / 6.0206);
+}
+
+pub const Style = struct {
+    gain: f32 = 0,
+    fade_in: f32 = 3,
+    fade_out: f32 = 7,
+    high_pass: f32 = 0,
+    low_pass: f32 = 20000,
+    gate: f32 = -80,
+    compress: f32 = 0,
+    drive: f32 = 0,
+    echo: f32 = 0,
+    delay: f32 = 160,
+    room: f32 = 0,
+    tremolo: f32 = 0,
+    pulse: f32 = 6,
+    bypass: bool = false,
+
+    pub const Field = std.meta.FieldEnum(Style);
+    pub const Knob = struct {
+        key: Field,
+        label: []const u8,
+        low: f32,
+        high: f32,
+        step: f32,
+        unit: []const u8,
+
+        fn knob(key: Field, label: []const u8, low: f32, high: f32, step: f32, unit: []const u8) Knob {
+            return .{ .key = key, .label = label, .low = low, .high = high, .step = step, .unit = unit };
+        }
+        pub fn get(self: Knob, s: *const Style) f32 {
+            switch (self.key) {
+                .bypass => unreachable,
+                inline else => |tag| return @field(s, @tagName(tag)),
+            }
+        }
+        pub fn set(self: Knob, s: *Style, value: f32) void {
+            switch (self.key) {
+                .bypass => unreachable,
+                inline else => |tag| @field(s, @tagName(tag)) = value,
+            }
+        }
+    };
+    const k = Knob.knob;
+    pub const knobs = [_]Knob{
+        k(.gain, "Gain", -36, 36, 0.5, "dB"),        k(.fade_in, "Fade in", 0, 1000, 1, "ms"),       k(.fade_out, "Fade out", 0, 2000, 1, "ms"),
+        k(.high_pass, "Low cut", 0, 2000, 10, "Hz"), k(.low_pass, "High cut", 200, 20000, 50, "Hz"), k(.gate, "Noise gate", -80, -15, 1, "dB"),
+        k(.compress, "Compressor", 0, 100, 1, "%"),  k(.drive, "Drive", 0, 100, 1, "%"),             k(.echo, "Echo", 0, 85, 1, "%"),
+        k(.delay, "Delay", 20, 800, 1, "ms"),        k(.room, "Room", 0, 100, 1, "%"),               k(.tremolo, "Tremolo", 0, 100, 1, "%"),
+        k(.pulse, "Rate", 1, 25, 0.5, "Hz"),
+    };
+
+    pub fn valid(s: *const Style) bool {
+        for (knobs) |knob| if (!(knob.get(s) >= knob.low and knob.get(s) <= knob.high)) return false;
+        return true;
+    }
+};
+
+pub const Block = struct {
+    source: u16,
+    track: u8,
+    at: u32,
+    first: u32 = 0,
+    len: u32,
+    reverse: bool = false,
+    style: Style = .{},
+
+    pub fn end(b: Block) u32 {
+        return b.at + b.len;
+    }
+    pub fn fitsTimeline(b: Block) bool {
+        return b.len > 0 and b.at <= limit and b.len <= limit - b.at;
+    }
+    pub fn validSource(b: Block, length: usize) bool {
+        return length <= limit and b.first +| b.len <= length and b.track < tracks and b.style.valid();
+    }
+    pub fn crop(b: *Block, start: u32, stop: u32) void {
+        b.first += if (b.reverse) b.end() - stop else start - b.at;
+        b.at = start;
+        b.len = stop - start;
+    }
+    pub fn sample(b: Block, data: Samples, i: usize) f32 {
+        return data[b.first + if (b.reverse) b.len - i - 1 else i];
+    }
+    pub fn tail(b: Block) u32 {
+        const s = b.style;
+        if (s.bypass) return 0;
+        return @min(limit - b.end(), (if (s.echo > 0) frames(s.delay * frames_per_ms * 5) else 0) + @as(u32, if (s.room > 0) rate / 2 else 0));
+    }
+};
+pub const Track = struct { mute: bool = false, solo: bool = false, gain: f32 = 0 };
+pub const State = struct {
+    name: Name = .{},
+    lanes: [tracks]Track = @splat(.{}),
+    blocks: std.BoundedArray(Block, capacity) = .{},
+    normalize: bool = false,
+    gain: f32 = 0,
+
+    pub fn audible(s: *const State, track: usize) bool {
+        if (s.lanes[track].mute) return false;
+        for (s.lanes) |lane| if (lane.solo) return s.lanes[track].solo;
+        return true;
+    }
+    pub fn duration(s: *const State) u32 {
+        var result: u32 = 0;
+        for (s.blocks.constSlice()) |b| result = @max(result, b.end() + b.tail());
+        return result;
+    }
+    pub fn split(s: *State, index: usize, at: u32) !void {
+        const b = &s.blocks.slice()[index];
+        if (at <= b.at or at >= b.end()) return error.PlaceCursorInsideBlock;
+        var second = b.*;
+        second.crop(at, b.end());
+        try s.blocks.append(second);
+        b.crop(b.at, at);
+    }
+    fn equalBlocks(s: *const State, other: *const State) bool {
+        if (s.blocks.len != other.blocks.len) return false;
+        for (s.blocks.constSlice(), other.blocks.constSlice()) |a, b| if (!std.meta.eql(a, b)) return false;
+        return true;
+    }
+    pub fn same(s: *const State, other: *const State) bool {
+        return s.gain == other.gain and s.normalize == other.normalize and std.meta.eql(s.lanes, other.lanes) and
+            std.mem.eql(u8, s.name.items(), other.name.items()) and equalBlocks(s, other);
+    }
+};
+
+pub const Level = struct {
+    rms: f32 = 0,
+    peak: f32 = 0,
+    pub fn correction(l: Level) f32 {
+        if (l.rms < 0.00001) return 0;
+        return @min(36, -18 - db(l.rms), -1 - db(l.peak));
+    }
+};
+
+pub fn measure(data: Samples) Level {
+    var peak: f32 = 0;
+    var energy: f64 = 0;
+    var count: usize = 0;
+    const window_size = rate / 20;
+    var windows = std.mem.window(f32, data, window_size, window_size);
+    var powers: [std.math.divCeil(usize, limit, window_size) catch unreachable]f32 = undefined;
+    var n: usize = 0;
+    while (windows.next()) |window| {
+        var sum: f32 = 0;
+        for (window) |v| {
+            peak = @max(peak, @abs(v));
+            sum += v * v;
+        }
+        const power = sum / float(window.len);
+        if (power > 0.0000001) {
+            powers[n] = power;
+            n += 1;
+            energy += power;
+        }
+    }
+    const threshold = energy / @as(f64, @floatFromInt(@max(1, n))) * 0.1;
+    energy = 0;
+    for (powers[0..n]) |power| if (power >= threshold) {
+        energy += power;
+        count += 1;
+    };
+    return .{ .peak = peak, .rms = @floatCast(@sqrt(energy / @as(f64, @floatFromInt(@max(1, count))))) };
+}
+
+fn process(data: []f32, b: Block, source: Samples) void {
+    const s = if (b.style.bypass) Style{ .fade_in = 0, .fade_out = 0 } else b.style;
+    const gain = amp(s.gain);
+    const low = 1 - @exp(-2 * math.pi * s.high_pass / rate);
+    const high = if (s.low_pass >= 20000) 1 else 1 - @exp(-2 * math.pi * s.low_pass / rate);
+    const threshold = amp(s.gate);
+    var bass: f32 = 0;
+    var filtered: f32 = 0;
+    var envelope: f32 = 0;
+    var gate: f32 = 0;
+    const drive = 1 + s.drive * 0.12;
+    for (data[0..b.len], 0..) |*v, i| {
+        const x = b.sample(source, i);
+        bass += low * (x - bass);
+        filtered += high * (x - bass - filtered);
+        envelope = @max(@abs(filtered), envelope * 0.9994);
+        gate += if (s.gate <= -80 or envelope >= threshold) (1 - gate) * 0.08 else -gate * 0.002;
+        var out = filtered * (if (s.gate <= -80) 1 else gate);
+        if (s.compress > 0) out /= 1 + s.compress * 0.035 * @max(0, envelope - 0.12);
+        if (s.drive > 0) out = math.tanh(out * drive);
+        if (s.tremolo > 0) out *= 1 - s.tremolo * 0.005 * (1 - @cos(float(i) * (2 * math.pi / @as(f32, rate)) * s.pulse));
+        const a = if (s.fade_in > 0) float(i) / (frames_per_ms * s.fade_in) else 1;
+        const z = if (s.fade_out > 0) float(b.len - 1 - i) / (frames_per_ms * s.fade_out) else 1;
+        v.* = out * gain * @min(1, a, z);
+    }
+    @memset(data[b.len..], 0);
+    if (s.echo > 0) {
+        const delay = frames(s.delay * frames_per_ms);
+        for (@min(delay, data.len)..data.len) |i| data[i] += data[i - delay] * s.echo * 0.01;
+    }
+    if (s.room > 0) {
+        for (0..data.len) |i| {
+            var wet: f32 = 0;
+            for ([_]usize{ 1277, 1789, 2131, 2683 }) |tap| if (i >= tap) {
+                wet += data[i - tap];
+            };
+            data[i] += wet * s.room * 0.002;
+        }
+    }
+    const tail_fade = 10 * frames_per_ms;
+    if (b.tail() > 0) for (0..@min(b.tail(), tail_fade)) |i| {
+        data[data.len - 1 - i] *= float(i) / tail_fade;
+    };
+}
+
+fn included(state: *const State, i: usize, only: ?usize) bool {
+    if (only) |index| return index == i;
+    return state.audible(state.blocks.constSlice()[i].track);
+}
+
+fn scratchFrames(state: *const State, only: ?usize) u32 {
+    var longest: u32 = 0;
+    for (state.blocks.constSlice(), 0..) |b, i| {
+        if (included(state, i, only)) longest = @max(longest, b.len + b.tail());
+    }
+    return longest;
+}
+
+pub fn render(state: *const State, sources: []const Samples, only: ?usize) ![]f32 {
+    const duration = state.duration();
+    const out = try alloc.alloc(f32, duration);
+    errdefer alloc.free(out);
+    @memset(out, 0);
+    const temp = try alloc.alloc(f32, scratchFrames(state, only));
+    defer alloc.free(temp);
+    for (state.blocks.constSlice(), 0..) |b, i| {
+        if (!included(state, i, only)) continue;
+        const data = temp[0 .. b.len + b.tail()];
+        process(data, b, sources[b.source]);
+        const gain = amp(state.lanes[b.track].gain);
+        for (out[b.at..][0..data.len], data) |*v, x| v.* += x * gain;
+    }
+    const correction = if (state.normalize) measure(out).correction() else 0;
+    const gain = amp(state.gain + correction);
+    for (out) |*v| v.* *= gain;
+    return out;
+}
+
+test "PCM export keeps little-endian rounding and a partial final buffer" {
+    var data: [4099]f32 = undefined;
+    for (&data, 0..) |*v, i| v.* = float(i) / 1800 - 1.1;
+    var bytes: [data.len * 2]u8 = undefined;
+    var stream = std.io.fixedBufferStream(&bytes);
+    try writePcm(&data, stream.writer());
+    try std.testing.expectEqual(bytes.len, stream.pos);
+    for (data, 0..) |v, i| {
+        const expected: i16 = @intFromFloat(@round(math.clamp(v, -1, 1) * pcm_peak));
+        try std.testing.expectEqual(expected, std.mem.readInt(i16, bytes[i * 2 ..][0..2], .little));
+    }
+}
+
+test "mix scratch space covers only the longest included block and its tail" {
+    var state = State{};
+    try state.blocks.append(.{ .source = 0, .track = 0, .at = limit - rate, .len = rate });
+    try state.blocks.append(.{ .source = 1, .track = 1, .at = 0, .len = rate, .style = .{ .room = 50 } });
+    state.lanes[1].mute = true;
+    try std.testing.expectEqual(limit, state.duration());
+    try std.testing.expectEqual(rate, scratchFrames(&state, null));
+    try std.testing.expectEqual(rate + rate / 2, scratchFrames(&state, 1));
+    state.lanes[0].mute = true;
+    try std.testing.expectEqual(0, scratchFrames(&state, null));
+}
+
+test "normalize matches active sound across silence and protects transient peaks" {
+    var data = [_]f32{0} ** 4800;
+    @memset(data[2400..], 0.0125);
+    const level = measure(&data);
+    try std.testing.expectApproxEqAbs(@as(f32, -18), db(level.rms) + level.correction(), 0.01);
+    data[3000] = 1;
+    try std.testing.expect(measure(&data).correction() <= -1);
+    try std.testing.expectEqual(@as(f32, 0), measure(&.{}).correction());
+}
+
+test "reversed splits preserve the source and solo isolates an overdub" {
+    var s = State{};
+    try s.blocks.append(.{ .source = 0, .track = 0, .at = 1, .len = 4, .reverse = true, .style = .{ .bypass = true } });
+    try s.split(0, 3);
+    try s.blocks.append(.{ .source = 0, .track = 1, .at = 2, .len = 2, .style = .{ .bypass = true } });
+    const sources = [_]Samples{&.{ 0.1, 0.2, 0.3, 0.4 }};
+    const out = try render(&s, &sources, null);
+    defer alloc.free(out);
+    try std.testing.expectEqualSlices(f32, &.{ 0, 0.4, 0.4, 0.4, 0.1 }, out);
+    s.lanes[1].solo = true;
+    const solo = try render(&s, &sources, null);
+    defer alloc.free(solo);
+    try std.testing.expectEqualSlices(f32, &.{ 0, 0, 0.1, 0.2, 0 }, solo);
+}
+
+test "filters and fades process a copy and echo repeats beyond the original block" {
+    var source = [_]f32{0} ** 480;
+    source[20] = 0.5;
+    var state = State{};
+    try state.blocks.append(.{ .source = 0, .track = 0, .at = 0, .len = source.len, .style = .{ .echo = 50, .delay = 20, .fade_in = 0, .fade_out = 0 } });
+    const samples = try render(&state, &.{&source}, null);
+    defer alloc.free(samples);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), samples[20 + 960], 0.00001);
+    const b = &state.blocks.slice()[0];
+    b.style = .{ .low_pass = 400, .fade_in = 5 };
+    const filtered = try render(&state, &.{&source}, null);
+    defer alloc.free(filtered);
+    try std.testing.expect(filtered[20] > 0 and filtered[20] < 0.1 and filtered[21] > 0);
+    try std.testing.expectEqual(@as(f32, 0.5), source[20]);
+}
+
+test "normalized layers share a loudness target and preserve relative gain before master trim" {
+    var source = [_]f32{0.02} ** 4800;
+    var state = State{ .normalize = true, .gain = -3 };
+    for (0..2) |i| try state.blocks.append(.{ .source = 0, .track = @intCast(i), .at = 0, .len = source.len, .style = .{ .bypass = true } });
+    const samples = try render(&state, &.{&source}, null);
+    defer alloc.free(samples);
+    try std.testing.expectApproxEqAbs(@as(f32, -21), db(measure(samples).rms), 0.01);
+    @memset(&source, 0.25);
+    const louder = try render(&state, &.{&source}, null);
+    defer alloc.free(louder);
+    try std.testing.expectApproxEqAbs(samples[500], louder[500], 0.0001);
+}

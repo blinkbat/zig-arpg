@@ -9,6 +9,7 @@ const world = @import("world.zig");
 const masonry = @import("masonry.zig");
 const terrain_paths = @import("terrain_paths.zig");
 const terrain_contact = @import("terrain_contact.zig");
+pub const relief = @import("relief.zig");
 
 const Vector3 = @import("raylib").Vector3;
 pub const Paths = terrain_paths.Paths;
@@ -52,6 +53,7 @@ pub const climb_speed = grid_data.climb_speed;
 pub const gravity = grid_data.gravity;
 pub const Cover = grid_data.Cover;
 pub const Border = grid_data.Border;
+pub const Relief = grid_data.Relief;
 pub const Grid = grid_data.Grid;
 pub const levelRise = grid_data.levelRise;
 pub const waterRise = grid_data.waterRise;
@@ -83,7 +85,7 @@ pub fn walkableOf(floor: grid_data.Floor) grid_data.Floor {
     return floor.inset(actor_radius);
 }
 
-const rise_tile = 8;
+pub const rise_tile = 8;
 pub const rise_tiles = side / rise_tile;
 pub fn tileIndex(ti: usize, tj: usize) usize {
     return tj * rise_tiles + ti;
@@ -126,12 +128,6 @@ pub const Cell = struct {
 
     pub fn pours(upper: Cell, lower: Cell) bool {
         return upper.flooded() and lower.catches(upper);
-    }
-
-    pub fn waterTouches(a: Cell, b: Cell, d: [2]isize) bool {
-        if (!a.wet or !b.wet) return false;
-        if (!a.sloped() and !b.sloped()) return true;
-        return submergedEdge(a, b, d, a.water, b.water);
     }
 
     pub fn low(k: Cell) f32 {
@@ -200,19 +196,19 @@ pub const Ground = struct {
     shape_window: ?Window,
     flat: bool,
     stranded_water: bool,
-    // Some deep pond pours into lower water.
     pouring: bool,
     lowest: f32,
     highest: f32,
     hx: f32,
     hz: f32,
-    // Unique build ID for cache invalidation.
     serial: u64,
+    shape_serial: u64,
     ladder_version: u64,
     cover_version: u64,
     cover_rows: [side]u64,
     painted_cover_rows: CoverRows,
     rise_bounds: [rise_tiles * rise_tiles]f32,
+    relief_heights: relief.Heights,
 
     pub fn setCover(g: *Ground, c: usize, cover: Cover, border: Border) void {
         if (g.cells[c].cover == cover and g.cells[c].border == border) return;
@@ -270,9 +266,14 @@ pub const Ground = struct {
         }
     };
 
-    fn buildSurfaceWith(g: *Ground, w: *const world.World, comptime sight_bounds: bool) void {
+    pub fn overviewCells(scratch: *Ground, w: *const world.World) []const Cell {
+        var shaped: [side]ShapeRow = @splat(.{});
+        scratch.resolveCells(w, &shaped);
+        return &scratch.cells;
+    }
+
+    fn resolveCells(g: *Ground, w: *const world.World, shaped: *[side]ShapeRow) void {
         const grid = &w.terrain;
-        g.serial = builds.fetchAdd(1, .monotonic) + 1;
         g.ladder_version = 0;
         g.cover_version = 0;
         g.cover_rows = @splat(0);
@@ -282,7 +283,6 @@ pub const Ground = struct {
         g.hz = w.halfZ();
         var water_window = Window.empty;
         var shape_window = water_window;
-        var shaped: [side]ShapeRow = @splat(.{});
         var ponds = terrain_ponds.Seeds{};
         const base_levels: [side]i8 = @splat(0);
         const base_water: [side]i8 = @splat(dry);
@@ -342,6 +342,14 @@ pub const Ground = struct {
         g.water_window = if (water_window.isEmpty()) null else water_window;
         g.shape_window = if (shape_window.isEmpty()) null else shape_window;
         terrain_ponds.settle(g, &ponds);
+    }
+
+    fn buildSurfaceWith(g: *Ground, w: *const world.World, comptime sight_bounds: bool) void {
+        var shaped: [side]ShapeRow = @splat(.{});
+        g.resolveCells(w, &shaped);
+        const grid = &w.terrain;
+        g.refreshRelief(grid);
+        g.shape_serial = g.serial;
         g.flat = true;
         g.lowest = 0;
         g.highest = 0;
@@ -378,6 +386,20 @@ pub const Ground = struct {
                 g.ladder_cells.set(ladder.top);
             }
         }
+    }
+
+    pub fn refreshRelief(g: *Ground, grid: *const Grid) void {
+        relief.build(&g.relief_heights, &grid.relief, g.floor(), g.water_window, @as(*const Ground, g), wetCell);
+        g.serial = builds.fetchAdd(1, .monotonic) + 1;
+    }
+
+    fn wetCell(g: *const Ground, c: usize) bool {
+        return g.cells[c].wet;
+    }
+
+    // Drawn height only. Movement, sight and collision use the level ground beneath.
+    pub fn reliefAt(g: *const Ground, x: f32, z: f32) f32 {
+        return relief.at(&g.relief_heights, x, z);
     }
 
     fn measureCell(g: *Ground, k: *const Cell) void {

@@ -68,6 +68,10 @@ pub fn sufferAilments(g: *Game, area: *arena.Arena) bool {
             },
         }
     };
+    return surviveExposure(g, area);
+}
+
+pub fn surviveExposure(g: *Game, area: *arena.Arena) bool {
     if (g.traveler.hp == 0) {
         die(g, area);
         return false;
@@ -88,9 +92,17 @@ pub fn regenerateLife(hero: *Traveler) void {
     hero.life_recovery -= @floatFromInt(healed);
 }
 
+pub fn clampLife(hero: *Traveler) void {
+    const max = hero.stats.maxHp();
+    if (hero.hp < max) return;
+    hero.hp = max;
+    clearLifeRecovery(hero);
+}
+
 pub fn clearLifeRecovery(hero: *Traveler) void {
     hero.tips.damage.delay_ticks = null;
     hero.life_recovery = 0;
+    hero.ward_savings = .{};
     if (hero.evergreen.active_damage != 0) hero.evergreen = .{};
 }
 
@@ -120,33 +132,57 @@ pub fn loseHealth(g: *Game, damage: u16) void {
     damageHealth(g, damage, .ongoing);
 }
 
-const Harm = enum {
+const Harm = union(enum) {
     ongoing,
-    exposure,
-    hit,
+    breath: foe_model.DamageType,
+    exposure: foe_model.DamageType,
+    hit: foe_model.DamageType,
+    impact: *const foe_ai.Hit,
     squeeze,
 
-    fn meetsArmor(source: Harm) bool {
-        return switch (source) {
-            .ongoing, .exposure => false,
-            .hit, .squeeze => true,
+    fn taken(source: Harm, hero: *Traveler, dealt: u16) u16 {
+        const damage = switch (source) {
+            .ongoing, .exposure, .breath => dealt,
+            .hit, .impact, .squeeze => hero.outfit.soften(dealt),
         };
+        const kind = switch (source) {
+            .ongoing, .squeeze => return damage,
+            .hit, .exposure, .breath => |kind| kind,
+            .impact => |hit| hit.damage_type,
+        };
+        const chaos: f64 = if (source == .impact) @floatFromInt(source.impact.chaos_percent) else 0;
+        const saved = (100 - chaos) * resistance(hero, kind) + chaos * resistance(hero, .chaos);
+        return damage - hero.ward_savings.take(@as(f64, @floatFromInt(damage)) * saved / 10000);
+    }
+
+    fn resistance(hero: *const Traveler, kind: foe_model.DamageType) f64 {
+        const effect: progression.Modifier = switch (kind) {
+            .physical => return 0,
+            .fire => .fire_resist,
+            .cold => .cold_resist,
+            .lightning => .lightning_resist,
+            .chaos => .chaos_resist,
+        };
+        return 100 - hero.stats.total(effect);
     }
 };
 
 pub fn damageHealth(g: *Game, dealt: u16, source: Harm) void {
-    const damage = if (source.meetsArmor()) g.traveler.outfit.soften(dealt) else dealt;
-    if (damage == 0 or g.traveler.hp == 0 or g.traveler.last_stand_grace > 0 or (source != .squeeze and protected(g))) return;
+    if (dealt == 0 or g.traveler.hp == 0 or g.traveler.last_stand_grace > 0 or (source != .squeeze and protected(g))) return;
+    const damage = source.taken(&g.traveler, dealt);
+    if (damage == 0) return;
     if (damage >= g.traveler.hp and !g.traveler.last_stand_spent and g.traveler.passives.hasCapstone(.last_stand)) {
         g.traveler.hp = 1;
+        @import("sound_bank.zig").emit(.last_stand);
         g.traveler.last_stand_spent = true;
         g.traveler.last_stand_grace = Capstone.last_stand_seconds;
         game_hero.interruptAction(g);
         game_hero.healBurst(&g.fx, g.pos);
         return;
     }
+    if (source != .ongoing and source != .breath and damage < g.traveler.hp) @import("sound_bank.zig").emit(.hurt);
     g.traveler.hp -|= damage;
-    if (source != .ongoing and g.traveler.hp > 0 and g.traveler.passives.hasCapstone(.evergreen)) g.traveler.evergreen.add(damage);
+    if (source != .ongoing and source != .breath and g.traveler.hp > 0 and g.traveler.passives.hasCapstone(.evergreen)) g.traveler.evergreen.add(damage);
     if (!g.traveler.tips.damage.seen and g.traveler.tips.damage.delay_ticks == null) g.traveler.tips.damage.delay_ticks = damage_tip_delay;
 }
 
@@ -159,11 +195,16 @@ pub fn die(g: *Game, area: *const arena.Arena) void {
     if (g.state == .dead) return;
     if (game_rest.localBud(g)) |bud| g.fading_bud = crystalline_bud.Fade.start(bud, g.time, false);
     g.traveler.bud = null;
-    if (g.traveler.fragments > 0) {
+    if (g.traveler.fragments > 0 and g.traveler.rings.slotOf(.mourners_ring) != null) {
+        var rings = g.traveler.rings;
+        rings.destroy(.mourners_ring);
+        g.traveler.editRings(rings);
+    } else if (g.traveler.fragments > 0) {
         g.traveler.bud = .{ .pos = g.pos, .fragments = g.traveler.fragments, .map = g.map_name, .born = g.time };
         game_rest.seatBud(g, area);
         g.traveler.fragments = 0;
     }
+    @import("sound_bank.zig").emit(.death);
     g.state = .dead;
     g.traveler.tips.damage.delay_ticks = null;
     g.endAction();
@@ -216,6 +257,7 @@ pub fn receiveHit(g: *Game, attacker: ?*Foe, hit: foe_ai.Hit, area: *arena.Arena
     const guard_cost = block_cost * g.traveler.stats.factor(.guard_cost);
     if (facing and !hit.crushing and parryActive(g)) {
         g.current.parry_spent = true;
+        g.traveler.riposte = hero_action.riposte_window;
         g.traveler.stamina = @min(g.traveler.stats.maxStamina(), g.traveler.stamina + hero_action.parry_refund * g.traveler.stats.factor(.parry_refund));
         if (attacker) |f| {
             f.state = .stagger;
@@ -224,6 +266,7 @@ pub fn receiveHit(g: *Game, attacker: ?*Foe, hit: foe_ai.Hit, area: *arena.Arena
             game_foes.dazeFoe(&g.traveler.passives, f, hero_action.parry_stun);
         }
         g.fx.burst(.spark, offset(g.pos, g.face, 0.45), g.face, 30, 1.45);
+        @import("sound_bank.zig").emit(.parry);
         impact(&g.feel, .parry);
     } else if (front and !hit.crushing and g.traveler.stamina >= guard_cost) {
         g.traveler.stamina -= guard_cost;
@@ -231,18 +274,20 @@ pub fn receiveHit(g: *Game, attacker: ?*Foe, hit: foe_ai.Hit, area: *arena.Arena
         g.velocity = offset(g.velocity, hit.away, 3.3);
         g.fx.burst(.spark, offset(g.pos, g.face, 0.4), hit.away, 14, 0.8);
         g.motion.react(.block);
+        @import("sound_bank.zig").emit(.block);
         impact(&g.feel, .block);
     } else {
         defer {
             if (front and !hit.crushing) g.traveler.rest = 0;
         }
         if (front) {
+            @import("sound_bank.zig").emit(.guard_break);
             g.guard = false;
             g.traveler.stamina = 0;
             game_hero.warnStamina(&g.feel);
         }
         const before = g.traveler.hp;
-        damageHealth(g, hit.damage, .hit);
+        damageHealth(g, hit.damage, .{ .impact = &hit });
         if (g.traveler.last_stand_grace > 0) return;
         g.hazards.tear();
         if (hit.afflictions.poison) |poison| addPoison(&g.traveler, poison, hit_buildup);

@@ -9,6 +9,7 @@ const hookshot = @import("hookshot.zig");
 const map_bundle = @import("map_bundle.zig");
 const progression = @import("progression.zig");
 const ticksOf = @import("sim_time.zig").ticksOf;
+const vision = @import("vision.zig");
 const World = @import("world.zig").World;
 
 const Game = game.Game;
@@ -20,6 +21,7 @@ const expectEqual = std.testing.expectEqual;
 const advance = game_fixture.advance;
 
 const longest_grapple = ticksOf(hero_action.hook_shot.time + 2 * hookshot.reach / hookshot.speed + 2);
+const hook_line = "This looks sturdy, like something could hook into it.";
 const equipped = progression.Loadout{ .right = .{ .hookshot, .bow } };
 
 const Site = struct {
@@ -105,6 +107,30 @@ test "a fired hook carries the hero over a chasm, over water and down a cliff to
     }
 }
 
+test "lethal burning on the landing tick ends a grapple before gas or foes advance" {
+    const ailments = @import("ailments.zig");
+    const clock = @import("sim_time.zig");
+    var site = try Site.init();
+    defer site.deinit();
+    var g = site.hero(v(-4, 0, -1), v(4.6, 0, 0), equipped);
+    defer g.deinit();
+    g.update(.{ .attack = true }, site.area);
+    for (0..longest_grapple) |_| {
+        if (g.pull()) |pull| if (pull.age + clock.tick >= pull.duration()) break;
+        g.update(.{}, site.area);
+    } else return error.NoLanding;
+
+    g.traveler.hp = 1;
+    g.traveler.ailments.burning.start(ailments.burning);
+    g.traveler.ailments.burning.debt.owed = clock.ticks_per_second - ailments.burning.per_second;
+    g.gas[0].remaining = ailments.GasCloud.lifetime;
+    g.update(.{}, site.area);
+    try expect(g.hook == null);
+    try expectEqual(@as(u16, 0), g.traveler.hp);
+    try expect(g.state == .dead);
+    try expectEqual(ailments.GasCloud.lifetime, g.gas[0].remaining);
+}
+
 test "Interact borrows an unequipped hookshot and puts it away afterwards" {
     var site = try Site.init();
     defer site.deinit();
@@ -149,6 +175,28 @@ test "Interact fires a hookshot from the hand that already holds it" {
     }
 }
 
+test "a post in front of one hand refuses the grapple only to that hand" {
+    const from = v(-4, 0, -1);
+    const target = v(4.6, 0, 0);
+    const toward = calc.dirXZ(from, target);
+    for ([_]bool{ false, true }) |blocked_left| {
+        var map = try map_bundle.loadBundled(map_bundle.hookshot_fixture);
+        defer map.deinit();
+        const post = hookshot.grip(from, toward, blocked_left).add(toward.scale(0.4));
+        _ = try map.add(.{ .kind = .wall, .x = post.x, .z = post.z, .shape = .{ .w = 0.2, .d = 0.2, .top = 3 } });
+        var site = Site{ .map = .{}, .area = try arena.Arena.playable(&map, null) };
+        defer site.deinit();
+        for ([_]progression.Loadout{ equipped, .{ .right = .{ .sword, .bow }, .left = .{ .hookshot, .empty } } }, [_]bool{ false, true }) |loadout, left| {
+            var g = site.hero(from, target, loadout);
+            defer g.deinit();
+            g.pos = site.area.walkingPoint(from);
+            g.face = toward;
+            const reach = g.reachable(site.area);
+            try expectEqual(left != blocked_left, reach != null and reach.? == .hook_pole);
+        }
+    }
+}
+
 test "a pole reached without a hookshot gives the same thought every time and no action" {
     var site = try Site.init();
     defer site.deinit();
@@ -162,10 +210,68 @@ test "a pole reached without a hookshot gives the same thought every time and no
     for (0..2) |_| {
         g.update(.{ .interact = true }, site.area);
         try expect(g.script.active and g.current.action == .idle and g.hook == null);
-        try std.testing.expectEqualStrings("This looks sturdy, like something could hook into it.", g.script.currentLine(&site.map.script).?.text.items());
+        try std.testing.expectEqualStrings(hook_line, g.script.currentLine(&site.map.script).?.text.items());
         g.script.choose(&site.map.script, 0);
         try expect(!g.script.active);
         g.update(.{}, site.area);
+    }
+}
+
+test "standing beside a pole gives the same thought from any side, with or without a hookshot" {
+    var site = try Site.init();
+    defer site.deinit();
+    const area = site.area;
+    const pole = area.hookPoles()[poleNear(area, -4.6, 0)];
+    for ([_]progression.Character{ .new_game, .{ .loadout = equipped } }) |character| {
+        for (0..8) |turn| {
+            const out = calc.Rotation.of(std.math.tau * calc.number(turn) / 8).yaw(v(0, 0, 1));
+            const from = area.walkingPoint(calc.offsetXZ(pole.foot, out, pole.half + arena.actor_radius + 0.15));
+            if (!area.fitsAt(from, arena.actor_radius)) continue;
+            var g = site.hero(from, pole.foot, equipped);
+            defer g.deinit();
+            g.restoreCharacter(character);
+            g.pos = from;
+            const reach = g.reachable(area).?;
+            if (reach == .hook_pole) continue;
+            try expectEqual(Reach.inspect_hook_pole, reach);
+            g.update(.{ .interact = true }, area);
+            try expect(g.script.active and g.current.action == .idle and g.hook == null);
+            try std.testing.expectEqualStrings(hook_line, g.script.currentLine(&site.map.script).?.text.items());
+        }
+    }
+}
+
+test "darkness across the gap refuses the grapple until a fire burns beside the far pole" {
+    for ([_]struct { character: progression.Character, phase: f32, burning: bool, line: ?[]const u8 }{
+        .{ .character = .{ .loadout = equipped }, .phase = vision.midnight, .burning = false, .line = "It's too dark right now to see where this goes..." },
+        .{ .character = .new_game, .phase = vision.midnight, .burning = false, .line = hook_line },
+        .{ .character = .{ .loadout = equipped }, .phase = vision.midnight, .burning = true, .line = null },
+        .{ .character = .{ .loadout = equipped }, .phase = vision.noon, .burning = false, .line = null },
+    }) |case| {
+        var map = try map_bundle.loadBundled(map_bundle.hookshot_fixture);
+        defer map.deinit();
+        _ = try map.add(.{ .kind = .standing_torch, .x = 6.2, .z = 1.2, .unlit = !case.burning });
+        const area = try arena.Arena.playable(&map, null);
+        defer area.destroy();
+        var site = Site{ .map = map, .area = area };
+        const far = poleNear(area, 4.6, 0);
+        const far_foot = area.hookPoles()[far].foot;
+        const from = area.hookPoles()[poleNear(area, -4.6, 0)].foot.add(v(0.75, 0, 0));
+        var g = site.hero(from, far_foot, equipped);
+        defer g.deinit();
+        g.restoreCharacter(case.character);
+        g.pos = area.walkingPoint(from);
+        g.face = calc.dirXZ(g.pos, far_foot);
+        g.vision.setPhase(case.phase, null);
+        try expectEqual(if (case.line == null) Reach{ .hook_pole = far } else Reach.unlit_hook_pole, g.reachable(area).?);
+        g.update(.{ .interact = true }, area);
+        if (case.line) |line| {
+            try expect(g.script.active and g.hook == null);
+            try std.testing.expectEqualStrings(line, g.script.currentLine(&map.script).?.text.items());
+        } else {
+            try finish(&g, area);
+            try expect(calc.distXZ(g.pos, far_foot) < 1);
+        }
     }
 }
 

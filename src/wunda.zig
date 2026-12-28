@@ -24,7 +24,6 @@ const staff_at = v(0.47, 0, 0.23);
 const staff_grip = v(0.47, 1.0, 0.23);
 const staff_crown = v(staff_grip.x, staff_grip.y + 0.62, staff_grip.z);
 
-// The claws of the staff hold a torch flame whatever the recipe says.
 pub fn flame() V {
     const pose = Pose{ .pos = calc.zero, .face = v(0, 0, 1) };
     return pose.frame().point(staff_crown.add(v(0, 0.05, 0)));
@@ -322,7 +321,6 @@ fn hat(p: Figure, clock: f32, r: Recipe) void {
     };
     const point = v(-0.322 - droop, 2.06 - 3 * droop, -0.312);
     var last = foot;
-    // The base stands on the brim. Height and sag grow toward the point.
     const shape = struct {
         fn of(at: V, height: f32, fall: f32) V {
             const t = calc.ramp(at.y, 1.62, 2.1);

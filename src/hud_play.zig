@@ -108,7 +108,8 @@ const Transitions = struct {
     banner_reveal: hud_meters.Reveal = .{},
     banner_label: hud_status.CombatLabel = .{ .text = "", .color = hud.ivory },
     death_reveal: DeathReveal = .{},
-    mana_selection_reveal: hud_meters.Reveal = .{},
+    belt_reveals: std.EnumArray(@import("consumables.zig").BeltItem, hud_meters.Reveal) = .initFill(.{}),
+    belt_visible: hud_meters.Reveal = .{},
     life_flask_reveal: hud_meters.Reveal = .{},
     mana_flask_reveal: hud_meters.Reveal = .{},
     spell_reveal: hud_meters.Reveal = .{},
@@ -153,6 +154,7 @@ fn reachLabel(reach: std.meta.Tag(interaction.Reach)) []const u8 {
         .crystalline_bud => "Recover Fragments",
         .bridge => "Fell trunk",
         .hook_pole => "Grapple",
+        .inspect_hook_pole, .unlit_hook_pole => "Inspect pole",
         .gate => "Open gate",
         .fog_door => "Enter fog",
         .inspect_gate => "Inspect gate",
@@ -345,9 +347,9 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, display: Display, cam
         const height = hud_tips.tipHeight(tip, g);
         switch (tip) {
             .sword => hud_tips.swordTip(font, view, pad, height, tips.sword.hand, tips.sword.opacity),
-            inline .bow, .buckler => |t| hud_tips.pickupTip(font, view, pad, height, @field(map_items.Item, @tagName(t)), @field(tips, @tagName(t)).opacity),
+            inline .bow, .buckler, .empty_flask => |t| hud_tips.pickupTip(font, view, pad, height, @field(map_items.Item, @tagName(t)), @field(tips, @tagName(t)).opacity),
             .dodge => hud_tips.dodgeTip(view, pad, height, tips.dodge.opacity),
-            .damage => hud_tips.damageTip(font, view, pad, height, g.traveler.selected_flask, tips.damage.opacity),
+            .damage => hud_tips.damageTip(font, view, pad, height, g.traveler.belt, tips.damage.opacity),
         }
     };
 }

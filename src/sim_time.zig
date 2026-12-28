@@ -20,6 +20,10 @@ pub const Debt = struct {
     }
 };
 
+pub fn beats(before: f32, now: f32, every: f32) bool {
+    return @floor(now / every) > @max(0, @floor(before / every));
+}
+
 pub fn ticksOf(seconds: f32) usize {
     return @intFromFloat(@ceil(seconds / tick));
 }

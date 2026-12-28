@@ -5,7 +5,19 @@ const retro = @import("retro.zig");
 
 pub const typingKey = controls.pressedOrRepeat;
 
-pub const Modifiers = struct { ctrl: bool = false, shift: bool = false, alt: bool = false };
+pub const Modifiers = struct {
+    ctrl: bool = false,
+    shift: bool = false,
+    alt: bool = false,
+
+    pub fn sample() Modifiers {
+        return .{ .ctrl = controls.ctrlDown(), .shift = controls.shiftDown(), .alt = controls.altDown() };
+    }
+
+    pub fn shortcutCtrl(held: Modifiers) bool {
+        return held.ctrl and !held.alt;
+    }
+};
 
 pub const Input = struct {
     camera: rl.Camera3D,
@@ -53,7 +65,10 @@ pub const Input = struct {
 
     pub fn sampleKeys(held: Modifiers) std.EnumSet(Key) {
         var pressed = std.EnumSet(Key){};
-        for (std.enums.values(Key)) |k| pressed.setPresent(k, keys.get(k).pressed(held.ctrl));
+        for (std.enums.values(Key)) |k| {
+            const chord = keys.get(k);
+            if (chord.matches(held)) pressed.setPresent(k, rl.isKeyPressed(chord.key));
+        }
         const undo = pressed.contains(.undo);
         pressed.setPresent(.undo, undo and !held.shift);
         pressed.setPresent(.redo, pressed.contains(.redo) or (held.shift and undo));
@@ -73,8 +88,7 @@ pub const Input = struct {
     }
 
     pub fn sample(camera: rl.Camera3D, filter: retro.Settings, frame: controls.Frame, size: rl.Vector2, over_ui: bool, dt: f32) Input {
-        const ctrl = controls.ctrlDown();
-        const shift = controls.shiftDown();
+        const held = Modifiers.sample();
         const dirs = controls.direction_keys;
         return .{
             .camera = camera,
@@ -87,18 +101,18 @@ pub const Input = struct {
             .pressed = frame.menu.mouse_pressed,
             .down = frame.menu.mouse_down,
             .released = frame.menu.mouse_released,
-            .look = rl.isMouseButtonDown(.right),
-            .look_pressed = rl.isMouseButtonPressed(.right),
-            .look_released = rl.isMouseButtonReleased(.right),
+            .look = frame.right_mouse.down,
+            .look_pressed = frame.right_mouse.pressed,
+            .look_released = frame.right_mouse.released,
             .wheel = frame.wheel,
-            .shift = shift,
-            .ctrl = ctrl,
-            .alt = controls.altDown(),
-            .pan = if (ctrl) .{ .x = 0, .y = 0 } else .{
+            .shift = held.shift,
+            .ctrl = held.ctrl,
+            .alt = held.alt,
+            .pan = if (held.ctrl) .{ .x = 0, .y = 0 } else .{
                 .x = controls.keyAxis(dirs.right, dirs.left),
                 .y = controls.keyAxis(dirs.up, dirs.down),
             },
-            .keys = sampleKeys(.{ .ctrl = ctrl, .shift = shift }),
+            .keys = sampleKeys(held),
             .escape = rl.isKeyPressed(controls.bindings.pause.key),
             .enter = rl.isKeyPressed(controls.bindings.confirm.key),
             .backspace = typingKey(.backspace),
@@ -133,9 +147,9 @@ pub const TextKeys = struct {
     typed: []const u8 = "",
 
     pub fn sample(typed: []const u8) TextKeys {
-        // AltGr reports as Ctrl+Alt while it types a character.
-        const ctrl = controls.ctrlDown() and !controls.altDown();
-        const shift = controls.shiftDown();
+        const held = Modifiers.sample();
+        const ctrl = held.shortcutCtrl();
+        const shift = held.shift;
         const undo = ctrl and typingKey(.z);
         const clipboard = if (ctrl and typingKey(.v)) rl.cdef.GetClipboardText() else null;
         return .{
@@ -165,14 +179,23 @@ pub const Chord = struct {
     // Null: with or without Ctrl.
     ctrl: ?bool = false,
 
-    fn pressed(c: Chord, ctrl: bool) bool {
-        return (c.ctrl == null or c.ctrl.? == ctrl) and rl.isKeyPressed(c.key);
+    fn matches(c: Chord, held: Modifiers) bool {
+        const required = c.ctrl orelse return true;
+        return if (required) held.shortcutCtrl() else !held.ctrl;
     }
 
     pub fn hint(comptime c: Chord) [:0]const u8 {
         return comptime (if (c.ctrl == true) controls.keyGlyph(.left_control) ++ "+" else "") ++ controls.keyGlyph(c.key);
     }
 };
+
+test "AltGr types without running Ctrl or plain letter shortcuts" {
+    const altgr = Modifiers{ .ctrl = true, .alt = true };
+    try std.testing.expect(!keys.get(.save).matches(altgr));
+    try std.testing.expect(!keys.get(.focus).matches(altgr));
+    try std.testing.expect(keys.get(.save).matches(.{ .ctrl = true }));
+    try std.testing.expect(keys.get(.focus).matches(.{}));
+}
 
 pub const Key = enum {
     delete,

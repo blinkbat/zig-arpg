@@ -12,7 +12,6 @@ const sides = [_]f32{ -1, 1 };
 
 const Trim = struct { steel: Part, brass: Part, grip: Part, wood: Part };
 
-// Weapons are built upright from their lowest end.
 fn standing(p: Figure, foot: V, top: V) Figure {
     const axis = top.subtract(foot).normalize();
     const x = paper.orthogonal(across, axis);

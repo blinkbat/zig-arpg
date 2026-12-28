@@ -48,7 +48,6 @@ fn cellColor(level: i8, water: ?terrain.WaterKind) rl.Color {
 
 pub const Map = struct {
     name: map_names.Name,
-    // Fallback heading for unnamed maps outside the store.
     label: map_names.Name,
     floor: terrain_grid.Floor,
     window: terrain.Window,
@@ -74,12 +73,12 @@ pub const Map = struct {
         return m.window.rows();
     }
 
-    fn bake(m: *Map, w: *const world.World, ground: *const terrain.Ground) !void {
+    fn bake(m: *Map, w: *const world.World, cells: []const terrain.Cell) !void {
         const pixels = try allocator.alloc(rl.Color, m.columns() * m.rows());
         defer allocator.free(pixels);
         for (m.window.j0..m.window.j1 + 1) |j| for (m.window.i0..m.window.i1 + 1) |i| {
             const c = terrain.index(i, j);
-            pixels[(j - m.window.j0) * m.columns() + i - m.window.i0] = overviewColor(w, ground, c);
+            pixels[(j - m.window.j0) * m.columns() + i - m.window.i0] = overviewColor(w, cells, c);
         };
         const image = rl.Image{ .data = @ptrCast(pixels.ptr), .width = @intCast(m.columns()), .height = @intCast(m.rows()), .mipmaps = 1, .format = .uncompressed_r8g8b8a8 };
         m.texture = try rl.loadTextureFromImage(image);
@@ -96,8 +95,8 @@ pub const Map = struct {
     }
 };
 
-fn overviewColor(w: *const world.World, ground: *const terrain.Ground, cell: usize) rl.Color {
-    const sample = &ground.cells[cell];
+fn overviewColor(w: *const world.World, cells: []const terrain.Cell, cell: usize) rl.Color {
+    const sample = &cells[cell];
     return cellColor(w.terrain.levels[cell], if (sample.wet) sample.water_kind else null);
 }
 
@@ -145,7 +144,7 @@ pub const Warp = struct {
         errdefer w.deinit();
         var shown = Map.of(current, here);
         shown.label = map_names.boundedName(label);
-        try w.add(shown, here, ground);
+        try w.add(shown, here, &ground.cells);
         const names = try store.listDestinations(allocator, false);
         defer map_files.freeNames(allocator, names);
         var scratch_ground: ?*terrain.Ground = null;
@@ -161,15 +160,14 @@ pub const Warp = struct {
             if (overview.crystals.len == 0) continue;
             if (scratch_ground == null) scratch_ground = try allocator.create(terrain.Ground);
             const scratch = scratch_ground.?;
-            scratch.buildEditorSurface(&loaded);
-            try w.add(overview, &loaded, scratch);
+            try w.add(overview, &loaded, scratch.overviewCells(&loaded));
         }
         return w;
     }
 
-    fn add(w: *Warp, overview: Map, source: *const world.World, ground: *const terrain.Ground) !void {
+    fn add(w: *Warp, overview: Map, source: *const world.World, cells: []const terrain.Cell) !void {
         var m = overview;
-        try m.bake(source, ground);
+        try m.bake(source, cells);
         errdefer m.deinit();
         try w.maps.append(allocator, m);
     }
@@ -372,11 +370,17 @@ test "the warp overview shows water only where the resolved ground holds it" {
     const shallow = terrain.cellAt(-2.25, -2.25).?;
     map.terrain.water[draining] = terrain.WaterKind.clear.store(0);
     map.terrain.water[shallow] = terrain.WaterKind.murkwater.storeShallow();
+    const ramp = terrain.cellAt(4.25, 0.25).?;
+    map.terrain.water[ramp] = terrain.WaterKind.clear.storeShallow();
+    _ = try map.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 1.5, .d = 1 } });
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
+    const cells = ground.overviewCells(&map);
+    try std.testing.expectEqual(cellColor(0, null), overviewColor(&map, cells, draining));
+    try std.testing.expectEqual(cellColor(0, .murkwater), overviewColor(&map, cells, shallow));
+    const ramp_color = overviewColor(&map, cells, ramp);
     ground.buildEditorSurface(&map);
-    try std.testing.expectEqual(cellColor(0, null), overviewColor(&map, ground, draining));
-    try std.testing.expectEqual(cellColor(0, .murkwater), overviewColor(&map, ground, shallow));
+    try std.testing.expectEqual(overviewColor(&map, &ground.cells, ramp), ramp_color);
 }
 
 test "the zoomed-out map fits the floor and the lens round-trips ground points" {

@@ -105,12 +105,16 @@ test "fog doors block sight and combat both ways, seal on entry and clear only f
     advance(&g, ticksOf(0.55), .{}, area);
     try std.testing.expect(g.crossing == null and g.pos.x > 1);
     try std.testing.expect(area.gates()[0].fog.?.mist.locked and area.gates()[1].fog.?.mist.locked);
+    g.pos = v(30, 0, 0);
+    g.foes[1].state = .idle;
+    try std.testing.expect(g.loadoutLocked());
     g.pos = v(0.85, 0, 0);
     try std.testing.expect(g.reachable(area) == null);
     game_foes.defeat(&g, &g.foes[0], area);
     try std.testing.expect(!area.gates()[0].fog.?.mist.cleared);
     game_foes.defeat(&g, &g.foes[1], area);
     try std.testing.expect(area.gates()[0].fog.?.mist.cleared and area.gates()[1].fog.?.mist.cleared);
+    try std.testing.expect(!g.loadoutLocked());
     try std.testing.expect(!before.eql(area.sightRevision()));
     try std.testing.expect(g.vision.canSee(near, far, area));
     try std.testing.expect(clearTorso(near, far, area));

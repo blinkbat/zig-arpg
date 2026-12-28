@@ -47,7 +47,6 @@ pub const Pole = struct {
         return if (t <= 1) t else null;
     }
 
-    // Where a caught hook's tip rests, just inside the ring.
     pub fn hold(pole: *const Pole, dir: V) V {
         return pole.ring.subtract(dir.scale(0.8 * pole.catch_radius * ring_radius / ring_catch));
     }
@@ -57,7 +56,6 @@ pub const Pole = struct {
     }
 };
 
-// Standing spots around the foot, nearest side first.
 pub const Landings = struct {
     pole: *const Pole,
     toward: V,

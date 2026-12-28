@@ -46,8 +46,7 @@ const Yard = struct {
     }
 
     fn meet(y: *Yard, distance: f32) void {
-        y.g.clearFoes();
-        y.g.gas = @splat(.{});
+        y.g.resetEncounter();
         y.g.pos = v(0, 0, distance);
         y.g.face = v(0, 0, -1);
         y.g.current = .{};
@@ -618,6 +617,45 @@ test "he channels puffy shrooms around himself, never under the hero, and they b
     }
 }
 
+test "with brawlers out his shrooms cover the whole fight, as thick as ever, even if the last brawler falls mid-cast" {
+    var y = try Yard.open();
+    defer y.close();
+    const leash = @import("foe_ai.zig").leash_radius;
+    const h = &y.g.fungi;
+    for ([_]bool{ false, true }) |bereft| {
+        y.meet(4);
+        h.* = .{};
+        const f = y.boss();
+        f.pos = v(4, 0, 0);
+        f.initMotion(y.area);
+        f.hp = f.max_hp / 2;
+        f.recharge = @splat(60);
+        const minion = &y.g.foes[1];
+        minion.* = .spawn(.fungal_oaf, v(-6, 0, -6));
+        minion.summoner = 0;
+        minion.initMotion(y.area);
+        ai.muster(f, 1);
+        f.windUpMove(Move, .sprout);
+        var most: usize = 0;
+        var farthest: f32 = 0;
+        while (f.state == .windup) {
+            y.g.traveler.hp = hero.max_hp;
+            minion.hp = if (bereft and f.attackProgress() > 0.5) 0 else minion.max_hp;
+            y.step();
+            most = @max(most, h.shrooms.len);
+            for (h.shrooms.constSlice()) |s| farthest = @max(farthest, calc.distXZ(s.pos, f.home));
+        }
+        try expect(most > 2 * fungal.Sprout.fury);
+        try expect(farthest > 0.9 * leash and farthest <= leash + 0.01);
+    }
+}
+
+test "each swarm is gone before the next one comes up" {
+    const cast = ai.blow(.sprout).tell;
+    const Shroom = hazards.Shroom;
+    try expect(ai.swarm_wait + fungal.Sprout.opens * cast > (fungal.Sprout.closes - 1) * cast + Shroom.fuses[1] + Shroom.flash);
+}
+
 fn flurry(y: *Yard, move: V) !struct { swats: usize, slam: bool } {
     var swats: usize = 0;
     var slam = false;
@@ -628,6 +666,20 @@ fn flurry(y: *Yard, move: V) !struct { swats: usize, slam: bool } {
         if (y.lost() >= fungal.Slaps.slam_damage) slam = true else swats += 1;
     }
     return .{ .swats = swats, .slam = slam };
+}
+
+test "the last slam keeps the slap profile except for damage and crushing" {
+    var y = try Yard.open();
+    defer y.close();
+    y.begin(.slaps, 2.4);
+    const f = y.boss();
+    f.timer = tick;
+    const outcome = ai.strike(f, .{ .pos = y.g.pos, .radius = 0.3, .vulnerable = true }, y.area, &y.g.fx);
+    const hit = outcome.strike.hit orelse return error.MissingSlam;
+    var expected = f.hitOf(ai.blow(.slaps), hit.away);
+    expected.damage = fungal.Slaps.slam_damage;
+    expected.crushing = true;
+    try std.testing.expectEqualDeep(expected, hit);
 }
 
 test "his slaps land from alternate arms on a hero who stands there, and the slam finishes them" {

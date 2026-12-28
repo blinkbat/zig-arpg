@@ -37,6 +37,7 @@ pub fn aim(g: *Game, area: *arena.Arena) void {
 
 pub fn fire(g: *Game, area: *arena.Arena) void {
     game_harm.jolt(&g.feel, .{ .high = hero_action.hook_shot.rumble });
+    @import("sound_bank.zig").emit(.hook_fire);
     const held = hookshot.grip(g.pos, g.face, g.current.left);
     const tip = hookshot.loadedTip(held, g.hook_direction);
     if (!game_projectiles.clearLaunch(&g.fx, .init(g.pos.x, held.y, g.pos.z), tip, g.hook_direction.negate(), sparks, area)) return;
@@ -79,6 +80,7 @@ fn fly(g: *Game, hook: *hookshot.Hook, area: *arena.Arena, can_hit: bool) void {
             const pull = hookshot.landing(pole, g.pos, area, &g.foes, interaction.landingOpen) orelse return glance(g, hook);
             game_projectiles.sparksAt(&g.fx, flight.tip, flight.dir.negate(), sparks);
             game_harm.jolt(&g.feel, .{ .shake = 0.24, .low = 0.42, .high = 0.5 });
+            @import("sound_bank.zig").emit(.hook_catch);
             flight.tip = pole.hold(flight.dir);
             hook.phase = .{ .pulling = pull };
             g.velocity = calc.zero;
@@ -91,6 +93,7 @@ fn fly(g: *Game, hook: *hookshot.Hook, area: *arena.Arena, can_hit: bool) void {
 
 fn glance(g: *Game, hook: *hookshot.Hook) void {
     hook.phase = .back;
+    @import("sound_bank.zig").emit(.hook_glance);
     game_projectiles.sparksAt(&g.fx, hook.flight.tip, hook.flight.dir.negate(), sparks);
     game_harm.jolt(&g.feel, .{ .low = 0.14, .high = 0.3 });
 }
@@ -101,6 +104,7 @@ pub fn advancePull(g: *Game, pull: *hookshot.Pull) void {
     if (pull.progress() < 1) return;
     g.hook = null;
     g.fall = 0;
+    @import("sound_bank.zig").emit(.hook_land);
     g.fx.burst(.dust, g.pos, g.face, 9, 0.6);
     game_harm.jolt(&g.feel, .{ .shake = 0.16, .low = 0.36, .high = 0.2 });
 }

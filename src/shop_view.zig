@@ -31,7 +31,7 @@ pub fn draw(shop: Shop, font: rl.Font, pad: bool, alpha: f32) void {
     hud.borderedPanel(plate, art.faded(dialogue.backing, alpha));
     const name = title(shop);
     const copy = R(plate.x + inset, plate.y + 26, plate.width - 2 * inset, plate.height - 52);
-    hud.label(font, name, copy.x, copy.y, dialogue.fit(font, name, 30, copy.width), 0, dialogue.gold.fade(alpha));
+    hud.label(font, name, copy.x, copy.y, hud.fitSize(font, name, 30, copy.width), 0, dialogue.gold.fade(alpha));
     hud.label(art.data, "Nothing for sale yet", copy.x, copy.y + 58, 22, 0, hud.ivory.fade(alpha));
     hud.CommandRow.single(R(copy.x, plate.y + plate.height - 44, copy.width, 30), controls.bindings.back.with(pad, "Leave"), dialogue.gold.fade(alpha));
 }

@@ -104,7 +104,7 @@ pub const Pose = struct {
         return .{ frame.point(at.subtract(v(reach, 0, 0))), frame.point(at.add(v(reach, 0, 0))) };
     }
 
-    pub fn glows(p: Pose) [3]mother.Glow {
+    pub fn glows(p: Pose) [3]paper.Glow {
         const m = p.motion();
         const frame = p.head();
         const s = p.size();
@@ -179,7 +179,6 @@ const Motion = struct {
     eyes: f32 = 1,
     pace: f32 = 0,
     curl: f32 = 0,
-    // Claw grip on the rim and leg contact with the ground during hatching.
     hook: [2]f32 = .{ 0, 0 },
     footed: f32 = 1,
 
@@ -245,7 +244,6 @@ const Motion = struct {
     fn body(m: Motion) Frame {
         const roll = Frame.turned(v(0, 0, 0), 0, 0, m.roll);
         const pitch = Frame.turned(v(0, 0, 0), 0, m.pitch, 0);
-        // Rolling on the shell rim lifts its center.
         const height = std.math.hypot(half_width * @sin(m.roll), body_center.y * @cos(m.roll)) + m.hop;
         const shell = roll.at(v(0, height, m.shift).subtract(roll.vector(body_center)));
         return shell.nested(pitch.at(haunch.subtract(pitch.vector(haunch))));

@@ -83,7 +83,6 @@ fn variationHeading(model: Model) ?[:0]const u8 {
             .grass => "Across tufts",
             .mushroom_cluster => "Across clusters",
             .puffballs => "Across puffballs",
-            .shelf_fungus => "Across shelves",
             .broadcap => "Across broadcaps",
             .luido => "Across Luido",
             .wunda => "Across Wunda",
@@ -96,6 +95,12 @@ fn variationHeading(model: Model) ?[:0]const u8 {
             .sack => "Across sacks",
             .weapon_rack => "Across weapon racks",
             .goods_table => "Across goods tables",
+            .huddled_corpse => "Across huddled corpses",
+            .lying_corpse => "Across lying corpses",
+            .pointing_corpse => "Across pointing corpses",
+            .huddled_skeleton => "Across huddled skeletons",
+            .lying_skeleton => "Across lying skeletons",
+            .pointing_skeleton => "Across pointing skeletons",
             .bedroll => "Across bedrolls",
             .ricochet_stone => "Across ricochet stones",
             .hook_pole => "Across hook-poles",
@@ -205,7 +210,7 @@ fn tabCount(model: Model, isolated: bool) usize {
 const caption_y = top + 22;
 
 fn heading(font: rl.Font, x: f32, caption: [:0]const u8, title: [:0]const u8) void {
-    const fit = @import("dialog_view.zig").fit;
+    const fit = hud.fitSize;
     text(font, caption, x, caption_y, fit(font, caption, Size.caption, inspector_w), moss_ink);
     text(font, title, x, caption_y + 19, fit(font, title, Size.heading, inspector_w), pen);
 }
@@ -629,7 +634,7 @@ pub const Look = struct {
     fn drawParts(l: *const Look, looks: Looks, font: rl.Font, view: hud.View, defaults: bool, hover: *Hover) void {
         if (listed(l.model)) {
             const box = partButton(view, l.model, defaults, 0);
-            const size = @import("dialog_view.zig").fit(font, l.slot.name(), Size.button, box.width - 44);
+            const size = hud.fitSize(font, l.slot.name(), Size.button, box.width - 44);
             button(font, box, l.slot.name(), if (l.generating) ui.secondary else ui.accent, size);
             ui.stepArrows(font, box, ui.middleY(box, Size.button), Size.button, if (l.generating) pen else forest);
         } else for (l.model.parts(), 0..) |slot, i| {
@@ -700,7 +705,7 @@ pub const Look = struct {
         const caption = if (selected.wearers > 1)
             group_text.print(&caption_buf, .{selected.wearers})
         else
-            object_text.print(&caption_buf, .{editor.kindLabel(p.kind)});
+            object_text.print(&caption_buf, .{@import("editor_facts.zig").placementName(&p)});
         var title_buf: material_title.Buffer = undefined;
         heading(font, ix, caption, l.materialTitle(&title_buf));
         l.drawMaterial(worn, font, view, p.tailoring.of(l.slot), hover);
@@ -750,7 +755,7 @@ pub const Look = struct {
         }
         const description = draft.generators.description(kind, l.generator_row);
         const end = rows.box(rows.count);
-        text(font, description, end.x, rows.descriptionY(), @import("dialog_view.zig").fit(font, description, Size.small, end.width), moss_ink);
+        text(font, description, end.x, rows.descriptionY(), hud.fitSize(font, description, Size.small, end.width), moss_ink);
     }
 
     fn drawMaterial(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, own: wardrobe.Tailor, hover: *Hover) void {

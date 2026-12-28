@@ -1,80 +1,167 @@
 # Build and verify
 
-Run the Windows commands from the checkout root. Keep `.\watch.cmd` running in a separate terminal while editing. It type-checks the game and tests on save. Restart it after adding, moving or removing maps because the build collects filenames at startup. Keep [test maps](MAP_EDITOR.md#saving-and-loading) in `worlds/test/` with a `test_` filename prefix.
+Run the Windows commands from the checkout root.
 
-Use a second terminal to confirm the check, run the tests and install a development build. These steps run without opening the game.
+## Rules
 
-```powershell
-.\check.cmd
-.\build.cmd check test install -Doptimize=ReleaseFast --prefix zig-out-dev --summary all
-```
+- Keep `.\watch.cmd` running in a separate terminal while editing. It type-checks the game and tests on save. Restart it after adding, moving or removing maps.
+- After editing, check, test and install to `zig-out-dev`, which preserves the normal install.
 
-This preserves the normal install. [Windows CI](../.github/workflows/check.yml) uses pinned Zig and ReleaseSafe. [Build targets](../build.zig)
+  ```powershell
+  .\check.cmd
+  .\build.cmd verify -Doptimize=ReleaseFast --prefix zig-out-dev --summary all
+  ```
 
-Create an `Editor` or editor `Session` through its `init`. Debug builds store a separate copy of a large struct's defaults for every literal, and the Windows loader refuses a test binary over 2 GB.
+- **On David's active desktop, run [CPU-only checks](../AGENTS.md#build-and-verify).** Wait for an explicit GPU request before `shot.cmd`, `bench.cmd` or hidden raylib modes. Even hidden windows can activate the NVIDIA overlay. Leave interactive play to the owner.
+- Keep [test maps](MAP_EDITOR.md#saving-and-loading) in `worlds/test/` with a `test_` prefix.
+- Create an `Editor` or editor `Session` through its `init`. Debug builds store a copy of a large struct's defaults for every literal, and the Windows loader refuses a test binary over 2 GB.
+- `Game` owns state changes. [Targeting](../src/targeting.zig) and [Interaction](../src/interaction.zig) read borrowed data and return results for the game tick to apply.
+- Seed new simulation randomness in `replay.seedGame` so all replays use it.
+- If a type outgrows its storage budget, look for duplicate buffers and copies before raising the limit.
+- Keep each commit to one independently testable change, with broad formatting separate from behavior.
+- CI runs `zig fmt --check build.zig build.zig.zon src` with Zig 0.14.1. Locally, use `..\.zigtoolchain\zig-x86_64-windows-0.14.1\zig.exe`.
 
-CI runs `zig fmt --check build.zig build.zig.zon src` with Zig 0.14.1. If you use the sibling toolchain, invoke `..\.zigtoolchain\zig-x86_64-windows-0.14.1\zig.exe fmt --check build.zig build.zig.zon src` from PowerShell.
+The standalone `check` command runs semantic analysis without emitting binaries. `verify` compiles the game and test runner in parallel, runs the tests and installs the game. Adding `check` to the same invocation would repeat semantic analysis for both targets.
 
-Keep each commit focused on one independently testable change. Separate broad formatting passes from behavior changes so reviewers can see what changed and revert either one independently.
-
-For focused Debug tests, quote the entire filter. This [Toad test](../src/toad_test.zig) checks tracking, commitment and recoil.
+For a focused Debug test, quote the entire filter.
 
 ```powershell
 .\test.cmd "-Dtest-filter=Toad tracks a crossing hero" --summary all
 ```
 
-When `run.cmd` exits with an error, it prints the game’s output and retains the launch log in the Windows temp folder.
+When `run.cmd` exits with an error, it prints the game's output and keeps the launch log in the Windows temp folder. [Build targets](../build.zig) · [Windows CI](../.github/workflows/check.yml)
 
-## Playtest builds
+### Local cache
 
-Each push to `main` (including merges) builds [playtest archives](../.github/workflows/check.yml) after Windows checks and tests pass. For a one-off build, select a branch in **Actions → Check → Run workflow**. Pull requests alone skip uploads.
+Run `python -B tools/build_cache.py` to measure old Windows builds in `.zig-cache/o`. When builds and tests are idle, append `--prune` to remove only hashed directories containing Windows game or test binaries, objects and symbols older than 48 hours. It skips links, mixed contents, watcher caches and installed builds. Pruning also clears the build records for the game and tests, so the next build recompiles them. Run the tooling tests with `python -B -m unittest discover -s tools`.
 
-Download the matching archive under **Artifacts** from the run summary within 14 days. Have testers extract outside the checkout to use embedded maps and per-user data. They need OpenGL 3.3 and no build tools.
+### Rendering dependencies
 
-| Archive suffix | How to play |
+Gameplay and rendering share [placement transforms](../src/placing.zig), [camera and lamp culling](../src/scene_view.zig) and [surface tags](../src/surface_tags.zig). [Wardrobe](../src/wardrobe.zig) defines Looks. [Material textures](../src/material_texture.zig) pack them for the shader. [Plant motion](../src/foliage.zig) supplies the wind and bend equations, while [footprints](../src/foliage_tracks.zig) gather visible actors. [Effect layers](../src/effect_layer.zig) and [swipe trails](../src/swipe_trail.zig) feed the [effects pass](../src/effects_art.zig).
+
+## Game captures and timing
+
+- Use one mode per run. Pass game arguments after `--` with `run.cmd` or `build.cmd run`. `shot.cmd` and `bench.cmd` supply their own. `--map` works in normal play and with `--bench` only. [Argument handling](../src/main.zig)
+- Use `play_view.cameraFor` and stage the hero for scale, as in `captureMotherLantern`. [Fixtures](../src/shot.zig)
+- [`shot_scene.capture`](../src/shot_scene.zig) starts each screenshot with settled HUD indicators and computes sight from the selected trunk recipes. To check a fade, draw consecutive frames of the same scene.
+- **Software captures.** Put [Mesa's](https://github.com/pal1000/mesa-dist-win/) `opengl32.dll` and `libgallium_wgl.dll` beside a temporary executable. Set `GALLIUM_DRIVER=llvmpipe` and `LIBGL_ALWAYS_SOFTWARE=true` for that process. Use a separate Windows desktop without switching to it. Verify `llvmpipe` in the renderer log. Wait for `--shot` to exit, since it also checks fixture setup beyond unit coverage.
+- Software timings measure rasterization. Benchmark on the GPU.
+
+| Command | Coverage |
 | --- | --- |
-| `windows-x86_64.zip` | Open the extracted `.exe` on 64-bit Windows. |
-| `macos-universal.zip` | Open the `.app` on Apple Silicon or Intel, macOS 11 or newer. CI signs the bundle ad hoc. It is not notarized. |
-| `linux-x86_64.tar.gz` | Extract with `tar -xzf` and run `./wanderer` in the extracted folder. Requires glibc 2.31 or newer and X11 or XWayland. |
+| `.\shot.cmd` | Game, model and editor captures in `shots/`. |
+| `.\build.cmd run -Doptimize=ReleaseFast -- --check-render` | [Rendered pixel checks](#render-checks-in-ci) without the full suite. |
+| `.\run.cmd -- --shot-ui` | Boss bars, combat effects, equipment, menus, crystal, warp, tip, dialogue and map editor fixtures. |
+| `.\run.cmd -- --film` | [Fungal Warden stills](#clips), or one clip with `--clip`. |
+| `.\run.cmd -- --ground-examples` | Terrain, relief, cliff rim and brush scenes. |
+| `.\bench.cmd` | Performance on the fixture and bundled start map, plus editor dragging and sculpting. |
+| `.\build.cmd run -Doptimize=ReleaseFast -- --bench --map worlds/test/test_terrain.world` | Gameplay on one map, without the editor and default sequence. |
 
-`Wanderer-v0.1.0-build42.1-3aaa5f871e-windows-x86_64.zip` encodes the `build.zig.zon` version, workflow run 42, attempt 1 and ten commit characters. Quote the build name from `Play.txt` in bug reports. Local builds use UTC timestamps and append `-dirty` for working changes.
+| Captures | What to check |
+| --- | --- |
+| `amphis-hud.png`, `ljosa-hud.png` | Boss names |
+| `amphis-impact.png`, `ljosa-last-spit.png` | Effects at play zoom |
+| `warrior-walk.png`, `warrior-walk-play.png` | One stride of patrol and pursuit: dragged foot, hanging skull, limp at play zoom |
+| `warrior-slam.png` | Crouch, leap, chop and landing at play zoom and from the side: dust ring, chips and the dent under the axe |
+| `mimic-play.png`, `mimic-close.png` | Disguise, reveal, slap and bite from left to right, and where tentacles meet the chest |
+| `scavenger-play.png`, `scavenger-close.png`, `scavenger-head.png` | Quayside Scavenger from four sides at play zoom, then body and head close up |
+| `scavenger-moves.png` | Glances, peck, sweep, the whole swallow, walk, flight and fall. Nothing of the hero shows while the bill is shut. |
+| `regal-slime-teleport.png`, `regal-slime-teleport-close.png` | Twist, drain, crystal motes and crown-first return behind the hero, at play zoom and close up |
+| `tall-front.png`, `tall-turn.png`, `tall-back.png`, `tall-stride.png` | [Tall enemies](CREATURES.md#tall-enemies-at-play-zoom) and comparison foes from the play camera. Check faces, chest, hands and feet in guard and mid-step. |
+| `tall-bosses.png`, `tall-bosses-side.png` | Warden, Mother Lantern and Toad at the same zoom. Check eyes, necks and arms against the body. |
+| `shambler-play.png`, `shambler-night.png`, `shambler-close.png`, `shambler-turn.png` | Fungal Shambler at play zoom, by day and night, and from every side |
+| `shambler-walk.png`, `shambler-flail.png`, `shambler-aim.png`, `shambler-volley.png` | Its gait, swings, trumpet tell and pods in flight and landing |
+| `shambler-curled.png`, `shambler-curled-night.png`, `shambler-demise.png` | Curl, spreading glow and blast |
+| `corruptor-play.png`, `corruptor-pulse.png`, `corruptor-ring.png`, `corruptor-spent.png`, `corruptor-night.png` | Tell, moving hazard, defeated pose and glow |
+| `brain-mushroom-turns.png`, `brain-mushroom-play.png`, `brain-mushroom-screech.png`, `brain-mushroom-shrooms.png`, `brain-mushroom-dead.png` | Uneven outline from four sides, moving ring, mushroom size and defeated pose |
+| `swamp-clear.png`, `swamp-sunbeams.png`, `swamp-murk.png`, `swamp-murk-night.png` | Bed visible through the shallows. Beams, green fog and the dimmer night murk |
+| `lava-cave.png`, `lava-cave-close.png` | Crust, shallows and spill against [cave formations](MAP_EDITOR.md#cave-formations) |
+| `ambience-dragonflies.png`, `ambience-dragonfly-close.png` | Dragonflies at play zoom and perched on a seed head |
+| `ambience-spores-day.png`, `ambience-spores-night.png` | Sun shafts beside the caps by day only, spores at both hours |
+| `ambience-glints-left.png`, `ambience-glints-right.png` | Crystal glints shift with the lantern while motes stay put |
+| `formations.png` and its two close-ups | Basalt meets without gaps. Crystals differ in size, layout and color. |
+| `captureRockShapes` | Both shapes for each rock |
 
-### Local packaging
+[Creature review](CREATURES.md#review-a-change) · [HUD checks](LANTERN_HUD_PLAN.md) · [Toad motion](TOAD_MOTION.md#checking-a-change)
 
-Use Git, Python 3.9+ and Zig 0.14.1. Run `python -B tools/test_playtest.py` to check archive layout and naming with fixtures before building the actual packages. Run `.\playtest.cmd` on Windows or `python3 tools/playtest.py` elsewhere. Append `windows`, `macos` or `linux` for one platform. Archives go in `zig-out/playtest/`. Only a Mac host runs `codesign` and verifies the bundle. Windows packages are unsigned.
+### Clips
 
-For Linux builds on Ubuntu x86-64, install the development packages from the workflow.
+`--film` saves the [Fungal Warden](FUNGAL_WARDEN.md) stills. Add `--clip <name>` to save one staged move as numbered 30 fps frames in `shots/`, named `clip-<name>-0000.qoi`. [Clip names and staging](../src/shot_fungal.zig)
 
-```sh
-sudo apt-get install libgl-dev libglx-dev libx11-dev libxcursor-dev libxext-dev \
-  libxfixes-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev
+```
+ffmpeg -framerate 30 -i shots/clip-whip-%04d.qoi -c:v libx264 -crf 18 -pix_fmt yuv420p shots/whip.mp4
 ```
 
-Cross-building Linux uses the x86-64 Linux headers under `../.zigtoolchain/linux-x86_64/include` and shared libraries under its `lib` directory. Supply another location with `--linux-prefix PATH`. The Windows and Mac targets need no Linux files.
+### Reading the benchmark
+
+- Keep the default run for comparisons. Add mean simulation and draw times after warmup. Draw includes graphics completion and excludes buffer swap. The [benchmark](../src/bench.zig) checks scenario means against budget and reports the worst frame and final editor drag bake separately.
+- Verify simulation advances after the event. First-time tips pause play, so benchmarks mark them seen. Close encounters need always-active spawns. Crowd skips maps where no Pib spots the hero, and pursuit skips maps without active foes.
+- Benchmark commands stream timings. `run.cmd` prints only on failure.
+
+### Frame watch
+
+**Debug → Frame watch** logs slow frames, uneven ticks and F8 marks to `frame-watch-*.log` in checkout `shots/` or Wanderer app data. GPU intervals can include idle time. The log omits zero event counts. [Toad mesh check](CREATURES.md#spend-detail-where-it-moves) · [Code](../src/frame_watch.zig)
+
+## Editor UI
+
+- **Fields.** Inspect pencils, chevrons, switches, focus, selection and errors at map and Script scale. Aim for [3 to 1 control boundary contrast](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html). In Script, filter, navigate, cancel, reopen, confirm and undo. In a text field, click, drag, double-click and triple-click, then type over the selection, paste past the limit and undo. Clicking another control while typing must apply both the text and the click. [Combobox guidance](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/#keyboardinteraction)
+- **Readability.** Use the color pairs in [editor_ui.zig](../src/editor_ui.zig), tested at the [W3C small-text threshold](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) of 4.5 to 1. Check neutral, selected, warning, muted and hover states in both sidebars, Script and dialogs, and translucent hints over bright sand, water and shadow. Use a backing that follows the text and fades with it. [Xbox contrast](https://learn.microsoft.com/en-us/xbox/accessibility/xbox-accessibility-guidelines/102)
+- **Layout.** Share rectangles between drawing and hit testing. Check the most crowded palette with one object and with **Group transform**, at reference size and widescreen. Fit long UTF-8 names before adding the unsaved marker. Keep complete key chords on one line. Check mouse and controller glyphs.
+- **Input.** Only the control that accepted the press acts. Try a right drag from a sidebar into the map, a small movement before a context click, and a slider dragged across another track and released outside. Cancel nested prompts one level at a time and verify the draft survives.
+- **Lists.** Test empty, one-page and overflowing lists, with a choice on the last page. Check arrow repeat, both ends, typing, wheel and scrollbar. Focus stays visible and moving it leaves the stored value alone. Verify confirmation, cancellation and undo separately. [Listbox guidance](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/#keyboardinteraction)
+
+Behavior fixtures: [editor_panel_test.zig](../src/editor_panel_test.zig) · [editor_tool.zig](../src/editor_tool.zig) · [editor_look.zig](../src/editor_look.zig). Captures: map, group, water, Favorites, loot dialog tips, Look and Script in [shot_ui.zig](../src/shot_ui.zig), and figure, mood, filter and Portraits in [shot_portraits.zig](../src/shot_portraits.zig).
+
+## Equipment and command rows
+
+Follow the [review routine](UI_REVIEW.md#review-routine) with [`runUI`](../src/shot.zig). Check hand gaps, heading clearance, Ring I–IV, stable details and controller glyphs in the picker. Only the active layer shows bindings. Check passive confirmation over its parent, the play HUD, filters, dialogue and editor.
+
+Compare `progression-equipment` and its `-bow`, `-picker`, `-armor`, `-armor-picker`, `-armor-missing`, `-rings` and `-ring-<name>` versions, then `items`, `items-menu`, `items-amount`, `items-empty`, `equipment-grid`, `items-spent-fading` and `equipment-grid-crossing`.
+
+## Panel previews
+
+Panel PNGs come from `zig-roguelike-scratch/assets/ui/`. Use that project's `raster.frame` in `src/gfx/raster.zig` for cuts and compare copies with `Get-FileHash`. Wanderer's `hud-border-small.png` intentionally omits dark pixels beside gold corners. Check pixel snapping, native corners, cropped final rail repeats and visible center backing against the original slices at compact, large and scaled sizes. Label CPU results as static previews. [Panel renderer](../src/hud_art.zig)
 
 ## Simulation refactors
 
-`Game` owns state changes. [Targeting](../src/targeting.zig) reads a view and returns a selection or lock. [Interaction](../src/interaction.zig) reads nearby objects and returns an action. [Arc](../src/arc.zig) reads the caster and returns strikes and bolts. Pass borrowed data into these queries and apply results in the game tick.
-
-The [replay tests](../src/replay.zig) run identical generated inputs twice on standard, Centipede and Mother Lantern fixtures and stop at the first differing tick fingerprint. Seed new simulation randomness in `replay.seedGame` so all replays use it.
-
-Seven fixed duels cover the Skeleton Warrior, Fire Imp and Sporeling. The three imp duels together must exercise every imp move. The three Sporeling duels check that the first attack ends in a headbutt, trip or successful landing as expected.
-
-The Regal Slime replay checks that it interrupts its cast to retreat and heals its ally once the hero backs away. Two Caustic Bloat replays cover a direct approach and a climb followed by descent. Both must reach windup, award Fragments and leave a poison cloud. Use [Toad tests](../src/toad_test.zig) for his encounter.
-
-Compare old and new traces tick by tick. Grouping fields preserves fingerprints if field order holds. Discard traces after comparison because tuning changes them.
+- The [replay tests](../src/replay.zig) run identical generated inputs twice on standard, Centipede and Mother Lantern fixtures and stop at the first differing tick fingerprint. Compare old and new traces tick by tick. Grouping fields preserves fingerprints if field order holds. Discard traces afterward because tuning changes them.
+- Seven fixed duels cover the Skeleton Warrior, Fire Imp and Sporeling. The imp duels together must exercise every imp move. The Sporeling duels expect a headbutt, trip or successful landing.
+- One Regal Slime replay checks that it interrupts its cast to retreat, then heals its ally. Another covers its teleport. Two Caustic Bloat replays cover a direct approach and a climb then descent. Both must reach windup, award Fragments and leave a poison cloud. The Toad has [his own tests](../src/toad_test.zig).
 
 ## Memory and stack
 
-The [fixed storage test](../src/main.zig) checks inline sizes for the app, editor session, simulation, arena, renderer and checkpoint. Run it with `.\test.cmd "-Dtest-filter=fixed storage" -Doptimize=ReleaseFast`. The app contains the session and game, so their sizes overlap. Heap allocations and graphics resources are separate. If a type outgrows its budget, check for duplicate buffers and copies before raising the limit.
+- The [fixed storage test](../src/main.zig) checks inline sizes for the app, editor session, simulation, arena, renderer and checkpoint. The app contains the session and game, so sizes overlap. Heap and graphics resources are separate. Run `.\test.cmd "-Dtest-filter=fixed storage" -Doptimize=ReleaseFast`.
+- The stack setting in [build.zig](../build.zig) reserves address space. The Linux render check caps the process stack at 128 MiB. Keep large capture fixtures in separate calls through [step](../src/shot_scene.zig) and measure the affected path before increasing the cap.
 
-The stack setting in [build.zig](../build.zig) reserves address space. The Linux render check caps the process stack at 128 MiB. Keep large capture fixtures in separate calls through [step](../src/shot_scene.zig) and measure the affected path before increasing the cap.
+## Shader checks
+
+- GLSL compiles at renderer startup. The shader reads lights and wading wakes from `mapData` rows to stay within NVIDIA OpenGL 3.3 fragment uniform limits. [`MapRow` layout](../src/lighting_map.zig) · [Shader assembly](../src/lighting_shaders.zig)
+- Report the probe below as a software check of the adapted shader. Use a game capture for desktop OpenGL output or a benchmark for frame cost.
+
+For a windowless Windows check, use an ANGLE EGL pbuffer with SwiftShader Vulkan. Rider's bundled JCEF supplies `libEGL.dll`, `libGLESv2.dll` and `vk_swiftshader_icd.json`.
+
+1. Set `VK_ICD_FILENAMES` to the SwiftShader manifest for the probe. Request ANGLE Vulkan and the SwiftShader device. Confirm `GL_RENDERER` reports SwiftShader.
+2. Compile and link the assembled pair. For water, extract null-terminated GLSL beginning at `#version 330` from the installed executable. Adapt the probe copy to GLSL ES 3.10 with precision declarations and desktop uniform defaults.
+3. Draw known color and depth samples above and below water offscreen. Compare a waterline reference to its mirrored world position across pond elevations and camera angles, including overhead and grazing views. [Water rendering](WATER.md#rendering)
+
+### Pixel shimmer
+
+- The window requests 4× multisampling. Filtered views use a separate 4× scene buffer. Resolve color and depth into film textures before presentation so paused scenes can enable depth blur. Draw directly into film for Hard Pixel or if the buffer is unavailable. Pixel grid, HUD and menus sample independently. [Scene buffers](../src/render_target.zig) · [Lens and edge check](../src/shot_check.zig)
+- To measure, freeze grove time, weather and poses. Move camera and target together along camera right in eight equal steps over one scene pixel (orthographic height divided by raster height at window aspect). Compare matching resolutions before and after for Original, Default and Pixel, counting large brightness jumps. Inspect branches, grass, weapon edges and patterns. Distant ink should converge to its own average. [Material sampling](../src/hero_material.glsl)
+- On Windows llvmpipe with Original, resolve the window into a texture as in `Screen.retainDirect`. A direct read of a half-covered white edge returned black, the resolved texture 128.
+
+### Shadow specks
+
+- Check caster meshes and sampling separately. In the [raised-caster fixture](../src/shot_ground.zig), inspect exposed undersides and trailing shadows in morning, afternoon and lantern-lit night captures, and thin-branch shadows for upright and leaning snags from early morning through noon.
+- Each edge of a closed rock mesh has two faces with opposite winding, including recessed fracture walls. Check both damage stages in `boulder-fractures.png`, then `boulder-fractures-close.png` against `boulder-fractures-hit.png`. [Fracture fixture](../src/shot_world.zig) · [Rock mesh tests](../src/scenery.zig)
+- Probe a lit face at grazing angles with and without a lantern blocker. Each tap needs receiver-plane depth at its own texel, since a shared center depth causes self-shadow specks. [Sampling](../src/surface.frag)
+- During fades, verify proportional depth coverage at partial visibility and no depth writes at zero. [Fade depth check](../src/lighting_checks.zig)
 
 ## Render checks in CI
 
-After Windows tests, CI extracts the Linux playtest archive outside the checkout and runs `--check-render` under Xvfb. This also runs on pull requests and branch pushes without uploading a build. The job requires Mesa llvmpipe, successful process exit and the completion message. The [checks](../src/shot_check.zig) compare water depth, reflected color, explored ground, sight beside a fire, cover and lens effects within one run. They leave no screenshots behind.
+After Windows tests, CI extracts the Linux playtest archive outside the checkout and runs `--check-render` under Xvfb, on pull requests and branch pushes too. The job requires Mesa llvmpipe, successful exit and the completion message. Both `--shot` and `--check-render` run the [same checks](../src/shot.zig) for water depth, reflections, lava render targets, liquid Looks, fog beside a crystal, explored ground, sight beside a fire, tall scenery at the edge of sight, cover, ledge shading and lens effects. These checks leave no screenshots.
 
-To reproduce on Ubuntu with the extracted archive, install `libgl1-mesa-dri libglx-mesa0 xvfb xauth` and run this in the extracted folder.
+To reproduce on Ubuntu, install `libgl1-mesa-dri libglx-mesa0 xvfb xauth` and run this in the extracted folder. On Windows use the [software capture precautions](#game-captures-and-timing).
 
 ```sh
 (
@@ -83,102 +170,27 @@ To reproduce on Ubuntu with the extracted archive, install `libgl1-mesa-dri libg
 )
 ```
 
-On Windows use the [separate desktop precautions](#game-captures-and-timing) for this mode too.
+## Playtest builds
 
-## Shader checks
+Each push to `main` builds [playtest archives](../.github/workflows/check.yml) after Windows checks and tests pass. For a one-off, select a branch in **Actions → Check → Run workflow**. Pull requests alone skip uploads. Download from **Artifacts** in the run summary within 14 days. Testers extract outside the checkout to use embedded maps and per-user data. They need OpenGL 3.3 and no build tools.
 
-GLSL compiles at renderer startup. For a windowless Windows check, use an ANGLE EGL pbuffer with SwiftShader Vulkan. Rider's bundled JCEF supplies `libEGL.dll`, `libGLESv2.dll` and `vk_swiftshader_icd.json`.
-
-The shader reads pickup, crystal, firefly, foe and location lights plus wading wakes from `mapData` rows to stay within NVIDIA OpenGL 3.3 fragment uniform limits. [`MapRow` layout](../src/lighting_map.zig) · [Surface shader](../src/surface.frag)
-
-1. Set `VK_ICD_FILENAMES` to the SwiftShader manifest for the probe. Request ANGLE Vulkan and the SwiftShader device. Confirm `GL_RENDERER` reports SwiftShader.
-2. Compile and link the assembled pair. For water, extract null-terminated GLSL beginning at `#version 330` from the installed executable. Adapt the probe copy to GLSL ES 3.10 with precision declarations and desktop uniform defaults.
-3. Draw known color and depth samples above and below water offscreen. Compare a waterline reference to its mirrored world position across pond elevations and camera angles, including overhead and grazing views.
-
-Report the probe as a software check of the adapted shader. Use a game capture for desktop OpenGL output or a benchmark for frame cost. [Shader assembly](../src/lighting_shaders.zig) · [Water rendering](WATER.md#rendering)
-
-### Pixel shimmer
-
-The window requests 4× multisampling. Filtered views use a separate 4× scene buffer. Resolve color and depth into film textures before presentation so paused scenes can enable depth blur. Draw directly into film for Hard Pixel or if the buffer is unavailable. Pixel grid, HUD and menus sample independently. [Scene buffers](../src/render_target.zig) · [Lens and edge check](../src/shot_check.zig)
-
-Freeze grove time, weather and poses. Move the play camera and target together along camera right in eight equal steps over one scene pixel (orthographic height divided by raster height at window aspect). Compare matching resolutions before and after for Original, Default and Pixel. Count large brightness jumps between frames. Inspect branches, grass, weapon edges and patterns. Distant ink should converge to its own average. [Material sampling](../src/hero_material.glsl)
-
-On Windows llvmpipe with Original, resolve the window into a texture as in `Screen.retainDirect`. A direct read of a half-covered white edge with four samples returned black. The resolved texture returned 128. Filtered scenes already resolve.
-
-### Shadow specks
-
-Check caster meshes and sampling separately. In the [raised-caster fixture](../src/shot_ground.zig), inspect exposed undersides and trailing shadows in morning, afternoon and lantern-lit night captures. Each edge of a closed rock mesh has two faces with opposite winding along that edge, including the recessed walls of a fracture. Check both damage stages in `boulder-fractures.png`, then compare `boulder-fractures-close.png` with `boulder-fractures-hit.png` after the strike. [Fracture fixture](../src/shot_world.zig) · [Rock mesh tests](../src/scenery.zig)
-
-Use the snag fixture to check continuous thin-branch shadows for upright and leaning snags from early morning through noon. [Snag capture](../src/shot_ground.zig) · [Sun shadow filter](../src/surface.frag)
-
-Probe a lit face at grazing angles with and without a lantern blocker. Each tap needs receiver-plane depth at its own texel, since a shared center depth causes self-shadow specks. During fades, verify proportional depth coverage at partial visibility and no depth writes at zero. [Lantern sampling](../src/surface.frag) · [Fade depth check](../src/lighting_checks.zig)
-
-## Panel previews
-
-Panel PNGs come from `zig-roguelike-scratch/assets/ui/`. Use that project’s `raster.frame` in `src/gfx/raster.zig` for cuts. Compare copies with `Get-FileHash`. Wanderer’s `hud-border-small.png` intentionally omits dark pixels beside gold corners. Check pixel snapping, native corners, cropped final rail repeats and visible center backing against the original slices at compact, large and scaled sizes. Label CPU results as static previews. [Panel renderer](../src/hud_art.zig)
-
-## Equipment and command rows
-
-Follow the [review routine](UI_REVIEW.md#review-routine) with [`runUI`](../src/shot.zig). Compare `progression-equipment`, `progression-equipment-bow`, `progression-equipment-picker`, `progression-equipment-armor`, `progression-equipment-armor-picker` and `progression-equipment-armor-missing`. Compare `items`, `items-menu`, `items-amount`, `items-empty` and `equipment-grid`, then the fades in `items-spent-fading` and `equipment-grid-crossing`. Inspect hand gaps, heading clearance, Ring I–IV, stable details and controller glyphs in the picker. Only the active layer shows bindings. Check passive confirmation over its parent, the play HUD, filters, dialogue and editor.
-
-## Editor UI
-
-- **Fields.** Inspect pencils, chevrons, switches, focus, selection and errors at map and Script scale. Aim for [3 to 1 control boundary contrast](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html). In Script, filter, navigate, cancel, reopen, confirm and undo. Check the save footer. In a text field, click, drag, double-click and triple-click, then type over the selection, paste past the limit and undo. Click another control while typing and confirm that both the text and the click take effect. [Combobox guidance](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/#keyboardinteraction)
-- **Readability.** Use the color pairs in [editor_ui.zig](../src/editor_ui.zig). Check neutral, selected, warning, muted and hover states in both sidebars, Script and dialogs. The editor tests use the [W3C small-text contrast threshold](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) of 4.5 to 1 for representative solid pairs. Check translucent hints over bright sand, water and shadow as well. Use a backing that follows the text and fades with it. [Xbox guidance on contrast](https://learn.microsoft.com/en-us/xbox/accessibility/xbox-accessibility-guidelines/102)
-- **Layout.** Share rectangles between drawing and hit testing. Check the most crowded palette with one object and with **Group transform** visible at the reference size and widescreen. Fit long UTF-8 names before adding the unsaved marker. Keep complete key chords on one line. Check both mouse and controller glyphs where supported.
-- **Input.** Start a right drag in a sidebar and cross into the map. Try a small movement before a context click. Drag a dimension slider across the other track and release outside. Only the control that accepted the press should act. Cancel nested prompts one level at a time and verify the draft survives.
-- **Lists.** Test empty, one-page and overflowing lists, including an existing choice on the last page. Check arrow repeat, both ends, typing, the wheel and scrollbar clicks. Focus must stay visible. Moving focus must leave the stored value alone. Verify confirmation, cancellation and undo separately. [W3C listbox keyboard guidance](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/#keyboardinteraction)
-
-Use the fixtures in [editor_panel_test.zig](../src/editor_panel_test.zig), [editor_tool.zig](../src/editor_tool.zig) and [editor_look.zig](../src/editor_look.zig) for behavior. For visual changes, compare the map, group, water, Favorites, Look and Script captures in [shot_ui.zig](../src/shot_ui.zig). For portraits, compare the figure, mood, filter and Portraits captures in [shot_portraits.zig](../src/shot_portraits.zig).
-
-## Game captures and timing
-
-Use `play_view.cameraFor` and stage the hero for scale as in `captureMotherLantern`. `captureRockShapes` covers both shapes for each rock. [Creature review](CREATURES.md#review-a-change) · [HUD checks](LANTERN_HUD_PLAN.md) · [Toad motion](TOAD_MOTION.md#checking-a-change) · [Fixtures](../src/shot.zig)
-
-[`shot_scene.capture`](../src/shot_scene.zig) starts each screenshot with settled HUD indicators and computes sight using the selected trunk recipes. To check a fade, draw consecutive frames of the same scene.
-
-On David’s active desktop, run [CPU-only checks](../AGENTS.md#build-and-verify). Wait for an explicit GPU request before `shot.cmd`, `bench.cmd` or hidden raylib modes. Even hidden windows can activate the NVIDIA overlay. Leave interactive play to the owner.
-
-For [Mesa](https://github.com/pal1000/mesa-dist-win/) software captures, put `opengl32.dll` and `libgallium_wgl.dll` beside a temporary executable. Set `GALLIUM_DRIVER=llvmpipe` and `LIBGL_ALWAYS_SOFTWARE=true` for that process. Use a separate Windows desktop without switching to it. Verify `llvmpipe` in the renderer log. Wait for `--shot` to exit, since it also checks fixture setup beyond unit coverage. Software timings measure rasterization. Benchmark on the GPU.
-
-Use one mode per run. Pass game arguments after `--` with `run.cmd` or `build.cmd run`. The `shot.cmd` and `bench.cmd` wrappers supply their own mode. `--map` works in normal play and with `--bench` only. [Argument handling](../src/main.zig)
-
-| Command | Coverage |
+| Archive suffix | How to play |
 | --- | --- |
-| `.\shot.cmd` | Game, model and editor captures in `shots/`. |
-| `.\build.cmd run -Doptimize=ReleaseFast -- --check-render` | [Rendered pixel checks](#render-checks-in-ci) without the full capture suite. |
-| `.\run.cmd -- --shot-ui` | Boss bars, combat effects, equipment, menus, crystal, warp, tip, dialogue and map editor fixtures. Check the names in `amphis-hud.png` and `ljosa-hud.png`, then compare `amphis-impact.png` and `ljosa-last-spit.png` at play zoom. Use the same software desktop precautions as for `--shot`. |
-| `.\run.cmd -- --film` | [Fungal Warden stills](#clips), or one clip with `--clip`. |
-| `.\run.cmd -- --ground-examples` | Terrain and brush scenes. |
-| `.\bench.cmd` | Default performance check on the fixture and bundled start map, plus editor dragging and sculpting. |
-| `.\build.cmd run -Doptimize=ReleaseFast -- --bench --map worlds/test/test_terrain.world` | Gameplay on one map. Skips the editor and the default map sequence. |
+| `windows-x86_64.zip` | Open the extracted `.exe` on 64-bit Windows. |
+| `macos-universal.zip` | Open the `.app` on Apple Silicon or Intel, macOS 11 or newer. CI signs the bundle ad hoc. It is not notarized. |
+| `linux-x86_64.tar.gz` | Extract with `tar -xzf` and run `./wanderer` in the extracted folder. Requires glibc 2.31 or newer and X11 or XWayland. |
 
-For new visuals, the [full capture suite](../src/shot.zig) includes these comparisons.
+`Wanderer-v0.1.0-build42.1-3aaa5f871e-windows-x86_64.zip` encodes the `build.zig.zon` version, workflow run 42, attempt 1 and ten commit characters. Local builds use UTC timestamps and append `-dirty` for working changes. Quote the build name from `Play.txt` in bug reports.
 
-- In `warrior-walk.png`, follow one stride of the patrol and the pursuit from the side and front. Check the dragged foot and the hanging skull, then judge the limp in `warrior-walk-play.png`.
-- In `mimic-play.png`, compare the disguise, reveal, slap and bite from left to right. Use `mimic-close.png` to inspect where the tentacles meet the chest.
-- Compare `corruptor-play.png`, `corruptor-pulse.png`, `corruptor-ring.png` and `corruptor-spent.png` for the tell, moving hazard and defeated pose. Check the glow in `corruptor-night.png`.
-- In `lava-cave.png` and `lava-cave-close.png`, check the crust, shallows and spill against the nearby [cave formations](MAP_EDITOR.md#cave-formations).
-- In `formations.png` and its two close-ups, check that basalt pieces meet without gaps and that crystals differ in size, layout and color.
+### Local packaging
 
-### Clips
+Needs Git, Python 3.9+ and Zig 0.14.1. Check archive layout and naming with `python -B tools/test_playtest.py`, then run `.\playtest.cmd` on Windows or `python3 tools/playtest.py` elsewhere. Append `windows`, `macos` or `linux` for one platform. Archives go in `zig-out/playtest/`. Only a Mac host runs `codesign` and verifies the bundle. Windows packages are unsigned.
 
-`--film` saves the [Fungal Warden](FUNGAL_WARDEN.md) stills. Add `--clip <name>` to save one staged move as numbered 30 fps frames in `shots/`, named `clip-<name>-0000.qoi`. [Clip names and staging](../src/shot_fungal.zig)
+For Linux builds on Ubuntu x86-64, install the development packages from the workflow.
 
-Encode the frames with FFmpeg.
-
-```
-ffmpeg -framerate 30 -i shots/clip-whip-%04d.qoi -c:v libx264 -crf 18 -pix_fmt yuv420p shots/whip.mp4
+```sh
+sudo apt-get install libgl-dev libglx-dev libx11-dev libxcursor-dev libxext-dev \
+  libxfixes-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev
 ```
 
-### Reading the benchmark
-
-Keep the default run for comparisons. Both benchmark commands stream timings. `run.cmd` prints only on failure.
-
-After warmup, add mean simulation and draw times. Draw includes graphics completion and excludes buffer swap. The [benchmark](../src/bench.zig) checks scenario means against budget and reports worst frame and final editor drag bake separately.
-
-Verify simulation advances after the event. First-time tips pause play, so benchmarks mark them seen. Close encounters need always-active spawns. Crowd skips maps where no Pib spots the hero. Pursuit skips maps without active foes.
-
-### Frame watch
-
-**Debug → Frame watch** logs slow frames, uneven ticks and F8 marks to `frame-watch-*.log` in checkout `shots/` or Wanderer app data. Its GPU intervals can include idle time. The log omits zero event counts. For example, see the [Toad mesh check](CREATURES.md#spend-detail-where-it-moves). [Frame watch](../src/frame_watch.zig)
+Cross-building Linux uses the x86-64 headers under `../.zigtoolchain/linux-x86_64/include` and shared libraries under its `lib` directory, or another location with `--linux-prefix PATH`.

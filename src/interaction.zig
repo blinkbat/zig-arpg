@@ -21,7 +21,7 @@ const clearTorso = combat.clearTorso;
 
 const touch_reach: f32 = arena.actor_radius + 0.65;
 
-pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, mimic: usize, crystal: usize, crystalline_bud, cave: usize, inspect_vines, bridge: usize, hook_pole: usize, gate: usize, fog_door: struct { gate: usize, to: V }, inspect_gate, inspect_ricochet_stone, inspect_brazier, inspect_torch, ladder: arena.Climb, drop_ladder: usize };
+pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, mimic: usize, crystal: usize, crystalline_bud, cave: usize, inspect_vines, bridge: usize, hook_pole: usize, inspect_hook_pole, unlit_hook_pole, gate: usize, fog_door: struct { gate: usize, to: V }, inspect_gate, inspect_ricochet_stone, inspect_brazier, inspect_torch, ladder: arena.Climb, drop_ladder: usize };
 
 pub const View = struct {
     pos: V,
@@ -35,6 +35,7 @@ pub const View = struct {
     pending_foes: *const std.StaticBitSet(foe_slots),
     bud: ?crystalline_bud.Bud,
     action: @import("hero_action.zig").Action,
+    hook_left: bool,
     fall: f32,
     vision: *const @import("vision.zig").Vision,
 };
@@ -146,7 +147,7 @@ pub fn landingOpen(foes: *const [foe_slots]Foe, at: V) bool {
 
 fn passageOpen(foes: *const [foe_slots]Foe, from: V, to: V) bool {
     for (foes) |*foe| {
-        if (foe.hp == 0) continue;
+        if (foe.hp == 0 or !foe.contactsNear(from, to, arena.actor_radius)) continue;
         var contacts = foe.contactsFor(.hard);
         while (contacts.next()) |body| {
             if (!sameLevel(to, body.pos) or !body.withinBodyAt(to.y)) continue;
@@ -156,25 +157,37 @@ fn passageOpen(foes: *const [foe_slots]Foe, from: V, to: V) bool {
     return true;
 }
 
-// Interact offers a pole only where walking straight there fails.
-pub fn poleAhead(g: *const View, offer: enum { aimed, beyond_gap }, area: *arena.Arena) ?usize {
+pub fn poleAhead(g: *const View, offer: enum { aimed, beyond_gap, beyond_dark_gap }, area: *arena.Arena) ?usize {
     var nearest: ?usize = null;
     var best: f32 = switch (offer) {
         .aimed => 0.97,
-        .beyond_gap => 0.6,
+        .beyond_gap, .beyond_dark_gap => 0.6,
     };
     for (area.hookPoles(), 0..) |*pole, i| {
         const toward = calc.dirXZ(g.pos, pole.foot);
         const alignment = dot(g.face, toward);
         if (alignment <= best) continue;
-        const held = hookshot.grip(g.pos, toward, false);
-        if (held.distance(pole.ring) > hookshot.reach or !area.clearStrike(held, pole.ring) or !g.vision.canSee(g.pos, pole.foot, area)) continue;
+        const held = hookshot.grip(g.pos, toward, g.hook_left);
+        if (held.distance(pole.ring) > hookshot.reach or !area.clearStrike(held, pole.ring)) continue;
+        const eligible = switch (offer) {
+            .aimed, .beyond_gap => g.vision.canSee(g.pos, pole.foot, area),
+            .beyond_dark_gap => g.vision.hiddenByDark(g.pos, pole.foot, area),
+        };
+        if (!eligible) continue;
         const pull = hookshot.landing(pole, g.pos, area, g.foes, landingOpen) orelse continue;
-        if (offer == .beyond_gap and distXZ(area.move(g.pos, pull.to), pull.to) < arena.actor_radius) continue;
+        if (offer != .aimed and distXZ(area.move(g.pos, pull.to), pull.to) < arena.actor_radius) continue;
         nearest = i;
         best = alignment;
     }
     return nearest;
+}
+
+fn besidePole(pos: V, area: *arena.Arena) bool {
+    for (area.hookPoles()) |*pole| {
+        if (!levelWith(pos, pole.foot.y) or distXZ(pos, pole.foot) - pole.half > touch_reach) continue;
+        if (area.clearStrike(v(pos.x, pole.ring.y, pos.z), pole.ring)) return true;
+    }
+    return false;
 }
 
 fn nearbyGate(g: *const View, area: *arena.Arena) ?Reach {
@@ -248,7 +261,10 @@ pub fn reachable(g: *const View, area: *arena.Arena) ?Reach {
     }
     if (nearbyItem(g.pos, g.items, area)) |i| return .{ .item = i };
     if (g.action == .idle and g.fall == 0) if (nearbyPuzzle(g.pos, area)) |puzzle| return puzzle;
-    if (g.action == .idle and g.fall == 0) if (poleAhead(g, .beyond_gap, area)) |i| return .{ .hook_pole = i };
+    if (g.action == .idle and g.fall == 0) {
+        if (poleAhead(g, .beyond_gap, area)) |i| return .{ .hook_pole = i };
+        if (besidePole(g.pos, area)) return if (poleAhead(g, .beyond_dark_gap, area) != null) .unlit_hook_pole else .inspect_hook_pole;
+    }
     return null;
 }
 
@@ -270,6 +286,7 @@ test "a reachable bud takes priority over drinking and collecting nearby items" 
         .pending_foes = &std.StaticBitSet(foe_slots).initEmpty(),
         .bud = .{ .pos = pos, .fragments = 1 },
         .action = .drink,
+        .hook_left = false,
         .fall = 0,
         .vision = &.{},
     };

@@ -71,6 +71,25 @@ test "hovering either head or the middle picks the same centipede" {
     try std.testing.expect(tool.picker.pickAt(&e, fixture.downAt(7, 3), null) == null);
 }
 
+test "each Fungal brawler is picked and spaced by its own size" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    var picker = Picker{};
+    defer picker.deinit();
+    const oaf = try e.place(.{ .kind = .fungal_oaf, .x = 4, .z = 3 });
+    const ravager = try e.place(.{ .kind = .fungal_ravager, .x = -4, .z = 3 });
+    const grass = Placement{ .kind = .grass, .x = 4.4, .z = 3, .scale = 0.8 };
+    try testing.expectEqual(oaf, picker.pickAt(&e, fixture.downAt(5.6, 3), null).?);
+    try testing.expect(picker.pickAt(&e, fixture.downAt(-5.6, 3), null) == null);
+    try testing.expect(e.bound(e.map.at(ravager).?).radius < e.bound(e.map.at(oaf).?).radius);
+    try testing.expectEqual(.overlap, e.checkGhost(grass));
+    try testing.expectEqual(.overlap, e.check(grass, &.{}));
+    var beside_ravager = grass;
+    beside_ravager.x = -grass.x;
+    try testing.expectEqual(.ok, e.checkGhost(beside_ravager));
+    try testing.expectEqual(.ok, e.check(beside_ravager, &.{}));
+}
+
 test "a pick prefers scene objects and falls back to the last overlapping location" {
     var e = Editor.init(null);
     defer e.deinit();

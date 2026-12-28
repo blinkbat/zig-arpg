@@ -18,6 +18,7 @@ const terrain_paths = @import("terrain_paths.zig");
 const V = @import("raylib").Vector3;
 const v = V.init;
 const gpa = std.heap.page_allocator;
+const pool = std.heap.smp_allocator;
 const Layout = arena.Layout;
 const Interval = arena.Interval;
 const Span = arena.bridge.Span;
@@ -228,11 +229,10 @@ pub const Navigation = struct {
     fn routeAroundBlocks(self: *Navigation, layout: *const Layout, ground: *const terrain.Ground, from: V, to: V, clear_height: bool, deck: ?*const Span) V {
         if (clear_height and clearWalkAlong(layout, from, to, deck)) return to;
         if (self.routes_dirty) {
+            const fresh = Routes.rebuild(layout, &self.routes) catch null;
             self.routes.deinit();
-            if (Routes.build(layout)) |routes| {
-                self.routes = routes;
-                self.routes_dirty = false;
-            } else |_| self.routes = .{};
+            self.routes = fresh orelse .{};
+            self.routes_dirty = fresh == null;
         }
         const graph = &self.routes;
         const to_goal = graph.toGoal(layout, to);
@@ -510,15 +510,14 @@ fn boxCorners(box: arena.Block) [4]@import("raylib").Vector2 {
     };
 }
 
-// The leash bounds each hop to one radius and the full route to four.
 const hop_reach = foe_ai.leash_radius;
 const path_reach = 4 * foe_ai.leash_radius;
 const hop_cells = terrain.cellsAcrossFloor(hop_reach);
 const HopGrid = terrain.CenteredGrid(hop_cells, hop_reach);
 
 pub const Routes = struct {
+    blocks: []arena.Block = &.{},
     points: []V = &.{},
-    // One adjacency run per waypoint, limited to straight walks within a hop.
     edge_starts: []u32 = &.{},
     edges: []Edge = &.{},
     cell_starts: []u32 = &.{},
@@ -568,21 +567,51 @@ pub const Routes = struct {
         };
     }
 
+    const Known = struct {
+        before: *const Routes,
+        moved: []const arena.Block,
+        twins: []const ?u32,
+
+        fn near(known: *const Known, a: V, b: V, pad: f32) bool {
+            for (known.moved) |box| if (segmentNearBox(a, b, box, pad)) return true;
+            return false;
+        }
+
+        fn mark(known: *const Known, linked: *std.DynamicBitSetUnmanaged, i: usize, on: bool) void {
+            const twin = known.twins[i] orelse return;
+            linked.setValue(twin, on);
+            for (known.before.neighbors(twin)) |edge| linked.setValue(edge.to, on);
+        }
+    };
+
     const Hops = struct {
         const band = 32;
 
         graph: *const Routes,
         layout: *const Layout,
+        known: Known,
         found: []std.ArrayListUnmanaged(Pair),
         failed: *std.atomic.Value(bool),
 
         fn find(hops: *const Hops, first: usize, end: usize) void {
             const list = &hops.found[first / band];
+            var linked = std.DynamicBitSetUnmanaged.initEmpty(pool, hops.known.before.points.len) catch return hops.failed.store(true, .monotonic);
+            defer linked.deinit(pool);
             for (first..end) |i| {
                 const Scan = struct {
                     hops: *const Hops,
                     list: *std.ArrayListUnmanaged(Pair),
+                    linked: *const std.DynamicBitSetUnmanaged,
                     i: u32,
+                    stirred: bool,
+
+                    fn clear(scan: *const @This(), j: u32, a: V, b: V) bool {
+                        const known = &scan.hops.known;
+                        if (known.twins[scan.i] != null) if (known.twins[j]) |twin| {
+                            if (!scan.stirred or !known.near(a, b, actor_radius)) return scan.linked.isSet(twin);
+                        };
+                        return clearWalkIn(scan.hops.layout, a, b);
+                    }
 
                     fn visit(scan: *const @This(), j: u32) void {
                         if (j <= scan.i) return;
@@ -590,23 +619,36 @@ pub const Routes = struct {
                         const a = points[scan.i];
                         const b = points[j];
                         const length = distXZ(a, b);
-                        if (length > hop_reach or !clearWalkIn(scan.hops.layout, a, b)) return;
-                        scan.list.append(gpa, .{ .a = scan.i, .b = j, .length = length }) catch scan.hops.failed.store(true, .monotonic);
+                        if (length > hop_reach or !scan.clear(j, a, b)) return;
+                        scan.list.append(pool, .{ .a = scan.i, .b = j, .length = length }) catch scan.hops.failed.store(true, .monotonic);
                     }
                 };
-                const scan = Scan{ .hops = hops, .list = list, .i = @intCast(i) };
-                hops.graph.visitNear(hops.graph.points[i], &scan, Scan.visit);
+                const at = hops.graph.points[i];
+                hops.known.mark(&linked, i, true);
+                defer hops.known.mark(&linked, i, false);
+                const stirred = hops.known.twins[i] != null and hops.known.near(at, at, hop_reach + actor_radius);
+                const scan = Scan{ .hops = hops, .list = list, .linked = &linked, .i = @intCast(i), .stirred = stirred };
+                hops.graph.visitNear(at, &scan, Scan.visit);
             }
         }
     };
 
     pub fn build(c: *const Layout) !Routes {
+        return rebuild(c, &.{});
+    }
+
+    fn rebuild(c: *const Layout, before: *const Routes) !Routes {
         var graph = Routes{};
         errdefer graph.deinit();
+        graph.blocks = try gpa.dupe(arena.Block, c.blocks.constSlice());
         graph.points = try buildWaypoints(c);
         const n = graph.points.len;
         try graph.indexPoints();
-        try graph.buildEdges(c);
+        const moved: []const arena.Block = if (before.points.len == 0) &.{} else try movedBlocks(before.blocks, graph.blocks);
+        defer gpa.free(moved);
+        const twins = try graph.twinsIn(before);
+        defer gpa.free(twins);
+        try graph.buildEdges(c, .{ .before = before, .moved = moved, .twins = twins });
         graph.distances = try gpa.alloc(f32, n * graph.goals.len);
         // Each waypoint can seed once and an undirected edge can only improve its farther end.
         graph.frontier = try gpa.alloc(Candidate, n + graph.edges.len / 2);
@@ -614,16 +656,47 @@ pub const Routes = struct {
         return graph;
     }
 
-    fn buildEdges(graph: *Routes, c: *const Layout) !void {
+    fn movedBlocks(before: []const arena.Block, after: []const arena.Block) ![]arena.Block {
+        var moved = std.ArrayListUnmanaged(arena.Block){};
+        errdefer moved.deinit(gpa);
+        const same = for (0..@min(before.len, after.len)) |i| {
+            if (!std.meta.eql(before[i], after[i])) break i;
+        } else @min(before.len, after.len);
+        for ([_][2][]const arena.Block{ .{ before[same..], after[same..] }, .{ after[same..], before[same..] } }) |sides| {
+            for (sides[0]) |box| {
+                for (sides[1]) |other| {
+                    if (std.meta.eql(box, other)) break;
+                } else try moved.append(gpa, box);
+            }
+        }
+        return moved.toOwnedSlice(gpa);
+    }
+
+    fn twinsIn(graph: *const Routes, before: *const Routes) ![]?u32 {
+        if (before.points.len == 0) {
+            const empty = try gpa.alloc(?u32, graph.points.len);
+            @memset(empty, null);
+            return empty;
+        }
+        var spots = std.AutoHashMapUnmanaged([2]u32, u32){};
+        defer spots.deinit(gpa);
+        try spots.ensureTotalCapacity(gpa, @intCast(before.points.len));
+        for (before.points, 0..) |p, i| spots.putAssumeCapacity(.{ @bitCast(p.x), @bitCast(p.z) }, @intCast(i));
+        const twins = try gpa.alloc(?u32, graph.points.len);
+        for (graph.points, twins) |p, *twin| twin.* = spots.get(.{ @bitCast(p.x), @bitCast(p.z) });
+        return twins;
+    }
+
+    fn buildEdges(graph: *Routes, c: *const Layout, known: Known) !void {
         const n = graph.points.len;
         const found = try gpa.alloc(std.ArrayListUnmanaged(Pair), (n + Hops.band - 1) / Hops.band);
         @memset(found, .{});
         defer {
-            for (found) |*list| list.deinit(gpa);
+            for (found) |*list| list.deinit(pool);
             gpa.free(found);
         }
         var failed = std.atomic.Value(bool).init(false);
-        const hops = Hops{ .graph = graph, .layout = c, .found = found, .failed = &failed };
+        const hops = Hops{ .graph = graph, .layout = c, .known = known, .found = found, .failed = &failed };
         if (n != 0) workers.split(n, Hops.band, &hops, Hops.find);
         if (failed.load(.monotonic)) return error.OutOfMemory;
         graph.edge_starts = try gpa.alloc(u32, n + 1);
@@ -663,6 +736,7 @@ pub const Routes = struct {
     }
 
     pub fn deinit(graph: *Routes) void {
+        gpa.free(graph.blocks);
         gpa.free(graph.points);
         gpa.free(graph.edge_starts);
         gpa.free(graph.edges);
@@ -742,6 +816,40 @@ fn crossesTrunk(a: V, b: V, t: Tree) bool {
         if (calc.segmentCrossesXZ(a, b, p, pad) or calc.segmentCrossesXZ(p, q, a, pad) or calc.segmentCrossesXZ(p, q, b, pad)) return true;
     }
     return false;
+}
+
+test "breaking and restoring scenery updates waypoints to match a fresh build" {
+    var map = try map_format.parse(
+        \\version: 9
+        \\at: brazier 3 3
+    );
+    defer map.deinit();
+    for (0..12) |i| {
+        const x: f32 = @floatFromInt(i % 4);
+        const z: f32 = @floatFromInt(i / 4);
+        _ = try map.add(.{ .kind = if (i % 3 == 0) .boulder else .crate, .x = x * 2.5 - 5, .z = z * 2.5 - 5 });
+    }
+    const scene = try arena.Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    const layout = scene.loaded_layout;
+    var routes = try Routes.build(layout);
+    defer routes.deinit();
+    const crates = layout.fragile.len;
+    try std.testing.expect(crates > 4);
+    for (0..2 * crates) |i| {
+        const crate = &layout.fragile.slice()[(i * 3 + i / crates) % crates];
+        crate.broken = !crate.broken;
+        scene.updateBreakableCollision();
+        const next = try Routes.rebuild(layout, &routes);
+        routes.deinit();
+        routes = next;
+        var fresh = try Routes.build(layout);
+        defer fresh.deinit();
+        try std.testing.expectEqualSlices(V, fresh.points, routes.points);
+        try std.testing.expectEqualSlices(u32, fresh.edge_starts, routes.edge_starts);
+        try std.testing.expectEqualSlices(Routes.Edge, fresh.edges, routes.edges);
+    }
 }
 
 test "pursuit across a plank bridge ignores a chest below but routes around one on the deck" {

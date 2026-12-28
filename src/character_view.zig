@@ -61,19 +61,16 @@ const MemoryRow = struct {
         return if (row.spell) |spell| spell.name() else "Empty";
     }
 
-    fn indexOf(spell: ?rules.Spell) usize {
-        for (memory_rows, 0..) |row, i| if (row.spell == spell) return i;
-        unreachable;
+    const List = std.BoundedArray(MemoryRow, std.enums.values(rules.Spell).len + 1);
+
+    fn list(scrolls: rules.Scrolls) List {
+        var rows = List{};
+        rows.appendAssumeCapacity(.{ .spell = null });
+        for (std.enums.values(rules.Spell)) |spell| if (scrolls.owns(spell)) rows.appendAssumeCapacity(.{ .spell = spell });
+        return rows;
     }
 };
 const crystal_rows = std.enums.values(CrystalRow);
-const memory_rows = rows: {
-    const spells = std.enums.values(rules.Spell);
-    var rows: [spells.len + 1]MemoryRow = undefined;
-    rows[0] = .{ .spell = null };
-    for (rows[1..], spells) |*row, spell| row.* = .{ .spell = spell };
-    break :rows rows;
-};
 const Gear = @import("equipment_view.zig");
 const Items = @import("items_view.zig");
 const item_grid = @import("item_grid.zig");
@@ -125,7 +122,8 @@ const Panel = struct {
         const height: f32 = switch (page) {
             .crystal => 505,
             .flasks, .spells => 420,
-            .stats, .equipment, .items => 570,
+            .stats, .items => 570,
+            .equipment => 620,
             .tome_tree, .passives => 668,
         };
         const centered = (view.w - width) / 2;
@@ -331,7 +329,7 @@ pub const State = struct {
     lens: Viewport = .{},
     drag: ?Drag = null,
     crystal_row: usize = 0,
-    draft_life: u8 = rules.default_life_flasks,
+    draft_life: u8 = rules.starting_flasks,
     memory_pick: bool = false,
     memory_row: usize = 0,
     stick_direction: ?V = null,
@@ -353,9 +351,12 @@ pub const State = struct {
         return !s.page.isTome() and g.resting != null;
     }
 
-    pub fn openSpellPicker(s: *State, spell: ?rules.Spell) void {
+    pub fn openSpellPicker(s: *State, scrolls: rules.Scrolls, spell: ?rules.Spell) void {
         s.memory_pick = true;
-        s.memory_row = MemoryRow.indexOf(spell);
+        s.memory_row = 0;
+        for (MemoryRow.list(scrolls).constSlice(), 0..) |row, i| if (row.spell == spell) {
+            s.memory_row = i;
+        };
     }
 
     pub fn cancelInteraction(s: *State) void {
@@ -493,20 +494,21 @@ pub const State = struct {
             },
             .spells => {
                 if (s.memory_pick) {
-                    const clicked = chooseRow(&s.memory_row, input, mouse, panel, memory_rows.len);
+                    const rows = MemoryRow.list(g.traveler.scrolls);
+                    const clicked = chooseRow(&s.memory_row, input, mouse, panel, rows.len);
                     if (input.confirm or clicked) {
-                        _ = g.memorize(memory_rows[s.memory_row].spell);
+                        _ = g.memorize(rows.constSlice()[s.memory_row].spell);
                         s.memory_pick = false;
                     }
                 } else if (input.confirm or input.clicked(mouse, panel.row(0))) {
-                    s.openSpellPicker(g.traveler.memorized);
+                    s.openSpellPicker(g.traveler.scrolls, g.traveler.memorized);
                 }
             },
             .flasks => {
                 const inc = input.right or input.clicked(mouse, panel.flaskArrow(true));
                 const dec = input.left or input.clicked(mouse, panel.flaskArrow(false));
                 const delta = (controls.Axis{ .minus = dec, .plus = inc }).step();
-                const life = std.math.clamp(@as(i8, @intCast(s.draft_life)) + delta, 0, @as(i8, rules.flask_pool));
+                const life = std.math.clamp(@as(i16, s.draft_life) + delta, @as(i16, g.traveler.leastLifeFlasks()), @as(i16, g.traveler.flask_capacity));
                 s.draft_life = @intCast(life);
                 if ((input.confirm or input.clicked(mouse, panel.applyFlasks())) and g.allotFlasks(s.draft_life)) s.selectPage(.crystal);
             },
@@ -646,12 +648,12 @@ pub const State = struct {
                 row.bind(bindings.confirm, "Select");
             },
             .flasks => {
-                row.horizontal("Adjust");
+                if (g.traveler.hasManaFlask()) row.horizontal("Adjust");
                 if (g.atCrystal()) row.bind(bindings.confirm, "Apply");
             },
             .spells => {
                 if (s.memory_pick) row.vertical("Move");
-                row.bind(bindings.confirm, if (!s.memory_pick) "Change spell" else if (memory_rows[s.memory_row].spell == null) "Clear slot" else "Memorize");
+                row.bind(bindings.confirm, if (!s.memory_pick) "Change spell" else if (MemoryRow.list(g.traveler.scrolls).constSlice()[s.memory_row].spell == null) "Clear slot" else "Memorize");
             },
             .passives, .tome_tree => {
                 row.action(if (pad) Icon.ls.text() else Icon.arrows.text(), "Select node");
@@ -679,13 +681,14 @@ pub const State = struct {
             .crystal => drawRestRows(font, p, crystal_rows, s.crystal_row, alpha),
             .spells => {
                 const memorized = MemoryRow{ .spell = g.traveler.memorized };
+                const rows = MemoryRow.list(g.traveler.scrolls);
                 if (s.memory_pick) {
-                    drawRestRows(font, p, &memory_rows, s.memory_row, alpha);
+                    drawRestRows(font, p, rows.constSlice(), s.memory_row, alpha);
                 } else {
                     button(font, p.row(0), memorized.label(), true, alpha);
                     hud.label(font, "Spell slot", p.left(), p.y + 181, 21, 0, dim);
                 }
-                if ((if (s.memory_pick) memory_rows[s.memory_row] else memorized).spell) |spell| {
+                if ((if (s.memory_pick) rows.constSlice()[s.memory_row] else memorized).spell) |spell| {
                     hud.label(font, spell.name(), p.right(), p.y + 138, 28, 0, ivory);
                     for (spellNotes(spell), 0..) |line, i| {
                         hud.label(font, line, p.right(), p.y + 185 + 31 * @as(f32, @floatFromInt(i)), 21, 0, dim);
@@ -698,11 +701,13 @@ pub const State = struct {
                 var life_buf: life_text.Buffer = undefined;
                 var mana_buf: mana_text.Buffer = undefined;
                 const life = life_text.print(&life_buf, .{s.draft_life});
-                const mana = mana_text.print(&mana_buf, .{rules.flask_pool - s.draft_life});
+                const mana = mana_text.print(&mana_buf, .{g.traveler.flask_capacity - s.draft_life});
                 button(font, p.row(0), life, true, alpha);
                 button(font, p.row(1), mana, false, alpha);
-                button(font, p.flaskArrow(false), "<", s.draft_life > 0, alpha);
-                button(font, p.flaskArrow(true), ">", s.draft_life < rules.flask_pool, alpha);
+                if (g.traveler.hasManaFlask()) {
+                    button(font, p.flaskArrow(false), "<", s.draft_life > g.traveler.leastLifeFlasks(), alpha);
+                    button(font, p.flaskArrow(true), ">", s.draft_life < g.traveler.flask_capacity, alpha);
+                }
                 button(font, p.applyFlasks(), "Apply", g.atCrystal(), alpha);
             },
         }
@@ -726,17 +731,9 @@ pub const State = struct {
         }
         const node = rules.nodes.get(s.focus);
         hud.label(font, node.label, p.right(), p.y + 185, 31, 0, faded(hud.ivory, alpha));
-        const bonus_text = text_format.Format("{s}{d}{s} {s}", .{ 1, u8, 1, rules.bonus_label_max });
-        var bonus: bonus_text.Buffer = undefined;
         if (node.bonus) |b| {
-            const detail = switch (b.effect) {
-                .attribute => |attr| bonus_text.print(&bonus, .{ "+", b.gain, "", attr.name() }),
-                .modifier => |effect| bonus_text.print(&bonus, .{
-                    if (effect.reduces()) "-" else "+", b.gain, if (effect == .life_regen) "" else "%", effect.label(),
-                }),
-                .planned => |effect| bonus_text.print(&bonus, .{ "+", b.gain, if (effect.flat()) "" else "%", effect.label() }),
-            };
-            hud.label(font, detail, p.right(), p.y + 232, 21, 0, faded(hud.ivory, alpha));
+            var bonus: rules.Bonus.Text.Buffer = undefined;
+            hud.label(font, b.print(&bonus), p.right(), p.y + 232, 21, 0, faded(hud.ivory, alpha));
         } else if (s.focus == .root) {
             hud.label(font, "Starting point", p.right(), p.y + 232, 21, 0, faded(hud.ivory, alpha));
         }
@@ -800,10 +797,12 @@ pub fn button(font: rl.Font, bounds: rl.Rectangle, text: [:0]const u8, active: b
 }
 
 fn spellNotes(spell: rules.Spell) []const [:0]const u8 {
-    const shared = [_][:0]const u8{ "Cast through a wand or staff.", "Uses stamina and mana." };
     return switch (spell) {
-        .firebolt => &shared,
-        .arc => &(shared ++ [_][:0]const u8{ "Jumps to a second foe.", "Charge to shock nearby water.", "Keep your own feet dry." }),
+        inline else => |tag| comptime &.{
+            "Cast through a wand or staff.",
+            std.fmt.comptimePrint("Uses {d} stamina and {d} mana.", .{ hero_action.cast_stamina, hero_action.spellTuning(tag).mana }),
+            std.fmt.comptimePrint("Deals {d} wand or {d} staff damage.", .{ hero_action.spellTuning(tag).damage.wand, hero_action.spellTuning(tag).damage.staff }),
+        },
     };
 }
 
@@ -949,7 +948,7 @@ test "passive board zoom keeps the selected gem centered and a drag does not sel
 test "Tome tabs switch by key and pointer while the pages and panel fade" {
     const size = @import("menu.zig").min_window;
     const view = hud.View.fromPixels(size);
-    const p = Panel.init(view, .stats);
+    const p = Panel.init(view, .equipment);
     const stats = p.tab(0);
     const pointer = v(stats.x + stats.width / 2, stats.y + stats.height / 2).scale(view.scale);
     const half = hud.ui_fade / 2;
@@ -1004,7 +1003,7 @@ test "a pointer opens the slot under it and cancel leaves both hands untouched" 
     try std.testing.expectEqual(rules.Loadout{}, g.configuredLoadout());
 }
 
-test "an equipment edit keeps a drawn bow equipped through release" {
+test "a drawn bow locks equipment through release" {
     const area = try @import("arena.zig").testArena();
     defer area.destroy();
     var g = game.Game.with(.{ .loadout = rules.Loadout{ .right_slot = 1 } }, area);
@@ -1017,8 +1016,8 @@ test "an equipment edit keeps a drawn bow equipped through release" {
     _ = state.update(&g, .{ .menu = .{ .confirm = true } }, hud.View.reference, &.{}, hud.ui_fade);
     _ = state.update(&g, .{ .menu = .{ .right = true }, .pointer = v(0, 0) }, hud.View.reference, &.{}, hud.ui_fade);
     _ = state.update(&g, .{ .menu = .{ .confirm = true } }, hud.View.reference, &.{}, hud.ui_fade);
-    const next = calc.cycle(rules.Item, .bow, true);
-    try std.testing.expectEqual(next, g.character().loadout.item(.right, 1));
+    try std.testing.expect(state.gear.pick == null and g.pending_loadout == null);
+    try std.testing.expectEqual(rules.Item.bow, g.character().loadout.item(.right, 1));
     for (0..@as(usize, @intFromFloat(1 / sim_time.tick))) |_| {
         if (g.current.action == .idle) break;
         try std.testing.expectEqual(rules.Item.bow, g.weapon());
@@ -1028,7 +1027,7 @@ test "an equipment edit keeps a drawn bow equipped through release" {
     try std.testing.expectEqual(arrows - 1, g.traveler.arrows);
     try std.testing.expectEqual(hero_action.Action.idle, g.current.action);
     g.update(.{}, area);
-    try std.testing.expectEqual(next, g.weapon());
+    try std.testing.expectEqual(rules.Item.bow, g.weapon());
 }
 
 test "inspecting a gem is free and confirming spends fragments only at a crystal" {
@@ -1120,11 +1119,17 @@ test "crystal submenus stage flasks and confirm spell memory" {
     defer g.deinit();
     @import("game_fixture.zig").seatedAtCrystal(&g);
 
-    var flasks = State{ .page = .flasks };
+    var locked = State{ .page = .flasks };
+    _ = locked.update(&g, .{ .menu = .{ .left = true } }, size, &.{}, hud.ui_fade);
+    _ = locked.update(&g, confirm, size, &.{}, hud.ui_fade);
+    try std.testing.expect(g.traveler.flask_life == g.traveler.flask_capacity and g.traveler.mana_flasks == 0);
+
+    @import("game_hero.zig").acquire(&g.traveler, .one(.empty_flask));
+    var flasks = State{ .page = .flasks, .draft_life = g.traveler.flask_life };
     _ = flasks.update(&g, .{ .menu = .{ .left = true } }, size, &.{}, hud.ui_fade);
     try std.testing.expectEqual(@as(u8, 2), g.traveler.flask_life);
     _ = flasks.update(&g, confirm, size, &.{}, hud.ui_fade);
-    try std.testing.expect(flasks.page == .crystal and g.traveler.flask_life == 1 and g.traveler.mana_flasks == 2);
+    try std.testing.expect(flasks.page == .crystal and g.traveler.life_flasks == 1 and g.traveler.mana_flasks == 1);
 
     var spells = State{ .page = .spells };
     _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
@@ -1136,16 +1141,32 @@ test "crystal submenus stage flasks and confirm spell memory" {
     _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
     try std.testing.expectEqual(@as(?rules.Spell, .firebolt), g.traveler.memorized);
     _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
-    _ = spells.update(&g, .{ .menu = .{ .down = true } }, size, &.{}, hud.ui_fade);
-    _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
-    try std.testing.expectEqual(@as(?rules.Spell, .arc), g.traveler.memorized);
-    g.traveler.memorized = .firebolt;
-    _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
     _ = spells.update(&g, .{ .menu = .{ .up = true } }, size, &.{}, hud.ui_fade);
     _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
     try std.testing.expect(g.traveler.memorized == null);
 
     try std.testing.expect(g.atCrystal());
+}
+
+test "the spell list offers only spells whose scrolls were collected" {
+    const area = try @import("arena.zig").testArena();
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    @import("game_fixture.zig").seatedAtCrystal(&g);
+    g.traveler.scrolls = .{};
+    const confirm: controls.Frame = .{ .menu = .{ .confirm = true } };
+    var spells = State{ .page = .spells };
+    _ = spells.update(&g, confirm, hud.View.reference, &.{}, hud.ui_fade);
+    _ = spells.update(&g, .{ .menu = .{ .down = true } }, hud.View.reference, &.{}, hud.ui_fade);
+    _ = spells.update(&g, confirm, hud.View.reference, &.{}, hud.ui_fade);
+    try std.testing.expect(g.traveler.memorized == null and !g.memorize(.firebolt));
+
+    @import("game_hero.zig").acquire(&g.traveler, .one(.firebolt_scroll));
+    _ = spells.update(&g, confirm, hud.View.reference, &.{}, hud.ui_fade);
+    _ = spells.update(&g, .{ .menu = .{ .down = true } }, hud.View.reference, &.{}, hud.ui_fade);
+    _ = spells.update(&g, confirm, hud.View.reference, &.{}, hud.ui_fade);
+    try std.testing.expectEqual(@as(?rules.Spell, .firebolt), g.traveler.memorized);
 }
 
 test "leaving follows flask allotment on the crystal menu for navigation and clicks" {

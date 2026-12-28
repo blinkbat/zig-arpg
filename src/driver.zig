@@ -21,7 +21,7 @@ const hazard_model = @import("lantern_hazards.zig");
 const V = @import("raylib").Vector3;
 const v = V.init;
 
-const cycle_seconds: f32 = 8 * 60 + 30;
+const Options = @import("map_settings.zig").Options;
 pub const frames_per_second = 60;
 pub const frame_dt: f32 = 1.0 / @as(f32, frames_per_second);
 pub const max_frame_dt: f32 = 0.1;
@@ -47,9 +47,21 @@ pub const first_cave_in = struct {
     }
 };
 
-pub fn passTime(phase: f32, dt: f32, advance: bool) f32 {
-    const start = if (advance) @mod(phase + vision.six_hours, 1) else phase;
-    return @mod(start + dt / cycle_seconds, 1);
+pub fn startPhase(fallback: f32, area: *const arena.Arena) f32 {
+    const options = area.mapOptions();
+    if (options.cycle == .fixed) return fallback;
+    return vision.phaseAtHour(@floatFromInt(options.hour orelse return fallback));
+}
+
+pub fn mapPhase(shared: f32, area: *const arena.Arena) f32 {
+    const options = area.mapOptions();
+    if (options.cycle == .running) return shared;
+    return vision.phaseAtHour(@floatFromInt(options.hour orelse Options.fixed_default_hour));
+}
+
+pub fn passTime(phase: f32, dt: f32, advance: bool, options: Options) f32 {
+    const start = if (advance and options.cycle == .running) @mod(phase + vision.six_hours, 1) else phase;
+    return @mod(start + dt / (options.day_minutes * 60), 1);
 }
 
 test "a seated clock just before nightfall keeps night spawns pending" {
@@ -73,10 +85,37 @@ test "a seated clock just before nightfall keeps night spawns pending" {
 }
 
 test "the play clock advances by elapsed time and wraps a six-hour jump" {
-    const elapsed = cycle_seconds / 8;
-    const late = passTime(vision.midnight, elapsed, false);
+    const elapsed = Options.default_minutes * 60 / 8.0;
+    const late = passTime(vision.midnight, elapsed, false, .{});
     try std.testing.expectEqual(@as(f32, 0.875), late);
-    try std.testing.expectEqual(vision.noon, passTime(late, elapsed, true));
+    try std.testing.expectEqual(vision.noon, passTime(late, elapsed, true, .{}));
+}
+
+test "map options pin night for sight and spawns while the shared clock keeps running" {
+    var map = try map_format.parse(
+        \\version: 9
+        \\options: cycle=fixed hour=0 dayMinutes=2
+        \\at: pib 20 0 spawnTime=night
+    );
+    defer map.deinit();
+    const area = try game_fixture.loadedArena(&map);
+    defer area.destroy();
+    var phase = startPhase(vision.noon, area);
+    try std.testing.expectEqual(vision.noon, phase);
+    var g = freshGame(phase, area);
+    defer g.deinit();
+    var d = Driver{};
+    d.run(&g, &phase, max_frame_dt, .{}, true, &map, area);
+    try std.testing.expectApproxEqAbs(vision.noon + max_frame_dt / 120, phase, 0.000001);
+    try std.testing.expectEqual(vision.midnight, mapPhase(phase, area));
+    try std.testing.expect(g.local_weather.night and g.foes[0].hp > 0);
+    try std.testing.expectEqual(vision.sightReach(vision.midnight), g.vision.reach);
+    map.options = .{ .hour = 6 };
+    area.setMapSettings(&map);
+    prime(&g, phase, area);
+    try std.testing.expect(!g.local_weather.night);
+    try std.testing.expectEqual(phase, mapPhase(phase, area));
+    try std.testing.expectEqual(vision.phaseAtHour(6), startPhase(vision.noon, area));
 }
 
 pub const Driver = struct {
@@ -90,7 +129,7 @@ pub const Driver = struct {
 
     pub fn run(d: *Driver, g: *sim.Game, phase: *f32, elapsed: f32, input: hero_action.Input, advance_clock: bool, map: ?*const world.World, area: *arena.Arena) void {
         if (g.tutorialPauses()) return d.pause(g);
-        phase.* = passTime(phase.*, elapsed, advance_clock);
+        phase.* = passTime(phase.*, elapsed, advance_clock, area.mapOptions());
         d.runAtPhase(g, phase.*, elapsed, input, map, area);
     }
 
@@ -201,15 +240,16 @@ test "a flask cycle press is buffered until a tick and handled once" {
     var g = sim.Game.fresh(area);
     defer g.deinit();
     var d = Driver{};
+    g.restoreCharacter(.{ .flask_capacity = 2 });
     g.traveler.mana = 0;
 
-    d.advance(&g, sim_time.tick / 2, .{ .cycle_flask = true }, null, area);
-    try std.testing.expectEqual(hero_action.Flask.life, g.traveler.selected_flask);
-    d.advance(&g, 2 * sim_time.tick, .{ .drink_flask = true }, null, area);
-    try std.testing.expectEqual(hero_action.Flask.mana, g.traveler.selected_flask);
-    try std.testing.expectEqual(hero_action.Flask.mana, g.drinking.?);
+    d.advance(&g, sim_time.tick / 2, .{ .cycle_item = true }, null, area);
+    try std.testing.expectEqual(@import("consumables.zig").BeltItem.life, g.traveler.belt.current().?);
+    d.advance(&g, 2 * sim_time.tick, .{ .use_item = true }, null, area);
+    try std.testing.expectEqual(@import("consumables.zig").BeltItem.mana, g.traveler.belt.current().?);
+    try std.testing.expectEqual(@import("consumables.zig").BeltItem.mana, g.drinking.?);
     for (0..sim_time.ticksOf(hero_action.drink_time)) |_| d.advance(&g, sim_time.tick, .{}, null, area);
-    try std.testing.expectEqual(@as(u8, 0), g.traveler.flaskCharges(.mana));
+    try std.testing.expectEqual(0, g.traveler.beltCount(.mana));
 }
 
 pub fn startScript(g: *sim.Game, map: *const world.World, area: *arena.Arena) void {
@@ -300,15 +340,16 @@ test "a new game wakes by the wreck and reveals the coast on the first step" {
     try std.testing.expect(advanceWake(&g, @import("hero_motion.zig").Wake.rise_time, false));
     try std.testing.expect(!advanceWake(&g, frame_dt, false));
     try std.testing.expectEqual(start, g.pos);
-    try std.testing.expectEqual(@as(u8, 2), g.traveler.life_flasks);
-    try std.testing.expectEqual(@as(u8, 1), g.traveler.mana_flasks);
+    try std.testing.expectEqual(@as(u8, 1), g.traveler.flask_capacity);
+    try std.testing.expectEqual(@as(u8, 1), g.traveler.life_flasks);
+    try std.testing.expectEqual(@as(u8, 0), g.traveler.mana_flasks);
 
     var d = Driver{};
     d.run(&g, &phase, frame_dt, .{}, false, &map, area);
     try std.testing.expect(g.script.title == null);
     d.run(&g, &phase, frame_dt, .{ .move = v(-1, 0, 0) }, false, &map, area);
     try std.testing.expect(calc.distSquaredXZ(start, g.pos) > 0);
-    try std.testing.expectEqualStrings("Mirevein Coast", g.script.title.?.text.items());
+    try std.testing.expectEqualStrings("Brinewake Coast", g.script.title.?.text.items());
     try std.testing.expectEqual(@as(f32, 0), g.script.title.?.opacity());
     g.advanceNotices(0.4);
     try std.testing.expect(g.script.title.?.opacity() > 0 and g.script.title.?.opacity() < 1);
@@ -337,7 +378,7 @@ test "the driver shows area titles on a map without script triggers" {
     var map = try map_format.parse(
         \\version: 8
         \\area_title: Coast
-        \\area_border: {"title":"Quarry","path":[[-27,0],[27,0]],"side":"second"}
+        \\area_border: {"title":"Quarry","path":[[-27,0],[27,0]],"side":"second","atmosphere":"murkwater"}
     );
     defer map.deinit();
     const area = try arena.testArena();
@@ -351,10 +392,17 @@ test "the driver shows area titles on a map without script triggers" {
     d.run(&g, &phase, sim_time.tick, .{}, false, &map, area);
     try std.testing.expect(g.script.title == null);
     g.pos.z = -2;
+    try std.testing.expectEqual(@as(f32, 0), g.local_weather.basin);
+    d.run(&g, &phase, sim_time.tick, .{}, false, &map, area);
+    try std.testing.expect(g.local_weather.basin > 0 and g.local_weather.basin < 1);
     g.script.first_movement_pending = true;
     g.script.firstMovement(&map, .{ .hero = &g, .area = area });
     try std.testing.expectEqualStrings("Coast", g.script.title.?.text.items());
-    for (0..sim_time.ticksOf(0.6)) |_| d.run(&g, &phase, sim_time.tick, .{}, false, &map, area);
+    const settle_ticks = sim_time.ticksOf(@import("script.zig").Runtime.area_settle_seconds) + 3;
+    for (0..settle_ticks) |_| d.run(&g, &phase, sim_time.tick, .{}, false, &map, area);
+    try std.testing.expectEqualStrings("Coast", g.script.title.?.text.items());
+    g.advanceNotices(@import("script.zig").Title.fade_out_end);
+    d.run(&g, &phase, sim_time.tick, .{}, false, &map, area);
     try std.testing.expectEqualStrings("Quarry", (g.script.title orelse return error.MissingAreaTitle).text.items());
     g.script.resetLocationTracking();
     try std.testing.expect(g.script.title == null);
@@ -418,7 +466,8 @@ test "a ladder across an area border shows the destination title after each cros
     }
 }
 
-fn syncPhase(g: *sim.Game, phase: f32, elapsed: ?f32, area: *arena.Arena) void {
+fn syncPhase(g: *sim.Game, shared: f32, elapsed: ?f32, area: *arena.Arena) void {
+    const phase = mapPhase(shared, area);
     g.vision.blindness = g.traveler.ailments.sightLoss();
     g.vision.setLighting(lightPhase(phase, area), phase, elapsed);
     g.local_weather.night = g.vision.night_weight > 0;

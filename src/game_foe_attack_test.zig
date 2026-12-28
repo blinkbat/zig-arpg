@@ -66,6 +66,33 @@ const v = V.init;
 const withNodes = game_fixture.withNodes;
 const zero = calc.zero;
 
+test "fungal hits divide one blow between its original type and chaos" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.clearFoes();
+    const volley = foe_model.shambler_blows.get(.volley);
+    const flail = foe_model.shambler_blows.get(.flail);
+    const spores = foe_model.fungal_blows.get(.spores);
+    try std.testing.expect(flail.chaos_percent > 0 and flail.chaos_percent < volley.chaos_percent);
+    try std.testing.expect(volley.chaos_percent < spores.chaos_percent and spores.chaos_percent < 100);
+    const before = g.traveler.hp;
+    game_harm.receiveHit(&g, null, volley.hit(g.face), area);
+    try std.testing.expectEqual(volley.damage, before - g.traveler.hp);
+    try withNodes(&g, &.{ .void_ward, .deep_ward });
+    try std.testing.expectEqual(@as(f32, 20), g.traveler.stats.modifier(.chaos_resist));
+    g.traveler.stats.modifiers.set(.fire_resist, 10);
+    g.traveler.stats.modifiers.set(.elemental_resist, 0);
+    for ([_]foe_model.Blow{ flail, volley }) |blow| {
+        var hit = blow.hit(g.face);
+        hit.damage = 100;
+        const hp = g.traveler.hp;
+        game_harm.receiveHit(&g, null, hit, area);
+        try std.testing.expectEqual(@as(u16, if (hit.damage_type == .fire) 86 else 97), hp - g.traveler.hp);
+    }
+}
+
 test "a slain slime spits goo at full opacity before sinking and fading" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -268,6 +295,53 @@ test "a fire imp finishes a throw without release sparks when the projectile lis
     for (g.fireballs.constSlice()) |ball| try std.testing.expectEqual(zero, ball.flight.tip);
 }
 
+test "wards stack only on the matching share of each foe attack" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    try withNodes(&g, &.{ .heat_ward, .ember_ward, .frost_ward, .winter_ward, .storm_ward, .thunder_ward, .prismatic_ward, .aegis, .deep_ward });
+    const stats = g.traveler.stats;
+    for ([_]@import("progression.zig").Modifier{ .fire_resist, .cold_resist, .lightning_resist }) |effect| {
+        try std.testing.expectEqual(@as(f32, 62), stats.total(effect));
+    }
+    try std.testing.expectEqual(@as(f32, 80), stats.total(.chaos_resist));
+    const hp = g.traveler.hp;
+    const bolt = foe_model.imp_blows.get(.throw);
+    game_harm.receiveHit(&g, null, bolt.hit(g.face), area);
+    try std.testing.expectEqual(@as(u16, 56), hp - g.traveler.hp);
+    try std.testing.expectEqual(hit_buildup, g.traveler.ailments.burning.fraction());
+    const claw = foe_model.imp_blows.get(.claw);
+    const after = g.traveler.hp;
+    game_harm.receiveHit(&g, null, claw.hit(g.face), area);
+    try std.testing.expectEqual(claw.damage, after - g.traveler.hp);
+    game_harm.loseHealth(&g, 10);
+    try std.testing.expectEqual(claw.damage + 10, after - g.traveler.hp);
+    try std.testing.expectEqual(.lightning, foe_model.Lantern.blows.get(.flash).damage_type);
+    try std.testing.expectEqual(.chaos, foe_model.Lantern.blows.get(.spit).damage_type);
+    try std.testing.expectEqual(.cold, foe_model.fungal_blows.get(.sprout).damage_type);
+    try std.testing.expectEqual(.cold, foe_model.brain_blows.get(.sprout).damage_type);
+}
+
+test "fire wards save fractions across breath ticks without changing burning buildup" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var lost: [2]u16 = undefined;
+    var buildup: [2]f32 = undefined;
+    for (0..2) |i| {
+        var g = loneFoe(.fire_imp, 3.4, area);
+        defer g.deinit();
+        if (i == 1) try withNodes(&g, &.{ .heat_ward, .ember_ward });
+        const hp = g.traveler.hp;
+        for (0..ticksOf(imp.inhale + 0.8)) |_| game_foes.advanceFoe(&g, &g.foes[0], area);
+        lost[i] = hp - g.traveler.hp;
+        buildup[i] = g.traveler.ailments.burning.fraction();
+    }
+    try std.testing.expect(lost[0] > 20 and buildup[0] > 0);
+    try std.testing.expectEqual(lost[0] - lost[0] / 5, lost[1]);
+    try std.testing.expectEqual(buildup[0], buildup[1]);
+}
+
 test "fire imp breath commits, builds burning on contact and stops on interruption" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -426,7 +500,7 @@ test "fire imp breath and fireball stop at cover" {
     const jet = imp.Pose.of(&f, 0, area).jet.?;
     try std.testing.expect(jet.at(jet.length).z < 0 and !jet.touches(v(0, 0, 1), area));
     var ball = projectiles.Fireball{ .flight = .{ .tip = combat.torso(f.pos), .dir = f.face } };
-    for (0..ticksOf(1)) |_| if (ball.advance(null, area) == .cover) break;
+    for (0..ticksOf(1)) |_| if (ball.advance(null, &.{}, area) == .cover) break;
     try std.testing.expect(ball.flight.stopped != null and ball.flight.tip.z < 0);
 }
 
@@ -444,7 +518,7 @@ test "fire imp cannot hit a hero just behind a closed iron gate" {
         }
         var ball = projectiles.Fireball{ .flight = .{ .tip = v(0, 1, 5.64), .dir = v(0, 0, 1) } };
         for (0..12) |_| {
-            const result = ball.advance(.{ .before = hero, .now = hero }, area);
+            const result = ball.advance(.{ .before = hero, .now = hero }, &.{}, area);
             if (result == .clear) continue;
             try std.testing.expect(if (open) result == .hero else result == .cover);
             break;
@@ -697,14 +771,14 @@ test "a Mold Slime pays the same total for every combination of splits" {
         for (0..splits) |_| {
             for (&g.foes, 0..) |*f, i| {
                 if (f.hp == 0 or f.kind.split() == null) continue;
-                try std.testing.expect(game_foes.hurtFoeFrom(&g, i, @intCast(f.hp / 2 + 1), g.pos, true, area) != null);
+                try std.testing.expect(game_foes.hurtFoeFrom(&g, i, @intCast(f.hp / 2 + 1), null, g.pos, true, area) != null);
                 break;
             } else return error.MissingSlime;
         }
         try std.testing.expectEqual(splits + 1, living(&g));
         try std.testing.expectEqual(@as(u16, 0), g.traveler.fragments);
         for (&g.foes, 0..) |*f, i| {
-            if (f.hp > 0) _ = game_foes.hurtFoeFrom(&g, i, @intCast(f.hp), g.pos, true, area);
+            if (f.hp > 0) _ = game_foes.hurtFoeFrom(&g, i, @intCast(f.hp), null, g.pos, true, area);
         }
         try std.testing.expectEqual(@as(u16, 20), g.traveler.fragments);
     }
@@ -792,14 +866,17 @@ test "a regal slime notices a golem wound after another healer checked the same 
 }
 
 test "the golem slam harms other foes once in its lane and respects cover and elevation" {
-    for ([_]bool{ false, true }) |blocked| {
+    for (std.enums.values(enum { open, wall, rack })) |cover| {
+        const blocked = cover != .open;
         var map = world_file.World{};
         defer map.deinit();
-        if (blocked) _ = try map.add(.{ .kind = .wall, .x = 0, .z = -1.5, .shape = .{ .w = 2, .d = 0.45, .top = 2 } });
+        if (cover == .wall) _ = try map.add(.{ .kind = .wall, .x = 0, .z = -1.5, .shape = .{ .w = 2, .d = 0.45, .top = 2 } });
+        if (cover == .rack) _ = try map.add(.{ .kind = .weapon_rack, .x = 0, .z = -2 });
         const area = try loadedArena(&map);
         defer area.destroy();
         var g = game_fixture.loneGolem(4 - GolemBlow.slam.move().leap, area);
-        g.pos = v(-5, 0, 0);
+        defer g.deinit();
+        g.pos = if (cover == .rack) zero else v(-5, 0, 0);
         const source = &g.foes[0];
         source.face = v(0, 0, 1);
         source.windUp(GolemBlow.slam.index());
@@ -815,6 +892,7 @@ test "the golem slam harms other foes once in its lane and respects cover and el
         const health = g.traveler.hp;
         game_foes.advanceFoe(&g, source, area);
         game_foes.advanceFoe(&g, source, area);
+        if (cover == .rack) try std.testing.expect(area.fragile()[0].broken);
         try std.testing.expectEqual(health, g.traveler.hp);
         try std.testing.expectEqual(source.max_hp, source.hp);
         try std.testing.expectEqual(g.foes[1].max_hp - if (blocked) @as(u8, 0) else golem_blows.get(.slam).damage, g.foes[1].hp);
@@ -850,7 +928,7 @@ test "mimic squeezes once while nearby foes step back and all other damage is bl
     other.state = .chase;
     game_harm.receiveHit(&g, other, .{ .damage = 50, .away = other.face, .crushing = true }, area);
     game_harm.loseHealth(&g, 35);
-    game_harm.hurt(&g, 25, .hit, area);
+    game_harm.hurt(&g, 25, .{ .hit = .physical }, area);
     for (0..ticksOf(grab.recover * 0.46)) |_| g.update(.{ .interact = true, .move = v(1, 0, 0) }, area);
     try std.testing.expectEqual(hp, g.traveler.hp);
     try std.testing.expectEqual(zero, g.pos);
@@ -864,6 +942,21 @@ test "mimic squeezes once while nearby foes step back and all other damage is bl
     try std.testing.expect(g.grabber() == null and g.current.action == .idle);
     game_harm.loseHealth(&g, 1);
     try std.testing.expectEqual(grab.damage + 1, hp - g.traveler.hp);
+}
+
+test "a hero freed early leaves the holder's grip open" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = @import("game_fixture.zig").loneFoe(.mimic, 1, area);
+    defer g.deinit();
+    g.traveler.tips.skipPausing();
+    const f = &g.foes[0];
+    f.windUpMove(mimic.Move, .grab);
+    f.timer = tick;
+    g.update(.{}, area);
+    try std.testing.expect(g.grabber() == f);
+    g.holdForScript();
+    try std.testing.expect(g.grabber() == null and !f.gripping());
 }
 
 test "a lethal mimic squeeze releases the hero on death or Last Stand" {

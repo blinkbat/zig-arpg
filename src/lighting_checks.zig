@@ -156,7 +156,7 @@ pub fn checkFoeLayers(r: *Renderer, area: *arena.Arena, at: V) !void {
                 const projection = render_target.activeViewProjection();
                 const screen = Renderer.screenRegion(s.camera, projection);
                 const faded = FadedFoes.project(s.actors, s.camera, &screen, side, side);
-                s.probe.drawFoesAndEffects(s.g, s.actors, s.camera, &faded, .prepare(s.g, s.actors.fade, s.area, &.{}), s.area, &screen);
+                s.probe.drawFoesAndEffects(s.g, s.actors, s.camera, &faded, .prepare(s.g, s.actors.fade, s.area, &.{}, &s.actors.shrooms), &.{}, s.area, &screen);
                 gl.rlColorMask(true, true, true, true);
                 rl.endShaderMode();
             }

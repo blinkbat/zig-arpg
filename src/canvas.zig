@@ -2,6 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const paper = @import("paper.zig");
 const wardrobe = @import("wardrobe.zig");
+const foliage = @import("foliage.zig");
 const V = rl.Vector3;
 const v = V.init;
 const Color = rl.Color;
@@ -16,6 +17,7 @@ const Recording = struct {
     vertices: *std.ArrayListUnmanaged(paper.Vertex),
     uv: rl.Vector2 = .init(0, 0),
     anchor: [3]f32 = .{ 0, 0, 0 },
+    root: ?V = null,
     failed: bool = false,
 };
 var recording: ?*Recording = null;
@@ -31,14 +33,25 @@ pub fn record(vertices: *std.ArrayListUnmanaged(paper.Vertex), comptime draw: an
 }
 
 pub const Pen = struct {
-    pub fn tri(_: Pen, a: V, b: V, c: V, color: Color) void {
+    projection: enum { none, xy, zy } = .none,
+
+    pub fn tri(self: Pen, a: V, b: V, c: V, color: Color) void {
         if (recording) |capture| {
             paper.appendTri(capture.vertices, a, b, c, color, capture.uv) catch {
                 capture.failed = true;
                 return;
             };
             const list = capture.vertices.items;
-            for (list[list.len - 3 ..]) |*vertex| vertex.anchor = capture.anchor;
+            for (list[list.len - 3 ..]) |*vertex| {
+                vertex.anchor = switch (self.projection) {
+                    .none => capture.anchor,
+                    .xy => .{ vertex.p.x, vertex.p.y, paper.material_anchor_offset + 1 },
+                    .zy => .{ vertex.p.z, vertex.p.y, paper.material_anchor_offset + 1 },
+                };
+                const root = capture.root orelse continue;
+                vertex.arm = vertex.p.distance(root);
+                vertex.stem = foliage.stemFrom(root, vertex.p);
+            }
         } else rl.drawTriangle3D(a, b, c, color);
     }
 };
@@ -55,6 +68,11 @@ pub fn texCoord(u: f32, w: f32) void {
 // Immediate drawing has no anchor attribute.
 pub fn setAnchor(at: [3]f32) void {
     if (recording) |capture| capture.anchor = at;
+}
+
+// Triangles recorded until the root clears sway from it with the wind and footsteps.
+pub fn setRoot(root: ?V) void {
+    if (recording) |capture| capture.root = root;
 }
 
 pub fn quad(a: V, b: V, c: V, d: V, color: Color) void {

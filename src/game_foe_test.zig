@@ -101,6 +101,19 @@ test "rewinding a moving foe uses its earlier root and heading" {
     try std.testing.expectEqual(v(0, 0, 1), previous.face);
 }
 
+test "replacing foes clears lingering gas and lantern roots" {
+    var yard = world_file.World{};
+    defer yard.deinit();
+    const area = try loadedArena(&yard);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.gas[0] = .{ .pos = zero, .remaining = 1 };
+    g.hazards.root = 1;
+    g.placeFoes(&.{}, area);
+    try std.testing.expect(g.gas[0].remaining == 0 and !g.hazards.rooted());
+}
+
 test "twinned centipede bites with either head and commits a lunge along its heading" {
     var yard = world_file.World{};
     defer yard.deinit();
@@ -984,7 +997,7 @@ test "defeating one Mother Lantern leaves the other's spit and silk active" {
     const shots = g.hazards.gobs.constSlice();
     try std.testing.expect(shots[0].doused != null and shots[1].doused == null);
     const target = hazard_model.Target{ .pos = g.pos, .radius = arena.actor_radius, .dodging = false, .vulnerable = true };
-    for (0..ticksOf(2)) |_| _ = g.hazards.step(target, area, &g.fx);
+    for (0..ticksOf(2)) |_| _ = g.hazards.step(target, &.{}, area, &g.fx);
     try std.testing.expect(g.hazards.rooted());
     try std.testing.expectEqual(1, g.hazards.puddles.len);
     try std.testing.expect(g.hazards.puddles.constSlice()[0].burns());
@@ -1114,14 +1127,14 @@ test "a neutral foe staggered at rest by another foe settles again, and a hit fr
     var g = besideNeutralToad(area);
     defer g.deinit();
     const f = &g.foes[0];
-    _ = game_foes.hurtFoeFrom(&g, 0, f.max_hp / 2, v(4, 0, 0), true, area);
+    _ = game_foes.hurtFoeFrom(&g, 0, f.max_hp / 2, null, v(4, 0, 0), true, area);
     try std.testing.expectEqual(.stagger, f.state);
     for (0..ticksOf(2)) |_| {
         g.advanceFoe(f, area);
         try std.testing.expect(distXZ(f.pos, f.home) < 0.6);
     }
     try std.testing.expectEqual(.idle, f.state);
-    _ = game_foes.hurtFoeFrom(&g, 0, f.max_hp / 4, v(4, 0, 0), true, area);
+    _ = game_foes.hurtFoeFrom(&g, 0, f.max_hp / 4, null, v(4, 0, 0), true, area);
     f.provoke();
     for (0..ticksOf(2)) |_| g.advanceFoe(f, area);
     try std.testing.expect(f.state != .idle and f.state != .returning);

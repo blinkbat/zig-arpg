@@ -252,7 +252,10 @@ const Anchor = enum(u2) {
     }
 };
 
+const Atmosphere = enum { murkwater };
+
 const Cut = struct {
+    atmosphere: ?Atmosphere = null,
     title: map_names.Name,
     path: Path,
     side: Side,
@@ -397,6 +400,11 @@ pub const Set = struct {
         return s.faces.items[s.containing(point) orelse return null].title;
     }
 
+    pub fn atmosphere(s: *const Set, index: ?usize) ?Atmosphere {
+        const face = index orelse return null;
+        return if (face == 0) null else s.cuts.items[face - 1].atmosphere;
+    }
+
     pub fn crossedEdge(s: *const Set, index: usize, outside: Point, inside: Point) Direction {
         const face = &s.faces.items[index];
         if (face.outline.contains(outside)) {
@@ -443,7 +451,6 @@ pub const Set = struct {
         return if (outer.distance <= @as(f64, reach) * reach) outer.point else null;
     }
 
-    // An end slides along the outline it divides, and later borders ending on this one stay attached.
     pub fn reshape(s: *const Set, floor: terrain_grid.Floor, index: usize, edit: PathEdit) !Set {
         var next = try s.clone();
         errdefer next.deinit();
@@ -603,13 +610,20 @@ pub const Set = struct {
         s.faces.items[index].title = title;
     }
 
-    const BorderRecord = struct { title: []const u8, path: []const Point, side: Side, anchors: ?[2]Anchor = null };
+    const BorderRecord = struct {
+        title: []const u8,
+        path: []const Point,
+        side: Side,
+        anchors: ?[2]Anchor = null,
+        atmosphere: ?Atmosphere = null,
+    };
 
     pub fn readBorder(s: *Set, raw: []const u8, floor: terrain_grid.Floor) !void {
         const parsed = try std.json.parseFromSlice(BorderRecord, gpa, raw, .{});
         defer parsed.deinit();
         if (!map_names.validTitle(parsed.value.title)) return error.InvalidAreaBorder;
         try s.addCut(floor, map_names.boundedName(parsed.value.title), try Path.fromSlice(parsed.value.path), parsed.value.side, parsed.value.anchors);
+        s.cuts.items[s.cuts.items.len - 1].atmosphere = parsed.value.atmosphere;
     }
 
     pub fn write(s: *const Set, floor: terrain_grid.Floor, out: anytype) !void {
@@ -623,6 +637,7 @@ pub const Set = struct {
                 .path = path.constSlice(),
                 .side = cut.side,
                 .anchors = if (cut.side == .inside or std.meta.eql(inferred, cut.anchors)) null else cut.anchors,
+                .atmosphere = cut.atmosphere,
             }, out);
         }
     }

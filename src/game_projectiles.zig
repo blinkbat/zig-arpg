@@ -1,13 +1,16 @@
+const std = @import("std");
 const rl = @import("raylib");
 const game = @import("game.zig");
 const progression = @import("progression.zig");
 const game_attack = @import("game_attack.zig");
+const game_foes = @import("game_foes.zig");
 const game_harm = @import("game_harm.zig");
 const game_hook = @import("game_hook.zig");
+const props = @import("game_props.zig");
 const game_surroundings = @import("game_surroundings.zig");
 const projectiles = @import("projectile.zig");
 const foe_model = @import("foe.zig");
-const arc = @import("arc.zig");
+const foe_kind = @import("foe_kind.zig");
 const arena = @import("arena.zig");
 const bow = @import("bow.zig");
 const combat = @import("combat.zig");
@@ -42,10 +45,11 @@ const Capstone = progression.Capstone;
 
 pub fn fireArrow(g: *Game, shot: *const BowShot, area: *arena.Arena) void {
     if (g.traveler.arrows == 0) return;
+    @import("sound_bank.zig").emit(.bow_shot);
     g.traveler.arrows -= 1;
     game_harm.jolt(&g.feel, .{ .high = shot.weight.rumble });
     const arrow = nocked(g, shot);
-    if (!clearLaunch(&g.fx, bowBore(g, arrow), arrow.flight.tip, arrow.flight.dir.negate(), arrow_sparks, area)) return;
+    if (!launch(&g.fx, bowBore(g, arrow), arrow.flight.tip, arrow.flight.dir.negate(), .arrow, area).clear) return;
     g.shots.appendAssumeCapacity(arrow);
 }
 
@@ -76,11 +80,11 @@ pub fn advanceProjectiles(g: *Game, before: V, area: *arena.Arena, can_hit: bool
     advanceArrows(g, area, can_hit);
     advanceFirebolts(g, area, can_hit);
     game_hook.advance(g, area, can_hit);
-    arc.advance(&g.arcs);
     advanceSpines(g, before, area, can_hit);
     advanceFireballs(g, before, area, can_hit);
     advanceHazards(g, area, can_hit);
     advanceFungi(g, area, can_hit);
+    advancePods(g, area, can_hit);
 }
 
 fn hazardTarget(g: *const Game, can_hit: bool) ?hazard_model.Target {
@@ -98,15 +102,34 @@ pub fn advanceFungi(g: *Game, area: *arena.Arena, can_hit: bool) void {
     for (out.gas.constSlice()) |at| game_surroundings.releaseGas(&g.gas, g.fx.random(), .spores, at, area);
     if (out.tremor) |tremor| game_harm.groundImpact(g, tremor);
     const struck = out.struck orelse return;
-    const blow = foe_model.fungal_blows.get(struck.move);
-    game_harm.receiveHit(g, null, .{ .damage = blow.damage, .away = struck.away, .crushing = blow.crushing }, area);
+    game_harm.receiveHit(g, null, struck.blow.hit(struck.away), area);
+}
+
+pub fn advancePods(g: *Game, area: *arena.Arena, can_hit: bool) void {
+    const foes: []const Foe = if (can_hit) &g.foes else &.{};
+    const volley = foe_model.shambler_blows.get(.volley);
+    const out = g.pods.step(hazardTarget(g, can_hit), foes, area, &g.fx);
+    for (out.splashes.constSlice()) |splash| {
+        game_surroundings.catchKegs(splash.foot, splash.reach, area);
+        if (can_hit) game_surroundings.hurtFoesIn(g, .{ .splash = splash }, volley.damage, area);
+        props.blast(&g.fx, area, splash.foot, splash.reach);
+    }
+    if (out.tremor) |tremor| game_harm.groundImpact(g, tremor);
+    if (out.struck) |away| game_harm.receiveHit(g, null, volley.hit(away), area);
 }
 
 pub fn advanceHazards(g: *Game, area: *arena.Arena, can_hit: bool) void {
-    const out = g.hazards.step(hazardTarget(g, can_hit), area, &g.fx);
-    if (out.struck) |away| game_harm.receiveHit(g, null, .{ .damage = foe_model.Lantern.blows.get(.spit).damage, .away = away, .crushing = false }, area);
+    const foes: []const Foe = if (can_hit) &g.foes else &.{};
+    const spit = foe_model.Lantern.blows.get(.spit);
+    const out = g.hazards.step(hazardTarget(g, can_hit), foes, area, &g.fx);
+    if (can_hit) {
+        for (out.splashes.constSlice()) |splash| game_surroundings.hurtFoesIn(g, .{ .splash = splash }, spit.damage, area);
+        if (out.sears) searFoes(g, area);
+    }
+    for (out.landings.constSlice()) |foot| props.blast(&g.fx, area, foot, hazard_model.Gob.splash);
+    if (out.struck) |away| game_harm.receiveHit(g, null, spit.hit(away), area);
     if (out.burn != 0 and g.state == .playing) {
-        game_harm.hurt(g, out.burn, .exposure, area);
+        game_harm.hurt(g, out.burn, .{ .exposure = spit.damage_type }, area);
         g.fx.burst(.goo, g.pos, zero, 6, 0.4);
         game_harm.jolt(&g.feel, .{ .shake = 0.12, .low = 0.25, .high = 0.2 });
     }
@@ -114,6 +137,16 @@ pub fn advanceHazards(g: *Game, area: *arena.Arena, can_hit: bool) void {
         if (g.current.action != .stagger) g.endAction();
         g.queue.clear();
         game_harm.jolt(&g.feel, .{ .shake = 0.2, .low = 0.5, .high = 0.35 });
+    }
+}
+
+fn searFoes(g: *Game, area: *arena.Arena) void {
+    var newborn = std.StaticBitSet(foe_kind.slots).initEmpty();
+    for (&g.foes, 0..) |*foe, i| {
+        if (foe.hp == 0 or newborn.isSet(i) or foe.tune().gait == .float) continue;
+        const pool = g.hazards.poolUnder(foe, i, area) orelse continue;
+        g.fx.burst(.goo, foe.pos, zero, 6, 0.4);
+        if (game_foes.hurtFoeFrom(g, i, hazard_model.foe_burn_damage, null, pool.pos, false, area)) |child| newborn.set(child);
     }
 }
 
@@ -152,6 +185,7 @@ pub fn advanceArrows(g: *Game, area: *arena.Arena, can_hit: bool) void {
         const passage = passFires(g, from, arrow.flight.tip, arrow.seeker(), area);
         arrow.crossed(&passage, foes, area);
         if (arrow.burning()) area.kindleKegs(from, arrow.flight.tip, arena.Keg.brush);
+        props.shot(&g.fx, area, from, arrow.flight.tip, 0.04);
         trailCharge(g, arrow);
         switch (outcome) {
             .clear => {},
@@ -166,32 +200,37 @@ pub fn advanceArrows(g: *Game, area: *arena.Arena, can_hit: bool) void {
     }
 }
 
-pub fn spellTip(g: *Game, area: *arena.Arena) ?V {
-    const tip = game_attack.castPoint(g);
-    return if (clearLaunch(&g.fx, combat.torso(g.pos), tip, g.aimProjectile(tip, Firebolt.pitch).negate(), bolt_sparks, area)) tip else null;
-}
+const launch_radius = 0.06;
 
 pub fn clearLaunch(effects: *fx.Effects, bore: V, tip: V, back: V, sparks: Sparks, area: *arena.Arena) bool {
-    if (area.clearStrike(bore, tip)) return true;
-    sparksAt(effects, Flight.coveredTip(bore, tip, area), back, sparks);
+    const end = Flight.blockedTip(bore, tip, area) orelse return true;
+    sparksAt(effects, end, back, sparks);
     return false;
+}
+
+fn launch(effects: *fx.Effects, bore: V, tip: V, back: V, shot: std.meta.Tag(arena.Arena.Seeker), area: *arena.Arena) struct { clear: bool, end: V } {
+    const blocked = Flight.blockedTip(bore, tip, area);
+    const end = blocked orelse tip;
+    if (shot == .firebolt) area.kindleKegs(bore, end, arena.Keg.brush);
+    props.shot(effects, area, bore, end, launch_radius);
+    if (blocked != null) sparksAt(effects, end, back, if (shot == .firebolt) bolt_sparks else arrow_sparks);
+    return .{ .clear = blocked == null, .end = end };
 }
 
 pub fn fireBolt(g: *Game, area: *arena.Arena) void {
     const chest = combat.torso(g.pos);
     const aimed = g.target != null;
+    @import("sound_bank.zig").emit(.firebolt);
     var tip = game_attack.castPoint(g);
     var dir = g.aimProjectile(tip, Firebolt.pitch);
     if (!aimed) if (Firebolt.ignitable(chest, g.face, Firebolt.reach, &g.foes, area)) |mark| {
         dir = mark.subtract(chest).normalize();
         tip = chest.add(dir.scale(combat.spell_reach));
     };
-    const clear = clearLaunch(&g.fx, chest, tip, dir.negate(), bolt_sparks, area);
-    const end = if (clear) tip else Flight.coveredTip(chest, tip, area);
-    const passage = passFires(g, chest, end, .firebolt, area);
-    area.kindleKegs(chest, end, arena.Keg.brush);
-    if (!clear) return;
-    const damage = game_attack.spellDamage(g, hero_action.spellTuning(.firebolt, false));
+    const fired = launch(&g.fx, chest, tip, dir.negate(), .firebolt, area);
+    const passage = passFires(g, chest, fired.end, .firebolt, area);
+    if (!fired.clear) return;
+    const damage = game_attack.spellDamage(g, hero_action.spellTuning(.firebolt));
     var bolt = Firebolt{ .flight = .{ .tip = tip, .dir = dir }, .damage = damage, .aimed = aimed };
     if (passage.switches) bolt.steer(&g.foes, area);
     g.firebolts.appendAssumeCapacity(bolt);
@@ -205,6 +244,7 @@ pub fn advanceFirebolts(g: *Game, area: *arena.Arena, can_hit: bool) void {
         const result = bolt.advance(foes, area);
         const passage = passFires(g, from, bolt.flight.tip, .firebolt, area);
         area.kindleKegs(from, bolt.flight.tip, arena.Keg.brush);
+        props.shot(&g.fx, area, from, bolt.flight.tip, 0.06);
         if (result == .clear) {
             if (passage.switches) bolt.steer(foes, area);
             continue;
@@ -226,7 +266,10 @@ pub fn fireSpine(g: *Game, f: *const Foe, area: *arena.Arena) void {
     const tip = f.spitterPose(g.time).muzzle();
     const dir = v(f.face.x * @cos(f.spine_pitch), @sin(f.spine_pitch), f.face.z * @cos(f.spine_pitch));
     const bore = v(f.pos.x, tip.y, f.pos.z);
-    if (!area.clearStrike(bore, tip)) return;
+    if (Flight.blockedTip(bore, tip, area)) |end| {
+        props.shot(&g.fx, area, bore, end, launch_radius);
+        return;
+    }
     g.spines.appendAssumeCapacity(.{ .flight = .{ .tip = tip, .dir = dir } });
     sparksAt(&g.fx, tip, dir, spine_launch_sparks);
 }
@@ -237,12 +280,14 @@ pub fn projectileTarget(g: *const Game, before: V, can_hit: bool) ?projectiles.H
 }
 
 pub fn advanceFireballs(g: *Game, before: V, area: *arena.Arena, can_hit: bool) void {
+    const foes: []const Foe = if (can_hit) &g.foes else &.{};
     var i = g.fireballs.len;
     while (projectiles.nextFlying(&g.fireballs, &i, projectiles.Fireball.vanish)) |ball| {
         const from = ball.flight.tip;
-        const event = ball.advance(projectileTarget(g, before, can_hit), area);
+        const event = ball.advance(projectileTarget(g, before, can_hit), foes, area);
         const at = ball.flight.tip;
         area.kindleKegs(from, at, projectiles.Fireball.radius);
+        props.shot(&g.fx, area, from, at, projectiles.Fireball.radius);
         const dir = ball.flight.dir;
         switch (event) {
             .clear => if (g.fx.random().float(f32) < 27 * tick) {
@@ -253,14 +298,13 @@ pub fn advanceFireballs(g: *Game, before: V, area: *arena.Arena, can_hit: bool) 
                 g.fx.burstAt(.spark, foot, dir.scale(0.15), 16, 1.13);
                 g.fx.cinders(foot, dir.scale(0.48), 12, 1.74);
             },
-            .cover, .hero, .expired => {
+            .cover, .hero, .expired, .foe => {
                 const recoil = if (event == .expired) dir.scale(0.55) else dir.negate();
                 g.fx.cinders(at, recoil, 25, 2.1);
                 g.fx.burstAt(.spark, at, recoil.scale(0.45), 14, 1.21);
-                if (event == .hero) {
-                    const blow = foe_model.imp_blows.get(.throw);
-                    game_harm.receiveHit(g, null, .{ .damage = blow.damage, .away = dir, .crushing = false, .afflictions = .{ .burning = blow.burning } }, area);
-                }
+                const blow = foe_model.imp_blows.get(.throw);
+                if (event == .hero) game_harm.receiveHit(g, null, blow.hit(dir), area);
+                if (event == .foe) _ = game_foes.hurtFoeFrom(g, event.foe.index, blow.damage, .fire, from, true, area);
             },
         }
     }
@@ -269,13 +313,16 @@ pub fn advanceFireballs(g: *Game, before: V, area: *arena.Arena, can_hit: bool) 
 pub fn advanceSpines(g: *Game, before: V, area: *arena.Arena, can_hit: bool) void {
     var i = g.spines.len;
     while (projectiles.nextFlying(&g.spines, &i, Spine.vanish)) |spine| {
-        switch (spine.advance(projectileTarget(g, before, can_hit), area)) {
+        const from = spine.flight.tip;
+        const event = spine.advance(projectileTarget(g, before, can_hit), area);
+        props.shot(&g.fx, area, from, spine.flight.tip, 0.04);
+        switch (event) {
             .clear => {},
             .cover => sparksAt(&g.fx, spine.flight.tip, spine.flight.dir.negate(), spine_cover_sparks),
             .hero => {
                 sparksAt(&g.fx, spine.flight.tip, spine.flight.dir.negate(), spine_hit_sparks);
                 const away = spine.flight.headingXZ();
-                game_harm.receiveHit(g, null, .{ .damage = spine_blow.damage, .away = away, .crushing = false }, area);
+                game_harm.receiveHit(g, null, spine_blow.hit(away), area);
             },
         }
     }

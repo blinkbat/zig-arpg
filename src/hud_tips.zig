@@ -39,9 +39,9 @@ pub fn tipPanel(w: f32, h: f32, height: f32) rl.Rectangle {
 pub fn tipHeight(tip: sim.Game.Tutorial, g: *const sim.Game) f32 {
     return switch (tip) {
         .sword => sword_tip_height,
-        .bow, .buckler => sword_tip_height + tip_paragraph,
+        .bow, .buckler, .empty_flask => sword_tip_height + tip_paragraph,
         .dodge => dodge_tip_height,
-        .damage => if (g.traveler.selected_flask == .life) damage_tip_height else switch_flask_tip_height,
+        .damage => if (g.traveler.belt.current() == .life) damage_tip_height else switch_flask_tip_height,
     };
 }
 
@@ -130,24 +130,32 @@ fn equipmentPrompt(comptime pad: bool) [:0]const u8 {
 }
 
 pub fn pickupSteps(comptime item: map_items.Item, pad: bool) [6][:0]const u8 {
-    const steps: [4][:0]const u8 = switch (item) {
-        .bow => .{
+    const ready = [2][:0]const u8{
+        "Remember to ready it from the",
+        controls.byPad(pad, equipmentPrompt),
+    };
+    return switch (item) {
+        .bow => [4][:0]const u8{
             "Each shot uses one arrow.",
             tipPrompt(pad, "Press ", bindings.attack, " for a quick shot."),
             bindings.heavy.hold(pad, " to charge, then release"),
             "for a stronger shot that flies farther.",
-        },
-        .buckler => .{
+        } ++ ready,
+        .buckler => [4][:0]const u8{
             bindings.guard.hold(pad, " to block attacks from the front."),
             "Each block costs stamina.",
             tipPrompt(pad, "Press ", bindings.parry, " just before impact to parry."),
             "A successful parry restores stamina.",
+        } ++ ready,
+        .empty_flask => .{
+            "Each one adds a flask charge, filled",
+            "when you rest at a crystal.",
+            "Choose Allot flasks there to split",
+            "charges between life and mana.",
+            tipPrompt(pad, "Switch flasks with ", bindings.cycle_item, ","),
+            tipPrompt(pad, "then drink with ", bindings.use_item, "."),
         },
         else => unreachable,
-    };
-    return steps ++ [2][:0]const u8{
-        "Remember to ready it from the",
-        controls.byPad(pad, equipmentPrompt),
     };
 }
 
@@ -187,17 +195,19 @@ pub fn dodgeTip(view: hud.View, pad: bool, height: f32, alpha: f32) void {
     tipDismiss(box, pad, alpha);
 }
 
-pub fn damageTip(font: rl.Font, view: hud.View, pad: bool, height: f32, flask: hero_action.Flask, alpha: f32) void {
+pub fn damageTip(font: rl.Font, view: hud.View, pad: bool, height: f32, belt: @import("consumables.zig").Belt, alpha: f32) void {
     if (alpha == 0) return;
     const box = tipFrame(view, height, alpha);
     art.flaskIcon(hud.blood_edge, box.x + tip_icon.x, box.y + tip_icon.y, 42, 1, alpha);
     const text_color = art.faded(hud.ivory, alpha);
     tipHeading(font, box, "You've taken damage.", text_color);
-    if (flask == .mana) {
+    if (belt.slotOf(.life) == null) {
+        tipLines(box, tip_headed_top, &.{ "When safe, open Equipment in the Tome", "and put a Life flask on your belt." }, text_color);
+    } else if (belt.current() != .life) {
         tipLines(box, tip_headed_top, &.{
-            tipPrompt(pad, "Switch to your Life flask by pressing ", bindings.cycle_flask, ","),
-            tipPrompt(pad, "then use it with ", bindings.drink_flask, "."),
+            tipPrompt(pad, "Cycle to your Life flask with ", bindings.cycle_item, ","),
+            tipPrompt(pad, "then use it with ", bindings.use_item, "."),
         }, text_color);
-    } else tipLines(box, tip_headed_top, &.{tipPrompt(pad, "You can use a flask by pressing ", bindings.drink_flask, ".")}, text_color);
+    } else tipLines(box, tip_headed_top, &.{tipPrompt(pad, "You can use a flask by pressing ", bindings.use_item, ".")}, text_color);
     tipDismiss(box, pad, alpha);
 }

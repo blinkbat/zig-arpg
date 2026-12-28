@@ -1,4 +1,20 @@
+const enum_fields = @import("enum_fields.zig");
+const LocalWeather = @import("placement.zig").LocalWeather;
+
 pub const Climate = enum { clear, showers, cave };
+pub const Options = struct {
+    pub const Cycle = enum { running, fixed };
+    pub const minutes_range = [2]f32{ 1, 60 };
+    pub const default_minutes = 8.5;
+    pub const fixed_default_hour = 12;
+
+    weather: LocalWeather = .map,
+    night_weather: LocalWeather = .map,
+    cycle: Cycle = .running,
+    hour: ?u8 = null,
+    day_minutes: f32 = default_minutes,
+};
+
 pub const Start = struct { x: f32 = 0, z: f32 = 0, yaw: f32 = 0 };
 
 pub const Skybox = struct {
@@ -22,9 +38,7 @@ pub const Skybox = struct {
         }
 
         pub fn value(c: Channel, sky: anytype) @TypeOf(&sky.red) {
-            return switch (c) {
-                inline else => |tag| &@field(sky, @tagName(tag)),
-            };
+            return enum_fields.at(sky, c);
         }
     };
 

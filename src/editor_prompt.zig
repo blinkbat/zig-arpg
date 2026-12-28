@@ -269,13 +269,114 @@ pub const OpenMap = struct {
     }
 };
 
+pub const LootTarget = struct {
+    map: map_names.Name = map_names.no_name,
+    id: u32,
+    item: map_items.Item,
+    kind: @import("placement.zig").Kind,
+    x: f32,
+    z: f32,
+
+    pub fn open(target: LootTarget, e: *editor.Editor, area: *arena.Arena) !void {
+        try e.openChecked(target.map.constSlice(), area, target);
+    }
+
+    pub fn validate(target: LootTarget, map: *const @import("world.zig").World) !void {
+        const at = map.at(target.id) orelse return error.PlacementChanged;
+        if (at.kind != target.kind or at.x != target.x or at.z != target.z or at.loot.count(target.item) == 0)
+            return error.PlacementChanged;
+    }
+
+    pub fn focus(target: LootTarget, e: *editor.Editor, p: *Panel) void {
+        e.select(target.id, false);
+        e.focus();
+        p.tab = .object;
+    }
+};
+
 pub const ItemPick = struct {
     id: ?u32,
     action: editor.Action,
     loot: map_items.Loot,
+    initial: map_items.Loot = .default,
+    placements: std.EnumArray(map_items.Item, std.ArrayListUnmanaged(LootTarget)) = .initFill(.{}),
+    selected: ?map_items.Item = null,
+    index: usize = 0,
+    partial: bool = false,
+
+    const gpa = std.heap.page_allocator;
+    const columns = 3;
+    const column_gap = 8;
+    const column_width = 232;
+
+    pub fn init(e: *const editor.Editor, id: ?u32, action: editor.Action, loot: map_items.Loot) !ItemPick {
+        var pick = ItemPick{ .id = id, .action = action, .loot = loot, .initial = loot };
+        errdefer pick.deinit();
+        try pick.scan(e, map_names.no_name, &e.map);
+        const names = e.store.listFolder(gpa, map_files.isFixture(e.name.constSlice())) catch {
+            pick.partial = true;
+            return pick;
+        };
+        defer map_files.freeNames(gpa, names);
+        for (names) |name| {
+            if (e.localDestination(name)) continue;
+            var map = e.store.load(name) catch {
+                pick.partial = true;
+                continue;
+            };
+            defer map.deinit();
+            try pick.scan(e, map_names.boundedName(name), &map);
+        }
+        return pick;
+    }
+
+    pub fn deinit(pick: *ItemPick) void {
+        for (&pick.placements.values) |*list| list.deinit(gpa);
+    }
+
+    pub fn scan(pick: *ItemPick, e: *const editor.Editor, name: map_names.Name, map: *const @import("world.zig").World) !void {
+        for (map.placements.items) |*at| {
+            if (!at.kind.holdsItem()) continue;
+            if (name.len == 0 and (if (pick.id) |target| at.id == target else e.selected(at.id))) continue;
+            for (map_items.Loot.items) |item| {
+                if (at.loot.count(item) == 0) continue;
+                try pick.add(.{ .map = name, .id = at.id, .kind = at.kind, .x = at.x, .z = at.z, .item = item });
+            }
+        }
+    }
+
+    pub fn add(pick: *ItemPick, target: LootTarget) !void {
+        try pick.placements.getPtr(target.item).append(gpa, target);
+        if (pick.selected == null or (pick.loot.count(pick.selected.?) == 0 and pick.loot.count(target.item) != 0))
+            pick.selected = target.item;
+    }
+
+    pub fn matches(pick: *const ItemPick, item: map_items.Item) []const LootTarget {
+        return pick.placements.get(item).items;
+    }
+
+    pub fn box(view: hud.View) rl.Rectangle {
+        const count: f32 = @floatFromInt(std.math.divCeil(usize, map_items.Loot.items.len, columns) catch unreachable);
+        const w = 2 * prompt_inset + columns * column_width + (columns - 1) * column_gap;
+        const h = @max(prompt_h, list_top + count * list_pitch + 76 + prompt_footer);
+        return .init((view.w - w) / 2, (view.h - h) / 2, w, h);
+    }
+
+    pub fn itemButton(frame: rl.Rectangle, i: usize) rl.Rectangle {
+        return ui.cell(listRow(frame, i / columns), column_gap, columns, i % columns);
+    }
 
     fn ready(pick: *const ItemPick) bool {
         return pick.loot.total() != 0;
+    }
+
+    pub fn goButton(frame: rl.Rectangle) rl.Rectangle {
+        return .init(frame.x + frame.width - prompt_inset - 228, frame.y + frame.height - prompt_footer - 56, 228, ui.large_button_height);
+    }
+
+    pub fn placementStep(frame: rl.Rectangle, next: bool) rl.Rectangle {
+        const go = goButton(frame);
+        return editor_panel.groupStep(.init(frame.x, go.y, go.x - frame.x - 8, go.height), next);
     }
 
     pub fn update(pick: *ItemPick, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
@@ -292,32 +393,88 @@ pub const ItemPick = struct {
             return .none;
         }
         for (std.enums.values(map_items.Item), 0..) |item, i| {
-            const plus = ui.stepAt(c.mouse, itemButton(c.box, i), lootStep) orelse continue;
-            const count = pick.loot.count(item);
-            pick.loot.set(item, if (plus) count +| 1 else count -| 1);
-            break;
+            const row = itemButton(c.box, i);
+            if (!rl.checkCollisionPointRec(c.mouse, row)) continue;
+            if (pick.selected != item) {
+                pick.selected = item;
+                pick.index = 0;
+            }
+            if (ui.stepAt(c.mouse, row, lootStep)) |plus| {
+                const count = pick.loot.count(item);
+                pick.loot.set(item, if (plus) count +| 1 else count -| 1);
+            }
+            return .none;
+        }
+        const targets = pick.matches(pick.selected orelse return .none);
+        if (targets.len == 0) return .none;
+        if (targets.len > 1) {
+            if (ui.stepAt(c.mouse, c.box, placementStep)) |next|
+                pick.index = @import("calc.zig").wrapStep(pick.index, targets.len, next);
+        }
+        if (pick.ready() and rl.checkCollisionPointRec(c.mouse, goButton(c.box))) {
+            const target = targets[pick.index];
+            if (!pick.loot.eql(pick.initial)) try e.setLoot(pick.id, pick.loot);
+            p.closePrompt();
+            if (target.map.len != 0) return .{ .transition = .{ .placement = target } };
+            target.focus(e, p);
         }
         return .none;
     }
 
     pub fn draw(pick: *const ItemPick, c: PromptPaint) void {
         promptTitle(c.font, c.box, pick.action.label());
+        const legend: [:0]const u8 = if (pick.partial) "Placed elsewhere   Some maps could not be checked" else "Placed elsewhere   Select an item to find it";
+        const header = promptRow(c.box, c.box.y + 18, Size.title);
+        const x = hud.alignX(c.font, legend, header.x + header.width, Size.small, 0, .right);
+        ui.currentMark(header, x - header.x - 10, 7, false);
+        text(c.font, legend, x, ui.middleY(header, Size.small), Size.small, pen);
         for (std.enums.values(map_items.Item), 0..) |item, i| {
             const row = itemButton(c.box, i);
             const count = pick.loot.count(item);
             const colors = ui.rowColors(count != 0);
             const minus = lootStep(row, false);
-            const size = @import("dialog_view.zig").fit(c.font, item.name(), Size.body, minus.x - row.x - 12);
-            ui.labeledTile(c.font, row, item.name(), 8, colors, size);
+            const size = hud.fitSize(c.font, item.name(), Size.body, minus.x - row.x - 18);
+            ui.labeledTile(c.font, row, item.name(), 14, colors, size);
+            if (pick.matches(item).len != 0) ui.currentMark(row, 4, 5, count != 0);
             ui.stepButtons(c.font, row, lootStep, colors);
             const count_text = text_format.Format("{d}", .{u8});
             var count_buf: count_text.Buffer = undefined;
             const label = count_text.print(&count_buf, .{count});
             const bounds = rl.Rectangle.init(minus.x + minus.width, row.y, lootStep(row, true).x - (minus.x + minus.width), row.height);
-            const count_size = @import("dialog_view.zig").fit(c.font, label, Size.small, bounds.width - 2);
+            const count_size = hud.fitSize(c.font, label, Size.small, bounds.width - 2);
             text(c.font, label, ui.centeredX(c.font, bounds, label, count_size), ui.middleY(bounds, count_size), count_size, colors.ink);
         }
+        pick.drawPlacement(c);
         c.drawAnswers("Apply", pick.ready());
+    }
+
+    fn drawPlacement(pick: *const ItemPick, c: PromptPaint) void {
+        const go = goButton(c.box);
+        const x = c.box.x + prompt_inset;
+        const item = pick.selected orelse {
+            text(c.font, if (pick.partial) "No placements found in checked maps" else "No other placements", x, ui.middleY(go, Size.body), Size.body, moss_ink);
+            return;
+        };
+        const targets = pick.matches(item);
+        var buf: [192]u8 = undefined;
+        if (targets.len == 0) {
+            const label = std.fmt.bufPrintZ(&buf, "{s}   {s}", .{ item.name(), if (pick.partial) "No matches in checked maps" else "No other placements" }) catch unreachable;
+            text(c.font, label, x, ui.middleY(go, Size.body), Size.body, pen);
+            return;
+        }
+        const target = targets[pick.index];
+        const heading = std.fmt.bufPrintZ(&buf, "{s}   {d} of {d}", .{ item.name(), pick.index + 1, targets.len }) catch unreachable;
+        text(c.font, heading, x, go.y - 6, Size.button, pen);
+        const location = std.fmt.bufPrintZ(&buf, "{s}  ({d:.1}, {d:.1})   {s}", .{
+            if (target.kind == .chest) "Chest" else "Pickup", target.x, target.z, if (target.map.len == 0) "This map" else target.map.constSlice(),
+        }) catch unreachable;
+        var clipped: [192]u8 = undefined;
+        text(c.font, fitName(c.font, &clipped, location, placementStep(c.box, false).x - x - 8, Size.small), x, go.y + 20, Size.small, moss_ink);
+        if (targets.len > 1) {
+            button(c.font, placementStep(c.box, false), "<", ui.secondary, Size.button);
+            button(c.font, placementStep(c.box, true), ">", ui.secondary, Size.button);
+        }
+        button(c.font, go, if (pick.loot.eql(pick.initial)) "Go to placement" else "Apply and go to placement", if (pick.ready()) ui.secondary else ui.quiet, Size.button);
     }
 };
 
@@ -340,7 +497,7 @@ pub const UnsavedPrompt = struct {
         text(c.font, switch (destination) {
             .leave => "Save the map and models before leaving?",
             .quit => "Save the map and models before quitting?",
-            .open => "Save the current map before opening another?",
+            .open, .placement => "Save the current map before opening another?",
             .new => "Save the current map before creating another?",
         }, c.box.x + prompt_inset, c.box.y + 70, Size.body, moss_ink);
         for (std.enums.values(LeaveChoice), 0..) |choice, i| button(c.font, promptButton(c.box, i, leave_choices), ui.tagTitle(choice), switch (choice) {
@@ -382,13 +539,16 @@ pub const Prompt = union(enum) {
     favorite_menu: FavoriteMenu,
     remove_favorite: RemoveFavorite,
 
+    pub fn frame(p: Prompt, view: hud.View) rl.Rectangle {
+        return if (p == .item) ItemPick.box(view) else promptBox(view);
+    }
+
     pub fn dismissible(p: Prompt) bool {
         return p == .menu or p == .item or p == .favorite_menu;
     }
 
     const Entry = struct { value: *map_names.Name, rules: text_edit.Rules, row: rl.Rectangle };
 
-    // The one name field a prompt can hold.
     pub fn entry(p: *Prompt, box: rl.Rectangle) ?Entry {
         return switch (p.*) {
             .title => |*title| .{ .value = &title.text, .rules = .line, .row = linkInput(box, 0) },
@@ -608,6 +768,10 @@ pub const prompt_h: f32 = 340;
 
 pub const prompt_inset: f32 = 20;
 
+const prompt_footer: f32 = 56;
+const list_top: f32 = 56;
+const list_pitch: f32 = 28;
+
 pub fn promptRow(box: rl.Rectangle, y: f32, h: f32) rl.Rectangle {
     return rl.Rectangle.init(box.x + prompt_inset, y, box.width - 2 * prompt_inset, h);
 }
@@ -621,7 +785,7 @@ pub fn promptBox(view: hud.View) rl.Rectangle {
 }
 
 pub fn promptButton(box: rl.Rectangle, i: usize, count: usize) rl.Rectangle {
-    return ui.cell(promptRow(box, box.y + box.height - 56, ui.large_button_height), 10, count, i);
+    return ui.cell(promptRow(box, box.y + box.height - prompt_footer, ui.large_button_height), 10, count, i);
 }
 
 pub fn promptTrack(box: rl.Rectangle, i: usize) rl.Rectangle {
@@ -629,11 +793,7 @@ pub fn promptTrack(box: rl.Rectangle, i: usize) rl.Rectangle {
 }
 
 pub fn listRow(box: rl.Rectangle, i: usize) rl.Rectangle {
-    return ui.stack(promptRow(box, box.y + 56, 25), 28, i);
-}
-
-pub fn itemButton(box: rl.Rectangle, i: usize) rl.Rectangle {
-    return ui.cell(listRow(box, i / 2), 8, 2, i % 2);
+    return ui.stack(promptRow(box, box.y + list_top, 25), list_pitch, i);
 }
 
 pub fn lootStep(row: rl.Rectangle, plus: bool) rl.Rectangle {
@@ -654,7 +814,7 @@ pub fn drawPrompt(pr: Prompt, typing: ?*const NameEdit, e: *const editor.Editor,
         return drawMenu(FavoriteAction.all, pr.favorite_menu.screen, font, view);
     }
     ui.dim(view);
-    const box = promptBox(view);
+    const box = pr.frame(view);
     ui.surfacePanel(box);
     const c = PromptPaint{ .e = e, .font = font, .view = view, .box = box, .pad = pad, .typing = typing };
     if (pr == .unsaved or pr == .remove_favorite) promptCommands(view, null);

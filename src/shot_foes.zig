@@ -19,6 +19,7 @@ const world = @import("world.zig");
 const sim_time = @import("sim_time.zig");
 const foe_model = @import("foe.zig");
 const brawler = @import("fungal_brawler.zig");
+const warrior = @import("skeleton_warrior.zig");
 
 const V = rl.Vector3;
 const v = V.init;
@@ -75,6 +76,68 @@ pub fn captureCorruptor(renderer: *lighting.Renderer, looks: Looks, area: *arena
     g.landWeaponHit(0, hero_action.light_strike.hit, @floatFromInt(foe.hp), foe.ownBody(), g.face, .hit, area);
     for (0..sim_time.ticksOf(1.2)) |_| g.update(.{}, area);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "corruptor-spent.png");
+}
+
+pub fn captureBrainMushroom(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    const brain = @import("brain_mushroom.zig");
+    var map = try map_bundle.loadBundled(map_bundle.brain_fixture);
+    defer map.deinit();
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    g.placeFoes(area.spawns(), area);
+    g.traveler.tips.skipPausing();
+    const foe = &g.foes[0];
+    const Stand = struct {
+        const at = v(1.6, 0, 2.6);
+    };
+    const restart = struct {
+        fn at(game: *sim.Game, face: V) void {
+            const f = &game.foes[0];
+            f.* = .spawn(.brain_mushroom, calc.zero);
+            f.face = face;
+            game.pos = Stand.at;
+            game.face = calc.dirXZ(Stand.at, f.pos);
+        }
+    }.at;
+    var turns = capture_image.Sheet.init(4, 4, 480, 480);
+    defer turns.deinit();
+    for ([_]V{ v(0, 0, 1), v(1, 0, 0), v(0, 0, -1), v(-1, 0, 0) }, 0..) |face, i| {
+        restart(&g, face);
+        try sceneTile(&turns, i, renderer, &g, lookFrom(v(0, 8.4, 6.4), v(0, 0.7, 0), 3.4), vision.noon, 0.4, looks, area);
+    }
+    try turns.save("brain-mushroom-turns.png");
+    restart(&g, calc.dirXZ(calc.zero, Stand.at));
+    for (0..sim_time.ticksOf(2)) |_| {
+        brain.shedSpores(foe, g.time, &g.fx);
+        g.fx.update(sim_time.tick, area);
+        g.time += sim_time.tick;
+    }
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "brain-mushroom-play.png");
+    const focus = v(0, 0.75, 0.2);
+    const close = lookFrom(focus.add(v(1.6, 1.3, 5.6)), focus, 2.7);
+    restart(&g, v(0, 0, 1));
+    g.pos = v(-2.4, 0, 1.2);
+    try saveScene(renderer, &g, close, looks, area, "brain-mushroom-close.png");
+    g.pos = Stand.at;
+    try shot_scene.saveSceneAt(renderer, &g, cameraFor(&g), vision.midnight, 0, looks, area, "brain-mushroom-night.png");
+    foe.windUpMove(brain.Move, .screech);
+    foe.setWindupProgress(0.95);
+    try saveScene(renderer, &g, close, looks, area, "brain-mushroom-inhale.png");
+    foe.setWindupProgress(1);
+    for (0..sim_time.ticksOf(0.7 * brain.Wail.flight)) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "brain-mushroom-screech.png");
+    try saveScene(renderer, &g, close, looks, area, "brain-mushroom-screech-close.png");
+    restart(&g, calc.dirXZ(calc.zero, Stand.at));
+    foe.windUpMove(brain.Move, .sprout);
+    foe.setWindupProgress(1);
+    for (0..sim_time.ticksOf(2.4)) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "brain-mushroom-shrooms.png");
+    restart(&g, v(0, 0, 1));
+    g.fungi = .{};
+    g.landWeaponHit(0, hero_action.light_strike.hit, @floatFromInt(foe.hp), foe.ownBody(), g.face, .hit, area);
+    for (0..sim_time.ticksOf(0.75 * brain.corpse_hold)) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, close, looks, area, "brain-mushroom-dead.png");
 }
 
 pub fn captureSporelings(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
@@ -184,7 +247,7 @@ pub fn captureWarriorWalk(renderer: *lighting.Renderer, looks: Looks, area: *are
     var sheet = capture_image.Sheet.init(2 * eyes.len * frames, frames, 270, 270);
     defer sheet.deinit();
     g.pos = v(8, 0, 8);
-    const target = v(0, 1.15, 0);
+    const target = v(0, 1.06 * warrior.size, 0);
     for ([_]@import("foe.zig").FoeState{ .idle, .chase }, 0..) |state, pace| {
         for (eyes, 0..) |eye, view| for (0..frames) |i| {
             g.foes[0] = .spawn(.skeleton_warrior, calc.zero);
@@ -193,13 +256,13 @@ pub fn captureWarriorWalk(renderer: *lighting.Renderer, looks: Looks, area: *are
             foe.idle_weight = 0;
             foe.pace = 1;
             foe.stride = std.math.tau * @as(f32, @floatFromInt(i)) / frames;
-            try sceneTile(&sheet, (2 * pace + view) * frames + i, renderer, &g, lookFrom(target.add(eye), target, 2.9), vision.noon, 0, looks, area);
+            try sceneTile(&sheet, (2 * pace + view) * frames + i, renderer, &g, lookFrom(target.add(eye), target, 2.7 * warrior.size), vision.noon, 0, looks, area);
         };
     }
     try sheet.save("warrior-walk.png");
     g.pos = v(0, 0, 2.7);
     for (0..4) |i| {
-        g.foes[i] = .spawn(.skeleton_warrior, v(1.6 * @as(f32, @floatFromInt(i)) - 2.4, 0, -0.8));
+        g.foes[i] = .spawn(.skeleton_warrior, v(1.5 * warrior.size * (@as(f32, @floatFromInt(i)) - 1.5), 0, -0.8));
         const foe = &g.foes[i];
         foe.state = .chase;
         foe.idle_weight = 0;
@@ -207,6 +270,76 @@ pub fn captureWarriorWalk(renderer: *lighting.Renderer, looks: Looks, area: *are
         foe.stride = std.math.tau * @as(f32, @floatFromInt(i)) / 4;
     }
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "warrior-walk-play.png");
+}
+
+pub fn captureWarriorSlam(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    const moments = [_]f32{ 0.15, 0.55, 0.9, 1.04, 1.18, 1.95 };
+    const eyes = [_]?V{ null, v(6, 2.2, 1.5) };
+    var sheet = capture_image.Sheet.init(eyes.len * moments.len, moments.len, 400, 400);
+    defer sheet.deinit();
+    for (eyes, 0..) |eye, row| {
+        var g = try sceneOn(renderer, &.{}, area, true);
+        defer g.deinit();
+        defer reloadFixture(renderer, area);
+        g.pos = v(0, 0, 3);
+        g.face = v(0, 0, -1);
+        const foe = &g.foes[0];
+        foe.* = .spawn(.skeleton_warrior, calc.zero);
+        foe.shield_hp = 0;
+        foe.windUpMove(warrior.Move, .smash);
+        const tell = foe.attack().tell;
+        var elapsed: usize = 0;
+        for (moments, 0..) |moment, i| {
+            advanceTo(&g, &elapsed, moment * tell, area);
+            const target = v(0, warrior.size, 1.4);
+            const camera = if (eye) |from| lookFrom(target.add(from), target, 4.8 * warrior.size) else cameraFor(&g);
+            try sceneTile(&sheet, row * moments.len + i, renderer, &g, camera, vision.noon, g.time, looks, area);
+        }
+    }
+    try sheet.save("warrior-slam.png");
+}
+
+pub fn captureTall(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var g = try sceneOn(renderer, &.{}, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    g.pos = v(0, 0, 0);
+    g.face = v(0, 0, -1);
+    g.time = 1.1;
+    const Kind = @import("foe_kind.zig").Kind;
+    const rows = [_][]const Kind{
+        &.{ .skeleton_warrior, .fungal_shambler, .golem, .fungal_oaf, .fungal_ravager },
+        &.{ .quayside_scavenger, .corruptor, .brain_mushroom, .bloat, .fire_imp },
+    };
+    for ([_][]const u8{ "tall-front.png", "tall-turn.png", "tall-back.png" }, 0..) |name, side| {
+        for (rows, 0..) |row, j| for (row, 0..) |kind, i| {
+            const f = &g.foes[j * 5 + i];
+            f.* = .spawn(kind, v(3.65 * calc.number(i) - 7.3, 0, if (j == 0) -3.4 else 3.8));
+            f.face = calc.heading(1.57 * calc.number(side), 0);
+            f.idle_weight = 0;
+            f.state = .chase;
+            f.initMotion(area);
+        };
+        try saveScene(renderer, &g, cameraFor(&g), looks, area, name);
+    }
+    for (g.foes[0 .. rows.len * rows[0].len], 0..) |*f, i| {
+        f.face = calc.heading(0.35, 0);
+        if (i <= rows[0].len) f.pace = 1;
+        f.stride = 1.8;
+    }
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "tall-stride.png");
+    for ([_][]const u8{ "tall-bosses.png", "tall-bosses-side.png" }, 0..) |name, side| {
+        g.clearFoes();
+        for ([_]Kind{ .fungal_warden, .mother_lantern, .great_twinned_toad }, 0..) |kind, i| {
+            const f = &g.foes[i];
+            f.* = .spawn(kind, v(6.6 * calc.number(i) - 6.6, 0, if (i == 1) 3.8 else 0.8));
+            f.face = calc.heading(1.15 * calc.number(side), 0);
+            f.idle_weight = 0;
+            f.state = .chase;
+            f.initMotion(area);
+        }
+        try saveScene(renderer, &g, cameraFor(&g), looks, area, name);
+    }
 }
 
 pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -226,12 +359,18 @@ pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.
             .bloat => .{ 2.20, 3.9 },
             .sporeling => .{ 0.54, 2.1 },
             .mimic => .{ 0.75, 3.1 },
+            .quayside_scavenger => .{ 1.35, 4.6 },
             .corruptor => .{ 1.65, 4.8 },
+            .brain_mushroom => .{ 0.85, 3.4 },
             .fungal_warden => .{ 5.1, 12.2 },
-            .fungal_brawler => .{ 1.35 * brawler.largest, 4 * brawler.largest },
+            .fungal_oaf, .fungal_ravager => framed: {
+                const scale = brawler.physique(brawler.Breed.of(kind).?).scale;
+                break :framed .{ 1.35 * scale, 4 * scale };
+            },
             .fire_imp => .{ 0.9, 3.3 },
-            .skeleton_warrior => .{ 1.05, 3.4 },
+            .skeleton_warrior => .{ 0.97 * warrior.size, 3.15 * warrior.size },
             .golem => .{ 1.30, 4.2 },
+            .fungal_shambler => .{ 1.84, 5.0 },
             .spine_spitter => .{ 0.5, 2.5 },
             .twinned_centipede => .{ 0.60, 5.4 },
             .mother_lantern => .{ 3.0, 9.6 },
@@ -292,6 +431,102 @@ pub fn captureMimics(renderer: *lighting.Renderer, looks: Looks, area: *arena.Ar
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "mimic-play.png");
     const target = g.foes[1].pos.add(v(0, 0.75, 0.3));
     try saveScene(renderer, &g, lookFrom(target.add(v(0.5, 1.6, 6)), target, 2.35), looks, area, "mimic-close.png");
+}
+
+pub fn captureScavengers(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    const scavenger = @import("quayside_scavenger.zig");
+    var g = try sceneOn(renderer, &.{}, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    const turns = [_]f32{ 0, 90, 180, 270 };
+    for (turns, 0..) |degrees, i| {
+        const foe = &g.foes[i];
+        foe.* = .spawn(.quayside_scavenger, v(3.1 * @as(f32, @floatFromInt(i)) - 4.65, 0, -0.8));
+        foe.face = arena.facingOf(degrees);
+    }
+    g.pos = v(0, 0, 2.6);
+    g.face = v(0, 0, -1);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "scavenger-play.png");
+
+    const columns = 6;
+    var sheet = capture_image.Sheet.init(7 * columns, columns, 300, 300);
+    defer sheet.deinit();
+    const Beat = struct { move: ?scavenger.Move = null, t: f32 = 0, back: ?f32 = null };
+    const beats = [_]Beat{
+        .{ .t = 0.4 },                       .{ .t = 3.0 },                       .{ .t = 4.3 },                       .{ .t = 9.8 },                       .{ .move = .peck, .t = 0.6 },        .{ .move = .peck, .t = 1 },
+        .{ .move = .swipe_left, .t = 0.55 }, .{ .move = .swipe_left, .t = 0.82 }, .{ .move = .swipe_left, .t = 1 },    .{ .move = .swallow, .t = 0.62 },    .{ .move = .swallow, .t = 0.92 },    .{ .move = .swallow, .t = 1, .back = 0.4 },
+        .{ .move = .swallow, .back = 0.03 }, .{ .move = .swallow, .back = 0.10 }, .{ .move = .swallow, .back = 0.16 }, .{ .move = .swallow, .back = 0.20 }, .{ .move = .swallow, .back = 0.25 }, .{ .move = .swallow, .back = 0.30 },
+        .{ .move = .swallow, .back = 0.36 }, .{ .move = .swallow, .back = 0.39 }, .{ .move = .swallow, .back = 0.41 }, .{ .move = .swallow, .back = 0.45 }, .{ .move = .swallow, .back = 0.50 }, .{ .move = .swallow, .back = 0.55 },
+        .{ .move = .swallow, .back = 0.68 }, .{ .move = .swallow, .back = 0.78 }, .{ .move = .swallow, .back = 0.82 }, .{ .move = .swallow, .back = 0.84 }, .{ .move = .swallow, .back = 0.86 }, .{ .move = .swallow, .back = 0.90 },
+    };
+    const side = lookFrom(v(5.6, 2.6, 1.6), v(0, 1.6, 0.7), 5);
+    const tossed = lookFrom(v(5.6, 4.1, 1.6), v(0, 2.5, 0.7), 6.6);
+    g.clearFoes();
+    for (beats, 0..) |beat, i| {
+        g.pos = v(0, 0, 9);
+        g.current = .{};
+        const foe = &g.foes[0];
+        foe.* = .spawn(.quayside_scavenger, calc.zero);
+        g.time = beat.t;
+        if (beat.move) |move| {
+            foe.windUpMove(scavenger.Move, move);
+            foe.idle_weight = 0;
+            foe.setWindupProgress(beat.t);
+            if (beat.back) |back| {
+                foe.timer = 0;
+                foe.finishWindup();
+                foe.setRecoverProgress(back);
+                if (i >= 12 and back < 0.88) {
+                    foe.landed = true;
+                    g.pos = v(0, 0, scavenger.hold.at(back).distance.?);
+                    g.face = v(0, 0, -1);
+                    g.current = .{ .action = .stagger, .grabbed_by = 0, .duration = 1, .timer = 1 - back };
+                }
+            }
+        }
+        try sceneTile(&sheet, i, renderer, &g, if (i >= 12) tossed else side, vision.noon, g.time, looks, area);
+    }
+    g.current = .{};
+    g.pos = v(0, 0, 9);
+    for (0..2 * columns) |i| {
+        const foe = &g.foes[0];
+        foe.* = .spawn(.quayside_scavenger, calc.zero);
+        const u = @as(f32, @floatFromInt(i % columns)) / (columns - 1);
+        if (i < columns) {
+            foe.state = .chase;
+            foe.idle_weight = 0;
+            foe.pace = 1;
+            foe.stride = std.math.pi * 2 * u;
+            if (i >= 4) {
+                foe.state = .stunned;
+                foe.stun = u;
+            }
+        } else {
+            const apex = 1.7;
+            var flight = scavenger.Flight{ .from = calc.zero, .to = v(0, 0, 6), .apex = apex, .time = 1.4 };
+            foe.idle_weight = 0;
+            if (i < columns + 4) {
+                flight.age = scavenger.Flight.gather * 0.8 + 0.42 * @as(f32, @floatFromInt(i - columns));
+                foe.flight = flight;
+                foe.hop_height = 0.3;
+                foe.state = .chase;
+            } else {
+                foe.hp = 0;
+                foe.slain = if (i == columns + 4) 0.3 else 1.2;
+            }
+        }
+        const view = if (i >= columns and i < columns + 4) lookFrom(v(3.6, 4.6, 4.4), v(0, 1.4, 0), 4.7) else side;
+        try sceneTile(&sheet, 5 * columns + i, renderer, &g, view, vision.noon, 1, looks, area);
+    }
+    try sheet.save("scavenger-moves.png");
+
+    g.clearFoes();
+    const foe = &g.foes[0];
+    foe.* = .spawn(.quayside_scavenger, calc.zero);
+    g.time = 0.6;
+    try saveScene(renderer, &g, lookFrom(v(5.6, 2.2, 2.4), v(0, 1.45, 0.3), 3.4), looks, area, "scavenger-close.png");
+    foe.face = arena.facingOf(70);
+    try saveScene(renderer, &g, lookFrom(v(3.4, 2.6, 4.4), v(0.5, 2.0, 0.2), 1.9), looks, area, "scavenger-head.png");
 }
 
 pub fn captureGolem(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -537,6 +772,34 @@ pub fn captureRegalSlime(renderer: *lighting.Renderer, looks: Looks, area: *aren
     try shot_scene.waitForTicks(&g, area, 120, [_]*const foe_model.Foe{ regal, ally }, healed, error.MissingRegalSlimeHeal);
     for (0..14) |_| g.update(.{}, area);
     try saveScene(renderer, &g, camera, looks, area, "regal-slime-healing.png");
+}
+
+pub fn captureRegalWarp(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    const Warp = @import("slime.zig").Warp;
+    var g = try sceneOn(renderer, &.{}, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    g.pos = v(-1.3, 0, 0.4);
+    g.face = v(1, 0, 0);
+    const regal = &g.foes[0];
+    regal.* = .spawn(.regal_slime, v(1.4, 0, 0.4));
+    regal.state = .chase;
+    const surfaced = Warp.windup + Warp.under;
+    const moments = [_]f32{ 0.05, 0.6, 1.1, 1.3, 1.45, 1.6, surfaced - 0.1, surfaced + 0.2, surfaced + 0.3, surfaced + 0.4, surfaced + 0.55, surfaced + Warp.rise + 0.1 };
+    var play = capture_image.Sheet.init(moments.len, 4, 540, 540);
+    defer play.deinit();
+    var close = capture_image.Sheet.init(moments.len, 4, 450, 450);
+    defer close.deinit();
+    var ticks: usize = 0;
+    for (moments, 0..) |moment, i| {
+        while (ticks < sim_time.ticksOf(moment)) : (ticks += 1) g.update(.{}, area);
+        try sceneTile(&play, i, renderer, &g, cameraFor(&g), vision.noon, 0, looks, area);
+        const target = regal.pos.add(v(0, 0.7, 0));
+        try sceneTile(&close, i, renderer, &g, lookFrom(target.add(v(1.6, 3.4, 5)), target, 3.6), vision.noon, 0, looks, area);
+    }
+    if (calc.dotXZ(g.face, calc.dirXZ(g.pos, regal.pos)) > 0) return error.RegalSlimeStayedInFront;
+    try play.save("regal-slime-teleport.png");
+    try close.save("regal-slime-teleport-close.png");
 }
 
 pub fn captureDeaths(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {

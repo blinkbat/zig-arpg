@@ -22,7 +22,7 @@ const vec = rl.math;
 const World = world_file.World;
 const Part = wardrobe.Part;
 const Item = grove.Item;
-const View = grove.View;
+const View = @import("scene_view.zig").View;
 const Mesh = grove.Mesh;
 const anchor_margin = grove.anchor_margin;
 const groundOf = grove.groundOf;
@@ -56,7 +56,7 @@ test "portrait and reflected views keep swaying edges and reject scenery behind 
     try std.testing.expect(!view.seesSphere(v(0, 0, 2), 0.1));
     const item = Item{ .center = v(0, 5, -4), .radius = 0.2, .sway = 0.6, .first = 0, .count = 1 };
     try std.testing.expect(!view.seesSphere(item.center, item.radius));
-    try std.testing.expect(view.sees(item));
+    try std.testing.expect(item.inView(view));
     try std.testing.expect(mirror.seesSphere(item.center, item.radius));
 }
 
@@ -64,16 +64,26 @@ test "orthographic culling keeps distant and edge-straddling items inside a wide
     const projection = rl.math.matrixOrtho(-40, 40, -8, 8, 0.1, 100);
     const view = View{ .ortho = .init(projection) };
     var item = Item{ .center = v(35, 0, -1), .radius = 1, .first = 0, .count = 1 };
-    try std.testing.expect(view.sees(item));
+    try std.testing.expect(item.inView(view));
     item.center.x = 40.5;
-    try std.testing.expect(view.sees(item));
+    try std.testing.expect(item.inView(view));
     item.center.x = 41.5;
-    try std.testing.expect(!view.sees(item));
+    try std.testing.expect(!item.inView(view));
     item.center = v(0, 9.5, -1);
-    try std.testing.expect(!view.sees(item));
+    try std.testing.expect(!item.inView(view));
     item.sway = 1;
-    try std.testing.expect(view.sees(item));
+    try std.testing.expect(item.inView(view));
     try std.testing.expect(!view.seesSphere(item.center, item.radius));
+}
+
+test "relief widens camera views but not lamp views" {
+    const lift = @import("relief.zig").highest;
+    const camera = View{ .ortho = .init(rl.math.matrixOrtho(-4, 4, -4, 4, 0.1, 100)) };
+    const below = v(0, -4 - 0.5 * lift, -1);
+    try std.testing.expect(!camera.seesSphere(below, 0) and camera.seesRaised(below, 0));
+    try std.testing.expect(!camera.seesRaised(v(0, -4 - 1.5 * lift, -1), 0));
+    const lamp = View{ .lamp = .{ .origin = v(0, 0, 0), .direction = v(0, 0, -1), .near = 0.1, .far = 10 } };
+    try std.testing.expect(!lamp.seesRaised(v(0, 0, -10 - 0.5 * lift), 0));
 }
 
 test "a fixture-only bake keeps all geometry and a tree edit replaces only the tree batch" {
@@ -516,6 +526,32 @@ test "plants that reach other ground levels take their whole fog from their foot
     }
 }
 
+test "a tall object shares sight from its foot past the floor its top covers, and low or wide ones do not" {
+    const Expect = enum { foot, columns, none };
+    for ([_]placement.Kind{ .tree, .snag, .fungal_snag, .pier, .hook_pole, .bellcap, .basalt_column, .wall, .grass, .small_rocks }, [_]Expect{ .foot, .foot, .foot, .foot, .foot, .foot, .foot, .columns, .none, .none }) |kind, expected| {
+        var w = World{};
+        defer w.deinit();
+        const shape = if (kind == .wall) placement.Shape{ .w = 4, .d = 0.44, .top = 2 } else @import("jitter.zig").defaultShape(kind);
+        _ = try w.add(.{ .kind = kind, .x = 3, .z = -2, .seed = 7, .shape = shape });
+        var mesh = try Mesh.generate(&w, .{}, &.{});
+        defer mesh.deinit();
+        const vertices = for (mesh.batches()) |batch| {
+            if (batch.vertices.len != 0) break batch.vertices;
+        } else return error.MissingGeometry;
+        for (vertices) |vertex| {
+            const reach = -vertex.negative_reach;
+            if (expected == .none) {
+                try std.testing.expectEqual(@as(f16, 0), reach);
+                continue;
+            }
+            const foot = if (expected == .foot) [2]f32{ 3, -2 } else [2]f32{ vertex.p.x, vertex.p.z };
+            try std.testing.expectEqual(foot, vertex.anchor[0..2].*);
+            const covered = fogSamples(vertex.p, arena.floor_y)[1];
+            try std.testing.expect(foot[1] - covered[1] <= reach + 0.01);
+        }
+    }
+}
+
 test "a collapsing boulder and its fissures stay inside their moving bounds" {
     var map = World{};
     defer map.deinit();
@@ -623,6 +659,18 @@ test "an object's own look bakes into its cut's band, and a ruin's into its ston
     const alpha = cuts.fitting(w.placements.items[1]).solidAlpha(.wall_stone);
     try std.testing.expect(alpha != wardrobe.uncut_alpha);
     for (mesh.ruins.vertices) |vertex| try std.testing.expectEqual(alpha, vertex.c.a);
+}
+
+test "each ruin and sight-blocking material has a unique solid alpha" {
+    var solids = std.EnumSet(Part).initEmpty();
+    for (wardrobe.solid_parts, 0..) |part, index| {
+        try std.testing.expectEqual(wardrobe.uncut_alpha - @as(u8, @intCast(index)), (wardrobe.Fitting{}).solidAlpha(part));
+        solids.insert(part);
+    }
+    for (std.enums.values(placement.Kind)) |kind| {
+        if (!kind.ruin() and kind != .gate and !scenery.hidesSight(kind)) continue;
+        for (wardrobe.Model.of(kind).parts()) |part| try std.testing.expect(solids.contains(part));
+    }
 }
 
 test "specimens tag whole triangles and include every editable part" {

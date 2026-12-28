@@ -16,7 +16,7 @@ const buckets = @import("arena_buckets.zig");
 const calc = @import("calc.zig");
 const nav = @import("arena_navigation.zig");
 const masonry = @import("masonry.zig");
-const grove = @import("grove.zig");
+const Placing = @import("placing.zig").Placing;
 const scenery = @import("scenery.zig");
 const wardrobe = @import("wardrobe.zig");
 const world = @import("world.zig");
@@ -70,7 +70,11 @@ test "a reset layout holds only its defaults" {
     inline for (std.meta.fields(Layout)) |field| {
         const slot = &@field(layout, field.name);
         if (comptime @typeInfo(field.type) == .@"struct" and @hasDecl(field.type, "clear")) {
-            if (comptime @hasField(field.type, "len")) try std.testing.expectEqual(0, slot.len) else try std.testing.expect(!slot.built);
+            if (comptime @hasField(field.type, "len")) {
+                try std.testing.expectEqual(0, slot.len);
+            } else if (comptime @hasDecl(field.type, "isEmpty")) {
+                try std.testing.expect(slot.isEmpty());
+            } else try std.testing.expect(!slot.built);
         } else try std.testing.expect(std.meta.eql(slot.*, field.defaultValue().?));
     }
 }
@@ -311,6 +315,17 @@ test "plank bridge rails block side entry while both ends stay open" {
     const scene = try Arena.create();
     defer scene.destroy();
     try scene.load(&map);
+    const landing = scene.nearestGround(v(0, 0, 0)).?;
+    try std.testing.expect(landing.y > 0);
+    try std.testing.expectEqual(scene.walkingPoint(landing), landing);
+    const below = v(landing.x, -1, landing.z);
+    try std.testing.expectEqual(landing, scene.playtestStart(below).?);
+    const above_ground = struct {
+        fn accept(_: void, p: V) bool {
+            return p.y > 0;
+        }
+    }.accept;
+    try std.testing.expectEqual(landing, scene.nearestGroundWhere(below, {}, above_ground).?);
     for ([_]f32{ -1, 1 }) |side| {
         const edge = scene.move(v(side * 1.5, 0, 0), v(0, 0, 1));
         try std.testing.expectApproxEqAbs(side * (1 + actor_radius), edge.x, 0.001);
@@ -628,6 +643,27 @@ test "a ladder needs room to step off on the floor before a body can mount or ro
         try std.testing.expectEqual(from, scene.pursuitTarget(from, goal, true, null));
         _ = w.placements.pop();
     }
+}
+
+test "a rising iron gate frees a ladder on the tick it clears the landing" {
+    const fixture = @import("game_fixture.zig");
+    var map = world.World{};
+    defer map.deinit();
+    _ = try fixture.ladderCliff(&map, false);
+    const area = try fixture.loadedArena(&map);
+    defer area.destroy();
+    const foot = area.groundMap().ladders.constSlice()[0].endpoint(.foot);
+    _ = try map.add(.{ .kind = .iron_gate, .x = foot.x, .z = foot.z, .yaw = 90 });
+    try area.load(&map);
+    const ladder = &area.groundMap().ladders.constSlice()[0];
+    try std.testing.expect(!ladder.usable);
+    area.openGate(0);
+    for (0..120) |_| {
+        area.advanceGates(@import("sim_time.zig").tick);
+        const box = area.gates()[0].overhead().?;
+        try std.testing.expectEqual(!arena.Gate.spansBody(box, foot.y), ladder.usable);
+    }
+    try std.testing.expect(ladder.usable);
 }
 
 test "a landed boulder closes a ladder and a climber returns to its clear end" {
@@ -1360,7 +1396,7 @@ test "scenery fires burn inside the part that holds them, however the prop is po
         const flame = fire.flameBase();
         const Holder = struct {
             part: wardrobe.Part,
-            placing: grove.Placing,
+            placing: Placing,
             flame: V,
             sides: [4]bool = @splat(false),
 

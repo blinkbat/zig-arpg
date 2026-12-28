@@ -14,7 +14,6 @@ const terrain = arena.terrain;
 const Placement = placement.Placement;
 const V = rl.Vector3;
 const gpa = std.heap.page_allocator;
-const appearing = editor.appearing;
 const Editor = editor.Editor;
 
 // Undo in reverse to restore cells edited twice.
@@ -28,9 +27,12 @@ pub fn setTerrain(e: *Editor, edits: []const CellEdit, after: bool) void {
 pub fn setCell(e: *Editor, layer: terrain.Grid.Layer, c: usize, value: i8) void {
     if (e.stroke) |*s| s.remember(&e.map.terrain, layer, terrain.coords(c)[1]);
     e.map.terrain.set(layer, c, value);
-    if (layer != .cover and layer != .border) {
-        e.ground_stale = true;
-    } else if (!e.ground_stale) e.ground.setCover(c, e.map.terrain.cover[c], e.map.terrain.border[c]);
+    if (e.ground_stale) return;
+    switch (layer) {
+        .levels, .water => e.ground_stale = true,
+        .relief => e.relief_stale = true,
+        .cover, .border => e.ground.setCover(c, e.map.terrain.cover[c], e.map.terrain.border[c]),
+    }
 }
 
 pub fn beginStroke(e: *Editor) !void {
@@ -77,8 +79,9 @@ pub fn paintPoint(e: *Editor, x: f32, z: f32, erase: bool) void {
     switch (e.armed) {
         .eraser => return,
         .cover => |cover| e.paintLayer(.cover, @intFromEnum(if (erase) terrain.Cover.base else cover), x, z, erase),
+        .relief => |relief| e.paintLayer(.relief, @intFromEnum(if (erase) terrain.Relief.natural else relief), x, z, erase),
         .shallows => |kind| e.paintLayer(.water, if (erase) terrain.dry else kind.storeShallow(), x, z, erase),
-        .none, .kind, .brawler, .favorite, .start, .floor, .skybox, .ground, .water, .area_border => e.paintHeight(x, z, erase),
+        .none, .kind, .favorite, .start, .floor, .map_options, .skybox, .ground, .water, .area_border => e.paintHeight(x, z, erase),
     }
 }
 
@@ -193,12 +196,9 @@ pub fn endStroke(e: *Editor) !void {
         try e.reserveEdit();
         var entry = Entry{};
         errdefer entry.deinit();
-        if (e.erased.items.len != 0) {
-            entry = try appearing(try gpa.dupe(Record, e.erased.items));
-            std.mem.swap([]Record, &entry.before, &entry.after);
-        }
+        if (e.erased.items.len != 0) entry.before = try gpa.dupe(Record, e.erased.items);
         if (edits.items.len != 0) entry.terrain = try edits.toOwnedSlice(gpa);
-        if (stroke.erasing) e.recordEdit(entry) else try e.commitReserved(&entry);
+        if (stroke.erasing and stroke.rows.get(.water).count() == 0) e.recordEdit(entry) else try e.commitReserved(&entry);
         e.erased.clearRetainingCapacity();
     }
     e.stroke = null;

@@ -5,7 +5,8 @@ const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const canvas = @import("canvas.zig");
 const combat = @import("combat.zig");
-const effects_art = @import("effects_art.zig");
+const effect_layer = @import("effect_layer.zig");
+const effect_visibility = @import("effect_visibility.zig");
 const foe_ai = @import("foe_ai.zig");
 const foes = @import("foe.zig");
 const fungal_art = @import("fungal_hazard_art.zig");
@@ -16,7 +17,7 @@ const paper = @import("paper.zig");
 const time = @import("sim_time.zig");
 const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");
-const Glow = @import("mother_lantern.zig").Glow;
+const Glow = paper.Glow;
 
 const V = rl.Vector3;
 const v = V.init;
@@ -35,7 +36,6 @@ pub const Timing = struct {
     pub const tell: f32 = charge + barrage;
     pub const interval: f32 = 0.26;
 
-    // Shots fired by this point of the wind-up.
     pub fn volley(t: f32) usize {
         return @intFromFloat(@floor(@max(0, t * tell - charge) / interval));
     }
@@ -43,7 +43,6 @@ pub const Timing = struct {
 
 pub const blow = foes.Blow{ .trigger = foe_ai.leash_radius, .reach = foe_ai.leash_radius, .tell = Timing.tell, .recover = 2.4, .lunge = 0, .damage = 40, .cooldown = 13, .swipe = false };
 
-// Alternate shots fan out to either side of the gaze and lob upward before they turn in.
 pub fn launch(gaze: V, face: V, shot: usize) V {
     const fan = calc.rightXZ(face).scale(if (shot % 2 == 0) @as(f32, 0.95) else -0.95);
     return gaze.add(fan).add(v(0, 0.75, 0)).normalize();
@@ -135,7 +134,6 @@ pub const Laser = struct {
     }
 };
 
-// The light, ring and heat left where a beam lands.
 pub const Scorch = struct {
     pub const life: f32 = 0.55;
 
@@ -218,8 +216,8 @@ pub const Visibility = struct {
 
     pub fn prepare(h: *const Lasers, g: *const game.Game, fade: ?*const vision.TerrainFade, area: *arena.Arena) Visibility {
         var out = Visibility{};
-        for (h.shots.constSlice(), 0..) |l, i| out.shots[i] = effects_art.selfLitOpacity(g, l.pos, l.shown(), fade, area);
-        for (h.scorches.constSlice(), 0..) |s, i| out.scorches[i] = effects_art.selfLitOpacity(g, s.pos, 1, fade, area);
+        for (h.shots.constSlice(), 0..) |l, i| out.shots[i] = effect_visibility.selfLitOpacity(g, l.pos, l.shown(), fade, area);
+        for (h.scorches.constSlice(), 0..) |s, i| out.scorches[i] = effect_visibility.selfLitOpacity(g, s.pos, 1, fade, area);
         return out;
     }
 };
@@ -240,17 +238,17 @@ pub fn glows(h: *const Lasers, shown: *const Visibility, color: u24) Glows {
     return out;
 }
 
-pub fn draw(h: *const Lasers, shown: *const Visibility, color: u24, forward: V, region: ?*const effects_art.Region) void {
+pub fn draw(h: *const Lasers, shown: *const Visibility, color: u24, forward: V, region: ?*const effect_layer.Region) void {
     if (h.shots.len + h.scorches.len == 0) return;
     canvas.texCoord(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow);
     defer canvas.texCoord(0, 0);
-    const plane = effects_art.facing(forward);
+    const plane = effect_layer.facing(forward);
     for (h.shots.constSlice(), 0..) |*l, i| {
-        if (shown.shots[i] == 0 or !effects_art.reachesRegion(region, .{ .center = l.pos, .radius = Laser.speed * @as(f32, Laser.trail_len) / Laser.trail_rate })) continue;
+        if (shown.shots[i] == 0 or !effect_layer.reachesRegion(region, .{ .center = l.pos, .radius = Laser.speed * @as(f32, Laser.trail_len) / Laser.trail_rate })) continue;
         drawLaser(l, shown.shots[i], color, plane, forward);
     }
     for (h.scorches.constSlice(), 0..) |s, i| {
-        if (shown.scorches[i] == 0 or !effects_art.reachesRegion(region, .{ .center = s.pos, .radius = flash.span() })) continue;
+        if (shown.scorches[i] == 0 or !effect_layer.reachesRegion(region, .{ .center = s.pos, .radius = flash.span() })) continue;
         fungal_art.drawFlash(flash, s.pos, s.floor, s.spent(), shown.scorches[i], color, plane, forward);
     }
 }
@@ -287,8 +285,8 @@ fn drawLaser(l: *const Laser, shown: f32, color: u24, plane: paper.Basis, forwar
     }
     const head = shown * @as(f32, if (l.ended == null) 1 else 0.4);
     const pulse = 1 + 0.16 * @sin(38 * l.age);
-    effects_art.paintHalo(l.pos, plane.x.scale(0.62 * pulse), plane.y.scale(0.62 * pulse), ink(cast(color, purity), 0.45 * head), forward, null);
-    effects_art.paintHalo(l.pos, plane.x.scale(0.32), plane.y.scale(0.32), ink(color, 0.8 * head), forward, null);
+    effect_layer.paintHalo(l.pos, plane.x.scale(0.62 * pulse), plane.y.scale(0.62 * pulse), ink(cast(color, purity), 0.45 * head), forward, null);
+    effect_layer.paintHalo(l.pos, plane.x.scale(0.32), plane.y.scale(0.32), ink(color, 0.8 * head), forward, null);
     for (0..4) |i| {
         const a = 7 * l.age + 0.5 * std.math.pi * number(i);
         const out = plane.x.scale(@cos(a)).add(plane.y.scale(@sin(a)));
@@ -297,7 +295,7 @@ fn drawLaser(l: *const Laser, shown: f32, color: u24, plane: paper.Basis, forwar
         const side = out.crossProduct(forward).normalize();
         softRibbon(&spike, &.{ side, side.scale(0.1) }, 0.06, ink(white_heat, 0.85 * head), &.{ 1, 0 });
     }
-    effects_art.paintDroplet(l.pos, 0.11, l.dir.scale(4), 1, ink(white_heat, head), forward);
+    effect_layer.paintDroplet(l.pos, 0.11, l.dir.scale(4), 1, ink(white_heat, head), forward);
 }
 
 const fixture = @import("game_fixture.zig");

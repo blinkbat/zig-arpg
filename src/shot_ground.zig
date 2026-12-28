@@ -5,6 +5,8 @@ const rl = @import("raylib");
 const sim = @import("game.zig");
 const play_camera = @import("play_camera.zig");
 const lighting = @import("lighting.zig");
+const liquids = @import("liquids.zig");
+const enum_fields = @import("enum_fields.zig");
 const vision = @import("vision.zig");
 const capture_image = @import("capture.zig");
 const map_settings = @import("map_settings.zig");
@@ -57,14 +59,16 @@ pub fn captureGroundExamples(renderer: *lighting.Renderer, viewer: *Viewer, font
     const folder = "ground-examples";
     const camera = play_camera.at(calc.zero, 6);
     try capture_image.prepareFolder(folder);
+    try step(captureSwamp, .{ renderer, looks, area });
+    try step(captureRelief, .{ renderer, viewer, font, looks, area, folder });
     try step(shot_check.checkGroundUpload, .{ renderer, area });
     try step(captureCavern, .{ renderer, viewer, font, looks, area, folder });
     try step(captureFungalDirt, .{ renderer, viewer, font, looks, area, folder });
     try step(captureCentipedeShallows, .{ renderer, looks, area, folder });
     try step(captureShallows, .{ renderer, font, looks, area, folder });
-    try step(captureArc, .{ renderer, looks, area, folder });
     try step(capturePondStudies, .{ renderer, looks, area, folder });
     try step(captureThickLighting, .{ renderer, looks, area, folder });
+    try step(captureLiquidLooks, .{ renderer, looks, area, folder });
     try step(captureBelch, .{ renderer, looks, area, folder });
     try step(captureFungalSoup, .{ renderer, viewer, font, looks, area, folder });
     try captureTerraceCorners(renderer, looks, area, folder ++ "/terrace-corners.png");
@@ -224,6 +228,63 @@ fn captureTerraceCorners(renderer: *lighting.Renderer, looks: Looks, area: *aren
     g.traveler.lantern = false;
     const camera = lookFrom(v(-6, 9, 6), v(0.6, terrain.step, 0), 7);
     try saveScene(renderer, &g, camera, looks, area, name);
+}
+
+fn captureCliffRims(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
+    const terrain = arena.terrain;
+    var map = world.World{ .floor_w = 60, .floor_d = 40 };
+    defer map.deinit();
+    const covers = std.enums.values(terrain.Cover);
+    const width = 4;
+    for (&map.terrain.cover, &map.terrain.levels, 0..) |*cover, *level, c| {
+        const x, const z = terrain.center(c);
+        const column = @divFloor(x + width * calc.number(covers.len) / 2, width);
+        if (column < 0 or column >= calc.number(covers.len)) continue;
+        cover.* = covers[@intFromFloat(column)];
+        const local = x + width * calc.number(covers.len) / 2 - column * width;
+        level.* = if (z < 0.8 * @sin(local * 1.6)) 1 else 0;
+    }
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    g.traveler.lantern = false;
+    for (0..4) |i| {
+        var name: [96]u8 = undefined;
+        const x = (calc.number(i) - 1.5) * 13;
+        g.pos = v(x, arena.floor_y, 4);
+        try shot_scene.saveSceneAt(renderer, &g, play_camera.at(v(x, 1, 1), play_camera.viewHeight(16.0 / 9.0)), vision.early_afternoon, 0, looks, area, try std.fmt.bufPrint(&name, folder ++ "/rims-{d}.png", .{i}));
+        try shot_scene.saveSceneAt(renderer, &g, lookFrom(v(x - 1, 7, 7), v(x, 1.6, 0), 4.5), vision.early_afternoon, 0, looks, area, try std.fmt.bufPrint(&name, folder ++ "/rims-near-{d}.png", .{i}));
+    }
+}
+
+fn captureRelief(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
+    const terrain = arena.terrain;
+    var map = world.World{};
+    defer map.deinit();
+    for (&map.terrain.relief, 0..) |*relief, c| {
+        const x, const z = terrain.center(c);
+        relief.* = if (z < 0) (if (x < 0) .natural else .smooth) else if (x < 0) .rolling else .rumpled;
+    }
+    for (&map.terrain.cover, 0..) |*cover, c| cover.* = if (@abs(terrain.center(c)[1]) < 3.4) .loam else .light_grass;
+    for ([_][2]f32{ .{ -4, -4 }, .{ 4, -4 }, .{ -4, 4 }, .{ 4, 4 } }, 0..) |at, seed| {
+        _ = try map.add(.{ .kind = .pier, .x = at[0], .z = at[1], .seed = @intCast(seed), .shape = .{ .w = 0.5, .d = 0.5, .top = 2 } });
+        _ = try map.add(.{ .kind = .boulder, .x = at[0] + 1.6, .z = at[1] - 1, .seed = @intCast(seed) });
+    }
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    g.pos = v(0, 0, 0);
+    try shot_scene.saveSceneAt(renderer, &g, play_camera.at(calc.zero, 14), vision.early_afternoon, 0, looks, area, folder ++ "/relief-styles.png");
+    try shot_scene.saveSceneAt(renderer, &g, lookFrom(v(-7, 3, 12), v(0, 0, 0), 12), vision.early_afternoon, 0, looks, area, folder ++ "/relief-styles-low.png");
+    {
+        var session = EditorSession.init(null);
+        defer session.closeFixture(renderer);
+        try session.enter(&map, "Relief", renderer, looks, area, false);
+        session.editor.arm(.{ .relief = .rumpled });
+        session.editor.brush.radius = 2;
+        session.tool.cursor = v(2, 0, 3);
+        try session.shootFixture(renderer, viewer, font, area, folder ++ "/relief-brush.png");
+    }
+
+    try step(captureCliffRims, .{ renderer, looks, area, folder });
 }
 
 pub fn captureWeather(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
@@ -400,71 +461,58 @@ fn captureShallows(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, ar
     try captureShallowEdges(renderer, looks, area, folder);
 }
 
-fn captureArc(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
-    const terrain = arena.terrain;
-    var map = world.World{ .start = .{ .x = 0, .z = 3 } };
-    defer map.deinit();
-    for (&map.terrain.water, 0..) |*water, c| {
-        const x, const z = terrain.center(c);
-        if (@abs(x) < 5 and z < 1 and z > -4) water.* = terrain.WaterKind.clear.storeShallow();
-    }
-    var staged = try sceneOn(renderer, &map, area, true);
-    defer staged.deinit();
-    defer reloadFixture(renderer, area);
-    for ([_]V{ v(0, 0, -0.5), v(-3.6, 0, -2.6), v(3.4, 0, -1.4), v(2.2, 0, -5.4) }, [_]arena.FoeKind{ .golem, .pib, .golem, .golem }, staged.foes[0..4]) |at, kind, *foe| foe.* = .spawn(kind, area.grounded(at));
-    staged.traveler.memorized = .arc;
-    staged.traveler.loadout = .{ .right = .{ .staff, .empty } };
-    staged.face = v(0, 0, -1);
-    const camera = lookFrom(v(0, 11, 8), v(0, 0, -1), 7);
-    inline for (.{ false, true }, .{ "quick", "charged" }) |charged, label| {
-        var g = try staged.clone();
-        defer g.deinit();
-        const press = hero_action.Input{ .attack = !charged, .heavy = charged };
-        g.update(press, area);
-        try waitFor(&g, area, {}, castLoosed, error.ArcCaptureStuckInCast);
-        if (g.arcs.len == 0) return error.ArcCaptureMissedCast;
-        inline for (.{ 1, 16, 32 }, .{ "rising", "full", "fading" }) |ticks, moment| {
-            try waitFor(&g, area, @as(f32, ticks * sim_time.tick), arcAged, error.ArcCaptureStuckBeforeAge);
-            if (g.arcs.len == 0) return error.ArcCaptureMissedBolt;
-            try saveScene(renderer, &g, camera, looks, area, folder ++ "/arc-" ++ label ++ "-" ++ moment ++ ".png");
-        }
-        if (!charged) continue;
-        var night = try staged.clone();
-        defer night.deinit();
-        night.update(press, area);
-        try waitFor(&night, area, {}, castLoosed, error.ArcNightCaptureStuckInCast);
-        for (0..16) |_| night.update(.{}, area);
-        try shot_scene.saveSceneAt(renderer, &night, camera, vision.midnight, 0, looks, area, folder ++ "/arc-charged-night.png");
-    }
-}
-
-fn castLoosed(_: void, g: *const sim.Game) bool {
-    return g.arcs.len != 0 or g.current.action != .cast;
-}
-
-fn arcAged(age: f32, g: *const sim.Game) bool {
-    return g.arcs.len == 0 or g.arcs.constSlice()[0].age >= age;
-}
-
 fn saveWake(renderer: *lighting.Renderer, g: *const sim.Game, looks: Looks, area: *arena.Arena, name: []const u8) !void {
     const wake = v(g.pos.x + 0.1, g.pos.y, g.pos.z);
     try saveScene(renderer, g, lookFrom(v(wake.x - 1.5, wake.y + 6, wake.z + 6), wake, 3), looks, area, name);
 }
 
+fn steppedLiquid(kind: arena.terrain.WaterKind) world.World {
+    const terrain = arena.terrain;
+    var map = world.World{ .start = .{ .x = -4.25, .z = 2.75 } };
+    for (&map.terrain.levels, &map.terrain.water, 0..) |*level, *water, c| {
+        const x, const z = terrain.center(c);
+        if (x > 3.5 and @abs(z) < 3) level.* = 1;
+        if (@abs(z) > 1.5 or x < -3 or x > 5) continue;
+        if (x > -0.5 and x < 2) {
+            level.* = -1;
+            water.* = kind.store(0);
+        } else water.* = kind.storeShallow();
+    }
+    return map;
+}
+
+pub fn captureLiquidLooks(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
+    const Look = liquids.Look;
+    const studies = [_]liquids.Depths{
+        .{},
+        .{ .deep = .{ .opacity = 35 }, .shallows = .{ .opacity = 35 } },
+        .{ .deep = .{ .hue = 150 }, .shallows = Look{ .red = 180, .green = 60, .blue = 160 } },
+        .{ .deep = .{ .brightness = 40 }, .shallows = .{ .brightness = 170, .saturation = 30 } },
+    };
+    const kinds = std.enums.values(arena.terrain.WaterKind);
+    var sheet = capture_image.Sheet.init(studies.len * kinds.len, studies.len, 480, 480);
+    defer sheet.deinit();
+    defer reloadFixture(renderer, area);
+    for (kinds, 0..) |kind, row| {
+        var map = steppedLiquid(kind);
+        defer map.deinit();
+        var g = try sceneOn(renderer, &map, area, true);
+        defer g.deinit();
+        g.time = 7.3;
+        for (studies, 0..) |study, column| {
+            var edited = looks;
+            enum_fields.at(&edited.liquids, kind).* = study;
+            try sceneTile(&sheet, studies.len * row + column, renderer, &g, lookFrom(v(-1.5, 10, 10), v(1, -0.2, 0), 7.6), vision.noon, 0, edited, area);
+        }
+    }
+    try sheet.save(folder ++ "/liquid-looks.png");
+}
+
 fn captureShallowEdges(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
     const terrain = arena.terrain;
     inline for (.{ terrain.WaterKind.clear, terrain.WaterKind.murkwater, terrain.WaterKind.fungal_soup }, .{ "/shallows-edges", "/murkwater-edges", "/fungal-soup-edges" }) |kind, name| {
-        var map = world.World{ .start = .{ .x = -4.25, .z = 2.75 } };
+        var map = steppedLiquid(kind);
         defer map.deinit();
-        for (&map.terrain.levels, &map.terrain.water, 0..) |*level, *water, c| {
-            const x, const z = terrain.center(c);
-            if (x > 3.5 and @abs(z) < 3) level.* = 1;
-            if (@abs(z) > 1.5 or x < -3 or x > 5) continue;
-            if (x > -0.5 and x < 2) {
-                level.* = -1;
-                water.* = kind.store(0);
-            } else water.* = kind.storeShallow();
-        }
         var g = try sceneOn(renderer, &map, area, true);
         defer g.deinit();
         g.time = 7.3;
@@ -622,6 +670,32 @@ fn captureLiquidBelch(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     try saveScene(renderer, &g, camera, looks, area, prefix ++ "-gas.png");
     for (0..sim_time.ticksOf(0.44)) |_| g.fx.update(sim_time.tick, area);
     try saveScene(renderer, &g, camera, looks, area, prefix ++ "-waft.png");
+}
+
+pub fn captureSwamp(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var map = try map_bundle.loadBundled(map_bundle.corruptor_fixture);
+    defer map.deinit();
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    g.clearFoes();
+    g.pos = v(1.4, 0, 2.9);
+    g.time = 20;
+    const Study = struct { phase: f32, weather: placement.LocalWeather, name: []const u8, basin: bool = false };
+    for ([_]Study{
+        .{ .phase = vision.noon, .weather = .clear, .name = "swamp-clear.png" },
+        .{ .phase = vision.noon, .weather = .clear, .basin = true, .name = "swamp-rising-mist.png" },
+        .{ .phase = vision.noon, .weather = .moderate, .basin = true, .name = "swamp-acid-rain.png" },
+        .{ .phase = vision.midnight, .weather = .acid_rain, .name = "swamp-acid-rain-night.png" },
+        .{ .phase = vision.noon, .weather = .sunbeams, .name = "swamp-sunbeams.png" },
+        .{ .phase = vision.noon, .weather = .swamp, .name = "swamp-murk.png" },
+        .{ .phase = vision.midnight, .weather = .swamp, .name = "swamp-murk-night.png" },
+    }) |study| {
+        g.local_weather = .{};
+        g.local_weather.advanceBasin(4, study.basin);
+        g.local_weather.advance(4, g.pos, g.weather, study.weather);
+        try shot_scene.saveSceneAt(renderer, &g, play_view.cameraFor(&g), study.phase, 0, looks, area, study.name);
+    }
 }
 
 pub fn captureGroundFog(renderer: *lighting.Renderer, g: *sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena) !void {

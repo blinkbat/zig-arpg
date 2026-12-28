@@ -26,7 +26,6 @@ const gpa = std.heap.page_allocator;
 
 const editor = @import("editor.zig");
 const start_id = editor.start_id;
-const appearing = editor.appearing;
 const Editor = editor.Editor;
 
 pub const FootingOf = struct {
@@ -128,7 +127,7 @@ pub const Appending = struct {
         try e.reserveEdit();
         const records = try gpa.alloc(Record, added.len);
         for (records, added) |*saved, p| saved.* = .{ .id = p.id, .placement = p };
-        var edit = try appearing(records);
+        var edit = editor_history.Entry{ .after = records };
         errdefer edit.deinit();
         if (cells.len != 0) edit.terrain = try gpa.dupe(CellEdit, cells);
         try e.commitReserved(&edit);
@@ -244,20 +243,37 @@ pub fn tailor(e: *Editor, part: wardrobe.Part, base: wardrobe.Material, edit: wa
         }
     };
     const model = e.leadModel() orelse return true;
+    const serial = e.cuts_serial;
     if (!touchSelected(e, .unchanged, Adopt{ .model = model, .part = part, .base = base, .edit = edit }, Adopt.change)) return true;
-    if (!e.looksFit(&.{})) {
+    const same_selection = e.continuesGesture(e.gesture_serial);
+    if (e.gesture.?.look_room) |*room| {
+        if (same_selection and room.serial == serial and room.part == part) {
+            room.serial = e.cuts_serial;
+            return true;
+        }
+    }
+    const available = freeCuts(e, &.{}) orelse {
         try e.cancelGesture();
         e.refuse(.looks, e.leadKind().?);
         return false;
+    };
+    // Repeated edits of one part can add at most one cut per selected object.
+    if (same_selection and available >= e.selection.items.len) {
+        e.gesture.?.look_room = .{ .part = part, .serial = e.cuts_serial };
     }
     return true;
 }
 
-pub fn looksFit(e: *const Editor, extra: []const Placement) bool {
+fn freeCuts(e: *const Editor, extra: []const Placement) ?usize {
     var cuts = wardrobe.Cuts{};
-    cuts.wear(e.map.placements.items) catch return false;
-    cuts.wear(extra) catch return false;
-    return true;
+    cuts.wear(e.map.placements.items) catch return null;
+    cuts.wear(extra) catch return null;
+    for (&cuts.slots, 0..) |*slot, i| if (slot.* == null) return cuts.slots.len - i;
+    return 0;
+}
+
+pub fn looksFit(e: *const Editor, extra: []const Placement) bool {
+    return freeCuts(e, extra) != null;
 }
 
 fn looksFitWith(e: *const Editor, p: Placement) bool {
@@ -395,7 +411,6 @@ pub fn rollGhost(e: *Editor, x: f32, z: f32) void {
     e.ghost_ground_serial = ground_serial;
     if (fresh) {
         e.ghost = if (e.armed == .favorite) e.favorites.items()[e.armed.favorite].placement else jitter.roll(kind, e.prng.random(), px, pz);
-        if (e.armed.paletteStyle()) |style| e.ghost.?.style = style;
         e.ghost_rolled_yaw = e.ghost.?.yaw;
     }
     const g = &e.ghost.?;
@@ -415,6 +430,24 @@ pub fn rollGhost(e: *Editor, x: f32, z: f32) void {
         e.ghost_needs_check = false;
     }
 }
+
+pub const WallTargets = struct {
+    source: ?FootingOf = null,
+    indices: std.BoundedArray(usize, arena.max_ruins) = .{},
+
+    fn mounts(targets: *WallTargets, e: *const Editor) ?[]const usize {
+        const source = FootingOf.of(e);
+        if (targets.source == null or !std.meta.eql(source, targets.source.?)) {
+            targets.source = null;
+            targets.indices.len = 0;
+            for (e.map.placements.items, 0..) |*p, i| {
+                if (p.kind == .wall or p.kind == .pier) targets.indices.append(i) catch return null;
+            }
+            targets.source = source;
+        }
+        return targets.indices.constSlice();
+    }
+};
 
 const wall_snap_reach: f32 = 0.65;
 const torch_mount_drop: f32 = 1.15;
@@ -437,9 +470,12 @@ fn snapWall(e: *Editor, g: *Placement) void {
             nearest = calc.distSquaredXZ(v(g.x, 0, g.z), v(x, 0, z));
         }
     };
-    for (e.map.placements.items) |wall| {
+    const targets = e.wall_targets.mounts(e);
+    const items = e.map.placements.items;
+    for (0..if (targets) |indices| indices.len else items.len) |i| {
+        const wall = &items[if (targets) |indices| indices[i] else i];
         if (wall.kind != .wall and wall.kind != .pier) continue;
-        const site = arena.siteOf(ground.seat(wall));
+        const site = arena.siteOf(ground.seat(wall.*));
         const box = site.bounds();
         const plate_y = arena.floor_y + plate_rise + @min(0, wall.shape.top - clearance);
         const center = site.pose(v(wall.x, plate_y, wall.z));

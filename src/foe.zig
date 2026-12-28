@@ -10,15 +10,19 @@ const time = @import("sim_time.zig");
 const bloat_model = @import("bloat.zig");
 const sporeling = @import("sporeling.zig");
 const mimic = @import("mimic.zig");
+const grab = @import("grab.zig");
+const scavenger = @import("quayside_scavenger.zig");
 const imp = @import("fire_imp.zig");
 const warrior = @import("skeleton_warrior.zig");
 const golem_model = @import("golem.zig");
 const pib_model = @import("pib.zig");
 const slime_model = @import("slime.zig");
 const corruptor = @import("corruptor.zig");
+const brain = @import("brain_mushroom.zig");
 const fungal = @import("fungal_warden.zig");
 const fungal_ai = @import("fungal_warden_ai.zig");
 const brawler = @import("fungal_brawler.zig");
+const shambler = @import("fungal_shambler.zig");
 const spitter = @import("spine_spitter.zig");
 const centipede = @import("twinned_centipede.zig");
 const lantern = @import("mother_lantern.zig");
@@ -89,6 +93,8 @@ pub const Zone = union(enum) {
     spine,
 };
 
+pub const DamageType = enum { physical, fire, cold, lightning, chaos };
+
 pub const Blow = struct {
     trigger: f32,
     near: f32 = 0,
@@ -98,6 +104,8 @@ pub const Blow = struct {
     recover: f32,
     lunge: f32,
     damage: u16,
+    damage_type: DamageType = .physical,
+    chaos_percent: u8 = 0,
     cooldown: f32 = 0,
     crushing: bool = false,
     bleed: ?Bleed = null,
@@ -105,6 +113,19 @@ pub const Blow = struct {
     swipe: bool = true,
     shove: ?Shove = null,
     hurt_flash: ?f32 = null,
+
+    pub fn hit(blow: Blow, away: V) foe_ai.Hit {
+        return .{
+            .damage = blow.damage,
+            .damage_type = blow.damage_type,
+            .chaos_percent = blow.chaos_percent,
+            .away = away,
+            .crushing = blow.crushing,
+            .afflictions = .{ .bleed = blow.bleed, .burning = blow.burning },
+            .shove = blow.shove,
+            .hurt_flash = blow.hurt_flash,
+        };
+    }
 };
 
 pub const Shove = struct { force: f32, through_guard: bool = false };
@@ -214,7 +235,6 @@ pub const Tuning = struct {
     gait: Gait = .walk,
     steer: Steer = .instant,
     girth: f32 = arena.actor_radius,
-    // Extra room other foes leave for a head wider than the body.
     berth: f32 = 0,
     dash: ?Dash = null,
     poison: ?Poison = null,
@@ -234,6 +254,7 @@ pub const Tuning = struct {
     shield_hp: u8 = 0,
     aggro: f32 = foe_ai.aggro_range,
     leaps: bool = false,
+    fire_resist_percent: f32 = 0,
     pace_rate: f32 = 4,
     // Seconds a summoned one takes to come out of the ground.
     hatch: f32 = 0,
@@ -262,16 +283,10 @@ pub fn tuning(kind: FoeKind) *const Tuning {
     return tunings.getPtrConst(kind);
 }
 
-const brawler_tunings = tunings: {
-    var table: std.EnumArray(brawler.Head, Tuning) = undefined;
-    for (std.enums.values(brawler.Head)) |head| table.set(head, brawlerTuning(head));
-    break :tunings table;
-};
-
-fn brawlerTuning(head: brawler.Head) Tuning {
-    const frame = brawler.physique(head);
+fn brawlerTuning(breed: brawler.Breed) Tuning {
+    const frame = brawler.physique(breed);
     return .{
-        .hp = 70,
+        .hp = 85,
         .speed = frame.speed,
         .cadence = frame.cadence(),
         .fragments = 25,
@@ -282,7 +297,7 @@ fn brawlerTuning(head: brawler.Head) Tuning {
         .gait = .pace,
         .steer = .{ .square_up = 5 },
         .hatch = brawler.rise_time,
-        .blows = &brawler_blows.getPtrConst(head).values,
+        .blows = &brawler_blows.getPtrConst(breed).values,
     };
 }
 
@@ -295,7 +310,8 @@ fn tuningOf(kind: FoeKind) Tuning {
         .skeleton_warrior => .{ .hp = 90, .shield_hp = warrior.shield_hp, .speed = warrior.chase_speed, .cadence = warrior.cadence(warrior.chase_speed), .girth = arena.actor_radius * warrior.size, .fragments = 42, .ladders = true, .poise = 1.45, .wound_scale = 0, .leaps = true, .gait = .pace, .pace_rate = 10, .blows = &warrior_blows.values },
         .sporeling => .{ .hp = 30, .speed = sporeling.stride.speed(), .cadence = 1, .fragments = 15, .fluid = .ichor, .aggro = sporeling.aggro, .leaps = true, .gait = .bound, .blows = &sporeling_blows.values },
         .mimic => .{ .hp = 50, .speed = mimic.hop.speed(), .cadence = 1, .girth = 0.43, .fragments = 30, .fluid = .ichor, .leaps = true, .gait = .bound, .blows = &mimic_blows.values },
-        .fire_imp => .{ .hp = 45, .speed = imp.speed, .cadence = imp.cadence, .fragments = 24, .aggro = imp.aggro, .leaps = true, .steer = .{ .square_up = imp.turn_rate }, .gait = .pace, .blows = &imp_blows.values },
+        .quayside_scavenger => .{ .hp = 150, .speed = scavenger.speed, .cadence = scavenger.cadence, .girth = scavenger.girth, .berth = 0.3, .fragments = 50, .poise = 1.8, .knockback_scale = 0.4, .leaps = true, .steer = .{ .square_up = scavenger.turn_rate }, .gait = .pace, .blows = &scavenger_blows.values },
+        .fire_imp => .{ .hp = 45, .speed = imp.speed, .cadence = imp.cadence, .fragments = 24, .aggro = imp.aggro, .leaps = true, .fire_resist_percent = 95, .steer = .{ .square_up = imp.turn_rate }, .gait = .pace, .blows = &imp_blows.values },
         .bloat => .{ .hp = 5, .speed = 1.55, .cadence = 5, .fragments = 25, .gait = .float, .fluid = .ichor, .blows = &.{
             .{ .trigger = 1.2, .reach = 0, .tell = 0.65, .recover = 0, .lunge = 0, .damage = 0 },
         } },
@@ -353,6 +369,21 @@ fn tuningOf(kind: FoeKind) Tuning {
             .fluid = .ichor,
             .blows = &.{corruptor.pulse},
         },
+        .brain_mushroom => .{
+            .hp = 70,
+            .speed = brain.speed,
+            .cadence = brain.cadence,
+            .girth = brain.girth,
+            .fragments = 35,
+            .aggro = brain.aggro,
+            .steer = .{ .turn = 4 },
+            .gait = .pace,
+            .pace_rate = 8,
+            .poise = 1.2,
+            .knockback_scale = 0.5,
+            .fluid = .ichor,
+            .blows = &brain_blows.values,
+        },
         .spine_spitter => .{ .hp = 55, .sleeps = true, .speed = 0.72, .cadence = 5.4, .fragments = 25, .girth = 0.67 * spitter.scale, .fluid = .goo, .aggro = spine_blow.trigger + spitter_aggro_margin, .steer = .{ .turn = spitter_turn_rate }, .gait = .pace, .blows = &.{spine_blow} },
         .twinned_centipede => .{ .hp = 200, .speed = 5.3, .cadence = 6.7, .fragments = 40, .girth = centipede.girth, .fluid = .hemolymph, .knockback_scale = 0, .blows = &Centipede.blows.values },
         .mother_lantern => .{
@@ -404,7 +435,23 @@ fn tuningOf(kind: FoeKind) Tuning {
             .aggro = 9,
             .blows = &fungal_blows.values,
         },
-        .fungal_brawler => brawlerTuning((brawler.Recipe{}).head),
+        .fungal_oaf, .fungal_ravager => brawlerTuning(brawler.Breed.of(kind).?),
+        .fungal_shambler => .{
+            .hp = 120,
+            .speed = shambler.speed,
+            .cadence = shambler.cadence,
+            .fragments = 45,
+            .girth = shambler.girth,
+            .aggro = 7.5,
+            .poise = 1.2,
+            .knockback_scale = 0.7,
+            .fluid = .ichor,
+            .wound_scale = 0.4,
+            .gait = .pace,
+            .steer = .{ .square_up = 3.2 },
+            .keeps_corpse = true,
+            .blows = &shambler_blows.values,
+        },
         .larva => .{ .hatch = larva_model.hatch_time, .hp = 20, .speed = 2.9, .cadence = 17, .fragments = 5, .girth = 0.34 * larva_model.scale, .fluid = .hemolymph, .poise = 0.8, .blows = &.{
             .{ .trigger = 1.05, .reach = 1.25, .zone = .{ .arc = 0.35 }, .tell = 0.6, .recover = 0.7, .lunge = 2.6, .damage = 55 },
         } },
@@ -413,15 +460,20 @@ fn tuningOf(kind: FoeKind) Tuning {
 
 const warrior_melee_zone = Zone{ .arc = 0.16 };
 pub const warrior_blows = std.EnumArray(warrior.Move, Blow).init(.{
-    .cut = .{ .trigger = warrior.melee_range, .reach = 1.68, .zone = warrior_melee_zone, .tell = 0.36, .recover = 0.12, .lunge = 0, .damage = 60 },
-    .backhand = .{ .trigger = 0, .reach = 1.7, .zone = warrior_melee_zone, .tell = 0.34, .recover = 0.54, .lunge = 0, .damage = 80 },
-    .push = .{ .trigger = warrior.melee_range, .reach = 1.3, .zone = warrior_melee_zone, .tell = 0.31, .recover = 0.41, .lunge = 0, .damage = 25, .cooldown = 2.6, .swipe = false, .shove = .{ .force = warrior.shove, .through_guard = true } },
-    .smash = .{ .trigger = 4.85, .near = 1.35, .reach = 1.77, .zone = .{ .arc = 0.79 }, .tell = 0.94, .recover = 0.95, .lunge = 0, .damage = 200, .cooldown = 3.8 },
+    .cut = .{ .trigger = warrior.melee_range, .reach = 1.556 * warrior.size, .zone = warrior_melee_zone, .tell = 0.36, .recover = 0.12, .lunge = 0, .damage = 60 },
+    .backhand = .{ .trigger = 0, .reach = 1.574 * warrior.size, .zone = warrior_melee_zone, .tell = 0.34, .recover = 0.54, .lunge = 0, .damage = 80 },
+    .push = .{ .trigger = warrior.melee_range, .reach = 1.204 * warrior.size, .zone = warrior_melee_zone, .tell = 0.31, .recover = 0.41, .lunge = 0, .damage = 25, .cooldown = 2.6, .swipe = false, .shove = .{ .force = warrior.shove, .through_guard = true } },
+    .smash = .{ .trigger = 4.85, .near = 1.25 * warrior.size, .reach = 1.639 * warrior.size, .zone = .{ .arc = 0.79 }, .tell = 0.72, .recover = 0.95, .lunge = 0, .damage = 200, .cooldown = 3.8, .shove = .{ .force = warrior.slam_shove, .through_guard = true } },
+});
+
+pub const shambler_blows = std.EnumArray(shambler.Move, Blow).init(.{
+    .volley = .{ .trigger = 8, .near = 2.6, .reach = 9, .tell = shambler.Volley.tell, .recover = 1.1, .lunge = 0, .damage_type = .fire, .damage = 55, .chaos_percent = 40, .cooldown = 4.6, .swipe = false, .shove = .{ .force = 1.2 }, .hurt_flash = 0.15 },
+    .flail = .{ .trigger = 1.8, .reach = 2.15, .zone = .{ .arc = 0 }, .tell = shambler.Flail.tell, .recover = 1.05, .lunge = 0, .damage = 48, .chaos_percent = 15, .shove = .{ .force = 0.9 }, .hurt_flash = 0.2 },
 });
 
 pub const sporeling_blows = std.EnumArray(sporeling.Move, Blow).init(.{
-    .leap = .{ .trigger = 5.4, .reach = 0.83, .tell = sporeling.gather + sporeling.flight, .recover = sporeling.recovery, .lunge = 0, .damage = 60, .cooldown = 4.6 },
-    .bonk = .{ .trigger = 1.32, .reach = 1.42, .zone = .{ .arc = 0.72 }, .tell = sporeling.bonk_tell, .recover = sporeling.bonk_recovery, .lunge = 0, .damage = 40, .cooldown = 1.35 },
+    .leap = .{ .trigger = 5.4, .reach = 0.83, .tell = sporeling.gather + sporeling.flight, .recover = sporeling.recovery, .lunge = 0, .damage = 60, .chaos_percent = 35, .cooldown = 4.6 },
+    .bonk = .{ .trigger = 1.32, .reach = 1.42, .zone = .{ .arc = 0.72 }, .tell = sporeling.bonk_tell, .recover = sporeling.bonk_recovery, .lunge = 0, .damage = 40, .chaos_percent = 10, .cooldown = 1.35 },
 });
 
 pub const mimic_blows = std.EnumArray(mimic.Move, Blow).init(.{
@@ -429,13 +481,29 @@ pub const mimic_blows = std.EnumArray(mimic.Move, Blow).init(.{
     .bite = .{ .trigger = 1.17, .reach = mimic.bite_length + arena.actor_radius, .tell = 0.30, .recover = 0.40, .lunge = 0, .damage = 160, .cooldown = 2.3 },
     .lash = .{ .trigger = mimic.lash_length + 0.20, .reach = mimic.lash_length + arena.actor_radius, .tell = 0.41, .recover = 0.13, .lunge = 0, .damage = 60, .cooldown = 1.85, .shove = .{ .force = 0.7 }, .hurt_flash = 0.22 },
     .backhand = .{ .trigger = mimic.lash_length + 0.20, .reach = mimic.lash_length + arena.actor_radius, .tell = 0.28, .recover = 0.45, .lunge = 0, .damage = 60 },
-    .grab = .{ .trigger = 1.72, .reach = mimic.grab_length + arena.actor_radius, .zone = .{ .arc = 0.90 }, .tell = 0.66, .recover = 1.04, .lunge = 0, .damage = 275, .cooldown = 4.2, .crushing = true, .swipe = false },
+    .grab = .{ .trigger = 1.72, .reach = mimic.grab_length + arena.actor_radius, .zone = .{ .arc = 0.90 }, .tell = 0.66, .recover = 1.9, .lunge = 0, .damage = 275, .cooldown = 4.2, .crushing = true, .swipe = false },
 });
+
+pub const brain_blows = std.EnumArray(brain.Move, Blow).init(.{
+    .screech = .{ .trigger = 3.1, .reach = brain.Wail.reach, .tell = 0.95, .recover = 1.75, .lunge = 0, .damage_type = .chaos, .damage = 75, .cooldown = 5.5, .crushing = true, .swipe = false, .shove = .{ .force = 5, .through_guard = true } },
+    .sprout = .{ .trigger = 7, .reach = 2.7, .tell = 1.05, .recover = 0.65, .lunge = 0, .damage_type = .cold, .damage = 60, .chaos_percent = 55, .cooldown = 5, .swipe = false },
+});
+
+pub const scavenger_blows = blows: {
+    const bill_range = 2.45;
+    const sweep = Blow{ .trigger = 2.2, .reach = 2.6, .tell = 0.78, .recover = 0.72, .lunge = 0, .damage = 90, .cooldown = 4.4, .shove = .{ .force = 2.6 } };
+    break :blows std.EnumArray(scavenger.Move, Blow).init(.{
+        .peck = .{ .trigger = bill_range, .reach = 2.75, .tell = 0.47, .recover = 0.56, .lunge = 0, .damage = 70, .cooldown = 0.7 },
+        .swipe_left = sweep,
+        .swipe_right = sweep,
+        .swallow = .{ .trigger = bill_range, .reach = 2.3, .zone = .{ .arc = 0.88 }, .tell = 0.98, .recover = 3.8, .lunge = 0, .damage = 80, .cooldown = 7.5, .crushing = true, .swipe = false },
+    });
+};
 
 pub const imp_blows = std.EnumArray(imp.Move, Blow).init(.{
     .claw = .{ .trigger = imp.close, .reach = 1.62, .zone = .{ .arc = 0.25 }, .tell = imp.combo, .recover = 0.48, .lunge = 0, .damage = 25, .cooldown = 1.46, .shove = .{ .force = 1.65 }, .hurt_flash = 0.19 },
-    .breath = .{ .near = imp.close, .trigger = imp.medium, .reach = imp.reach, .tell = imp.inhale + imp.exhale, .recover = 0.95, .lunge = 0, .damage = 40, .cooldown = 3.4, .swipe = false },
-    .throw = .{ .near = imp.medium, .trigger = imp.far, .reach = imp.ball_range, .tell = imp.cast_time, .recover = 0.7, .lunge = 0, .damage = 90, .cooldown = 2.8, .burning = true, .swipe = false },
+    .breath = .{ .near = imp.close, .trigger = imp.medium, .reach = imp.reach, .tell = imp.inhale + imp.exhale, .recover = 0.95, .lunge = 0, .damage_type = .fire, .damage = 40, .cooldown = 3.4, .swipe = false },
+    .throw = .{ .near = imp.medium, .trigger = imp.far, .reach = imp.ball_range, .tell = imp.cast_time, .recover = 0.7, .lunge = 0, .damage_type = .fire, .damage = 90, .cooldown = 2.8, .burning = true, .swipe = false },
     .retreat = .{ .trigger = 2.25, .reach = 0, .tell = imp.leap, .recover = 0.23, .lunge = 0, .damage = 0, .cooldown = 5.2, .swipe = false },
 });
 
@@ -461,38 +529,38 @@ pub const toad_blows = std.EnumArray(toad.Move, Blow).init(.{
 });
 
 pub const fungal_blows = std.EnumArray(fungal.Move, Blow).init(.{
-    .stomp = .{ .trigger = 3.4, .reach = 1.05, .zone = .pillar, .tell = 1.05, .recover = 1.35, .lunge = 0, .damage = 165, .crushing = true, .cooldown = 3.4, .swipe = false },
-    .whip = .{ .trigger = 3.6, .near = 1.8, .reach = fungal.Whip.length, .tell = 0.95, .recover = 0.62, .lunge = 0, .damage = 80, .cooldown = 2, .shove = .{ .force = 1.4 } },
-    .slaps = .{ .trigger = 3.7, .reach = fungal.Slaps.length, .tell = fungal.Slaps.tell, .recover = 1.7, .lunge = 0, .damage = 45, .cooldown = 7, .shove = .{ .force = 1.1 }, .hurt_flash = 0.2 },
-    .spores = .{ .trigger = 9, .reach = 9, .tell = 1.35, .recover = 0.9, .lunge = 0, .damage = 70, .cooldown = 5, .swipe = false },
+    .stomp = .{ .trigger = 3.4, .reach = 1.05, .zone = .pillar, .tell = 1.05, .recover = 1.35, .lunge = 0, .damage = 165, .chaos_percent = 20, .crushing = true, .cooldown = 3.4, .swipe = false },
+    .whip = .{ .trigger = 3.6, .near = 1.8, .reach = fungal.Whip.length, .tell = 0.95, .recover = 0.62, .lunge = 0, .damage = 80, .chaos_percent = 30, .cooldown = 2, .shove = .{ .force = 1.4 } },
+    .slaps = .{ .trigger = 3.7, .reach = fungal.Slaps.length, .tell = fungal.Slaps.tell, .recover = 1.7, .lunge = 0, .damage = 45, .chaos_percent = 25, .cooldown = 7, .shove = .{ .force = 1.1 }, .hurt_flash = 0.2 },
+    .spores = .{ .trigger = 9, .reach = 9, .tell = 1.35, .recover = 0.9, .lunge = 0, .damage_type = .cold, .damage = 70, .chaos_percent = 65, .cooldown = 5, .swipe = false },
     .summon = .{ .trigger = 9, .reach = 9, .tell = 2.4, .recover = 0.7, .lunge = 0, .damage = 0, .cooldown = 45, .swipe = false },
-    .sprout = .{ .trigger = 9, .reach = @import("fungal_hazards.zig").Fungi.field, .tell = 2.6, .recover = 0.8, .lunge = 0, .damage = 120, .cooldown = 9, .swipe = false },
+    .sprout = .{ .trigger = 9, .reach = @import("fungal_hazards.zig").Fungi.field, .tell = 2.6, .recover = 0.8, .lunge = 0, .damage_type = .cold, .damage = 120, .chaos_percent = 45, .cooldown = 9, .swipe = false },
     .rile = .{ .trigger = 0, .reach = 0, .tell = 2, .recover = 0.4, .lunge = 0, .damage = 0, .swipe = false },
 });
 
 pub const brawler_blows = blows: {
-    var table: std.EnumArray(brawler.Head, std.EnumArray(brawler.Move, Blow)) = undefined;
-    for (std.enums.values(brawler.Head)) |head| table.set(head, brawlerBlows(head));
+    var table: std.EnumArray(brawler.Breed, std.EnumArray(brawler.Move, Blow)) = undefined;
+    for (std.enums.values(brawler.Breed)) |breed| table.set(breed, brawlerBlows(breed));
     break :blows table;
 };
 
 fn brawlerJab(trigger: f32, arm: f32, tell: f32, recover: f32) Blow {
-    return .{ .trigger = trigger, .reach = arm, .zone = .{ .arc = 0.2 }, .tell = tell, .recover = recover, .lunge = 0, .damage = 22, .shove = .{ .force = 0.4 }, .hurt_flash = 0.2 };
+    return .{ .trigger = trigger, .reach = arm, .zone = .{ .arc = 0.2 }, .tell = tell, .recover = recover, .lunge = 0, .damage = 22, .chaos_percent = 20, .shove = .{ .force = 0.4 }, .hurt_flash = 0.2 };
 }
 
-fn brawlerBlows(head: brawler.Head) std.EnumArray(brawler.Move, Blow) {
-    const frame = brawler.physique(head);
+fn brawlerBlows(breed: brawler.Breed) std.EnumArray(brawler.Move, Blow) {
+    const frame = brawler.physique(breed);
     const arm = frame.armReach();
     const pound = (brawler.Pound.out + brawler.Pound.reach) * frame.scale;
-    const flurry: f32 = if (head == .chanterelle) arm else 0;
-    const heavy: f32 = if (head == .oyster) 1 else 0;
+    const flurry: f32 = if (breed == .fungal_ravager) arm else 0;
+    const heavy: f32 = if (breed == .fungal_oaf) 1 else 0;
     return .init(.{
         .hook = brawlerJab(flurry, arm, 0.52, 0.12),
         .cross = brawlerJab(0, arm, 0.32, 0.12),
         .second_hook = brawlerJab(0, arm, 0.30, 0.14),
-        .second_cross = .{ .trigger = 0, .reach = arm, .zone = .{ .arc = 0.2 }, .tell = 0.46, .recover = 0.90, .lunge = 0, .damage = 34, .shove = .{ .force = 1.1 } },
-        .haymaker = .{ .trigger = heavy * arm, .reach = arm, .zone = .{ .arc = 0.2 }, .tell = 1.30, .recover = 1.25, .lunge = 0, .damage = 120, .shove = .{ .force = 2.2 } },
-        .pound = .{ .trigger = heavy * pound, .reach = pound, .zone = .pillar, .tell = 1.75, .recover = 1.75, .lunge = 0, .damage = 170, .cooldown = 6, .crushing = true },
+        .second_cross = .{ .trigger = 0, .reach = arm, .zone = .{ .arc = 0.2 }, .tell = 0.46, .recover = 0.90, .lunge = 0, .damage = 34, .chaos_percent = 25, .shove = .{ .force = 1.1 } },
+        .haymaker = .{ .trigger = heavy * arm, .reach = arm, .zone = .{ .arc = 0.2 }, .tell = 1.30, .recover = 1.25, .lunge = 0, .damage = 120, .chaos_percent = 15, .shove = .{ .force = 2.2 } },
+        .pound = .{ .trigger = heavy * pound, .reach = pound, .zone = .pillar, .tell = 1.75, .recover = 1.75, .lunge = 0, .damage = 170, .chaos_percent = 20, .cooldown = 6, .crushing = true },
     });
 }
 
@@ -519,8 +587,8 @@ pub const Lantern = struct {
         .jab = clawBlow(55, 0.7),
         .sweep = .{ .trigger = lantern.sweep_reach - 0.4, .reach = lantern.sweep_reach, .tell = 1.15, .recover = 0.9, .lunge = 0, .damage = 250 },
         .stab = .{ .trigger = stab_reach, .near = lantern.stab_near, .reach = stab_reach, .tell = 0.92, .recover = 1.5, .lunge = 0, .damage = 410, .crushing = true },
-        .flash = .{ .trigger = leash, .reach = leash, .tell = 2.6, .recover = flash_recover, .lunge = 0, .damage = 180, .cooldown = flash_recover + flash_gap },
-        .spit = .{ .trigger = leash, .near = stab_reach, .reach = leash, .tell = 0.9, .recover = 0.8, .lunge = 0, .damage = 110, .cooldown = 3.2 },
+        .flash = .{ .trigger = leash, .reach = leash, .tell = 2.6, .recover = flash_recover, .lunge = 0, .damage_type = .lightning, .damage = 180, .cooldown = flash_recover + flash_gap },
+        .spit = .{ .trigger = leash, .near = stab_reach, .reach = leash, .tell = 0.9, .recover = 0.8, .lunge = 0, .damage_type = .chaos, .damage = 110, .cooldown = 3.2 },
         .brood = .{ .trigger = leash, .reach = leash, .tell = 1.2, .recover = 0.6, .lunge = 0, .damage = 0, .cooldown = 16 },
         .threads = .{ .trigger = leash, .reach = leash, .tell = 1.4, .recover = 0.5, .lunge = 0, .damage = 0, .cooldown = 9 },
         .rouse = .{ .trigger = leash, .reach = leash, .tell = 1.7, .recover = 0.6, .lunge = 0, .damage = 0 },
@@ -558,7 +626,6 @@ pub const Lantern = struct {
     can_chain_flash: bool = false,
     toil: f32 = 0,
     close_time: f32 = 0,
-    // Follow-up claw in a one-two.
     second: bool = false,
     brood_due: ?f32 = null,
     gait: lantern.Gait = .{},
@@ -741,6 +808,22 @@ pub const Contact = struct {
 
 pub const Contacts = struct {
     pub const Mode = enum { all, solid, hard };
+
+    pub const Cache = struct {
+        last: ?*const Foe = null,
+        mode: Mode = .all,
+        bodies: Contacts = undefined,
+
+        pub fn forFoe(c: *Cache, foe: *const Foe, mode: Mode) *Contacts {
+            if (c.last != foe or c.mode != mode) {
+                c.bodies = foe.contactsFor(mode);
+                c.last = foe;
+                c.mode = mode;
+            }
+            c.bodies.rewind();
+            return &c.bodies;
+        }
+    };
 
     plain: []const V,
     radius: f32,
@@ -970,7 +1053,6 @@ pub const Foe = struct {
     shield_origin: V = zero,
     return_sweep: bool = false,
     dash_recovery: bool = false,
-    // Slows the recovery pose when a hit draws the recovery out.
     recover_rate: f32 = 1,
     landed: bool = false,
     recharge: [max_blows]f32 = @splat(0),
@@ -979,6 +1061,7 @@ pub const Foe = struct {
     heal_wait: f32 = 0,
     heal_glow: f32 = 0,
     heal_motes: f32 = 0,
+    warp: slime_model.Warp = .{},
     drip_distance: f32 = 0,
     mucus_tail: ?fx.MucusPoint = null,
     spine_pitch: f32 = 0,
@@ -995,6 +1078,7 @@ pub const Foe = struct {
     lash_aim: ?toad.Aim = null,
     swarm_cut: ?toad.Swarm.Cut = null,
     pulse_cut: ?corruptor.Cut = null,
+    wail_cut: ?brain.Cut = null,
     reopening: ?mimic.Reopening = null,
     quench: ?imp.Quench = null,
     slam_target: ?V = null,
@@ -1004,6 +1088,7 @@ pub const Foe = struct {
     toad_recipe: @import("generation.zig").GreatTwinnedToad = .{},
     flight_choice: f32 = 0,
     flyover: ?bloat_model.Flyover = null,
+    flight: ?scavenger.Flight = null,
     leap_distance: f32 = 0,
     hop_height: f32 = 0,
     indicators: @import("ailments.zig").Indicators = .{},
@@ -1021,8 +1106,14 @@ pub const Foe = struct {
     fate: u32 = 0,
     // Seconds left climbing out of her hole.
     hatch: f32 = 0,
-    // The slot of whoever called it into the fight.
+    // A foe slot.
     summoner: ?usize = null,
+
+    pub fn liveEnd(slots: []const Foe) usize {
+        var n = slots.len;
+        while (n > 0 and slots[n - 1].hp == 0) n -= 1;
+        return n;
+    }
 
     pub fn spawn(kind: FoeKind, pos: V) Foe {
         const hp = tuning(kind).hp;
@@ -1047,12 +1138,12 @@ pub const Foe = struct {
             .twinned_centipede => f.centipede_motion = .init(f, area),
             .great_twinned_toad => f.toad_recipe = area.trunkRecipes().with(f.toad_build.style).great_twinned_toad,
             .mother_lantern => f.lantern_motion = .init(f),
-            .fungal_brawler => f.brawler_build.recipe = area.trunkRecipes().with(f.brawler_build.style).fungal_brawler,
+            inline .fungal_oaf, .fungal_ravager => |breed| f.brawler_build.recipe = @field(area.trunkRecipes().with(f.brawler_build.style), @tagName(breed)),
             .fungal_warden => {
                 f.fungal_motion = .init(f);
                 f.fungal_motion.?.recipe = area.trunkRecipes().with(f.fungal_build.style).fungal_warden;
             },
-            .pib, .skeleton_warrior, .slime, .slime_half, .slime_quarter, .regal_slime, .bloat, .sporeling, .mimic, .fire_imp, .golem, .spine_spitter, .corruptor, .larva => {},
+            .pib, .skeleton_warrior, .slime, .slime_half, .slime_quarter, .regal_slime, .bloat, .sporeling, .mimic, .fire_imp, .golem, .spine_spitter, .brain_mushroom, .quayside_scavenger, .corruptor, .larva, .fungal_shambler => {},
         }
     }
 
@@ -1060,12 +1151,10 @@ pub const Foe = struct {
         if (f.single()) f.initMotion(area);
     }
 
-    // Whether its body is one upright column at `pos`.
     pub fn single(f: *const Foe) bool {
         return f.centipede_motion == null and !f.towering();
     }
 
-    // Whether its lock mark hangs above the hero's reach.
     pub fn towering(f: *const Foe) bool {
         return f.lantern_motion != null or f.fungal_motion != null;
     }
@@ -1080,16 +1169,19 @@ pub const Foe = struct {
             .skeleton_warrior => warrior.corpse_hold,
             .golem => golem_model.crumble_hold,
             .corruptor => std.math.inf(f32),
+            .brain_mushroom => brain.corpse_hold,
             .spine_spitter => spitter.crumble_hold,
             .twinned_centipede => centipede.corpse_hold,
             .mother_lantern, .great_twinned_toad => boss_hold,
             .fungal_warden => fungal.corpse_hold,
-            .fungal_brawler => brawler.corpse_hold,
+            .fungal_oaf, .fungal_ravager => brawler.corpse_hold,
+            .fungal_shambler => shambler.Demise.burst,
             .larva => larva_model.corpse_hold,
             .slime => slime_model.shudder_time,
             .bloat => 0,
             .sporeling => sporeling.corpse_hold,
             .mimic => mimic.corpse_hold,
+            .quayside_scavenger => scavenger.corpse_hold,
             .fire_imp => imp.corpse_hold,
         };
     }
@@ -1100,7 +1192,8 @@ pub const Foe = struct {
             .twinned_centipede => centipede.fade_time,
             .mother_lantern, .great_twinned_toad => boss_fade,
             .fungal_warden => fungal.corpse_fade,
-            .pib, .skeleton_warrior, .golem, .spine_spitter, .corruptor, .larva, .bloat, .sporeling, .mimic, .fire_imp, .fungal_brawler => corpse_fade,
+            .fungal_shambler => shambler.Demise.scatter,
+            .pib, .skeleton_warrior, .golem, .spine_spitter, .brain_mushroom, .quayside_scavenger, .corruptor, .larva, .bloat, .sporeling, .mimic, .fire_imp, .fungal_oaf, .fungal_ravager => corpse_fade,
         };
     }
 
@@ -1134,11 +1227,11 @@ pub const Foe = struct {
 
     pub fn sink(f: *const Foe) f32 {
         if (f.hatch > 0) return @min(1, f.hatch / f.tune().hatch);
-        return if (f.centipede_motion) |*c| c.sink() else 0;
+        return if (f.centipede_motion) |*c| c.sink() else f.warp.depth;
     }
 
     pub fn burrowing(f: *const Foe) bool {
-        return if (f.centipede_motion) |*c| c.burrow != .surface else false;
+        return if (f.centipede_motion) |*c| c.burrow != .surface else f.warp.active();
     }
 
     pub fn buried(f: *const Foe) bool {
@@ -1148,15 +1241,21 @@ pub const Foe = struct {
     pub fn disguised(f: *const Foe) bool {
         return switch (f.behavior()) {
             .mimic => f.state == .idle and f.hp > 0,
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .corruptor, .fungal_warden, .fungal_brawler => false,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => false,
+        };
+    }
+
+    pub fn holdOf(f: *const Foe) ?*const grab.Hold {
+        return switch (f.behavior()) {
+            .mimic => &mimic.hold,
+            .quayside_scavenger => &scavenger.hold,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .brain_mushroom, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => null,
         };
     }
 
     pub fn gripping(f: *const Foe) bool {
-        return switch (f.behavior()) {
-            .mimic => mimic.gripping(f),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .corruptor, .fungal_warden, .fungal_brawler => false,
-        };
+        const held = f.holdOf() orelse return false;
+        return f.state == .recover and f.blow == held.blow and f.landed;
     }
 
     pub fn blocksHero(f: *const Foe) bool {
@@ -1165,14 +1264,14 @@ pub const Foe = struct {
         const age = f.slain orelse return false;
         return switch (f.behavior()) {
             .mother_lantern => age < lantern.settle_time,
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => true,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => true,
         };
     }
 
     pub fn head(f: *const Foe) centipede.Head {
         return switch (f.behavior()) {
             .twinned_centipede => f.centipedeHead(),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => .{ .pos = f.pos, .face = f.face },
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => .{ .pos = f.pos, .face = f.face },
         };
     }
 
@@ -1220,12 +1319,15 @@ pub const Foe = struct {
             .bloat => bloat_model.marks,
             .sporeling => sporeling.marks.raised(f.hop_height),
             .mimic => mimic.marks(&f),
+            .quayside_scavenger => scavenger.marks.raised(f.hop_height),
             .fire_imp => imp.marks.raised(f.hop_height),
             .skeleton_warrior => warrior.marks.raised(f.hop_height),
             .golem => golem_model.marks,
             .corruptor => corruptor.marks,
+            .brain_mushroom => brain.marks,
             .fungal_warden => fungal.marks.scaled(f.fungal_build.size),
-            .fungal_brawler => f.brawler_build.frame().marks(),
+            .fungal_oaf, .fungal_ravager => brawler.frameOf(&f).marks(),
+            .fungal_shambler => shambler.marks,
             .spine_spitter => spitter.marks,
             .twinned_centipede => centipede.marks,
             .mother_lantern => lantern.marks,
@@ -1263,10 +1365,17 @@ pub const Foe = struct {
         return f.contactsFor(.all);
     }
 
+    pub fn bodySpan(f: *const Foe, body: Contact) [2]f32 {
+        return body.span orelse {
+            const m = f.marks();
+            return .{ @max(0, m.bottom()), m.bar };
+        };
+    }
+
     fn meleePadding(f: *const Foe) f32 {
         return switch (f.behavior()) {
             .great_twinned_toad => 0.45 * f.toad_build.size,
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => 0,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => 0,
         };
     }
 
@@ -1300,11 +1409,15 @@ pub const Foe = struct {
     }
 
     pub fn girth(f: *const Foe) f32 {
-        return f.tune().girth * switch (f.behavior()) {
+        return f.tune().girth * (f.girthScale() orelse 1);
+    }
+
+    pub fn girthScale(f: *const Foe) ?f32 {
+        return switch (f.behavior()) {
             .great_twinned_toad => f.toad_build.size,
             .fungal_warden => f.fungal_build.size,
             .mimic => mimic.size(f),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .corruptor, .fungal_brawler => 1,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_oaf, .fungal_ravager, .fungal_shambler => null,
         };
     }
 
@@ -1398,6 +1511,7 @@ pub const Foe = struct {
     pub fn ageCuts(f: *Foe, dt: f32) void {
         ageCut(&f.swarm_cut, toad.Swarm.vanish, dt);
         ageCut(&f.pulse_cut, corruptor.Cut.vanish, dt);
+        ageCut(&f.wail_cut, brain.Cut.vanish, dt);
         ageCut(&f.reopening, mimic.Reopening.time, dt);
         ageCut(&f.quench, imp.Quench.vanish, dt);
     }
@@ -1417,18 +1531,20 @@ pub const Foe = struct {
         return switch (f.behavior()) {
             .skeleton_warrior, .fire_imp => f.hop_height > 0,
             .sporeling => sporeling.airborne(f),
+            .quayside_scavenger => scavenger.airborne(f),
             .great_twinned_toad => toad_ai.airborne(f),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .mimic, .corruptor, .fungal_warden, .fungal_brawler => false,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .mimic, .brain_mushroom, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => false,
         };
     }
 
     pub fn landing(f: *const Foe) bool {
+        if (scavenger.touchingDown(f)) return true;
         if (f.state != .recover) return false;
         return switch (f.behavior()) {
             .skeleton_warrior => warrior.touchingDown(f),
             .sporeling => sporeling.touchingDown(f),
             .great_twinned_toad => toad_ai.touchingDown(f),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .fire_imp, .mimic, .corruptor, .fungal_warden, .fungal_brawler => false,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .fire_imp, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => false,
         };
     }
 
@@ -1487,7 +1603,7 @@ pub const Foe = struct {
     }
 
     pub fn tune(f: Foe) *const Tuning {
-        return if (f.kind == .fungal_brawler) brawler_tunings.getPtrConst(f.brawler_build.recipe.head) else tuning(f.kind);
+        return tuning(f.kind);
     }
 
     pub fn attack(f: Foe) Blow {
@@ -1501,14 +1617,9 @@ pub const Foe = struct {
     }
 
     pub fn hitOf(f: *const Foe, blow: Blow, away: V) foe_ai.Hit {
-        return .{
-            .damage = blow.damage,
-            .away = away,
-            .crushing = blow.crushing,
-            .afflictions = .{ .poison = f.tune().poison, .bleed = blow.bleed, .burning = blow.burning },
-            .shove = blow.shove,
-            .hurt_flash = blow.hurt_flash,
-        };
+        var hit = blow.hit(away);
+        hit.afflictions.poison = f.tune().poison;
+        return hit;
     }
 
     pub fn lanternMove(f: *const Foe) lantern.Move {
@@ -1556,9 +1667,13 @@ pub const Foe = struct {
         return calc.ramp(f.stun, 0, f.stunThreshold());
     }
 
+    pub fn stunDuration(f: *const Foe, fraction: f32) f32 {
+        return fraction * stun_time * f.stun_duration_scale;
+    }
+
     // Tie sway to the stun bar so drift cannot change it.
     pub fn stunSway(f: Foe) f32 {
-        return @sin(f.stunLevel() * stun_time * f.stun_duration_scale * stun_sway_rate);
+        return @sin(f.stunDuration(f.stunLevel()) * stun_sway_rate);
     }
 
     pub fn daze(f: *Foe, amount: f32) void {
@@ -1576,13 +1691,13 @@ pub const Foe = struct {
     }
 
     pub fn staggerFromHit(f: *Foe, damage: u16) void {
+        if (f.flight) |flight| {
+            if (damage > 0 and flight.gathering()) f.flight = null;
+        }
         if (f.hp == 0 or f.state == .stunned or f.state == .fallen) return;
         if (!combat.breaksPoise(&f.poise, damage, f.max_hp)) return;
         const reeling = f.reelTime(combat.stagger_time);
-        switch (f.behavior()) {
-            .mimic => mimic.loosen(f),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .corruptor, .fungal_warden, .fungal_brawler => {},
-        }
+        if (f.gripping()) f.landed = false;
         if (f.state != .recover) f.interrupt(.stagger);
         f.drawOut(reeling);
     }
@@ -1591,10 +1706,11 @@ pub const Foe = struct {
         switch (f.behavior()) {
             .great_twinned_toad => toad_ai.breakOff(f),
             .corruptor => corruptor.breakOff(f),
+            .brain_mushroom => brain.breakOff(f),
             .mimic => mimic.reopen(f),
             .fire_imp => imp.breakOff(f),
-            .fungal_warden => if (f.state == .windup) f.cutShort(f.blow, f.attack().cooldown),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fungal_brawler => {},
+            .fungal_warden, .fungal_shambler => if (f.state == .windup) f.cutShort(f.blow, f.attack().cooldown),
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .quayside_scavenger, .larva, .sporeling, .skeleton_warrior, .fungal_oaf, .fungal_ravager => {},
         }
         if (f.state == .idle) if (f.lantern_motion) |*m| {
             m.roused = true;
@@ -1608,8 +1724,24 @@ pub const Foe = struct {
         if (f.hp == f.max_hp) f.wound_damage = .{};
     }
 
+    pub fn resisted(f: *const Foe, element: ?arena.Element, damage: f64) f64 {
+        const percent = switch (element orelse return damage) {
+            .fire => f.tune().fire_resist_percent,
+            .frost => 0,
+        };
+        return damage * (1 - percent / 100);
+    }
+
+    pub fn woundFrom(f: *Foe, element: ?arena.Element, damage: f64) u16 {
+        const before = f.hp;
+        f.wound(f.resisted(element, damage));
+        return before - f.hp;
+    }
+
     pub fn wound(f: *Foe, damage: f64) void {
+        const prior = f.hp;
         f.hp -|= f.wound_damage.take(if (f.state == .stunned) damage * stun_damage else damage);
+        if (f.hp > 0 and f.hp < prior) @import("sound_bank.zig").foe(f.kind, .hurt, f.pos);
         if (f.hp == 0) f.wound_damage = .{};
         f.flash = hit_flash;
         f.heal_charge = 0;
@@ -1631,7 +1763,7 @@ pub const Foe = struct {
     pub fn settleStun(f: *Foe) void {
         countDown(&f.pressure);
         if (f.state == .stunned) {
-            f.stun -= f.stunThreshold() / (stun_time * f.stun_duration_scale) * tick;
+            f.stun -= f.stunThreshold() / f.stunDuration(1) * tick;
             if (f.stun > 0) return;
             f.stun = 0;
             f.stuns +|= 1;
@@ -1663,7 +1795,7 @@ pub const Foe = struct {
         if (!settled and f.return_left == 0) return;
         switch (f.behavior()) {
             .mimic => mimic.reopen(f),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .corruptor, .fungal_warden, .fungal_brawler => {},
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => {},
         }
         f.restartPursuit(if (settled) .chase else f.state);
         if (f.centipede_motion) |*c| {
@@ -1676,12 +1808,13 @@ pub const Foe = struct {
         switch (f.behavior()) {
             .great_twinned_toad => toad_ai.gather(f, blow),
             .fungal_warden => fungal_ai.gather(f, blow),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .fungal_brawler => {},
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_oaf, .fungal_ravager, .fungal_shambler => {},
         }
         f.return_sweep = false;
         f.dash_recovery = false;
         f.landed = false;
         f.blow = blow;
+        @import("sound_bank.zig").foe(f.kind, .attack, f.pos);
         f.state = .windup;
         f.timer = f.attack().tell;
     }
@@ -1697,6 +1830,11 @@ pub const Foe = struct {
         f.state = .recover;
         f.timer = blow.recover;
         f.recover_rate = 1;
+    }
+
+    pub fn recoverIn(f: *Foe, seconds: f32) void {
+        f.recover_rate = f.attack().recover / seconds;
+        f.timer = seconds;
     }
 
     pub fn attackProgress(f: Foe) f32 {

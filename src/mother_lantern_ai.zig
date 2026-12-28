@@ -145,11 +145,16 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
     if (f.state != .windup) return out;
     const move = f.lanternMove();
     switch (move) {
-        .snap, .jab, .sweep => if (!f.landed and prey.vulnerable and f.attackProgress() >= lantern.fastFrom(move) and
-            clawCrosses(f, &before, prey) and combat.clearTorso(f.pos, prey.pos, area))
-        {
-            f.landed = true;
-            out.hit = hitFrom(f, prey);
+        .snap, .jab, .sweep => if (f.attackProgress() >= lantern.fastFrom(move)) {
+            if (!f.landed and prey.vulnerable and clawCrosses(f, &before, prey) and combat.clearTorso(f.pos, prey.pos, area)) {
+                f.landed = true;
+                out.hit = hitFrom(f, prey);
+            }
+            const claw = m.rig.armCurve(m.clawIndex());
+            const tip = m.world(f, claw.reachAlong(1));
+            for ([_]V{ m.world(f, before.armCurve(m.clawIndex()).reachAlong(1)), m.world(f, claw.reachAlong(0)) }) |from| {
+                @import("game_props.zig").sweep(effects, area, f.pos, from, tip, claw_radius);
+            }
         },
         .stab => if (f.timer == 0) {
             out.tremor = .{ .at = m.mark, .strength = 0.9 };
@@ -157,6 +162,7 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
             effects.burst(.stone_chip, m.mark, zero, 12, 1.4);
             if (prey.vulnerable and distXZ(m.mark, prey.pos) <= stab_radius and combat.sameLevel(m.mark, prey.pos) and
                 !combat.acrossMist(f.pos, prey.pos, area)) out.hit = hitFrom(f, prey);
+            @import("game_props.zig").blast(effects, area, m.mark, stab_radius);
         },
         .flash => {
             out.flash = f.timer == 0;

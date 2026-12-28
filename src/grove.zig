@@ -5,11 +5,12 @@ const gpa = std.heap.page_allocator;
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
-const art = @import("art.zig");
+const Placing = @import("placing.zig").Placing;
+const render_target = @import("render_target.zig");
 const scenery = @import("scenery.zig");
 const foliage_motion = @import("foliage.zig");
 const Flex = foliage_motion.Flex;
-const LampFace = stone_art.LampFace;
+const View = @import("scene_view.zig").View;
 const V = rl.Vector3;
 const v = V.init;
 const Color = rl.Color;
@@ -33,7 +34,24 @@ const Part = wardrobe.Part;
 const gl = rl.gl;
 const paper = @import("paper.zig");
 pub const Vertex = paper.Vertex;
-pub const Item = struct { center: V, radius: f32, sway: f32 = 0, first: u32, count: u32, id: u32 = placement.unplaced_id, hidden: bool = false, footing: ?Footing = null, joint: Joint = .whole, animated: bool = false, cracks: u8 = 0 };
+pub const Item = struct {
+    center: V,
+    radius: f32,
+    sway: f32 = 0,
+    first: u32,
+    count: u32,
+    id: u32 = placement.unplaced_id,
+    hidden: bool = false,
+    footing: ?Footing = null,
+    joint: Joint = .whole,
+    animated: bool = false,
+    cracks: u8 = 0,
+
+    pub fn inView(item: Item, view: View) bool {
+        const sway = if (view == .ortho or view == .perspective) item.sway else 0;
+        return view.seesRaised(item.center, item.radius + sway);
+    }
+};
 pub const debris_pitch: f32 = 0.033;
 pub const debris_bob: f32 = 0.045;
 const debris_clearance: f32 = 0.12;
@@ -41,57 +59,6 @@ const Joint = union(enum) { whole, segment: u8, graft: u8, crown: u8 };
 const max_tree_parts = 3 * trunk_mesh.max_nodes;
 const TreeParts = std.BoundedArray(Item, max_tree_parts);
 pub const Footing = struct { window: terrain.Window, level: f32, sig: u64 };
-
-const Ortho = @import("render_target.zig").OrthoProjection;
-
-const Perspective = struct {
-    planes: [4]rl.Vector4,
-
-    pub fn init(m: rl.Matrix) Perspective {
-        const row = rl.Vector4.init;
-        const x = row(m.m0, m.m4, m.m8, m.m12);
-        const y = row(m.m1, m.m5, m.m9, m.m13);
-        const w = row(m.m3, m.m7, m.m11, m.m15);
-        var result = Perspective{ .planes = .{ w.add(x), w.subtract(x), w.add(y), w.subtract(y) } };
-        for (&result.planes) |*plane| {
-            const length = vec.vector3Length(v(plane.x, plane.y, plane.z));
-            plane.* = plane.scale(1 / length);
-        }
-        return result;
-    }
-
-    fn seesSphere(projection: *const Perspective, center: V, radius: f32) bool {
-        for (projection.planes) |plane| {
-            if (vec.vector3DotProduct(v(plane.x, plane.y, plane.z), center) + plane.w < -radius) return false;
-        }
-        return true;
-    }
-};
-
-pub const View = union(enum) {
-    all,
-    ortho: Ortho,
-    perspective: Perspective,
-    lamp: LampFace,
-
-    pub fn of(orthographic: bool, view_projection: rl.Matrix) View {
-        return if (orthographic) .{ .ortho = .init(view_projection) } else .{ .perspective = .init(view_projection) };
-    }
-
-    pub fn sees(view: View, item: Item) bool {
-        const radius = if (view == .ortho or view == .perspective) item.radius + item.sway else item.radius;
-        return view.seesSphere(item.center, radius);
-    }
-
-    pub fn seesSphere(view: *const View, center: V, radius: f32) bool {
-        return switch (view.*) {
-            .all => true,
-            .ortho => |*projection| Ortho.seesSphere(projection, center, radius),
-            .perspective => |*projection| projection.seesSphere(center, radius),
-            .lamp => |face| face.sees(center, radius),
-        };
-    }
-};
 
 pub const Batch = struct {
     vertices: []Vertex = &.{},
@@ -105,6 +72,17 @@ pub const Batch = struct {
         var max_sway: f32 = 0;
         for (items.items) |*item| max_sway = @max(max_sway, item.sway);
         return .{ .vertices = owned, .items = try items.toOwnedSlice(gpa), .max_sway = max_sway };
+    }
+
+    // Uploads from a buffer that its caller fills again.
+    pub fn load(vertices: []const Vertex, items: *std.ArrayListUnmanaged(Item)) !Batch {
+        if (vertices.len == 0) return .{};
+        const array = try paper.loadVertexArray(vertices.ptr, vertices.len, false);
+        errdefer array.deinit();
+        var uploaded = std.ArrayListUnmanaged(Vertex){};
+        var batch = try take(&uploaded, items);
+        batch.array = array;
+        return batch;
     }
 
     // Items are built back to back from the start of the buffer.
@@ -150,7 +128,7 @@ pub fn SeenRuns(comptime Selection: type) type {
                 const index = r.next_item;
                 const item = &r.items[index];
                 r.next_item += 1;
-                if (!item.hidden and (Selection == void or r.selection.includes(index)) and r.view.sees(item.*)) {
+                if (!item.hidden and (Selection == void or r.selection.includes(index)) and item.inView(r.view)) {
                     if (run) |*open| open.count += item.count else run = .{ .first = item.first, .count = item.count };
                 } else if (run != null) return run;
             }
@@ -173,6 +151,7 @@ pub const Mesh = struct {
     floating: Batch = .{},
     falling: Batch = .{},
     kegs: Batch = .{},
+    fragile: Batch = .{},
     recipes: gen.Recipes = .{},
     cuts: wardrobe.Cuts,
     world: World,
@@ -212,6 +191,7 @@ pub const Mesh = struct {
     fn anchored(b: *Builder, p: placement.Placement, ground: *const terrain.Ground, first: usize) !Item {
         var item = b.item(first, p.id);
         item.footing = try anchor(b.list.items[first..], ground, p.x, p.z, &b.anchor_rim);
+        showWhole(b.list.items[first..], .{ p.x, p.z }, arena.floor_y + ground.rise(p.x, p.z), .foot);
         return item;
     }
 
@@ -219,13 +199,14 @@ pub const Mesh = struct {
         const p = ground.seat(raw);
         if (p.kind.scenery()) {
             placeScenery(b, p, .world);
-            return b.item(first, p.id);
+        } else {
+            try b.ruin(p);
+            if (p.lean != 0 or p.lift != 0) {
+                const site = arena.siteOf(p);
+                for (b.list.items[first..]) |*vertex| vertex.p = site.pose(vertex.p);
+            }
         }
-        try b.ruin(p);
-        if (p.lean != 0 or p.lift != 0) {
-            const site = arena.siteOf(p);
-            for (b.list.items[first..]) |*vertex| vertex.p = site.pose(vertex.p);
-        }
+        if (batchOfPlacement(&raw) == .ruins or @import("breakables.zig").fragile(p.kind)) showWhole(b.list.items[first..], .{ p.x, p.z }, arena.floor_y + ground.rise(p.x, p.z), .by_shape);
         return b.item(first, p.id);
     }
 
@@ -260,7 +241,7 @@ pub const Mesh = struct {
 
     fn generateBatch(mesh: *const Mesh, ground: *const terrain.Ground, recipes: gen.Recipes, comptime kind: BatchKind) !Batch {
         const emit = comptime switch (kind) {
-            .ruins, .falling, .kegs => ruinItem,
+            .ruins, .falling, .kegs, .fragile => ruinItem,
             .trees => treeItem,
             .grass => tuftItem,
             .floating => floatingItem,
@@ -467,7 +448,7 @@ pub const Mesh = struct {
     pub fn draw(m: *const Mesh, shader: rl.Shader, view: View, pass: Pass) void {
         var list: std.BoundedArray(*const Batch, batch_kinds.len) = .{};
         inline for (batch_kinds) |kind| {
-            if (comptime kind == .falling or kind == .kegs) continue;
+            if (comptime kind == .falling or kind == .kegs or kind == .fragile) continue;
             const batch = &@field(m, @tagName(kind));
             if (pass == .scene or (kind.shadowPass() == pass and (pass != .moving_shadows or batch.array != null))) {
                 list.appendAssumeCapacity(batch);
@@ -491,18 +472,19 @@ pub const Mesh = struct {
             return moved;
         }
     };
-    pub const LoosePass = union(enum) { surface: struct { model: i32, opacity: i32 }, shadow: art.ShadowUniforms };
+    pub const LoosePass = union(enum) { surface: struct { model: i32, opacity: i32 }, shadow: render_target.ShadowUniforms };
 
-    pub fn drawMovingShadows(m: *const Mesh, shader: rl.Shader, view: View, poses: LoosePoses, uniforms: art.ShadowUniforms) void {
+    pub fn drawMovingShadows(m: *const Mesh, shader: rl.Shader, view: View, poses: LoosePoses, uniforms: render_target.ShadowUniforms) void {
         m.draw(shader, view, .moving_shadows);
         m.drawLoose(shader, view, poses, .{ .shadow = uniforms });
     }
 
-    pub const LoosePoses = struct { boulders: []const LoosePose, kegs: []const LoosePose };
+    pub const LoosePoses = struct { boulders: []const LoosePose, kegs: []const LoosePose, fragile: []const LoosePose = &.{} };
 
     pub fn drawLoose(m: *const Mesh, shader: rl.Shader, view: View, poses: LoosePoses, pass: LoosePass) void {
         drawPosed(&m.falling, shader, view, poses.boulders, rl.math.matrixTranslate(0, arena.DropBoulder.height, 0), pass);
         drawPosed(&m.kegs, shader, view, poses.kegs, rl.math.matrixIdentity(), pass);
+        drawPosed(&m.fragile, shader, view, poses.fragile, rl.math.matrixIdentity(), pass);
     }
 
     fn drawPosed(batch: *const Batch, shader: rl.Shader, view: View, poses: []const LoosePose, unposed: rl.Matrix, pass: LoosePass) void {
@@ -515,26 +497,80 @@ pub const Mesh = struct {
             .surface => |uniforms| rl.setShaderValue(shader, uniforms.opacity, &@as(f32, 0), .float),
             .shadow => |uniforms| uniforms.put(shader, .opacity, @as(f32, 1)),
         };
-        var next: usize = 0;
-        for (batch.items) |*item| {
-            while (next < poses.len and poses[next].id < item.id) next += 1;
-            const pose = if (next < poses.len and poses[next].id == item.id) poses[next] else LoosePose{};
-            if (item.hidden or item.cracks != pose.cracks or ((pass == .shadow or pose.rolling) and pose.opacity == 0)) continue;
-            const model = pose.transform orelse unposed;
-            if (!view.sees(pose.bounds(item.*, model))) continue;
+        var runs = LooseRuns{ .items = batch.items, .poses = poses, .view = view, .unposed = unposed, .shadow = pass == .shadow };
+        while (runs.next()) |group| {
             switch (pass) {
-                .surface => |uniforms| {
-                    const opacity: f32 = if (pose.rolling) pose.opacity else 0;
-                    rl.setShaderValue(shader, uniforms.opacity, &opacity, .float);
-                },
-                .shadow => |uniforms| uniforms.put(shader, .opacity, pose.opacity),
+                .surface => |uniforms| rl.setShaderValue(shader, uniforms.opacity, &group.opacity, .float),
+                .shadow => |uniforms| uniforms.put(shader, .opacity, group.opacity),
             }
-            transform.put(model);
-            var once = paper.Run.Once{ .run = .{ .first = item.first, .count = item.count } };
+            transform.put(group.model orelse unposed);
+            var once = paper.Run.Once{ .run = group.run };
             array.drawRuns(&once);
         }
     }
+
+    const LooseRuns = struct {
+        const Draw = struct { run: paper.Run, model: ?rl.Matrix, opacity: f32 };
+
+        items: []const Item,
+        poses: []const LoosePose,
+        view: View,
+        unposed: rl.Matrix,
+        shadow: bool,
+        pending: ?Draw = null,
+
+        fn next(r: *LooseRuns) ?Draw {
+            while (r.items.len != 0) {
+                const item = &r.items[0];
+                r.items = r.items[1..];
+                while (r.poses.len != 0 and r.poses[0].id < item.id) r.poses = r.poses[1..];
+                const pose = if (r.poses.len != 0 and r.poses[0].id == item.id) r.poses[0] else LoosePose{};
+                const faded = r.shadow or pose.rolling;
+                if (item.hidden or item.cracks != pose.cracks or (faded and pose.opacity == 0)) continue;
+                if (!pose.bounds(item.*, pose.transform orelse r.unposed).inView(r.view)) continue;
+                const opacity = if (faded) pose.opacity else 0;
+                if (r.pending) |*open| {
+                    if (pose.transform == null and open.model == null and open.opacity == opacity and open.run.first + open.run.count == item.first) {
+                        open.run.count += item.count;
+                        continue;
+                    }
+                }
+                const previous = r.pending;
+                r.pending = .{ .run = .{ .first = item.first, .count = item.count }, .opacity = opacity, .model = pose.transform };
+                if (previous != null) return previous;
+            }
+            defer r.pending = null;
+            return r.pending;
+        }
+    };
 };
+
+test "loose draws combine adjacent pieces without bridging gaps, transforms or different fades" {
+    var items: [9]Item = undefined;
+    var poses: [9]Mesh.LoosePose = undefined;
+    for (&items, &poses, 0..) |*item, *pose, i| {
+        item.* = .{ .center = calc.zero, .radius = 1, .first = @intCast(i * 3), .count = 3, .id = @intCast(i + 1) };
+        pose.* = .{ .id = item.id };
+    }
+    poses[1].opacity = 0.5;
+    items[2].hidden = true;
+    poses[4].cracks = 1;
+    poses[5].transform = rl.math.matrixTranslate(1, 0, 0);
+    poses[7].rolling = true;
+    poses[7].opacity = 0.25;
+    var scene = Mesh.LooseRuns{ .items = &items, .poses = &poses, .view = .all, .unposed = rl.math.matrixIdentity(), .shadow = false };
+    var shadow = scene;
+    shadow.shadow = true;
+    try std.testing.expectEqual(paper.Run{ .first = 0, .count = 6 }, scene.next().?.run);
+    try std.testing.expectEqual(paper.Run{ .first = 9, .count = 3 }, scene.next().?.run);
+    try std.testing.expect(scene.next().?.model != null);
+    try std.testing.expectEqual(paper.Run{ .first = 18, .count = 3 }, scene.next().?.run);
+    try std.testing.expectEqual(0.25, scene.next().?.opacity);
+    try std.testing.expectEqual(paper.Run{ .first = 24, .count = 3 }, scene.next().?.run);
+    try std.testing.expect(scene.next() == null);
+    try std.testing.expectEqual(paper.Run{ .first = 0, .count = 3 }, shadow.next().?.run);
+    try std.testing.expectEqual(0.5, shadow.next().?.opacity);
+}
 
 const BatchKind = enum {
     ruins,
@@ -543,6 +579,7 @@ const BatchKind = enum {
     floating,
     falling,
     kegs,
+    fragile,
 
     fn sameRecipes(kind: BatchKind, a: gen.Recipes, b: gen.Recipes) bool {
         var recipes = batch_recipes.get(kind).iterator();
@@ -553,7 +590,7 @@ const BatchKind = enum {
     fn shadowPass(kind: BatchKind) ?Mesh.Pass {
         return switch (kind) {
             .ruins, .trees => .static_shadows,
-            .floating, .kegs => .moving_shadows,
+            .floating, .kegs, .fragile => .moving_shadows,
             .grass, .falling => null,
         };
     }
@@ -574,6 +611,7 @@ pub const BatchSet = std.EnumSet(BatchKind);
 fn batchOf(kind: placement.Kind) ?BatchKind {
     if (kind.floating()) return .floating;
     if (kind == .explosive_barrel) return .kegs;
+    if (@import("breakables.zig").fragile(kind)) return .fragile;
     if (kind.debris()) return .ruins;
     return switch (kind.group()) {
         .ruin => .ruins,
@@ -632,8 +670,6 @@ pub const Specimen = struct {
         errdefer b.list.deinit(gpa);
         switch (kind) {
             inline .tree, .bush, .snag, .fungal_snag => |k| b.tree(specimenTree(@field(TreeKind, @tagName(k)))),
-            .mother_lantern, .fungal_warden, .fungal_brawler => unreachable,
-            inline .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .hook_pole, .bedroll => |k| placeScenery(&b, .{ .kind = @field(placement.Kind, @tagName(k)), .x = 0, .z = 0, .seed = preview_seed }, .local),
             .grass => {
                 var prng = Random.DefaultPrng.init(preview_seed);
                 const spots = [_]V{ v(-0.32, 0, 0.08), v(0.12, 0, -0.19), v(0.31, 0, 0.12), v(-0.02, 0, 0.23) };
@@ -643,6 +679,10 @@ pub const Specimen = struct {
                     tuft(true, &b, &prng, p, Part.blades.color());
                 }
             },
+            inline else => |k| if (comptime gen.specimen(k))
+                placeScenery(&b, .{ .kind = @field(placement.Kind, @tagName(k)), .x = 0, .z = 0, .seed = preview_seed }, .local)
+            else
+                unreachable,
         }
         if (b.failed) return error.OutOfMemory;
         const bounds = b.close(0);
@@ -726,7 +766,7 @@ pub const Builder = struct {
 
     fn ruin(b: *Builder, p: placement.Placement) !void {
         const fabric = arena.masonry.Fabric.build(arena.siteOf(p));
-        try stone_art.ruin(&fabric, wardrobe.Model.mainPart(p.kind), &b.list, stone_art.variationSample(p.seed), b.fitting, .world);
+        try stone_art.ruin(&fabric, wardrobe.Model.mainPart(p.kind), &b.list, wardrobe.variationSample(p.seed), b.fitting, .world);
     }
 
     pub fn tri(b: *Builder, p: V, q: V, r: V, c: Color) void {
@@ -784,6 +824,31 @@ pub fn fogSamples(p: V, base: f32) [2][2]f32 {
     const eye = @import("play_camera.zig").offset;
     const drop = p.y - base;
     return .{ .{ p.x, p.z }, .{ p.x - eye.x / eye.y * drop, p.z - eye.z / eye.y * drop } };
+}
+
+// Long walls share sight by column. Anything taller than it is wide shares it from its foot.
+pub fn showWhole(run: []Vertex, root: [2]f32, base: f32, origin: enum { foot, by_shape }) void {
+    const eye = @import("play_camera.zig").offset;
+    const slope = std.math.hypot(eye.x, eye.z) / eye.y;
+    var height: f32 = 0;
+    var spread: f32 = 0;
+    var covered: f32 = 0;
+    for (run) |vertex| {
+        const dx = vertex.p.x - root[0];
+        const dz = vertex.p.z - root[1];
+        height = @max(height, vertex.p.y - base);
+        spread = @max(spread, std.math.hypot(dx, dz));
+        covered = @max(covered, slope * (vertex.p.y - base) - (dx * eye.x + dz * eye.z) / (slope * eye.y));
+    }
+    if (slope * height <= anchor_margin) return;
+    const columns = origin == .by_shape and spread > height;
+    const reach: f16 = @floatCast(if (columns) slope * height else covered);
+    for (run) |*vertex| {
+        const at = if (columns) .{ vertex.p.x, vertex.p.z } else root;
+        vertex.anchor[0] = at[0];
+        vertex.anchor[1] = at[1];
+        vertex.negative_reach = -reach;
+    }
 }
 
 // Blend toward foot fog near level changes to keep cliff lines off plants.
@@ -1377,32 +1442,6 @@ fn prongs(comptime build_mesh: bool, b: *Builder, r: Random, crown: @FieldType(g
 }
 
 // About the foot, apply scale, yaw, lean, then lift.
-pub const Placing = struct {
-    x: f32,
-    z: f32,
-    scale: f32,
-    turn: arena.masonry.Turn,
-    lean: trunk_mesh.Lean,
-    lift: f32,
-
-    pub fn of(p: placement.Placement) Placing {
-        return .{
-            .x = p.x,
-            .z = p.z,
-            .scale = if (p.kind.resizable()) p.scale else 1,
-            .turn = .of(p.yaw),
-            .lean = .degrees(p.lean, p.lean_dir),
-            .lift = p.lift,
-        };
-    }
-
-    // `local` is relative to the foot, with y measured from the floor.
-    pub fn apply(pl: Placing, local: V) V {
-        const offset = pl.lean.afterTurn(pl.turn, vec.vector3Scale(local, pl.scale));
-        return vec.vector3Add(v(pl.x, arena.floor_y + pl.lift, pl.z), offset);
-    }
-};
-
 pub fn baked(kind: placement.Kind) bool {
     return batchOf(kind) != null;
 }
@@ -1427,7 +1466,7 @@ pub fn localBatch(p: placement.Placement, recipes: gen.Recipes, fitting: wardrob
     var parts = TreeParts{};
     switch (batchOf(p.kind) orelse unreachable) {
         .trees => parts = b.treeParts(arena.treeOf(local)),
-        .ruins, .grass, .floating, .falling, .kegs => {
+        .ruins, .grass, .floating, .falling, .kegs, .fragile => {
             if (p.kind.ruin()) try b.ruin(local) else if (p.kind.tuft()) placeTuft(&b, local) else placeScenery(&b, local, .local);
             b.finishPart(&parts, 0, .whole);
         },
@@ -1562,7 +1601,7 @@ fn fogOf(p: placement.Placement, space: Space) @FieldType(ScenerySink, "fog") {
 }
 
 fn placeScenery(b: *Builder, p: placement.Placement, space: Space) void {
-    b.sample = stone_art.variationSample(p.seed);
+    b.sample = wardrobe.variationSample(p.seed);
     const sink = ScenerySink{ .b = b, .placing = .of(p), .fog = fogOf(p, space), .supple = foliage_motion.supple(p.kind) };
     if (p.brittle != 0) return scenery.crackedBoulder(p.seed, p.isRound(), scenery.fissuresShown(p.brittle, 0), sink);
     scenery.build(p.kind, p.seed, p.isRound(), b.recipes.with(p.style), sink);
@@ -1590,14 +1629,14 @@ pub fn sceneryPreview(model: wardrobe.Model) !paper.VertexArray {
 fn placeSceneryPreview(b: *Builder, model: wardrobe.Model) void {
     const kind = model.sceneryKind() orelse return;
     placeScenery(b, .{ .kind = kind, .x = 0, .z = 0, .yaw = switch (kind) {
-        .shipwreck, .plank, .floating_plank => -59,
+        .shipwreck, .plank, .floating_plank, .lying_corpse, .lying_skeleton, .pointing_corpse, .pointing_skeleton => -59,
         else => 0,
     }, .seed = preview_seed }, .local);
 }
 
 fn placeTuft(b: *Builder, p: placement.Placement) void {
     var prng = Random.DefaultPrng.init(p.seed);
-    b.sample = stone_art.variationSample(p.seed);
+    b.sample = wardrobe.variationSample(p.seed);
     const first = b.list.items.len;
     tuft(false, b, &prng, v(0, arena.floor_y, 0), Part.blades.color());
     const placing = Placing.of(p);

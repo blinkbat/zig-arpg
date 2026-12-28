@@ -10,6 +10,7 @@ const slime_model = @import("slime.zig");
 const tick = @import("sim_time.zig").tick;
 const V = rl.Vector3;
 const Foe = foe_model.Foe;
+const foe_slots = @import("foe_kind.zig").slots;
 const spine_blow = foe_model.spine_blow;
 
 pub const BowShot = struct { weight: combat.Weight, pull: f32, speed: f32, reach: f32, feedback: combat.Feedback };
@@ -45,8 +46,7 @@ pub const Flight = struct {
     pub fn advance(f: *Flight, next: Step, contact: ?f32, area: *arena.Arena) bool {
         const fraction = contact orelse 1;
         const end = rl.math.vector3Lerp(f.tip, next.to, fraction);
-        if (!area.clearStrike(f.tip, end)) {
-            const stopped_at = coveredTip(f.tip, end, area);
+        if (blockedTip(f.tip, end, area)) |stopped_at| {
             f.distance += rl.math.vector3Distance(f.tip, stopped_at);
             f.tip = stopped_at;
             f.stopped = 0;
@@ -58,7 +58,8 @@ pub const Flight = struct {
         return true;
     }
 
-    pub fn coveredTip(from: V, to: V, area: *arena.Arena) V {
+    pub fn blockedTip(from: V, to: V, area: *arena.Arena) ?V {
+        if (area.clearStrike(from, to)) return null;
         var low: f32 = 0;
         var high: f32 = 1;
         for (0..4) |_| {
@@ -124,6 +125,7 @@ pub const Fireball = struct {
     pub const vanish: f32 = 0.43;
     flight: Flight,
     lift: f32 = 1.4,
+    thrower: usize = foe_slots,
 
     pub fn opacity(b: Fireball) f32 {
         return b.flight.opacity(0, 0.31, vanish);
@@ -139,7 +141,9 @@ pub const Fireball = struct {
         return 1 + 0.57 * calc.arch(calc.ramp(t, 0, 0.31)) + 0.24 * @sin(t * 29) * calc.arch(t);
     }
 
-    pub fn advance(b: *Fireball, target: ?HeroTarget, area: *arena.Arena) enum { clear, bounce, cover, hero, expired } {
+    pub const Event = union(enum) { clear, bounce, cover, hero, expired, foe: ProjectileHit };
+
+    pub fn advance(b: *Fireball, target: ?HeroTarget, foes: []const Foe, area: *arena.Arena) Event {
         var next = b.flight.step(speed * tick, imp.ball_range);
         b.lift -= 13.5 * tick;
         next.to.y += b.lift * tick;
@@ -149,9 +153,12 @@ pub const Fireball = struct {
             next.to.y = floor;
             b.lift = std.math.clamp(-b.lift * 0.92, 3.4, 4.65);
         }
-        const contact = if (target) |hero| heroContact(b.flight.tip, next.to, hero, radius, area) else null;
-        if (!b.flight.advance(next, contact, area)) return .cover;
-        if (contact != null) return .hero;
+        const hero_at = if (target) |hero| heroContact(b.flight.tip, next.to, hero, radius, area) else null;
+        const foe_hit = (Targets{ .foes = foes, .radius = radius, .spare = b.thrower }).nearest(b.flight.tip, next.to, area);
+        const foe_first = if (foe_hit) |hit| hero_at == null or hit.contact.fraction < hero_at.? else false;
+        if (!b.flight.advance(next, if (foe_first) foe_hit.?.contact.fraction else hero_at, area)) return .cover;
+        if (foe_first) return .{ .foe = foe_hit.? };
+        if (hero_at != null) return .hero;
         if (b.flight.stopped != null) return .expired;
         return if (bounce) .bounce else .clear;
     }
@@ -209,15 +216,22 @@ pub const Arrow = struct {
     const bounce_gap: f32 = 0.02;
 
     pub const fade_time: f32 = 0.15;
-    pub const capacity = capacity: {
-        const hero_action = @import("hero_action.zig");
-        const quick = hero_action.quick_shot;
-        const charged = hero_action.charged_shot;
-        const reach_scale = (hero_action.Stats{ .modifiers = @import("progression.zig").maximum_bonuses.modifiers }).factor(.bow_reach);
-        const flight = @max(quick.reach / quick.speed, charged.reach / charged.speed) * reach_scale + fade_time;
-        const release = @min(quick.weight.time * quick.weight.contact, charged.weight.time * charged.weight.contact);
-        break :capacity @import("sim_time.zig").overlap(flight, release) + 1;
+    const limits = limits: {
+        const actions = @import("hero_action.zig");
+        const stats = actions.Stats{ .modifiers = @import("progression.zig").maximum_bonuses.modifiers };
+        const scale = stats.factor(.bow_reach);
+        var longest: f32 = 0;
+        var flight: f32 = 0;
+        var release = std.math.inf(f32);
+        for (std.enums.values(actions.Action)) |action| {
+            const shot = action.shot() orelse continue;
+            longest = @max(longest, shot.reach * scale);
+            flight = @max(flight, shot.reach / shot.speed * scale);
+            release = @min(release, shot.weight.time * shot.weight.contact);
+        }
+        break :limits .{ .reach = longest, .flight = flight, .release = release };
     };
+    pub const capacity = @import("sim_time.zig").overlap(limits.flight + fade_time, limits.release) + 1;
 
     pub fn opacity(a: Arrow) f32 {
         return a.flight.opacity(bow.arrow_length * 0.4, bow.arrow_length * 1.75, fade_time);
@@ -253,29 +267,43 @@ pub const Arrow = struct {
     }
 
     pub fn advance(a: *Arrow, foes: []const Foe, area: *arena.Arena) Outcome {
+        return a.advanceAgainst(.{ .foes = foes }, area);
+    }
+
+    fn advanceAgainst(a: *Arrow, targets: Targets, area: *arena.Arena) Outcome {
         if (a.charge) |*charge| charge.age += tick;
         const lead = if (a.flight.distance == 0) bow.arrow_length else 0;
         const next = a.flight.step(a.shot.speed * a.speed_scale * tick + lead, a.reach());
-        if (a.ricochet(next, foes, area)) |at| return .{ .ricochet = at };
-        return switch (advanceHero(&a.flight, next, foes, area)) {
+        if (a.ricochet(next, targets, area)) |at| return .{ .ricochet = at };
+        return switch (targets.advance(&a.flight, next, area)) {
             inline else => |hit, tag| @unionInit(Outcome, @tagName(tag), hit),
         };
     }
 
     pub const Course = struct {
         const past_bounce: f32 = 2.6;
-        const longest = longest: {
-            const hero_action = @import("hero_action.zig");
-            const stats = hero_action.Stats{ .modifiers = @import("progression.zig").maximum_bonuses.modifiers };
-            break :longest @max(hero_action.quick_shot.reach, hero_action.charged_shot.reach) * stats.factor(.bow_reach);
-        };
         pub const spacing: f32 = 0.55;
         pub const Mote = struct { at: V, along: f32 };
-        motes: std.BoundedArray(Mote, @intFromFloat(@ceil(longest / spacing))) = .{},
+        motes: std.BoundedArray(Mote, @intFromFloat(@ceil(limits.reach / spacing))) = .{},
     };
 
-    // Where this arrow would fly, ending at the first thing it strikes or changes and shortly after its first bounce.
-    pub fn course(nocked: Arrow, foes: []const Foe, area: *arena.Arena) Course {
+    pub fn course(nocked: Arrow, slots: []const Foe, area: *arena.Arena) Course {
+        const foes = slots[0..Foe.liveEnd(slots)];
+        var nearby: std.BoundedArray(usize, @import("foe_kind.zig").slots) = .{};
+        if (foes.len > nearby.buffer.len) return nocked.trace(.{ .foes = foes }, area);
+        const steps = @ceil(nocked.reach() / (nocked.shot.speed * nocked.speed_scale * tick));
+        const radius = nocked.reach() + (steps + 1) * bounce_gap;
+        const extent = V.init(radius, 0, radius);
+        const lo = nocked.flight.tip.subtract(extent);
+        const hi = nocked.flight.tip.add(extent);
+        for (foes, 0..) |*foe, i| {
+            if (foe.hp != 0 and inBounds(foe, lo, hi, shellRadius(foe), 0)) nearby.appendAssumeCapacity(i);
+        }
+        var cache = foe_model.Contacts.Cache{};
+        return nocked.trace(.{ .foes = foes, .indices = nearby.constSlice(), .cache = &cache }, area);
+    }
+
+    fn trace(nocked: Arrow, targets: Targets, area: *arena.Arena) Course {
         var a = nocked;
         var out = Course{};
         var end = a.reach();
@@ -283,7 +311,7 @@ pub const Arrow = struct {
         while (a.flight.stopped == null and a.flight.distance < end) {
             const from = a.flight.tip;
             const start = a.flight.distance;
-            const outcome = a.advance(foes, area);
+            const outcome = a.advanceAgainst(targets, area);
             const passage = area.passage(from, a.flight.tip, a.seeker());
             const stride = a.flight.distance - start;
             while (next <= a.flight.distance and next <= end) : (next += Course.spacing) {
@@ -298,23 +326,23 @@ pub const Arrow = struct {
                 .cover, .foe => return out,
                 .clear => {},
             }
-            a.crossed(&passage, foes, area);
+            a.crossed(&passage, targets.foes, area);
         }
         return out;
     }
 
     // A bounce spends the whole step, so no path between stones outlasts a straight one.
-    fn ricochet(a: *Arrow, next: Flight.Step, foes: []const Foe, area: *arena.Arena) ?V {
+    fn ricochet(a: *Arrow, next: Flight.Step, targets: Targets, area: *arena.Arena) ?V {
         const from = a.flight.tip;
         const bounce = area.bounceOff(from, next.to) orelse return null;
         const face = from.lerp(next.to, bounce.fraction);
         const at = face.add(bounce.normal.scale(bounce_gap));
-        if (nearestProjectileHit(foes, from, at, area) != null or !area.clearStrike(from, at)) return null;
+        if (targets.nearest(from, at, area) != null or !area.clearStrike(from, at)) return null;
         a.flight.tip = at;
         a.flight.distance += next.distance;
         a.flight.dir = a.flight.dir.subtract(bounce.normal.scale(2 * a.flight.dir.dotProduct(bounce.normal)));
         a.aimed = false;
-        a.steer(foes, area);
+        a.steer(targets.foes, area);
         if (a.flight.distance >= next.reach) a.flight.stopped = 0;
         return face;
     }
@@ -322,33 +350,81 @@ pub const Arrow = struct {
 
 const FoeContact = struct { fraction: f32, body: foe_model.Contact };
 
+fn shellRadius(foe: *const Foe) ?f32 {
+    return if (foe.family() == .slime) slime_model.shellRadius(foe.tune().size) / @sqrt(foe.slimeStretch()) else null;
+}
+
+fn inBounds(foe: *const Foe, from: V, to: V, shell: ?f32, padding: f32) bool {
+    if (!foe.single()) return foe.contactsNear(from, to, padding);
+    const radius = (shell orelse foe.girth()) + padding;
+    return arena.segmentNear(from, to, foe.pos.x, foe.pos.z, radius, radius);
+}
+
 pub fn foeContact(tip: V, next: V, foe: *const Foe, area: *arena.Arena) ?FoeContact {
-    const shell: ?f32 = if (foe.family() == .slime)
-        slime_model.shellRadius(foe.tune().size) / @sqrt(foe.slimeStretch())
-    else
-        null;
+    return segmentContact(tip, next, 0, foe, area, null);
+}
+
+fn segmentContact(tip: V, next: V, radius: f32, foe: *const Foe, area: *arena.Arena, cache: ?*foe_model.Contacts.Cache) ?FoeContact {
+    const shell = shellRadius(foe);
+    if (!inBounds(foe, tip, next, shell, radius)) return null;
     const single = foe.single();
-    if (single) {
-        const radius = shell orelse foe.girth();
-        if (!arena.segmentNear(tip, next, foe.pos.x, foe.pos.z, radius, radius)) return null;
-    } else if (!foe.contactsNear(tip, next, 0)) return null;
     var first: ?FoeContact = null;
-    var bodies = foe.contacts();
+    var ordinary: foe_model.Contacts = undefined;
+    const bodies = if (cache != null and foe.towering()) cache.?.forFoe(foe, .all) else blk: {
+        ordinary = foe.contacts();
+        break :blk &ordinary;
+    };
     while (bodies.next()) |body| {
         const pos = body.pos;
-        const girth = shell orelse body.radius;
+        const girth = (shell orelse body.radius) + radius;
         if (!single and !arena.segmentNear(tip, next, pos.x, pos.z, girth, girth)) continue;
-        const span = body.span orelse height: {
-            const marks = foe.marks();
-            break :height .{ @max(0, marks.bottom()), marks.bar };
-        };
-        const fraction = bodyContact(tip.subtract(pos), next.subtract(pos), span, girth) orelse continue;
+        const span = foe.bodySpan(body);
+        const fraction = bodyContact(tip.subtract(pos), next.subtract(pos), .{ span[0] - radius, span[1] + radius }, girth) orelse continue;
         if (first != null and fraction >= first.?.fraction) continue;
         const hit = tip.lerp(next, fraction);
-        if (!area.clearStrike(hit, .init(pos.x, hit.y, pos.z))) continue;
+        const height = if (radius == 0) hit.y else std.math.clamp(hit.y, pos.y + span[0], pos.y + span[1]);
+        if (!area.clearStrike(hit, .init(pos.x, height, pos.z))) continue;
         first = .{ .fraction = fraction, .body = body };
     }
     return first;
+}
+
+test "an arrow preview reuses boss contacts without changing hits or near misses" {
+    const area = try arena.Arena.loaded(&.{});
+    defer area.destroy();
+    var foes = [_]Foe{.spawn(.mother_lantern, V.init(0, 0, 3))};
+    foes[0].initMotion(area);
+    for ([_]f32{ 0, 5 }) |x| {
+        const arrow = Arrow{
+            .flight = .{ .tip = V.init(x, 0.6, -5), .dir = V.init(0, 0, 1) },
+            .shot = &@import("hero_action.zig").charged_shot,
+        };
+        const full = arrow.trace(.{ .foes = &foes }, area);
+        const preview = arrow.course(&foes, area);
+        try std.testing.expectEqualSlices(Arrow.Course.Mote, full.motes.constSlice(), preview.motes.constSlice());
+        try std.testing.expectEqual(x == 0, preview.motes.len < arrow.course(&.{}, area).motes.len);
+    }
+}
+
+test "arrow preview skips empty tails and still hits a foe beyond vacant slots" {
+    const area = try arena.Arena.loaded(&.{});
+    defer area.destroy();
+    const arrow = Arrow{
+        .flight = .{ .tip = V.init(0, 0.6, 0), .dir = V.init(0, 0, 1) },
+        .shot = &@import("hero_action.zig").charged_shot,
+    };
+    var slots = [_]Foe{foe_model.empty_slot} ** 5;
+    try std.testing.expectEqual(0, Foe.liveEnd(&slots));
+    const empty = arrow.course(&slots, area);
+    slots[3] = .spawn(.slime, V.init(0, 0, 5));
+    try std.testing.expectEqual(4, Foe.liveEnd(&slots));
+    slots[1] = .spawn(.slime, V.init(-100, 0, 3));
+    const sparse = arrow.course(&slots, area);
+    const full = arrow.trace(.{ .foes = &slots }, area);
+    try std.testing.expectEqualSlices(Arrow.Course.Mote, full.motes.constSlice(), sparse.motes.constSlice());
+    const single = arrow.course(slots[3..4], area);
+    try std.testing.expect(sparse.motes.len > 0 and sparse.motes.len < empty.motes.len);
+    try std.testing.expectEqualSlices(Arrow.Course.Mote, single.motes.constSlice(), sparse.motes.constSlice());
 }
 
 test "a grazing projectile reaches the wider resting slime shell" {
@@ -367,15 +443,33 @@ test "a grazing projectile reaches the wider resting slime shell" {
 
 const ProjectileHit = struct { index: usize, contact: FoeContact };
 
-fn nearestProjectileHit(foes: []const Foe, from: V, to: V, area: *arena.Arena) ?ProjectileHit {
-    var hit: ?ProjectileHit = null;
-    for (foes, 0..) |*foe, i| {
-        if (foe.hp == 0) continue;
-        const contact = foeContact(from, to, foe, area) orelse continue;
-        if (hit == null or contact.fraction < hit.?.contact.fraction) hit = .{ .index = i, .contact = contact };
+pub const Targets = struct {
+    foes: []const Foe,
+    radius: f32 = 0,
+    spare: ?usize = null,
+    indices: ?[]const usize = null,
+    cache: ?*foe_model.Contacts.Cache = null,
+
+    pub fn nearest(targets: Targets, from: V, to: V, area: *arena.Arena) ?ProjectileHit {
+        var hit: ?ProjectileHit = null;
+        const count = if (targets.indices) |indices| indices.len else targets.foes.len;
+        for (0..count) |slot| {
+            const i = if (targets.indices) |indices| indices[slot] else slot;
+            const foe = &targets.foes[i];
+            if (foe.hp == 0 or targets.spare == i) continue;
+            const contact = segmentContact(from, to, targets.radius, foe, area, targets.cache) orelse continue;
+            if (hit == null or contact.fraction < hit.?.contact.fraction) hit = .{ .index = i, .contact = contact };
+        }
+        return hit;
     }
-    return hit;
-}
+
+    fn advance(targets: Targets, flight: *Flight, step: Flight.Step, area: *arena.Arena) Impact {
+        const hit = targets.nearest(flight.tip, step.to, area);
+        if (!flight.advance(step, if (hit) |landed| landed.contact.fraction else null, area)) return .cover;
+        const landed = hit orelse return .clear;
+        return .{ .foe = landed };
+    }
+};
 
 const drop: f32 = 0.11;
 const skimming_height: f32 = 0.8;
@@ -393,22 +487,20 @@ pub fn loft(from: V, heading: V, reach: f32, seeker: arena.Arena.Seeker, foes: [
     return if (@abs(rise) > steepest_tilt) fallen else tilted(heading, rise);
 }
 
-// Facing alone aims a free shot, so its height settles on whatever it would set off, unless a foe stands nearer.
 fn openMark(from: V, heading: V, reach: f32, seeker: arena.Arena.Seeker, fall: f32, foes: []const Foe, area: *arena.Arena) ?V {
     const mark = area.markAhead(from, heading, reach, seeker) orelse return null;
-    if (!area.clearStrike(from, mark) and !area.passage(from, Flight.coveredTip(from, mark, area), seeker).switches) return null;
+    if (Flight.blockedTip(from, mark, area)) |end| {
+        if (!area.passage(from, end, seeker).switches) return null;
+    }
     const out = calc.distXZ(from, mark);
-    if (nearestProjectileHit(foes, from, calc.offsetXZ(from, heading, out).add(.init(0, fall * out, 0)), area) != null) return null;
+    if ((Targets{ .foes = foes }).nearest(from, calc.offsetXZ(from, heading, out).add(.init(0, fall * out, 0)), area) != null) return null;
     return mark;
 }
 
 const Impact = union(enum) { clear, cover, foe: ProjectileHit };
 
 pub fn advanceHero(flight: *Flight, step: Flight.Step, foes: []const Foe, area: *arena.Arena) Impact {
-    const hit = nearestProjectileHit(foes, flight.tip, step.to, area);
-    if (!flight.advance(step, if (hit) |landed| landed.contact.fraction else null, area)) return .cover;
-    const landed = hit orelse return .clear;
-    return .{ .foe = landed };
+    return (Targets{ .foes = foes }).advance(flight, step, area);
 }
 
 pub fn nextFlying(list: anytype, index: *usize, fade_time: f32) ?*std.meta.Elem(@TypeOf(list.slice())) {

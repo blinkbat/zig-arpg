@@ -149,7 +149,6 @@ pub const Prism = struct {
     }
 };
 
-// Convex elevation extruded between wall faces in ruin space.
 pub const Stone = struct {
     profile: [4]P,
     across: f32,

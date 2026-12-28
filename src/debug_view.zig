@@ -156,8 +156,8 @@ const Scene = struct {
     }
 };
 
-pub fn draw(font: rl.Font, mode: Mode, map: []const u8, placements: []const placement.Placement, anchor: rl.Vector3, camera: rl.Camera3D, settings: *const Settings, ground: *const terrain.Ground, pointer: rl.Vector2, alpha: f32) ?usize {
-    return drawCoordinates(font, mode, map, placements, anchor, camera, settings, .{ .ground = ground }, pointer, alpha);
+pub fn draw(font: rl.Font, mode: Mode, map: []const u8, placements: []const placement.Placement, anchor: rl.Vector3, camera: rl.Camera3D, settings: *const Settings, area: *const @import("arena.zig").Arena, pointer: rl.Vector2, alpha: f32) ?usize {
+    return drawCoordinates(font, mode, map, placements, anchor, camera, settings, .{ .ground = area.groundMap() }, pointer, alpha);
 }
 
 pub fn drawEditor(font: rl.Font, e: *const Editor, settings: *const Settings, pointer: rl.Vector2, alpha: f32) void {

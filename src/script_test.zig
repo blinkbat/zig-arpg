@@ -168,11 +168,12 @@ test "a triangle shows its title and the surrounding area's trigger uses the sha
     var rt = Runtime{};
     rt.tick(&map, 0, -1, false, 0, null);
     rt.tick(&map, 0, 1, false, 0, null);
-    rt.tick(&map, 0, 1, false, 0.5, null);
+    rt.tick(&map, 0, 1, false, Runtime.area_settle_seconds, null);
     try std.testing.expect(rt.flags.isSet(0) and !rt.flags.isSet(1));
     try std.testing.expectEqualStrings("Grove", rt.title.?.text.items());
+    rt.advanceTitle(script.Title.fade_out_end);
     rt.tick(&map, 0, -1, false, 0, null);
-    rt.tick(&map, 0, -1, false, 0.5, null);
+    rt.tick(&map, 0, -1, false, Runtime.area_settle_seconds, null);
     try std.testing.expect(rt.flags.isSet(1));
     try std.testing.expectEqualStrings("Coast", rt.title.?.text.items());
 }
@@ -199,18 +200,59 @@ test "polygon triggers and titles use the shared border and settle on the destin
     try std.testing.expect(!rt.flags.isSet(0) and rt.title == null);
 
     rt.tick(&map, 1, -4, false, 0, null);
-    rt.tick(&map, 1, -4, false, 0.5, null);
+    rt.tick(&map, 1, -4, false, Runtime.area_settle_seconds, null);
     try std.testing.expect(rt.flags.isSet(0));
     try std.testing.expectEqualStrings("Quarry", rt.title.?.text.items());
     rt.tick(&map, 1, -1, false, 0, null);
     try std.testing.expect(!rt.flags.isSet(0));
-    rt.tick(&map, 1, -1, false, 0.5, null);
+    rt.advanceTitle(script.Title.fade_out_end);
+    rt.tick(&map, 1, -1, false, Runtime.area_settle_seconds, null);
     try std.testing.expectEqualStrings("Coast", rt.title.?.text.items());
     try std.testing.expect(!rt.canInteract(&map, 1, -1));
     try std.testing.expect(rt.canInteract(&map, 1, -4));
     rt.tick(&map, 1, -4, true, 0, null);
     try std.testing.expect(rt.flags.isSet(1));
     try std.testing.expect(!rt.canInteract(&map, 1, -4));
+}
+
+test "an area title plays to its end while the hero wanders across the border" {
+    var map = try map_format.parse(
+        \\version: 8
+        \\floor: 16 16
+        \\area_title: Coast
+        \\area_border: {"title":"Quarry","path":[[-8,0],[8,0]],"side":"second"}
+    );
+    defer map.deinit();
+    const settle = Runtime.area_settle_seconds;
+    const step = settle / 8;
+    var rt = Runtime{};
+    rt.tick(&map, 0, 1, false, 0, null);
+    for (0..64) |i| {
+        rt.tick(&map, 0, if (i % 8 < 4) -1 else 1, false, step, null);
+        try std.testing.expect(rt.title == null);
+    }
+
+    for ([_]struct { last: f32, next: ?[]const u8 }{ .{ .last = 1, .next = "Coast" }, .{ .last = -1, .next = null } }) |case| {
+        rt = .{};
+        rt.tick(&map, 0, 1, false, 0, null);
+        rt.tick(&map, 0, -1, false, 0, null);
+        rt.tick(&map, 0, -1, false, settle, null);
+        var age: f32 = 0;
+        while (age + step < script.Title.fade_out_end) {
+            rt.tick(&map, 0, if (age < settle) 1 else case.last, false, step, null);
+            rt.advanceTitle(step);
+            age += step;
+            try std.testing.expectEqualStrings("Quarry", rt.title.?.text.items());
+            try std.testing.expectEqual(age, rt.title.?.age);
+        }
+        rt.advanceTitle(step);
+        try std.testing.expect(rt.title == null);
+        rt.tick(&map, 0, case.last, false, step, null);
+        if (case.next) |next| {
+            try std.testing.expectEqualStrings(next, rt.title.?.text.items());
+            try std.testing.expectEqual(@as(f32, 0), rt.title.?.age);
+        } else try std.testing.expect(rt.title == null);
+    }
 }
 
 test "script records survive a map round trip with UTF-8, paragraph breaks and links" {

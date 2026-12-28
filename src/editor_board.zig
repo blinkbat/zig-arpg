@@ -51,7 +51,6 @@ pub const Layout = struct {
     }
 };
 
-// Holds clicks back from a board that a modal covers and returns the click for `uncover`.
 pub fn cover(l: Layout, p: anytype, covered: bool) bool {
     const click = p.click;
     p.click = click and !covered;
@@ -65,7 +64,6 @@ pub fn uncover(p: anytype, covered: bool, click: bool) void {
     p.blocked = false;
 }
 
-// Dims the map behind and paints the surface shared by the full-screen workspaces.
 fn frame(l: Layout, p: anytype) void {
     if (p.font == null) return;
     ui.dim(p.view);
@@ -114,10 +112,9 @@ pub fn Pass(comptime Command: type) type {
         seek: ?Command = null,
         anchor: ?rl.Rectangle = null,
 
-        // The field being edited in place, named by the command that opens it.
         pub const Typing = struct { edit: *script_text.Edit, at: Command };
 
-        // Records where a control sits, even outside the clip. Returns whether it is being typed in.
+        // Returns whether it is being typed in.
         fn locate(p: *Self, box: rl.Rectangle, command: Command) bool {
             if (p.measuring and command.fieldKind() == .edit) p.fields.append(command) catch {};
             if (p.seek) |seek| if (std.meta.eql(seek, command)) {
@@ -170,7 +167,7 @@ pub fn Pass(comptime Command: type) type {
             var buf: dialogue.TextBuffer = undefined;
             const shown = ui.fitName(font, &buf, value, box.width, @min(Size.small, size));
             if (!std.mem.eql(u8, shown, value)) p.help(box, value);
-            const actual = dialogue.fit(font, shown, size, box.width);
+            const actual = hud.fitSize(font, shown, size, box.width);
             ui.text(font, shown, box.x, ui.middleY(box, actual), actual, color);
         }
 
@@ -233,7 +230,6 @@ pub fn Pass(comptime Command: type) type {
             return R(row.x + label_width, row.y + (row.height - 6) / 2, row.width - label_width - value_width - gutter, 6);
         }
 
-        // Returns the value under the pointer while the slider is held or pressed.
         pub fn slider(p: *Self, row: rl.Rectangle, label: []const u8, shown: []const u8, range: ui.Range, value: f32, held: bool, focused: bool) ?f32 {
             const track = sliderTrack(row);
             if (p.visible(row)) {
@@ -299,7 +295,6 @@ fn isSymbol(value: []const u8) bool {
     return (std.unicode.utf8CountCodepoints(value) catch 0) == 1;
 }
 
-// The scroll that brings a row, measured unscrolled, inside its box.
 pub fn reveal(box: rl.Rectangle, row: rl.Rectangle, scroll: f32) f32 {
     const top = row.y - box.y;
     return @min(top, @max(scroll, top + row.height - box.height));

@@ -3,14 +3,15 @@ const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const canvas = @import("canvas.zig");
-const effects_art = @import("effects_art.zig");
+const effect_layer = @import("effect_layer.zig");
+const effect_visibility = @import("effect_visibility.zig");
 const game = @import("game.zig");
 const hazards = @import("fungal_hazards.zig");
 const model = @import("creature_figure.zig");
 const paper = @import("paper.zig");
 const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");
-const Glow = @import("mother_lantern.zig").Glow;
+const Glow = paper.Glow;
 
 const V = rl.Vector3;
 const v = V.init;
@@ -19,7 +20,7 @@ const Shroom = hazards.Shroom;
 const lerp = std.math.lerp;
 const tau = std.math.tau;
 const tone = paper.tintHex;
-const Region = effects_art.Region;
+const Region = effect_layer.Region;
 
 const frost: u24 = 0xdcf6ff;
 const abyss: u24 = 0x1c3f7a;
@@ -35,6 +36,7 @@ pub const ShroomPose = struct {
     left: f32,
     shadow_opacity: f32,
     glow: u24,
+    strain: hazards.Strain,
     fitting: wardrobe.Fitting,
 
     pub fn of(s: Shroom, glow: u24, opacity: f32) ShroomPose {
@@ -48,8 +50,14 @@ pub const ShroomPose = struct {
             .left = if (s.ends == .burst and s.ended != null) 0 else s.shown(),
             .shadow_opacity = opacity,
             .glow = glow,
+            .strain = s.strain,
             .fitting = s.source.fitting,
         };
+    }
+
+    pub fn preview(strain: hazards.Strain, at: V, glow: u24, clock: f32) ShroomPose {
+        const fuse = Shroom.fuses[0];
+        return .of(.{ .pos = at, .seed = 0.6, .fuse = fuse, .size = strain.sizes()[1], .strain = strain, .age = lerp(Shroom.pop, fuse, 0.5 - 0.5 * @cos(clock)) }, glow, 1);
     }
 
     const sides = 20;
@@ -76,8 +84,8 @@ pub const ShroomPose = struct {
         const seed: usize = @intFromFloat(100 * s.seed);
         const face = calc.heading(s.seed, 0);
         const fig = model.Figure{ .mesh = mesh, .map = .{ .frame = model.frameOf(s.pos, face), .seed = seed, .facet_contrast = 0.7 }, .fitting = s.fitting, .shadow_opacity = s.shadow_opacity };
-        const flesh = wardrobe.Part.neruj_flesh.pigment();
-        model.loft(fig.painted(.neruj_flesh), &.{
+        const flesh = s.strain.flesh().pigment();
+        model.loft(fig.painted(s.strain.flesh()), &.{
             .{ .at = v(0, 0, 0), .w = 0.30 * wide, .h = 0.30 * wide, .shade = 0.72 },
             .{ .at = v(0, 0.16 * tall, 0), .w = 0.36 * wide, .h = 0.36 * wide, .shade = 0.95 },
             .{ .at = v(0, 0.37 * tall, 0), .w = 0.27 * wide, .h = 0.27 * wide, .shade = 0.80 },
@@ -132,7 +140,7 @@ pub fn shroomPoses(g: *const game.Game, fade: ?*const vision.TerrainFade, area: 
     var out: ShroomPoses = @splat(null);
     for (g.fungi.shrooms.constSlice(), out[0..g.fungi.shrooms.len]) |shroom, *pose| {
         const opacity = g.vision.renderOpacity(g.pos, shroom.pos, fade, area);
-        if (opacity > 0) pose.* = .of(shroom, wardrobe.Part.neruj_crystal.pigment(), opacity);
+        if (opacity > 0) pose.* = .of(shroom, shroom.strain.crystal().pigment(), opacity);
     }
     return out;
 }
@@ -140,19 +148,37 @@ pub fn shroomPoses(g: *const game.Game, fade: ?*const vision.TerrainFade, area: 
 pub const max_glows = Fungi.shroom_capacity + Fungi.ball_capacity + Fungi.flare_capacity;
 pub const Glows = std.BoundedArray(Glow, max_glows);
 
+pub const Lit = struct {
+    shown: f32 = 0,
+    color: u24 = 0,
+
+    pub fn ballGlow(lit: Lit, b: hazards.Ball, power: f32, reach: f32) ?Glow {
+        if (lit.shown <= 0) return null;
+        return .{ .at = b.pos(), .color = lit.color, .power = power * lit.shown, .reach = reach, .halo = 0 };
+    }
+
+    pub fn flareGlow(lit: Lit, f: hazards.Flare, style: struct { purity: f32, power: f32, reach: f32 }) ?Glow {
+        const left = 1 - f.spent();
+        const power = lit.shown * style.power * f.size * left * left;
+        if (power <= 0) return null;
+        return .{ .at = f.pos.add(v(0, 0.25, 0)), .color = cast(lit.color, style.purity), .power = power, .reach = style.reach * f.size, .halo = 0, .casts = true };
+    }
+};
+
 pub const Visibility = struct {
-    const Lit = struct { shown: f32 = 0, color: u24 = 0 };
     shrooms: [Fungi.shroom_capacity]Lit = undefined,
     balls: [Fungi.ball_capacity]Lit = undefined,
     flares: [Fungi.flare_capacity]Lit = undefined,
 
-    pub fn prepare(g: *const game.Game, fade: ?*const vision.TerrainFade, area: *arena.Arena, looks: *const wardrobe.Looks) Visibility {
+    pub fn prepare(g: *const game.Game, fade: ?*const vision.TerrainFade, area: *arena.Arena, looks: *const wardrobe.Looks, poses: *const ShroomPoses) Visibility {
         const cuts = area.cuts();
         var out = Visibility{};
         const h = &g.fungi;
-        for (h.shrooms.constSlice(), 0..) |s, i| out.shrooms[i] = .{ .shown = effects_art.visibleOpacity(g, s.pos, s.shown(), fade, area), .color = cuts.dyed(s.source.fitting, .neruj_crystal, looks) };
-        for (h.balls.constSlice(), 0..) |b, i| out.balls[i] = .{ .shown = effects_art.selfLitOpacity(g, b.pos(), b.shown(), fade, area), .color = cuts.dyed(b.source.fitting, .neruj_spores, looks) };
-        for (h.flares.constSlice(), 0..) |f, i| out.flares[i] = .{ .shown = effects_art.selfLitOpacity(g, f.pos, 1, fade, area), .color = cuts.dyed(f.source.fitting, .neruj_crystal, looks) };
+        for (h.shrooms.constSlice(), 0..) |s, i| {
+            out.shrooms[i] = if (poses[i]) |pose| .{ .shown = s.shown() * pose.shadow_opacity, .color = pose.glow } else .{};
+        }
+        for (h.balls.constSlice(), 0..) |b, i| out.balls[i] = .{ .shown = effect_visibility.selfLitOpacity(g, b.pos(), b.shown(), fade, area), .color = cuts.dyed(b.source.fitting, .neruj_spores, looks) };
+        for (h.flares.constSlice(), 0..) |f, i| out.flares[i] = .{ .shown = effect_visibility.selfLitOpacity(g, f.pos, 1, fade, area), .color = cuts.dyed(f.source.fitting, f.strain.crystal(), looks) };
         return out;
     }
 };
@@ -175,14 +201,10 @@ pub fn glows(g: *const game.Game, visibility: *const Visibility) Glows {
         if (power > 0) out.appendAssumeCapacity(.{ .at = s.pos.add(v(0, 1.3 * s.size, 0)), .color = cast(lit.color, crystal_purity), .power = power, .reach = s.size * (4.6 + 1.6 * s.heat()), .halo = 0 });
     }
     for (g.fungi.balls.constSlice(), 0..) |b, i| {
-        const lit = visibility.balls[i];
-        if (lit.shown > 0) out.appendAssumeCapacity(.{ .at = b.pos(), .color = lit.color, .power = 5 * lit.shown, .reach = 4.2, .halo = 0 });
+        out.appendAssumeCapacity(visibility.balls[i].ballGlow(b, 5, 4.2) orelse continue);
     }
     for (g.fungi.flares.constSlice(), 0..) |f, i| {
-        const lit = visibility.flares[i];
-        const left = 1 - f.spent();
-        const power = lit.shown * 46 * f.size * left * left;
-        if (power > 0) out.appendAssumeCapacity(.{ .at = f.pos.add(v(0, 0.25, 0)), .color = cast(lit.color, crystal_purity), .power = power, .reach = 8.5 * f.size, .halo = 0, .casts = true });
+        out.appendAssumeCapacity(visibility.flares[i].flareGlow(f, .{ .purity = crystal_purity, .power = 46, .reach = 8.5 }) orelse continue);
     }
     return out;
 }
@@ -196,7 +218,7 @@ pub fn draw(g: *const game.Game, visibility: *const Visibility, forward: V, regi
     if (h.shrooms.len + h.balls.len + h.flares.len == 0) return;
     canvas.texCoord(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow);
     defer canvas.texCoord(0, 0);
-    const plane = effects_art.facing(forward);
+    const plane = effect_layer.facing(forward);
     for (h.shrooms.constSlice(), 0..) |s, i| {
         const lit = visibility.shrooms[i];
         if (lit.shown == 0) continue;
@@ -204,40 +226,40 @@ pub fn draw(g: *const game.Game, visibility: *const Visibility, forward: V, regi
             const aura = ShroomPose.of(s, lit.color, lit.shown);
             const middle = s.pos.add(v(0, 0.62 * aura.grown, 0));
             const spread = aura.grown * aura.left * (1.35 + 0.45 * aura.heat + 3 * aura.throb);
-            if (spread > 0 and effects_art.reachesRegion(region, .{ .center = middle, .radius = spread }))
+            if (spread > 0 and effect_layer.reachesRegion(region, .{ .center = middle, .radius = spread }))
                 groundHalo(middle, s.pos.y, spread, ink(lit.color, lerp(0.18, 0.32, aura.heat) * lit.shown), plane, forward);
             continue;
         }
         const t = calc.ramp(s.ended.?, 0, Shroom.flash);
         const at = s.pos.add(v(0, 0.6 * s.size, 0));
         const size = s.size * Shroom.reach * lerp(0.6, 1.25, calc.ease(t, 0, 1));
-        if (!effects_art.reachesRegion(region, .{ .center = at, .radius = size })) continue;
+        if (!effect_layer.reachesRegion(region, .{ .center = at, .radius = size })) continue;
         groundHalo(at, s.pos.y, size, ink(wardrobe.blendHex(lit.color, frost, 1 - t), 0.85 * lit.shown), plane, forward);
     }
     for (h.balls.constSlice(), 0..) |b, i| {
         const lit = visibility.balls[i];
         const at = b.pos();
-        if (lit.shown == 0 or !effects_art.reachesRegion(region, .{ .center = at, .radius = 1.6 })) continue;
-        drawBall(b, lit.shown, lit.color, plane, forward);
+        if (lit.shown == 0 or !effect_layer.reachesRegion(region, .{ .center = at, .radius = 1.6 })) continue;
+        drawBall(b, .{}, lit.shown, lit.color, plane, forward);
     }
     for (h.flares.constSlice(), 0..) |f, i| {
         const lit = visibility.flares[i];
         const flash = burst.scaled(f.size);
-        if (lit.shown == 0 or !effects_art.reachesRegion(region, .{ .center = f.pos, .radius = flash.span() })) continue;
+        if (lit.shown == 0 or !effect_layer.reachesRegion(region, .{ .center = f.pos, .radius = flash.span() })) continue;
         drawFlash(flash, f.pos, f.floor, f.spent(), lit.shown, lit.color, plane, forward);
     }
 }
 
 pub fn previewBall(over: V, color: u24, camera: rl.Camera3D) void {
     const forward = @import("render_target.zig").cameraForward(camera);
-    drawBall(.hanging(over), 1, color, effects_art.facing(forward), forward);
+    drawBall(.hanging(over), .{}, 1, color, effect_layer.facing(forward), forward);
 }
 
 // Slides a halo toward the camera until the ground no longer cuts its lower edge.
-fn groundHalo(at: V, ground: f32, size: f32, color: rl.Color, plane: paper.Basis, forward: V) void {
+pub fn groundHalo(at: V, ground: f32, size: f32, color: rl.Color, plane: paper.Basis, forward: V) void {
     const sunk = @max(0, ground + size * plane.y.y - at.y);
     const near = at.subtract(forward.scale(sunk / @max(0.2, -forward.y)));
-    effects_art.paintHalo(near, plane.x.scale(size), plane.y.scale(size), color, forward, null);
+    effect_layer.paintHalo(near, plane.x.scale(size), plane.y.scale(size), color, forward, null);
 }
 
 pub fn softRibbon(points: []const V, sides: []const V, width: f32, core: rl.Color, heads: []const f32) void {
@@ -263,7 +285,6 @@ pub fn softRibbon(points: []const V, sides: []const V, width: f32, core: rl.Colo
     };
 }
 
-// Impacts higher than this leave no ring on the ground.
 const ring_lift: f32 = 0.9;
 
 pub const Flash = struct {
@@ -296,7 +317,7 @@ pub fn drawFlash(q: Flash, pos: V, floor: f32, t: f32, shown: f32, color: u24, p
         const reach = q.size * lerp(0.8, 1.9, calc.scatter(seed + i)) * calc.ease(t, 0, 0.35);
         const points = [_]V{ pos.add(out.scale(0.35 * reach)), pos.add(out.scale(0.7 * reach)), pos.add(out.scale(reach)) };
         const side = out.crossProduct(forward).normalize();
-        softRibbon(&points, &.{ side, side.scale(0.6), side.scale(0.1) }, 0.10 * q.size, ink(q.pale, 0.9 * left * shown), &.{ 1, 0.8, 0 });
+        softRibbon(&points, &.{ side, side.scale(0.6), side.scale(0.1) }, 0.10 * q.size, ink(q.pale, 0.9 * left * shown), &.{ 0, 0.8, 0 });
     }
     if (pos.y - floor > ring_lift) return;
     const spread = q.ring * calc.ease(t, 0, 0.6);
@@ -311,9 +332,11 @@ pub fn drawFlash(q: Flash, pos: V, floor: f32, t: f32, shown: f32, color: u24, p
     softRibbon(&rim, &sides, q.ring_width, ink(color, 0.65 * left * shown), &(@as([count + 1]f32, @splat(1))));
 }
 
-fn drawBall(b: hazards.Ball, shown: f32, color: u24, plane: paper.Basis, forward: V) void {
+pub const BallStyle = struct { size: f32 = 1, pale: u24 = 0xdfe9ff };
+
+pub fn drawBall(b: hazards.Ball, style: BallStyle, shown: f32, color: u24, plane: paper.Basis, forward: V) void {
     const deep = tone(color, 0.62);
-    const pale = wardrobe.blendHex(color, 0xdfe9ff, 0.55);
+    const pale = wardrobe.blendHex(color, style.pale, 0.55);
     const puffs = 7;
     for (0..puffs) |k| {
         var past = b;
@@ -321,18 +344,18 @@ fn drawBall(b: hazards.Ball, shown: f32, color: u24, plane: paper.Basis, forward
         if (past.age <= 0) continue;
         const t = 1 - number(k) / puffs;
         const drift = v(0.10 * @sin(b.seed + 2.3 * number(k)), 0.10 * t, 0.10 * @cos(b.seed + 1.7 * number(k)));
-        const size = lerp(0.34, 0.20, t);
-        effects_art.paintHalo(past.pos().add(drift), plane.x.scale(size), plane.y.scale(size), ink(wardrobe.blendHex(color, pale, t), 0.5 * (1 - t) * shown), forward, null);
+        const size = style.size * lerp(0.34, 0.20, t);
+        effect_layer.paintHalo(past.pos().add(drift), plane.x.scale(size), plane.y.scale(size), ink(wardrobe.blendHex(color, pale, t), 0.5 * (1 - t) * shown), forward, null);
     }
     const at = b.pos();
     const velocity = b.velocity().scale(0.25);
-    effects_art.paintHalo(at, plane.x.scale(0.62), plane.y.scale(0.62), ink(color, 0.42 * shown), forward, null);
+    effect_layer.paintHalo(at, plane.x.scale(0.62 * style.size), plane.y.scale(0.62 * style.size), ink(color, 0.42 * shown), forward, null);
     for (0..9) |k| {
         const a = calc.goldenTurn(b.seed + 5 * b.age, k);
         const lift = 1 - 2 * (number(k) + 0.5) / 9;
         const rim = @sqrt(1 - lift * lift);
         const out = v(rim * @sin(a), lift, rim * @cos(a));
-        effects_art.paintDroplet(at.add(out.scale(0.24)), 0.085, calc.zero, b.seed + number(k), ink(if (k % 2 == 0) pale else deep, shown), forward);
+        effect_layer.paintDroplet(at.add(out.scale(0.24 * style.size)), 0.085 * style.size, calc.zero, b.seed + number(k), ink(if (k % 2 == 0) pale else deep, shown), forward);
     }
-    effects_art.paintDroplet(at, 0.26, velocity, b.seed, ink(color, shown), forward);
+    effect_layer.paintDroplet(at, 0.26 * style.size, velocity, b.seed, ink(color, shown), forward);
 }

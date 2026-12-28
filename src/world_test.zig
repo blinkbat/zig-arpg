@@ -46,6 +46,21 @@ const no_name = map_names.no_name;
 const clampFields = map_placement.clampFields;
 const fixture_map = map_bundle.fixture_map;
 
+test "placement lookup handles consecutive IDs, gaps and deleted slots" {
+    var map = world.World{};
+    defer map.deinit();
+    const first = try map.add(.{ .kind = .rock, .x = 0, .z = 0 });
+    const second = try map.add(.{ .kind = .rock, .x = 1, .z = 0 });
+    const third = try map.add(.{ .kind = .rock, .x = 2, .z = 0 });
+    try std.testing.expectEqual(1, map.indexOf(second).?);
+    _ = map.placements.orderedRemove(0);
+    try std.testing.expect(map.indexOf(first) == null);
+    try std.testing.expectEqual(0, map.indexOf(second).?);
+    try std.testing.expectEqual(1, map.indexOf(third).?);
+    try std.testing.expect(map.indexOf(map_placement.unplaced_id) == null);
+    try std.testing.expect(map.indexOf(std.math.maxInt(u32)) == null);
+}
+
 test "map titles reject embedded nulls" {
     try std.testing.expectError(error.InvalidCharacter, parse("version: 9\nname: Coast\x00old\n"));
 }
@@ -73,6 +88,10 @@ test "location polygons and weather survive saving, translation and scaling" {
     try std.testing.expect(p.same(map.placements.items[0]));
     try std.testing.expectEqual(LocalWeather.fog, p.weather);
     try std.testing.expectEqual(LocalWeather.moonbeams, p.night_weather);
+    try std.testing.expectError(error.UnknownOption, parse("version: 9\nat: location 0 0 w=8 d=8 weather=moonbeams\n"));
+    var day = p;
+    day.weather = .moonbeams;
+    try std.testing.expect(!accepted(day));
     p.x = 6;
     p.shape.w = 4;
     const r = p.region();
@@ -104,6 +123,20 @@ test "location lights round trip without changing the script rectangle or old ma
         try std.testing.expectError(error.ValueOutOfRange, parsePlacementText(bad, version));
     }
     try std.testing.expectError(error.UnknownField, parsePlacementText("tree 0 0 light=50", version));
+}
+
+test "only Murkwater Basin on the Coast carries the mist and acid rain through a save" {
+    var map = try loadBundled(map_bundle.intro_map);
+    defer map.deinit();
+    const data = try map_format.encode(&map);
+    defer gpa.free(data);
+    var reopened = try parse(data);
+    defer reopened.deinit();
+    const basin = reopened.areas.named("Murkwater Basin") orelse return error.MissingBasin;
+    try std.testing.expectEqual(basin, reopened.areas.containing(.{ -20, -100 }).?);
+    for (0..reopened.areas.faces.items.len) |index| {
+        try std.testing.expectEqual(index == basin, reopened.areas.atmosphere(index) == .murkwater);
+    }
 }
 
 test "area borders round trip and reject duplicate and incomplete locations" {
@@ -255,7 +288,7 @@ test "a failed rename rollback retains the original beside the blocked destinati
     const original = "original";
     try tmp.dir.writeFile(.{ .sub_path = path, .data = original });
     var update = try FileUpdate.json(tmp.dir, path, original, .{ .new = true }, 256);
-    const backup = update.before.?.tmp_path_buf;
+    const backup = update.before.?.file.tmp_path_buf;
     {
         defer update.deinit();
         try update.publish();
@@ -310,6 +343,7 @@ test "a world round-trips every field through its text form" {
     _ = try w.add(.{ .kind = .snag, .x = -3, .z = 4, .seed = 9, .style = .{ .snag = .{ .roots = .buttressed } } });
     _ = try w.add(.{ .kind = .flowers, .x = 2, .z = 1, .style = .{ .flowers = .{ .petal_shape = .notched, .bloom_size = .large } } });
     w.climate = .showers;
+    w.options = .{ .weather = .acid_rain, .night_weather = .moonbeams, .cycle = .fixed, .hour = 0, .day_minutes = 13.5 };
     w.skybox = .{ .mode = .cavern, .height = 9.25, .red = 125, .green = 67, .blue = 42, .stalactites = 0, .stars = 190, .clouds = 12 };
     const written = try map_format.encode(&w);
     defer gpa.free(written);
@@ -318,12 +352,27 @@ test "a world round-trips every field through its text form" {
     defer back.deinit();
     try std.testing.expectEqualStrings(w.name.constSlice(), back.name.constSlice());
     try std.testing.expectEqual(w.climate, back.climate);
+    try std.testing.expectEqual(w.options, back.options);
     try std.testing.expectEqual(w.skybox, back.skybox);
     try std.testing.expectEqual(w.floor_w, back.floor_w);
     try std.testing.expectEqual(w.floor_d, back.floor_d);
     try std.testing.expectEqual(w.start, back.start);
     try std.testing.expectEqual(w.placements.items.len, back.placements.items.len);
     for (w.placements.items, back.placements.items) |a, b| try std.testing.expect(a.same(b));
+}
+
+test "map options preserve legacy defaults and reject invalid weather and clocks" {
+    var w = try parse("version: 9\nclimate: showers\n");
+    defer w.deinit();
+    const written = try map_format.encode(&w);
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.indexOf(u8, written, "options:") == null);
+    const prefix = "version: 9\noptions: ";
+    try std.testing.expectError(error.UnknownOption, parse(prefix ++ "weather=moonbeams"));
+    try std.testing.expectError(error.UnknownOption, parse(prefix ++ "cycle=fast"));
+    try std.testing.expectError(error.ExtraValue, parse(prefix ++ "hour=0 hour=1"));
+    inline for (.{ "hour=24", "dayMinutes=nan", "dayMinutes=0", "dayMinutes=61" }) |bad|
+        try std.testing.expectError(error.ValueOutOfRange, parse(prefix ++ bad));
 }
 
 test "an object's own look round-trips as part.trait keys and foreign parts or traits are load errors" {
@@ -379,13 +428,16 @@ test "legacy map and favorite loot records write the new Fragment tags" {
 }
 
 test "both loot placements round trip mixed items and arrow quantities" {
-    var map = try parse("version: 6\nat: cracked_fragment 0 0 item=arrows*12,bow,cracked_fragment*2\nat: chest 1 0 item=sword,arrows\n");
+    var map = try parse("version: 6\nat: cracked_fragment 0 0 item=arrows*12,bow,cracked_fragment*2,empty_flask,murkberry*3\nat: chest 1 0 item=sword,arrows,empty_flask*2\n");
     defer map.deinit();
     const ground = map.placements.items[0].loot;
     try std.testing.expectEqual(@as(u8, 12), ground.count(.arrows));
     try std.testing.expectEqual(@as(u8, 1), ground.count(.bow));
     try std.testing.expectEqual(@as(u8, 2), ground.count(.cracked_fragment));
-    try std.testing.expectEqual(@as(u16, 2), map.placements.items[1].loot.total());
+    try std.testing.expectEqual(@as(u8, 1), ground.count(.empty_flask));
+    try std.testing.expectEqual(@as(u8, 3), ground.count(.murkberry));
+    try std.testing.expectEqual(@as(u8, 2), map.placements.items[1].loot.count(.empty_flask));
+    try std.testing.expectEqual(@as(u16, 4), map.placements.items[1].loot.total());
     const written = try map_format.encode(&map);
     defer gpa.free(written);
     var reopened = try parse(written);
@@ -673,4 +725,32 @@ test "every liquid keeps its kind, level and shallows through a save" {
     var back = try parse(written);
     defer back.deinit();
     try std.testing.expectEqualSlices(i8, &w.terrain.water, &back.terrain.water);
+}
+
+test "old Fungal Brawlers load as the Oaf or the Ravager with their own shape and Looks" {
+    var map = try parse(
+        \\version: 9
+        \\at: fungal_brawler 0 0 42 seed=7 brawlerFlesh.red=11 brawlerOyster.red=12 brawlerChanterelle.red=13
+        \\at: fungal_brawler 6 0 36 seed=9 pose=guard head=chanterelle arms=massive brawlerFlesh.red=21 brawlerOyster.red=22 brawlerChanterelle.red=23
+        \\at: fungal_brawler 12 0 0 head=oyster
+    );
+    defer map.deinit();
+    const placed = map.placements.items;
+    for (placed, [_]map_placement.Kind{ .fungal_oaf, .fungal_ravager, .fungal_oaf }) |p, kind| try std.testing.expectEqual(kind, p.kind);
+    try std.testing.expectEqual(7, placed[0].seed);
+    try std.testing.expect(placed[0].style == null);
+    try std.testing.expectEqual(11, placed[0].tailoring.of(.oaf_flesh).values.red);
+    try std.testing.expectEqual(12, placed[0].tailoring.of(.oaf_cap).values.red);
+    try std.testing.expect(placed[1].style.?.fungal_ravager.arms == .massive and placed[1].style.?.fungal_ravager.pose == .guard);
+    try std.testing.expectEqual(21, placed[1].tailoring.of(.ravager_flesh).values.red);
+    try std.testing.expectEqual(23, placed[1].tailoring.of(.ravager_cap).values.red);
+    const saved = try map_format.encode(&map);
+    defer gpa.free(saved);
+    try std.testing.expect(std.ascii.indexOfIgnoreCase(saved, "brawler") == null and std.mem.indexOf(u8, saved, "head=") == null);
+    var back = try parse(saved);
+    defer back.deinit();
+    try std.testing.expectEqualDeep(placed, back.placements.items);
+    try std.testing.expectError(error.UnknownOption, parse("version: 9\nat: fungal_brawler 0 0 head=morel\n"));
+    try std.testing.expectError(error.UnknownField, parse("version: 9\nat: fungal_oaf 0 0 head=oyster\n"));
+    try std.testing.expectError(error.UnknownField, parse("version: 9\nat: golem 0 0 brawlerFlesh.red=1\n"));
 }

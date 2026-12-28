@@ -745,9 +745,9 @@ fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer: ?*const Visio
     };
 }
 
-// Sight is revealed from the main thread only.
 var next_version = std.atomic.Value(u64).init(1);
 
+// Sight is revealed from the main thread only.
 var scratch_columns: [side]arena.SightBlocks = undefined;
 
 const RevealRows = struct {
@@ -988,9 +988,17 @@ pub const Vision = struct {
     }
 
     pub fn visibility(self: *const Vision, pos: V, target: V, area: *arena.Arena) f32 {
+        return self.visibilityWithin(self.reach, pos, target, area);
+    }
+
+    pub fn hiddenByDark(self: *const Vision, pos: V, target: V, area: *arena.Arena) bool {
+        return !self.canSee(pos, target, area) and self.visibilityWithin(day_radius, pos, target, area) > 0;
+    }
+
+    fn visibilityWithin(self: *const Vision, reach: f32, pos: V, target: V, area: *arena.Arena) f32 {
         if (self.everything) return 1;
         if (pixelIndex(target) == null) return 0;
-        return calc.fromByte(sightAtEye(pos, target, self.reach, null, self, area).object);
+        return calc.fromByte(sightAtEye(pos, target, reach, null, self, area).object);
     }
 
     pub fn eyeHeight(self: *const Vision, pos: V, area: *const arena.Arena) f32 {

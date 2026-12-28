@@ -8,6 +8,7 @@ const chest = @import("chest.zig");
 const arena = @import("arena.zig");
 const ai = @import("foe_ai.zig");
 const fx = @import("fx.zig");
+const grab = @import("grab.zig");
 const Foe = @import("foe.zig").Foe;
 const combat = @import("combat.zig");
 const sim_time = @import("sim_time.zig");
@@ -51,37 +52,30 @@ const shut_at = 0.65;
 const triangle_budget = 900;
 const close_time = 0.64;
 pub const crush_at = 0.55;
-pub const let_go = 0.84;
-pub const clearance = 2.45;
+const let_go = 0.84;
 
-pub const Squeeze = struct {
-    hold: f32 = 0,
-    lift: f32 = 0,
-    pressure: f32 = 0,
-    struggle: f32 = 0,
-
-    pub fn at(t: f32) Squeeze {
-        const hold = calc.window(t, 0, 0.17, 0.68, let_go);
-        const pressure = 0.45 * calc.window(t, 0.14, 0.26, 0.26, 0.38) + calc.window(t, 0.38, crush_at, 0.61, 0.75);
-        return .{
-            .hold = hold,
-            .lift = 0.42 * calc.window(t, 0.07, 0.33, 0.63, let_go) - 0.084 * pressure,
-            .pressure = pressure,
-            .struggle = hold * @sin(26 * t) * (1 - 0.7 * pressure),
-        };
-    }
+pub const hold = grab.Hold{
+    .blow = @import("foe.zig").blowIndex(Move, .grab),
+    .crushes = &.{crush_at},
+    .let_go = let_go,
+    .missed = 1.04,
+    .clearance = 2.45,
+    .at = squeezed,
 };
+
+fn squeezed(t: f32) grab.Grip {
+    const held = calc.window(t, 0, 0.17, 0.68, let_go);
+    const pressure = 0.45 * calc.window(t, 0.14, 0.26, 0.26, 0.38) + calc.window(t, 0.38, crush_at, 0.61, 0.75);
+    return .{
+        .hold = held,
+        .lift = 0.42 * calc.window(t, 0.07, 0.33, 0.63, let_go) - 0.084 * pressure,
+        .pressure = pressure,
+        .struggle = held * @sin(48 * t) * (1 - 0.7 * pressure),
+    };
+}
 
 pub fn revealing(f: *const Foe) bool {
     return f.state == .windup and f.using(Move, .reveal);
-}
-
-pub fn gripping(f: *const Foe) bool {
-    return f.state == .recover and f.using(Move, .grab) and f.landed;
-}
-
-pub fn loosen(f: *Foe) void {
-    if (f.using(Move, .grab)) f.landed = false;
 }
 
 pub fn followUp(f: *Foe) bool {
@@ -265,7 +259,7 @@ pub const Pose = struct {
     side: f32 = 0,
     grab: f32 = 0,
     victim: V = v(0, 0, 1),
-    squeeze: Squeeze = .{},
+    squeeze: grab.Grip = .{},
     warp: f32 = 1,
 
     pub fn of(f: *const Foe, time: f32) Pose {
@@ -309,7 +303,7 @@ pub const Pose = struct {
                     p.gape += 0.20 * load - 0.23 * drive;
                 },
                 .grab => {
-                    p.squeeze = if (f.landed) Squeeze.at(back) else .{};
+                    p.squeeze = if (f.landed) squeezed(back) else .{};
                     const release = if (f.landed) ease(back, 0.71, let_go) else ease(back, 0, 0.32);
                     p.grab = ease(t, commit, 1) * (1 - release);
                     p.coil = load;

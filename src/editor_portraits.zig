@@ -5,6 +5,7 @@ const calc = @import("calc.zig");
 const control = @import("controls.zig");
 const dialogue = @import("dialog_view.zig");
 const editor_input = @import("editor_input.zig");
+const enum_fields = @import("enum_fields.zig");
 const Hover = @import("editor_tip.zig").Hover;
 const hud = @import("hud.zig");
 const Mood = @import("expression.zig").Mood;
@@ -48,9 +49,7 @@ const Slider = union(enum) {
     fn value(slider: Slider, style: *const Style) i16 {
         return switch (slider) {
             .setting => |setting| style.value(setting),
-            .effect => |effect| switch (effect) {
-                inline else => |tag| @field(style.filter, @tagName(tag)),
-            },
+            .effect => |effect| enum_fields.at(&style.filter, effect).*,
             .channel => |channel| @truncate(@as(i32, colorOf(style, channel.end)) >> shift(channel.color) & 0xff),
         };
     }
@@ -60,9 +59,7 @@ const Slider = union(enum) {
         const kept = std.math.clamp(amount, limits.low, limits.high);
         switch (slider) {
             .setting => |setting| style.put(setting, kept),
-            .effect => |effect| switch (effect) {
-                inline else => |tag| @field(style.filter, @tagName(tag)) = @intCast(kept),
-            },
+            .effect => |effect| enum_fields.at(&style.filter, effect).* = @intCast(kept),
             .channel => |channel| {
                 const color = colorAt(style, channel.end);
                 const at = shift(channel.color);
@@ -126,7 +123,7 @@ const Slider = union(enum) {
     }
 };
 
-const Sliders = std.BoundedArray(Slider, @max(std.enums.values(portraits.Effect).len, std.enums.values(End).len * std.enums.values(Channel).len));
+const Sliders = std.BoundedArray(Slider, @max(std.enums.values(Setting).len, std.enums.values(portraits.Effect).len, std.enums.values(End).len * std.enums.values(Channel).len));
 
 fn slidersOf(tab: Tab, figure: portraits.Figure) Sliders {
     var list = Sliders{};
@@ -243,7 +240,6 @@ pub const Desk = struct {
     reveal_focus: bool = false,
     undo: History = .{},
     redo: History = .{},
-    // The style before the edit in progress, banked as one undo step once it ends.
     gesture: ?Style = null,
     idle: f32 = 0,
     drag: ?union(enum) { slider: Slider, turn: rl.Vector2, move: rl.Vector2 } = null,
@@ -339,15 +335,14 @@ pub const Desk = struct {
 
     pub fn update(s: *Desk, shelf: *portraits.Shelf, frame: control.Frame, size: rl.Vector2, dt: f32) Request {
         const menu = frame.menu;
-        const typing_back = rl.isKeyPressed(.backspace);
-        const back = menu.pause or (menu.back and !typing_back);
+        const back = menu.cancelEditing();
         if (s.writing) |*writing| {
             if (back) {
                 s.writing = null;
                 return .none;
             }
             const before = writing.edit.text.now.bytes;
-            if (writing.edit.update(control.ctrlDown())) return s.applyNoticed(shelf, .apply_text);
+            if (writing.edit.update(editor_input.Modifiers.sample().shortcutCtrl())) return s.applyNoticed(shelf, .apply_text);
             if (!std.mem.eql(u8, before.constSlice(), writing.edit.value())) writing.problem = null;
         } else if (s.modal() != null) {
             if (back) {
@@ -369,7 +364,7 @@ pub const Desk = struct {
         const view = hud.View.fromPixels(size);
         const l = board.Layout.init(view);
         const pointer = view.toView(frame.pointer);
-        if (s.modal() == null) s.updatePreview(menu, previewBox(l), pointer, frame.wheel);
+        if (s.modal() == null) s.updatePreview(frame, previewBox(l), pointer);
         if (s.modal() == null and frame.wheel != 0) {
             if (rl.checkCollisionPointRec(pointer, l.left)) s.list_scroll = @max(0, s.list_scroll - frame.wheel * board.wheel_scroll);
             if (rl.checkCollisionPointRec(pointer, controlsBox(l))) s.detail_scroll = @max(0, s.detail_scroll - frame.wheel * board.wheel_scroll);
@@ -378,7 +373,7 @@ pub const Desk = struct {
         var pass = Pass{ .view = view, .pointer = pointer, .click = menu.mouse_pressed, .menu = menu, .wheel = frame.wheel };
         s.paint(&shelf.library, &pass, null);
         const request = if (pass.command) |command| s.applyNoticed(shelf, command) else Request.none;
-        if (s.drag != null and !menu.mouse_down and !rl.isMouseButtonDown(.right)) {
+        if (s.drag != null and !menu.mouse_down and !frame.right_mouse.down) {
             s.drag = null;
             s.bank();
         }
@@ -389,7 +384,7 @@ pub const Desk = struct {
 
     fn updateKeys(s: *Desk, shelf: *portraits.Shelf) void {
         if (s.finding) {
-            if (s.query.update(control.ctrlDown())) {
+            if (s.query.update(editor_input.Modifiers.sample().shortcutCtrl())) {
                 s.finding = false;
                 for (shelf.library.refs().constSlice()) |ref| if (s.matches(&shelf.library, ref)) {
                     _ = s.applyNoticed(shelf, .{ .select = ref });
@@ -398,7 +393,7 @@ pub const Desk = struct {
             }
             return;
         }
-        const keys = editor_input.Input.sampleKeys(.{ .ctrl = control.ctrlDown(), .shift = control.shiftDown() });
+        const keys = editor_input.Input.sampleKeys(.sample());
         if (keys.contains(.save)) _ = s.applyNoticed(shelf, .save);
         if (keys.contains(.undo)) s.step(&s.undo, &s.redo);
         if (keys.contains(.redo)) s.step(&s.redo, &s.undo);
@@ -431,7 +426,7 @@ pub const Desk = struct {
         s.reveal_focus = true;
     }
 
-    fn updatePreview(s: *Desk, menu: control.MenuInput, box: rl.Rectangle, pointer: rl.Vector2, wheel: f32) void {
+    fn updatePreview(s: *Desk, frame: control.Frame, box: rl.Rectangle, pointer: rl.Vector2) void {
         if (s.drag) |drag| if (s.gesture) |start| switch (drag) {
             .slider => {},
             .turn => |from| {
@@ -446,18 +441,19 @@ pub const Desk = struct {
             },
         };
         if (!rl.checkCollisionPointRec(pointer, box)) return;
-        const right = rl.isMouseButtonPressed(.right);
-        if (menu.mouse_pressed or right) {
+        const right = frame.right_mouse.pressed;
+        if (frame.menu.mouse_pressed or right) {
             s.bank();
             s.begin();
             s.drag = if (right) .{ .move = pointer } else .{ .turn = pointer };
-        } else if (wheel != 0 and s.drag == null) {
+        } else if (frame.wheel != 0 and s.drag == null) {
             s.begin();
-            s.draft.put(.zoom, whole(@as(f32, @floatFromInt(s.draft.zoom)) * std.math.pow(f32, 1.1, wheel)));
+            s.draft.put(.zoom, whole(@as(f32, @floatFromInt(s.draft.zoom)) * std.math.pow(f32, 1.1, frame.wheel)));
         }
     }
 
     fn matches(s: *const Desk, library: *const portraits.Library, ref: Ref) bool {
+        if (s.query.value().len == 0) return true;
         var name: portraits.NameBuffer = undefined;
         return std.ascii.indexOfIgnoreCase(library.name(ref, &name), s.query.value()) != null;
     }
@@ -670,20 +666,27 @@ pub const Desk = struct {
             const query = s.query.value();
             p.button(find, if (query.len == 0) "Find a portrait" else query, .find, false);
         }
-        const refs = library.refs();
-        var count: f32 = 0;
-        for (refs.constSlice()) |ref| count += if (s.matches(library, ref)) 1 else 0;
-        s.list_scroll = p.scrollbar(l.sidebar, count * board.row_step, s.list_scroll, &s.list_drag);
+        var refs = library.refs();
+        if (s.query.value().len != 0) {
+            var n: usize = 0;
+            for (refs.constSlice()) |ref| if (s.matches(library, ref)) {
+                refs.buffer[n] = ref;
+                n += 1;
+            };
+            refs.len = @intCast(n);
+        }
+        const height = @as(f32, @floatFromInt(refs.len)) * board.row_step;
+        s.list_scroll = p.scrollbar(l.sidebar, height, s.list_scroll, &s.list_drag);
         p.clip(l.sidebar);
         defer p.unclip();
         var list = Column.init(l.sidebar, s.list_scroll);
-        if (count == 0) p.text("No matches. Try fewer letters.", list.row(), Size.small, ui.muted);
+        if (refs.len == 0) p.text("No matches. Try fewer letters.", list.row(), Size.small, ui.muted);
         for (refs.constSlice()) |ref| {
-            if (!s.matches(library, ref)) continue;
             var row = list.row();
             const indent: f32 = if (ref.version == 0) 0 else 16;
             row.x += indent;
             row.width -= indent;
+            if (!p.visible(row)) continue;
             var buffer: portraits.NameBuffer = undefined;
             p.button(row, library.name(ref, &buffer), .{ .select = ref }, std.meta.eql(ref, s.selected));
         }

@@ -282,6 +282,8 @@ test "loot names a usable item and counts a stack" {
     try std.testing.expectEqualStrings("Item", itemGain(entry, &buf));
     entry.count = 3;
     try std.testing.expectEqualStrings("Item x3", itemGain(entry, &buf));
+    entry.item = .empty_flask;
+    try std.testing.expectEqualStrings("Flask capacity +3", itemGain(entry, &buf));
 }
 
 test "the title rule emerges from the sides and is brightest at the middle when fully visible" {
@@ -340,8 +342,8 @@ test "loot banners, interaction prompts and status meters fit the lower HUD" {
         for ([_]struct { popups: usize, toasts: usize }{
             .{ .popups = 2, .toasts = 0 },
             .{ .popups = 2, .toasts = 2 },
-            .{ .popups = 2, .toasts = loot_model.LootNotices.item_count },
-            .{ .popups = loot_model.LootNotices.item_count, .toasts = loot_model.LootNotices.item_count },
+            .{ .popups = 2, .toasts = loot_model.LootNotices.stack_limit },
+            .{ .popups = loot_model.LootNotices.stack_limit, .toasts = loot_model.LootNotices.stack_limit },
         }) |count| {
             const layout = lootLayout(view, purse, count.popups, count.toasts);
             const interaction = commandBounds(view, purse);
@@ -383,7 +385,7 @@ test "a sword tip only dismisses clicks inside its drawn button" {
     try std.testing.expect(!g.traveler.tips.sword.active and g.traveler.tips.sword.opacity == 0);
 }
 
-test "bow and buckler tips fit the panel with keyboard, mouse and controller prompts" {
+test "pickup tips fit the panel with keyboard, mouse and controller prompts" {
     const glyphs = try rl.loadFontData(@embedFile("assets/SourceSans3-Regular.ttf"), 64, null, .default);
     defer rl.unloadFontData(glyphs);
     var font = std.mem.zeroes(rl.Font);
@@ -394,11 +396,12 @@ test "bow and buckler tips fit the panel with keyboard, mouse and controller pro
     inline for (.{ false, true }) |pad| {
         const bow = pickupSteps(.bow, pad);
         const buckler = pickupSteps(.buckler, pad);
-        for (bow ++ buckler) |line| {
+        const flask = pickupSteps(.empty_flask, pad);
+        for (bow ++ buckler ++ flask) |line| {
             const span = width(font, line, tip_body_size, 0);
             try std.testing.expect(span > 0 and span <= available);
         }
-        inline for (.{ bow[1], bow[2], buckler[0], buckler[2] }, .{ bindings.attack, bindings.heavy, bindings.guard, bindings.parry }) |line, binding| {
+        inline for (.{ bow[1], bow[2], buckler[0], buckler[2], flask[4], flask[5] }, .{ bindings.attack, bindings.heavy, bindings.guard, bindings.parry, bindings.cycle_item, bindings.use_item }) |line, binding| {
             try std.testing.expect(std.mem.indexOf(u8, line, binding.hint(pad)) != null);
         }
         const sequence = comptime bindings.tome.hint(pad) ++ " then " ++ bindings.part.hint(pad);
@@ -593,10 +596,11 @@ test "independent captures at the same time start with the selected flask visibl
     defer resetTransitions();
     var g = sim.Game{};
     resetTransitions();
-    try std.testing.expectEqual(@as(f32, 0), hud_play.transitions.mana_selection_reveal.update(&g, g.traveler.selected_flask == .mana));
-    g.traveler.selected_flask = .mana;
+    try std.testing.expectEqual(@as(f32, 0), hud_play.transitions.belt_reveals.getPtr(.mana).update(&g, g.traveler.belt.current() == .mana));
+    g.traveler.belt.add(.mana);
+    g.traveler.belt.index = 1;
     resetTransitions();
-    try std.testing.expectEqual(@as(f32, 1), hud_play.transitions.mana_selection_reveal.update(&g, g.traveler.selected_flask == .mana));
+    try std.testing.expectEqual(@as(f32, 1), hud_play.transitions.belt_reveals.getPtr(.mana).update(&g, g.traveler.belt.current() == .mana));
 }
 
 test "a revealed element eases in and out over the fade and starts settled in a new game" {

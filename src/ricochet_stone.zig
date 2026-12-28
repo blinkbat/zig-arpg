@@ -31,12 +31,10 @@ pub fn build(r: std.Random, sink: anytype) void {
 }
 
 fn block(sink: anytype, r: std.Random, center: V, half: V, tone: f32) void {
-    var low: [4]V = undefined;
-    var high: [4]V = undefined;
-    for (&low, &high, [_][2]f32{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ -1, 1 } }) |*a, *b, at| {
-        a.* = center.add(v(at[0] * half.x, -half.y, at[1] * half.z));
-        b.* = center.add(v(at[0] * half.x + chip(r), half.y + chip(r), at[1] * half.z + chip(r)));
-    }
+    const corners = paper.boxCorners(center, half);
+    const low = corners.low;
+    var high = corners.high;
+    for (&high) |*corner| corner.* = corner.add(v(chip(r), chip(r), chip(r)));
     for (0..4) |i| {
         const j = (i + 1) % 4;
         quad(sink, .ricochet_frame, .{ low[i], low[j], high[j], high[i] }, tone * calc.between(r, 0.9, 1.06));

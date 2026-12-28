@@ -175,7 +175,7 @@ pub fn deinit() void {
     rl.unloadTexture(small);
 }
 
-pub const Icon = enum { shield, sword, bow, mace, poleaxe, wand, staff, spear, hookshot, firebolt, arc, fragment, arrows, patched_cap, padded_vest, worn_boots };
+pub const Icon = enum { shield, sword, bow, mace, poleaxe, wand, staff, spear, hookshot, firebolt, fragment, murkberry, arrows, patched_cap, padded_vest, worn_boots, copper_band, runners_ring, clouded_glass_ring, moss_ring, clotted_ring, pewter_knot, magpie_ring, duelists_ring, mourners_ring, scroll, empty_flask };
 
 pub fn withAlpha(c: C, alpha: u8) C {
     return C.init(c.r, c.g, c.b, alpha);
@@ -193,6 +193,8 @@ pub fn iconIn(which: Icon, cx: f32, cy: f32, span: f32, color: C) void {
     drawGlyph(glyphOf(which), cx, cy, @max(1, @floor(span / 12)), color);
 }
 
+const ring_band = [_]*const [9]u8{ "...###...", "..#...#..", ".#.....#.", ".#.....#.", "..#...#..", "...###..." };
+
 fn glyphOf(which: Icon) [9]*const [9]u8 {
     return switch (which) {
         .shield => .{ ".........", ".#######.", ".#######.", ".#######.", ".#######.", "..#####..", "...###...", "....#....", "........." },
@@ -205,12 +207,23 @@ fn glyphOf(which: Icon) [9]*const [9]u8 {
         .spear => .{ "....#....", "...###...", "...###...", "....#....", "...###...", "....#....", "....#....", "....#....", "....#...." },
         .hookshot => .{ "....#....", "...###...", "..#####..", ".##.#.##.", ".#..#..#.", "....#....", "...###...", "...###...", "...###..." },
         .firebolt => .{ "....#....", "...##....", "...###...", "..####.#.", "..#####..", ".###.###.", ".##...##.", ".###.###.", "..#####.." },
-        .arc => .{ "....####.", "...####..", "..####...", ".#######.", "....###..", "...###...", "...##....", "..##.....", "..#......" },
+        .murkberry => .{ "...#..###", "....####.", ".##.#....", "...#..##.", ".###.####", "####.####", ".###..##.", "...###...", "....#...." },
         .fragment => .{ "....#....", "....#....", "...###...", "..#####..", "#########", "..#####..", "...###...", "....#....", "....#...." },
+        .empty_flask => .{ "...###...", "....#....", "...#.#...", "..#...#..", ".#.....#.", ".#.....#.", ".#.....#.", "..#...#..", "...###..." },
         .arrows => .{ ".....####", "......###", "......#.#", ".....#..#", "....#....", "..##.....", ".##......", ".###.....", "#........" },
         .patched_cap => .{ ".........", "...###...", "..####.#.", ".####.##.", ".###.###.", ".#######.", "#########", ".........", "........." },
         .padded_vest => .{ ".........", ".##...##.", ".###.###.", "..##.##..", "..##.##..", "..##.##..", "..##.##..", "..##.##..", "........." },
         .worn_boots => .{ "..####...", "..####...", ".........", "..###....", "..###....", "..#####..", "..######.", ".........", "..######." },
+        .copper_band => .{ ".........", "..#####..", ".##...##.", ".#.....#.", ".#.....#.", ".#.....#.", ".##...##.", "..#####..", "........." },
+        .runners_ring => .{ "..#.#....", "...#.#...", "..#.#...." } ++ ring_band,
+        .clouded_glass_ring => .{ "...###...", "..#####..", "..#####.." } ++ ring_band,
+        .moss_ring => .{ ".##...##.", ".###.###.", "...#.#..." } ++ ring_band,
+        .clotted_ring => .{ "....#....", "...###...", "...###..." } ++ ring_band,
+        .pewter_knot => .{ "..##.##..", "..#.#.#..", "..##.##.." } ++ ring_band,
+        .magpie_ring => .{ ".##...#..", ".##..###.", "..##..#.." } ++ ring_band,
+        .duelists_ring => .{ "..#...#..", "...#.#...", "....#...." } ++ ring_band,
+        .mourners_ring => .{ "...###...", "..#.#.#..", "...###...", "...#.#...", "..#...#..", ".#.......", ".#.....#.", "..#...#..", "...###..." },
+        .scroll => .{ ".#######.", "##.....##", ".#######.", "..#...#..", "..#.#.#..", "..#...#..", ".#######.", "##.....##", ".#######." },
     };
 }
 
@@ -256,7 +269,7 @@ fn drawGlyph(glyph: [9]*const [9]u8, cx: f32, cy: f32, step: f32, color: C) void
 }
 
 pub fn flaskIcon(fill: C, cx: f32, cy: f32, span: f32, filled: f32, opacity: f32) void {
-    const glyph = [9]*const [9]u8{ "...###...", "....#....", "...#.#...", "..#...#..", ".#.....#.", ".#.....#.", ".#.....#.", "..#...#..", "...###..." };
+    const glyph = glyphOf(.empty_flask);
     const step = @max(1, @floor(span / 12));
     const outline = rl.colorLerp(rl.colorLerp(bronze, fill, 0.55), gild, filled);
     drawGlyph(glyph, cx, cy, step, faded(outline, opacity));

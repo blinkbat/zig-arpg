@@ -19,7 +19,6 @@ const centipede = @import("twinned_centipede.zig");
 const world_file = @import("world.zig");
 const progression = @import("progression.zig");
 const hero_action = @import("hero_action.zig");
-const arc = @import("arc.zig");
 const ailment_model = @import("ailments.zig");
 const loot_model = @import("loot.zig");
 const rest_model = @import("rest.zig");
@@ -29,7 +28,7 @@ const crystalline_bud = @import("crystalline_bud.zig");
 const script = @import("script.zig");
 const vision = @import("vision.zig");
 const sporeling = @import("sporeling.zig");
-const mimic = @import("mimic.zig");
+const grab = @import("grab.zig");
 const cave_model = @import("cave.zig");
 const game_attack = @import("game_attack.zig");
 const game_bodies = @import("game_bodies.zig");
@@ -44,7 +43,7 @@ const game_surroundings = @import("game_surroundings.zig");
 
 const starting_life_flasks = hero_action.starting_life_flasks;
 const starting_mana_flasks = hero_action.starting_mana_flasks;
-const Flask = hero_action.Flask;
+const consumables = @import("consumables.zig");
 const Respawn = rest_model.Respawn;
 const LootNotices = loot_model.LootNotices;
 const GasCloud = ailment_model.GasCloud;
@@ -243,6 +242,7 @@ pub const Tips = struct {
     } = .{},
     bow: Pickup = .{},
     buckler: Pickup = .{},
+    empty_flask: Pickup = .{},
     dodge: struct { seen: bool = false, active: bool = false, opacity: f32 = 0 } = .{},
     damage: struct { seen: bool = false, delay_ticks: ?u8 = null, active: bool = false, opacity: f32 = 0 } = .{},
 
@@ -256,6 +256,7 @@ pub const Tips = struct {
 pub const CurrentAction = struct {
     action: Action = .idle,
     grabbed_by: ?usize = null,
+    held_lift: f32 = 0,
     timer: f32 = 0,
     duration: f32 = 0,
     weapon: Weapon = .sword,
@@ -266,6 +267,7 @@ pub const CurrentAction = struct {
     roll_heading: V = v(0, 0, -1),
     roots: ?[trail_ticks]V = null,
     parry_spent: bool = false,
+    riposte: bool = false,
     struck: std.StaticBitSet(foe_slots) = .initEmpty(),
     struck_vines: std.StaticBitSet(cave_capacity) = .initEmpty(),
     bridge_chop: ?usize = null,
@@ -281,6 +283,7 @@ pub const Traveler = struct {
     hp: u16 = starting_stats.maxHp(),
     poise: combat.Poise = .{},
     life_recovery: f32 = 0,
+    ward_savings: combat.DamageRemainder = .{},
     evergreen: EvergreenRecovery = .{},
     last_stand_spent: bool = false,
     last_stand_grace: f32 = 0,
@@ -289,16 +292,20 @@ pub const Traveler = struct {
     sprint_exhausted: bool = false,
     life_flasks: u8 = starting_life_flasks,
     mana_flasks: u8 = starting_mana_flasks,
+    flask_capacity: u8 = progression.starting_flasks,
     flask_life: u8 = starting_life_flasks,
-    selected_flask: Flask = .life,
+    belt: consumables.Belt = .starting,
     arrows: u8 = hero_action.starting_arrows,
     loadout: progression.Loadout = .{},
     gear_access: progression.GearAccess = .all,
     outfit: @import("armor.zig").Outfit = .{},
-    pouch: @import("consumables.zig").Pouch = .{},
+    rings: @import("rings.zig").Rings = .{},
+    riposte: f32 = 0,
+    pouch: consumables.Pouch = .{},
     lantern: bool = true,
     passives: progression.Tree = .{},
     memorized: ?progression.Spell = null,
+    scrolls: progression.Scrolls = .all,
     fragments: u16 = 0,
     rest: f32 = 0,
     tips: Tips = .{},
@@ -306,8 +313,12 @@ pub const Traveler = struct {
     const starting_stats = Stats{};
 
     pub const castManaCost = game_attack.castManaCost;
-    pub const flaskCharges = game_hero.flaskCharges;
+    pub const usableItems = game_hero.usableItems;
+    pub const beltCount = game_hero.beltCount;
+    pub const hasManaFlask = game_hero.hasManaFlask;
+    pub const leastLifeFlasks = game_hero.leastLifeFlasks;
     pub const useItems = game_hero.useItems;
+    pub const editRings = game_rest.editRings;
 };
 
 pub const Game = struct {
@@ -319,6 +330,7 @@ pub const Game = struct {
     cave_request: ?usize = null,
     crossing: ?struct { gate: usize, from: V, to: V, age: f32 = 0 } = null,
     fog_grace: f32 = 0,
+    sealed_boss: ?usize = null,
     script: script.Runtime = .{},
     resting: ?rest_model.Rest = null,
     respawn: ?Respawn = null,
@@ -341,6 +353,7 @@ pub const Game = struct {
     gas: [gas_slots]GasCloud = @splat(.{}),
     hazards: hazard_model.Hazards = .{},
     fungi: @import("fungal_hazards.zig").Fungi = .{},
+    pods: @import("volatile_spores.zig").Pods = .{},
     spines: std.BoundedArray(Spine, foe_slots * Spine.slots_per_spitter) = .{},
     fireballs: std.BoundedArray(projectiles.Fireball, fireball_slots) = .{},
     shots: std.BoundedArray(Arrow, Arrow.capacity) = .{},
@@ -352,7 +365,7 @@ pub const Game = struct {
     target_hidden_since: ?f32 = null,
     vision: vision.Vision = .{},
     sprint_denied: bool = false,
-    drinking: ?Flask = null,
+    drinking: ?consumables.BeltItem = null,
     pending_loadout: ?progression.Loadout = null,
     startled: f32 = 0,
     camera_lift: play_camera.Lift = .{},
@@ -364,7 +377,6 @@ pub const Game = struct {
     hook_direction: V = v(0, 0, -1),
     hook: ?hookshot.Hook = null,
     firebolts: std.BoundedArray(Firebolt, Firebolt.capacity) = .{},
-    arcs: std.BoundedArray(arc.Bolt, arc.capacity) = .{},
     state: enum { playing, dead } = .playing,
     death_age: f32 = 0,
     borrowed: struct { item: Weapon = .sword, weight: f32 = 0 } = .{},
@@ -385,12 +397,10 @@ pub const Game = struct {
     pub const advanceReactionEffects = game_harm.advanceReactionEffects;
     pub const allocatePassive = game_rest.allocatePassive;
     pub const allotFlasks = game_rest.allotFlasks;
-    pub const arcCaster = game_attack.arcCaster;
     pub const atCrystal = game_rest.atCrystal;
     pub const cameraKick = game_harm.cameraKick;
     pub const canAllocatePassive = game_rest.canAllocatePassive;
     pub const canRefundPassive = game_rest.canRefundPassive;
-    pub const castPoint = game_attack.castPoint;
     pub const caveTremor = game_harm.caveTremor;
     pub const centipedeStrike = game_foes.centipedeStrike;
     pub const character = game_rest.character;
@@ -439,6 +449,7 @@ pub const Game = struct {
             .pending_foes = &g.pending_foes,
             .bud = game_rest.localBud(g),
             .action = g.current.action,
+            .hook_left = if (g.current.action == .hook) g.current.left else g.traveler.loadout.handHolding(.hookshot) == .left,
             .fall = g.fall,
             .vision = &g.vision,
         };
@@ -526,6 +537,18 @@ pub const Game = struct {
 
     pub fn carried(g: *const Game) bool {
         return g.crossing != null or g.pull() != null;
+    }
+
+    pub fn loadoutLocked(g: *const Game) bool {
+        if (g.state != .playing or g.current.action != .idle or g.crossing != null or g.guard or
+            g.hazards.rooted() or g.feel.feedback_time > 0) return true;
+        for (&g.foes, 0..) |*f, i| {
+            if (f.hp == 0 or g.pending_foes.isSet(i)) continue;
+            if (g.sealed_boss == i) return true;
+            if (f.state != .idle and f.state != .returning and f.behavior() != .corruptor) return true;
+            if (targeting.eligible(f) and distXZ(g.pos, f.pos) <= f.tune().aggro) return true;
+        }
+        return false;
     }
 
     pub fn canSwapEquipment(g: *const Game) bool {
@@ -624,17 +647,24 @@ pub const Game = struct {
         g.pending_loadout = null;
         g.traveler.gear_access = .unarmed;
         g.traveler.outfit = .{};
+        g.traveler.editRings(.{});
         g.traveler.tips.sword = .{};
         g.traveler.tips.bow = .{};
         g.traveler.tips.buckler = .{};
         g.traveler.memorized = null;
+        g.traveler.scrolls = .{};
         g.traveler.arrows = 0;
         g.snapHeldItems();
     }
 
     pub fn endAction(g: *Game) void {
         g.current.action = .idle;
+        if (g.current.grabbed_by) |slot| if (g.foes[slot].gripping()) {
+            g.foes[slot].landed = false;
+        };
         g.current.grabbed_by = null;
+        g.pos.y += g.current.held_lift;
+        g.current.held_lift = 0;
         g.drinking = null;
         g.current.bridge_chop = null;
         g.current.hook_pole = null;
@@ -681,7 +711,7 @@ pub const Game = struct {
         area.resetFogDoors();
         area.resetLadders();
         area.resetBoulders();
-        area.resetKegs();
+        area.resetProps();
         area.resetFires();
         g.enterLoadedMap(area);
     }
@@ -712,7 +742,7 @@ pub const Game = struct {
 
     // Reserve trailing slots for split halves.
     pub fn placeFoes(g: *Game, spawns: []const arena.Spawn, area: *const arena.Arena) void {
-        g.clearFoes();
+        g.resetEncounter();
         const n = @min(spawns.len, foe_slots);
         for (spawns[0..n], 0..) |spawn, i| g.placeLiveFoe(i, spawn, area);
     }
@@ -724,7 +754,7 @@ pub const Game = struct {
     }
 
     pub fn placeLiveFoes(g: *Game, area: *const arena.Arena) void {
-        g.clearFoes();
+        g.resetEncounter();
         for (area.spawns(), 0..) |spawn, i| {
             if (spawn.time == .always) {
                 g.placeLiveFoe(i, spawn, area);
@@ -869,11 +899,19 @@ pub const Game = struct {
         return g.traveler.ailments.poison.active();
     }
 
+    pub fn resetEncounter(g: *Game) void {
+        g.clearFoes();
+        g.gas = @splat(.{});
+        g.hazards = .{};
+    }
+
     pub fn clearFoes(g: *Game) void {
+        g.sealed_boss = null;
         if (g.current.grabbed_by != null) g.endAction();
         g.spines.len = 0;
         g.fireballs.len = 0;
         g.fungi = .{};
+        g.pods = .{};
         g.pending_foes = .initEmpty();
         for (&g.foes, &g.foe_trails) |*f, *trail| {
             f.hp = 0;
@@ -910,9 +948,9 @@ pub const Game = struct {
         return f;
     }
 
-    pub fn squeezed(g: *const Game) mimic.Squeeze {
+    pub fn squeezed(g: *const Game) grab.Grip {
         const f = g.grabber() orelse return .{};
-        return .at(f.recoverProgress());
+        return f.holdOf().?.at(f.recoverProgress());
     }
 
     pub fn attackRootAt(g: *const Game, progress: f32) V {
@@ -990,7 +1028,10 @@ pub const Game = struct {
             g.advanceWhileCarried(&step, area);
             if (pass.age >= duration) {
                 const mist = area.gates()[pass.gate].fog.?.mist;
-                if (mist.boss) |boss| area.sealDoors(boss);
+                if (mist.boss) |boss| {
+                    area.sealDoors(boss);
+                    if (!mist.cleared) g.sealed_boss = boss;
+                }
                 g.crossing = null;
                 g.fog_grace = 0.35;
             }
@@ -1007,8 +1048,7 @@ pub const Game = struct {
         if (!game_harm.sufferAilments(g, area)) return;
         if (g.current.grabbed_by != null) {
             if (g.grabber() != null) {
-                game_projectiles.advanceProjectiles(g, step.before, area, true);
-                if (g.state == .playing) game_foes.advanceFoes(g, area);
+                g.advanceThreats(&step, area);
                 if (g.current.grabbed_by != null and g.grabber() == null) g.endAction();
                 return;
             }
@@ -1026,17 +1066,17 @@ pub const Game = struct {
         const action_input = game_hero.actOn(g, free_input, intent, &step, area);
         game_hero.recover(g, intent.request, step.sprinted);
         game_attack.advanceAction(g, action_input, &step.walking, area);
-        if (g.state != .playing) return;
-        game_projectiles.advanceProjectiles(g, step.before, area, true);
-        if (g.state != .playing) return;
-        game_foes.advanceFoes(g, area);
+        if (g.state == .playing) g.advanceThreats(&step, area);
     }
 
     fn advanceWhileCarried(g: *Game, step: *const Step, area: *arena.Arena) void {
         game_harm.advanceAilments(g);
-        game_surroundings.advanceGas(g, area, true);
+        if (game_harm.surviveExposure(g, area)) g.advanceThreats(step, area);
+    }
+
+    fn advanceThreats(g: *Game, step: *const Step, area: *arena.Arena) void {
         game_projectiles.advanceProjectiles(g, step.before, area, true);
-        game_foes.advanceFoes(g, area);
+        if (g.state == .playing) game_foes.advanceFoes(g, area);
     }
 
     fn recordAttackRoot(g: *Game) void {
@@ -1077,6 +1117,7 @@ pub const Game = struct {
         g.course_shown = calc.approach(g.course_shown, if (drawing) 1 else 0, tick / course_fade, tick / course_rise);
         g.traveler.poise.advance();
         countDown(&g.traveler.last_stand_grace);
+        countDown(&g.traveler.riposte);
         if (!held) sim_time.countDownBy(&g.startled, 3);
         if (g.cave_frame) |*frame| {
             frame.weight = calc.approach(frame.weight, if (held) 1 else 0, 2.5 * tick, 3.5 * tick);

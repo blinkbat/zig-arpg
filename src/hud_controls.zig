@@ -14,7 +14,7 @@ const gild = art.gild;
 
 const panel_inset: f32 = 26;
 const rule_gap: f32 = 11;
-const row_step: f32 = 30;
+const row_step: f32 = 28;
 
 const HintRow = struct { field: ?hero_action.Input.Field = null, name: [:0]const u8, hint: *const fn (bool) [:0]const u8 };
 
@@ -56,7 +56,7 @@ const list_gap: f32 = 8;
 const lock_step: f32 = 28;
 const hour_step: f32 = 43;
 const footer_height: f32 = 41;
-const controls_size = v2(526, title_height + rule_gap + (unlisted.len + listed.len) * row_step + list_gap + rule_gap + (lock_rows.len - 1) * lock_step + hour_step + footer_height);
+const controls_size = v2(526, title_height + rule_gap + (unlisted.len + listed.len + 1) * row_step + list_gap + rule_gap + (lock_rows.len - 1) * lock_step + hour_step + footer_height);
 const panel_right = controls_size.x - panel_inset;
 
 fn controlsBounds(w: f32, h: f32) rl.Rectangle {
@@ -84,6 +84,10 @@ pub fn controlsPanel(font: rl.Font, w: f32, h: f32, pad: bool, phase: f32) void 
     for (listed) |b| {
         bindingRow(font, x, y + row, b.name, b.hint(pad));
         row += row_step;
+        if (b.button == bindings.cycle_item.button) {
+            bindingRow(font, x, y + row, "Select first belt item", bindings.cycle_item.hold(pad, ""));
+            row += row_step;
+        }
     }
     row += list_gap;
     hud.rule(x + panel_inset, y + row, x + panel_right, bronze);

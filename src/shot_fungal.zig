@@ -53,9 +53,7 @@ const Stage = struct {
 
     fn reset(s: *Stage, stand: V, at: V) void {
         const g = &s.g;
-        g.clearFoes();
-        g.gas = @splat(.{});
-        g.fungi = .{};
+        g.resetEncounter();
         g.fx = .{};
         g.traveler.tips.skipPausing();
         g.traveler.hp = hero.max_hp;
@@ -91,13 +89,13 @@ const Stage = struct {
     }
 };
 
-const Look = struct { head: brawler.Head = .oyster, yaw: f32 = 0, show: enum { rest, walk, hook, cross, haymaker, raised, pound, stunned, dead, rising } = .rest, at: f32 = 0 };
+const Look = struct { breed: brawler.Breed = .fungal_oaf, yaw: f32 = 0, show: enum { rest, walk, hook, cross, haymaker, raised, pound, stunned, dead, rising } = .rest, at: f32 = 0 };
 
 fn pose(s: *Stage, look: Look, slot: usize, at: V) void {
     const f = &s.g.foes[slot];
-    f.* = .spawn(.fungal_brawler, at);
+    f.* = .spawn(look.breed.kind(), at);
     f.face = calc.heading(look.yaw, 0);
-    f.brawler_build = .{ .seed = slot + 3, .style = .{ .fungal_brawler = .{ .head = look.head } } };
+    f.brawler_build = .{ .seed = slot + 3 };
     f.initMotion(s.area);
     f.idle_weight = if (look.show == .rest) 1 else 0;
     switch (look.show) {
@@ -131,22 +129,23 @@ fn pose(s: *Stage, look: Look, slot: usize, at: V) void {
 pub fn captureBrawlers(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var s = try Stage.open(renderer, looks, area);
     defer s.close();
+    const largest = brawler.physique(.fungal_oaf).scale;
     const Sheet = struct { name: []const u8, looks: [4]Look };
     for ([_]Sheet{
-        .{ .name = "brawler-turn.png", .looks = .{ .{ .yaw = 0.5 }, .{ .yaw = 1.6 }, .{ .yaw = 0.5, .head = .chanterelle }, .{ .yaw = 3.5 } } },
-        .{ .name = "brawler-moves.png", .looks = .{ .{ .yaw = 0.4, .show = .hook, .at = 0.5, .head = .chanterelle }, .{ .yaw = 0.4, .show = .cross, .at = 0.84, .head = .chanterelle }, .{ .yaw = 0.4, .show = .haymaker, .at = 0.7 }, .{ .yaw = 0.9, .show = .raised, .at = 0.7 } } },
-        .{ .name = "brawler-states.png", .looks = .{ .{ .yaw = 1.1, .show = .walk, .at = 0.05 }, .{ .yaw = 0.4, .show = .walk, .at = 0.3, .head = .chanterelle }, .{ .yaw = 0.4, .show = .stunned }, .{ .yaw = 0.2, .show = .stunned, .head = .chanterelle } } },
-        .{ .name = "brawler-ends.png", .looks = .{ .{ .yaw = 0.4, .show = .rising, .at = 0.3 }, .{ .yaw = 0.4, .show = .rising, .at = 0.6, .head = .chanterelle }, .{ .yaw = 1.2, .show = .dead, .at = 2 }, .{ .yaw = 0.8, .show = .dead, .at = 2, .head = .chanterelle } } },
+        .{ .name = "brawler-turn.png", .looks = .{ .{ .yaw = 0.5 }, .{ .yaw = 1.6 }, .{ .yaw = 0.5, .breed = .fungal_ravager }, .{ .yaw = 3.5 } } },
+        .{ .name = "brawler-moves.png", .looks = .{ .{ .yaw = 0.4, .show = .hook, .at = 0.5, .breed = .fungal_ravager }, .{ .yaw = 0.4, .show = .cross, .at = 0.84, .breed = .fungal_ravager }, .{ .yaw = 0.4, .show = .haymaker, .at = 0.7 }, .{ .yaw = 0.9, .show = .raised, .at = 0.7 } } },
+        .{ .name = "brawler-states.png", .looks = .{ .{ .yaw = 1.1, .show = .walk, .at = 0.05 }, .{ .yaw = 0.4, .show = .walk, .at = 0.3, .breed = .fungal_ravager }, .{ .yaw = 0.4, .show = .stunned }, .{ .yaw = 0.2, .show = .stunned, .breed = .fungal_ravager } } },
+        .{ .name = "brawler-ends.png", .looks = .{ .{ .yaw = 0.4, .show = .rising, .at = 0.3 }, .{ .yaw = 0.4, .show = .rising, .at = 0.6, .breed = .fungal_ravager }, .{ .yaw = 1.2, .show = .dead, .at = 2 }, .{ .yaw = 0.8, .show = .dead, .at = 2, .breed = .fungal_ravager } } },
     }) |sheet| {
         s.reset(v(0, 0, 9), v(0, 0, -3));
         s.g.clearFoes();
-        for (sheet.looks, 0..) |look, i| pose(&s, look, i, v(brawler.largest * (3 * @as(f32, @floatFromInt(i)) - 4.5), 0, -1));
-        const focus = v(0, 1.25 * brawler.largest, -1);
-        try s.save(shot_scene.lookFrom(focus.add(v(0, 2.2, 11)), focus, 6.4 * brawler.largest), sheet.name);
+        for (sheet.looks, 0..) |look, i| pose(&s, look, i, v(largest * (3 * @as(f32, @floatFromInt(i)) - 4.5), 0, -1));
+        const focus = v(0, 1.25 * largest, -1);
+        try s.save(shot_scene.lookFrom(focus.add(v(0, 2.2, 11)), focus, 6.4 * largest), sheet.name);
     }
     s.reset(v(0.4, 0, 1.8), v(0, 0, -3));
     pose(&s, .{ .yaw = 0.3, .show = .walk, .at = 0.1 }, 1, v(-2.1, 0, 0.2));
-    pose(&s, .{ .yaw = -0.5, .show = .walk, .at = 0.6, .head = .chanterelle }, 2, v(2.6, 0, 0.4));
+    pose(&s, .{ .yaw = -0.5, .show = .walk, .at = 0.6, .breed = .fungal_ravager }, 2, v(2.6, 0, 0.4));
     try s.save(cameraFor(&s.g), "brawler-play.png");
 }
 
@@ -282,7 +281,7 @@ pub fn film(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks:
 
 fn shoot(s: *Stage, clip: Clip) !void {
     s.reset(clip.hero, clip.boss);
-    if (clip.act == .spar) for ([_]Look{ .{}, .{ .head = .chanterelle } }, [_]f32{ -2, 2 }, 0..) |look, x, slot| {
+    if (clip.act == .spar) for ([_]Look{ .{}, .{ .breed = .fungal_ravager } }, [_]f32{ -2, 2 }, 0..) |look, x, slot| {
         pose(s, look, slot, clip.boss.add(v(x, 0, 0)));
         s.g.foes[slot].state = .chase;
     };

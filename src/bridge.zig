@@ -575,7 +575,7 @@ test "plank bridge meshes scale by adding boards and carry shadow fades at eithe
     ground.buildSurface(&.{});
     for ([_]map_placement.Kind{ .wood_bridge, .rope_bridge }) |kind| {
         var count: usize = 0;
-        for ([_]f32{ 2, 48 }, [_]f32{ 0.85, 6 }) |length, width| {
+        for (map_placement.limits(kind, .w).?, map_placement.limits(kind, .d).?) |length, width| {
             const placement = map_placement.Placement{ .kind = kind, .x = 0, .z = 0, .shape = .{ .w = length, .d = width } };
             var s = Span.of(placement, ground, .{});
             const at = s.deck(0, 0.5);

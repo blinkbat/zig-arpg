@@ -7,7 +7,7 @@ const generation = @import("generation.zig");
 const model = @import("creature_figure.zig");
 const paper = @import("paper.zig");
 const wardrobe = @import("wardrobe.zig");
-const Glow = @import("mother_lantern.zig").Glow;
+const Glow = paper.Glow;
 const tick = @import("sim_time.zig").tick;
 
 const V = rl.Vector3;
@@ -72,7 +72,6 @@ pub const Move = enum { stomp, whip, slaps, spores, sprout, summon, rile };
 pub const marks = paper.Marks{ .bar = 10.3, .lock = 5.7 };
 pub const span: f32 = 4.6;
 pub const leg_count = 3;
-// Where his feet belong around him: two in front and one behind, off true.
 pub const homes = [leg_count]V{ v(-0.88, 0, 0.42), v(0.84, 0, 0.52), v(0.10, 0, -0.98) };
 pub const stance = farthest: {
     var most: f32 = 0;
@@ -116,7 +115,6 @@ pub const Whip = struct {
 
 pub const Spores = struct {
     pub const releases = [_]f32{ 0.46, 0.65, 0.84 };
-    // How far to the hero's side each one is aimed.
     pub const asides = [releases.len]f32{ 0, 1.5, -1.5 };
 };
 
@@ -146,7 +144,6 @@ pub const Rile = struct {
     pub const stamp_time: f32 = 0.38;
 };
 
-// He presses on for so many attacks or so long, whichever comes first, and tires a little with each. Then he has to catch his breath.
 pub const Chain = struct {
     pub const most = 4;
     pub const longest: f32 = 14;
@@ -167,7 +164,6 @@ pub const Chain = struct {
     }
 };
 
-// Five slaps from alternate arms, quickening, then both arms come down together.
 pub const Slaps = struct {
     pub const starts = [_]f32{ 0.80, 1.22, 1.60, 1.94, 2.24 };
     pub const sweep: f32 = 0.26;
@@ -187,7 +183,6 @@ pub const Slaps = struct {
         return if (i % 2 == 0) whip_side else 1 - whip_side;
     }
 
-    // The latest swing to have begun.
     pub fn at(t: f32) ?Swing {
         const now = t * tell + 0.0001;
         if (now >= slam) return .{ .index = starts.len, .side = null, .start = slam, .time = drop };
@@ -230,21 +225,7 @@ pub const Rig = struct {
     }
 };
 
-fn blend(a: anytype, b: @TypeOf(a), t: f32) @TypeOf(a) {
-    const T = @TypeOf(a);
-    if (T == f32) return lerp(a, b, t);
-    var out: T = undefined;
-    switch (@typeInfo(T)) {
-        .array => for (&out, a, b) |*o, x, y| {
-            o.* = blend(x, y, t);
-        },
-        .@"struct" => |info| inline for (info.fields) |field| {
-            @field(out, field.name) = blend(@field(a, field.name), @field(b, field.name), t);
-        },
-        else => comptime unreachable,
-    }
-    return out;
-}
+const blend = model.blendRig;
 
 const resting_arms = [2]Arm{
     .{ .yaw = 1.68, .reach = 1.24, .tip = 2.75, .arch = 0.30, .carry = 1 },
@@ -332,7 +313,7 @@ pub fn posed(beat: Beat, clock: f32) Rig {
 }
 
 fn rest(clock: f32) Rig {
-    var r = Rig{};
+    var r = Rig{ .lean = -0.09 };
     r.sway = 0.05 * @sin(0.9 * clock);
     r.drop = 0.03 + 0.03 * @sin(1.8 * clock);
     r.puff = 0.12 * @sin(1.8 * clock + 0.6);
@@ -345,7 +326,6 @@ fn rest(clock: f32) Rig {
     return r;
 }
 
-// Folded over with his arms hanging, heaving for breath until he straightens.
 fn pant(r: *Rig, t: f32, clock: f32) void {
     const slumped = 1 - calc.ease(t, 0.78, 1);
     const breath = @sin(5.2 * clock);
@@ -412,7 +392,6 @@ fn thrash(r: *Rig, t: f32, clock: f32) void {
     }
 }
 
-// He drives both arms into the ground, strains, then hauls them up.
 fn haul(r: *Rig, t: f32, clock: f32) void {
     const raise = calc.ease(t, 0, Summon.raised);
     const down = calc.plunge(calc.ramp(t, Summon.raised, Summon.dig), 0);
@@ -432,7 +411,6 @@ fn haul(r: *Rig, t: f32, clock: f32) void {
 
 const drawn = Arm{ .yaw = 2.35, .reach = 1.95, .tip = 6.3, .lag = 0.45, .arch = 0.55 };
 const braced = Arm{ .yaw = 1.5, .reach = 1.15, .tip = 4.3, .arch = 0.3 };
-// The idle arm swings behind him, out of the lash's path.
 const trailing = Arm{ .yaw = 2.55, .reach = 1.45, .tip = 4.6, .arch = 0.35 };
 
 const cocked = Arm{ .yaw = 2.15, .reach = 1.75, .tip = 5.4, .lag = 0.3, .arch = 0.4 };
@@ -535,7 +513,6 @@ fn recover(r: *Rig, move: Move, t: f32, clock: f32) void {
     }
 }
 
-// Moves a foot off the planted ones until each has its gap.
 pub fn spaced(at: V, others: [leg_count - 1]V, gaps: [leg_count - 1]f32, out: V) V {
     var clear = at;
     for (0..8) |_| for (others, gaps) |other, gap| {
@@ -551,7 +528,6 @@ pub const Step = struct {
     body: V,
     time: f32,
     height: f32,
-    // How far it keeps from each planted foot.
     clear: f32,
     stomp: bool = false,
     age: f32 = 0,
@@ -615,12 +591,10 @@ pub const Step = struct {
 };
 
 pub const stride_height: f32 = 1.9;
-// Feet closer than this would overlap.
 pub const foot_gap: f32 = 1.0;
 
 pub const Motion = struct {
     pub const Loll = struct { roll: f32 = 0, pitch: f32 = 0 };
-    // His whole body tips away from the lifted leg, and forward and back with each stride.
     pub const Rock = struct { list: f32 = 0, lean: f32 = 0 };
     const Key = struct {
         beat: std.meta.Tag(Beat) = .rest,
@@ -656,15 +630,13 @@ pub const Motion = struct {
     blend: f32 = 0,
     // Seconds since he last began each move.
     idle: std.EnumArray(Move, f32) = .initFill(0),
-    // Brawlers of his still standing.
     company: u8 = 0,
+    swarming: bool = false,
     riled: bool = false,
-    // Strides back in a row to make room for a move.
     backed: u8 = 0,
     // Seconds on the move since his last attack.
     chased: f32 = 0,
     chain: Chain = .{},
-    // His chain's strain when he began his latest attack.
     strain: f32 = 0,
 
     pub fn init(f: *const foes.Foe) Motion {
@@ -707,7 +679,7 @@ pub const Motion = struct {
     fn wandering(clock: f32) Loll {
         return .{
             .roll = 0.44 * @sin(1.05 * clock) + 0.15 * @sin(2.3 * clock + 1.3),
-            .pitch = 0.08 + 0.32 * @cos(1.05 * clock) + 0.13 * @sin(1.7 * clock + 0.4),
+            .pitch = -0.05 + 0.32 * @cos(1.05 * clock) + 0.13 * @sin(1.7 * clock + 0.4),
         };
     }
 
@@ -752,7 +724,6 @@ pub const Motion = struct {
     }
 };
 
-// Which way a leg points from his middle.
 fn direction(i: usize) V {
     return calc.dirXZ(calc.zero, homes[i]);
 }
@@ -937,7 +908,6 @@ pub const Pose = struct {
         return .{ .seat = bend.point(v(0, neck * p.shape().neck, 0)), .turn = r.turn, .pitch = pitch, .roll = roll };
     }
 
-    // Where the neck holds the cap, before and after it drops.
     fn perch(p: Pose) paper.Frame {
         const c = p.carriage();
         return .turned(c.seat, c.turn, -c.pitch, c.roll);
@@ -964,7 +934,6 @@ pub const Pose = struct {
         );
     }
 
-    // The nearest spot in the widest gap between his feet with this much room around it.
     fn besides(p: Pose, radius: f32) V {
         var best = calc.zero;
         var widest: f32 = 0;
@@ -995,7 +964,6 @@ pub const Pose = struct {
         return .turned(at, 0.16 * direction(i).x, -0.52 * lift, 0);
     }
 
-    // Every leg, their knees bowed clear of the cap and of each other.
     fn legs(p: Pose) [leg_count]Bone {
         return p.settleLegs(p.bentLegs());
     }
@@ -1036,7 +1004,6 @@ pub const Pose = struct {
         return deepest > 0;
     }
 
-    // The room his cap takes up.
     fn crown(p: Pose) Capsule {
         const s = p.shape();
         const top = p.perch();
@@ -1074,7 +1041,6 @@ pub const Pose = struct {
         return .{ .a = root, .b = knee.middle, .c = cuff, .girth = p.shape().legs * own.girth, .wither = p.rig.wither };
     }
 
-    // The volumes his arms have to go around.
     fn mass(p: Pose, all: *const [leg_count]Bone) Mass {
         const s = p.shape();
         var out: Mass = undefined;
@@ -1143,7 +1109,6 @@ pub const Pose = struct {
                         at.* = next;
                     }
                     if (shoved < 0.001) break;
-                    // Pinched between two of them, it slips out to the side.
                     if (at.distance(before) < 0.25 * shoved) at.* = calc.offsetXZ(at.*, calc.dirXZ(shoulder, at.*), 0.25 * girth);
                 }
                 at.y = @max(at.y, 0.06);
@@ -1152,7 +1117,6 @@ pub const Pose = struct {
         return points;
     }
 
-    // How deep his limbs sink into the rest of him, for tests.
     pub fn sunk(p: Pose) f32 {
         const girth = arm_girth * p.shape().arms;
         var deepest: f32 = 0;
@@ -1288,7 +1252,6 @@ const throat_width: f32 = 0.275;
 const sunk_seam: f32 = 0.78;
 
 const knee_room: f32 = 0.02;
-// Passes a limb gets at working clear of what it touches.
 const settling = 24;
 
 const Bone = struct {
@@ -1298,10 +1261,8 @@ const Bone = struct {
     girth: f32,
     wither: f32,
 
-    // How closely the leg follows its knee instead of cutting the corner.
     const knee_pull: f32 = 2.8;
 
-    // The knee's share of the leg at this point.
     fn hold(t: f32) f32 {
         const knee = 2 * knee_pull * t * (1 - t);
         return knee / (knee + (1 - t) * (1 - t) + t * t);
@@ -1314,7 +1275,6 @@ const Bone = struct {
 
     const Spot = struct { t: f32, at: V, width: f32 };
 
-    // From above the knee down, where two legs can meet.
     fn lower(q: Bone) [7]Spot {
         var out: [7]Spot = undefined;
         for (&out, 4..) |*spot_at, j| {
@@ -1394,14 +1354,12 @@ pub const eyes = [_]Eye{
 
 const cap_sides = 18;
 
-// A torn wedge in the rim, always clear of his eyes.
 fn torn(i: usize, seed: usize) f32 {
     const at = 3 + @as(usize, @intFromFloat(11.9 * calc.scatter(seed + 23)));
     const second = 3 + (at + 3) % 12;
     return if (i == at) 1 else if (i == second) 0.55 else 0;
 }
 
-// How far his breath puffs the cap out at this height.
 fn swollen(puff: f32, y: f32) f32 {
     return 0.09 * puff * calc.parabola(calc.ramp(y, -0.6, 1.6));
 }
@@ -1425,7 +1383,6 @@ fn capRow(row: Row, puff: f32, j: usize, s: Shape, seed: usize) [cap_sides]V {
     return ring;
 }
 
-// Bruised and faded patches that spread as he rots.
 fn mottle(p: Pose, color: u24, a: f32, y: f32, seed: usize) u24 {
     const turn = tau * calc.scatter(seed + 5);
     const patch = @sin(2 * a + 1.3 + turn) * @sin(2.6 * y + a + 0.4) + 0.25 * @sin(5 * a + 4 * y);
@@ -1512,7 +1469,6 @@ const Fed = struct {
         return dried(q.p, wardrobe.Part.neruj_gills.pigment());
     }
 
-    // Brackets stacked up his side, pale at the lip.
     fn brackets(q: Fed, at: V, out: V, size: f32, seed: usize) void {
         const tiers = [_]struct { rise: f32, aside: f32, size: f32 }{
             .{ .rise = 0, .aside = 0, .size = 1 },
@@ -1763,7 +1719,6 @@ fn stalk(fig: Figure, p: Pose) void {
 
 const Flank = struct { t: f32, x: f32 = 0, z: f32 = 0, w: f32, h: f32, shade: f32 };
 
-// Sagging folds over a gaunt frame, bent off true.
 const flanks = [_]Flank{
     .{ .t = -0.16, .w = 0.12, .h = 0.11, .shade = 0.62 },
     .{ .t = -0.05, .w = 0.23, .h = 0.17, .shade = 0.80 },
@@ -1794,7 +1749,6 @@ fn flank(t: f32, yaw: f32, s: Shape) Perch {
 }
 
 const Growth = struct { t: f32, yaw: f32, size: f32 };
-// Shelves up his trunk, clear of his neck. A crowded one carries them all.
 const shelves = [_]Growth{
     .{ .t = 0.30, .yaw = -1.9, .size = 0.30 },
     .{ .t = 0.62, .yaw = 1.5, .size = 0.25 },

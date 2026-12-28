@@ -21,7 +21,6 @@ pub const Keg = struct {
 
     pub const State = union(enum) { standing, lit: f32, blown: f32 };
 
-    // A flying flame this close to the staves sets them off.
     pub const brush: f32 = 0.15;
     pub const flare_time: f32 = 0.55;
     const burst_time: f32 = 0.10;
@@ -48,10 +47,8 @@ pub const Keg = struct {
         return std.math.lerp(k.box.bottom, k.box.top, 0.75);
     }
 
-    pub fn brushes(k: *const Keg, from: V, to: V, reach: f32) bool {
-        if (!arena_motion.segmentNearBox(from, to, k.box, reach)) return false;
-        var t = arena_motion.Interval{};
-        return t.footprint(from, to, k.box, reach, reach) and t.slab(from.y, to.y, k.box.bottom - reach, k.box.top + reach);
+    pub fn contact(k: *const Keg, from: V, to: V, reach: f32) ?arena_motion.Interval {
+        return arena_motion.boxContact(from, to, k.box, reach, k.box.bottom - reach, k.box.top + reach);
     }
 
     pub fn light(k: *Keg, delay: f32) void {
@@ -109,24 +106,32 @@ pub const Keg = struct {
 
 pub const Blast = struct {
     at: V,
+    yield: Yield = powder,
 
-    pub const reach: f32 = 2.8;
+    pub const Yield = struct {
+        reach: f32,
+        hero_damage: u16,
+        chaos_percent: u8 = 0,
+        foe_damage: u16,
+        shove: f32,
+        burning: bool,
+
+        pub fn share(y: Yield, distance: f32) f32 {
+            return std.math.lerp(1, edge_share, calc.ramp(distance, core, y.reach));
+        }
+
+        pub fn dealt(y: Yield, damage: u16, distance: f32) u16 {
+            return @intFromFloat(@round(@as(f32, @floatFromInt(damage)) * y.share(distance)));
+        }
+    };
+
+    pub const powder = Yield{ .reach = 2.8, .hero_damage = 240, .foe_damage = 120, .shove = 9.5, .burning = true };
+    pub const spores = Yield{ .reach = 3.1, .hero_damage = 220, .chaos_percent = 60, .foe_damage = 110, .shove = 9, .burning = false };
     pub const chain_reach: f32 = 2.2;
-    pub const hero_damage: u16 = 240;
-    pub const foe_damage: u16 = 120;
-    pub const shove: f32 = 9.5;
     const core: f32 = 1.0;
     const edge_share: f32 = 0.25;
     const fuse: f32 = 0.07;
     const wave_speed: f32 = 20;
-
-    pub fn share(distance: f32) f32 {
-        return std.math.lerp(1, edge_share, calc.ramp(distance, core, reach));
-    }
-
-    pub fn dealt(damage: u16, distance: f32) u16 {
-        return @intFromFloat(@round(@as(f32, @floatFromInt(damage)) * share(distance)));
-    }
 
     pub fn chainDelay(distance: f32) f32 {
         return fuse + distance / wave_speed;

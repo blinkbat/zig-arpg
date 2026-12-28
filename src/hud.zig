@@ -46,6 +46,51 @@ pub fn glyphScale(font: rl.Font, text: []const u8, size: f32) ?f32 {
     return size / @as(f32, @floatFromInt(font.baseSize));
 }
 
+pub fn extendWidth(font: rl.Font, glyph: []const u8, scale: f32, advance: *f32) f32 {
+    const codepoint = std.unicode.utf8Decode(glyph) catch unreachable;
+    advance.* += art.glyphAdvance(font, codepoint);
+    return @max(0, advance.*) * scale;
+}
+
+pub fn fitSize(font: rl.Font, s: [:0]const u8, size: f32, max_width: f32) f32 {
+    return @min(size, size * max_width / @max(1, width(font, s, size, 0)));
+}
+
+pub fn wrapText(comptime capacity: usize, font: rl.Font, value: []const u8, size: f32, max_width: f32, out: [][]const u8) [][]const u8 {
+    if (value.len == 0) return out[0..0];
+    const scale = glyphScale(font, value, size);
+    var pos: usize = 0;
+    var count: usize = 0;
+    var buf: [capacity + 1]u8 = undefined;
+    while (pos < value.len and count < out.len) {
+        var end = pos;
+        var space = pos;
+        var advance: f32 = 0;
+        while (end < value.len and value[end] != '\n') {
+            const next = end + calc.charLen(value[end]);
+            if (next > value.len) break;
+            const measured = if (scale) |factor|
+                extendWidth(font, value[end..next], factor, &advance)
+            else
+                width(font, copyText(&buf, value[pos..next]), size, 0);
+            if (measured > max_width and end > pos) {
+                if (value[end] != ' ' and space > pos) end = space;
+                break;
+            }
+            if (value[end] == ' ') space = end;
+            end = next;
+        }
+        out[count] = value[pos..end];
+        count += 1;
+        pos = @max(pos + 1, end);
+        if (end < value.len and value[end] == '\n') pos = end + 1 else {
+            while (pos < value.len and value[pos] == ' ') pos += 1;
+            if (pos > end and pos < value.len and value[pos] == '\n') pos += 1;
+        }
+    }
+    return out[0..count];
+}
+
 pub fn fitText(font: rl.Font, text: [:0]u8, max_width: f32, size: f32) [:0]const u8 {
     if (!prompts.has(text)) if (glyphScale(font, text, size)) |scale| {
         var it = std.unicode.Utf8View.initUnchecked(text).iterator();

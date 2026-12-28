@@ -235,11 +235,19 @@ pub const Border = enum(i8) {
     };
 };
 
+pub const Relief = enum(i8) {
+    natural,
+    smooth,
+    rolling,
+    rumpled,
+};
+
 pub const Grid = struct {
     levels: [count]i8 = @splat(0),
     water: [count]i8 = @splat(dry),
     cover: [count]Cover = @splat(.base),
     border: [count]Border = @splat(.inherit),
+    relief: [count]Relief = @splat(.natural),
 
     pub const Layer = std.meta.FieldEnum(Grid);
 

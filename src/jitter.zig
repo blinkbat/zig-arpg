@@ -50,7 +50,7 @@ fn leanLimit(kind: Kind) f32 {
         .tent, .campfire, .bedroll => 1,
         .sack => 4,
         .small_rocks => 6,
-        .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus => 10,
+        .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs => 10,
         inline else => |k| if (comptime k.has(.lean)) @compileError("Missing jitter lean limit for " ++ @tagName(k)) else 0,
     };
 }
@@ -66,7 +66,7 @@ fn scaleRange(kind: Kind) Range {
         .boulder, .rock, .small_rocks => .{ .lo = 0.7, .hi = 1.3 },
         .stump => .{ .lo = 0.8, .hi = 1.2 },
         .tall_grass, .cattails, .flowers => .{ .lo = 0.8, .hi = 1.25 },
-        .mushroom_cluster, .puffballs, .shelf_fungus => .{ .lo = 0.68, .hi = 1.28 },
+        .mushroom_cluster, .puffballs => .{ .lo = 0.68, .hi = 1.28 },
         .broadcap, .bellcap, .tablecap => .{ .lo = 0.82, .hi = 1.12 },
         .bird => .{ .lo = 0.6, .hi = 0.72 },
         .rat => .{ .lo = 0.88, .hi = 1.14 },
@@ -75,13 +75,13 @@ fn scaleRange(kind: Kind) Range {
         .shipwreck => .{ .lo = 0.9, .hi = 1.1 },
         .plank, .crate, .barrel, .explosive_barrel, .floating_plank, .floating_crate, .floating_barrel => .{ .lo = 0.75, .hi = 1.25 },
         .log_seat, .sack => .{ .lo = 0.85, .hi = 1.15 },
-        .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .standing_torch, .wall_torch, .great_twinned_toad, .fungal_warden, .fungal_brawler, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole => unscaled,
+        .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .standing_torch, .wall_torch, .great_twinned_toad, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole, .huddled_corpse, .lying_corpse, .pointing_corpse, .huddled_skeleton, .lying_skeleton, .pointing_skeleton => unscaled,
         inline else => |k| if (comptime k.resizable()) @compileError("Missing jitter scale range for " ++ @tagName(k)) else unscaled,
     };
 }
 
 fn rollsYaw(kind: Kind) bool {
-    return kind.turns() and kind != .ricochet_stone and !interlocks(kind) and !kind.affectsTerrain() and !kind.bridge() and kind.base() != .gate;
+    return kind.turns() and kind != .ricochet_stone and @import("remains.zig").pieceOf(kind) == null and !interlocks(kind) and !kind.affectsTerrain() and !kind.bridge() and kind.base() != .gate;
 }
 
 pub fn bounds(kind: Kind) Bounds {
@@ -198,7 +198,8 @@ const Rect = terrain.Rect;
 
 pub const tuft_radius: f32 = 0.15;
 
-// The ground shapes collision uses; canopies never count.
+const brawler = @import("fungal_brawler.zig");
+
 pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
     var f = Footprint{};
     switch (p.kind) {
@@ -212,8 +213,8 @@ pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
             for (centipede.restingBody(.init(p.x, 0, p.z), arena.facingOf(p.yaw))) |joint|
                 f.add(.{ .circle = .{ .x = joint.x, .z = joint.z, .r = centipede.girth } });
         },
+        .fungal_oaf, .fungal_ravager => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = brawler.physique(brawler.Breed.of(p.kind).?).girth() } }),
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
-        .great_twinned_toad => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = foe_model.tuning(.great_twinned_toad).girth * p.scale } }),
         .brazier, .standing_torch, .wall_torch, .frost_bowl => {
             const bowl = arena.brazierOf(p);
             f.add(.{ .circle = .{ .x = bowl.contact.x, .z = bowl.contact.z, .r = bowl.radius } });
@@ -257,7 +258,7 @@ pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
                 .turn = .{ .s = edge.dx, .c = edge.dz },
             } });
         } else if (comptime arena.foeKind(k)) |foe|
-            f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = foe_model.tuning(foe).girth } })
+            f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = foe_model.tuning(foe).girth * (if (comptime k.scaled()) p.scale else 1) } })
         else
             @compileError("no placement footprint for " ++ @tagName(k)),
     }
@@ -276,6 +277,17 @@ test "basalt pieces place upright at one turn and size and a reroll keeps the po
         const next = reroll(locked, prng.random());
         try std.testing.expect(next.seed != locked.seed);
         try std.testing.expectEqual([4]f32{ locked.yaw, locked.lean, locked.lean_dir, locked.scale }, [4]f32{ next.yaw, next.lean, next.lean_dir, next.scale });
+    }
+}
+
+test "foe footprints agree with live girth at each placement scale" {
+    for ([_]Kind{ .great_twinned_toad, .fungal_warden, .slime }) |kind| {
+        for ([_]f32{ 0.75, 1, 2 }) |scale| {
+            const p = Placement{ .kind = kind, .x = 0, .z = 0, .scale = scale };
+            const foe = foe_model.Foe.fromSpawn(arena.spawnOf(p));
+            const foot = footprint(p, terrain_grid.largest_floor);
+            try std.testing.expectEqual(foe.girth(), foot.slice()[0].circle.r);
+        }
     }
 }
 

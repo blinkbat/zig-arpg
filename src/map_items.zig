@@ -1,14 +1,19 @@
 const std = @import("std");
 const armor = @import("armor.zig");
+const enum_fields = @import("enum_fields.zig");
 const Consumable = @import("consumables.zig").Consumable;
 const progression = @import("progression.zig");
+const Ring = @import("rings.zig").Ring;
 
 pub const Gear = union(enum) {
     weapon: progression.Item,
     armor: armor.Piece,
+    ring: Ring,
+    scroll: progression.Spell,
 
     fn name(gear: Gear) [:0]const u8 {
         return switch (gear) {
+            .scroll => |spell| spell.scrollName(),
             inline else => |item| item.name(),
         };
     }
@@ -21,6 +26,8 @@ pub fn migratedLootTag(text: []const u8) ?[]const u8 {
 pub fn lootTag(comptime T: type, text: []const u8) ?T {
     return std.meta.stringToEnum(T, migratedLootTag(text) orelse text);
 }
+
+const scroll_suffix = "_scroll";
 
 pub const Item = enum {
     cracked_fragment,
@@ -37,20 +44,44 @@ pub const Item = enum {
     patched_cap,
     padded_vest,
     worn_boots,
+    copper_band,
+    runners_ring,
+    clouded_glass_ring,
+    moss_ring,
+    clotted_ring,
+    pewter_knot,
+    magpie_ring,
+    duelists_ring,
+    mourners_ring,
+    firebolt_scroll,
+    empty_flask,
+    murkberry,
 
     pub fn name(i: Item) [:0]const u8 {
         return switch (i) {
-            .cracked_fragment => Consumable.cracked_fragment.name(),
             .arrows => "Arrows",
-            inline else => |item| (comptime item.gear().?).name(),
+            .empty_flask => "Empty Flask",
+            inline else => |item| if (comptime item.consumable()) |kind| kind.name() else (comptime item.gear().?).name(),
+        };
+    }
+
+    pub fn consumable(i: Item) ?Consumable {
+        return switch (i) {
+            inline else => |item| if (@hasField(Consumable, @tagName(item))) @field(Consumable, @tagName(item)) else null,
         };
     }
 
     pub fn gear(i: Item) ?Gear {
         return switch (i) {
-            .cracked_fragment, .arrows => null,
-            inline else => |item| if (@hasField(armor.Piece, @tagName(item)))
+            .arrows, .empty_flask => null,
+            inline else => |item| if (comptime item.consumable() != null)
+                null
+            else if (comptime std.mem.endsWith(u8, @tagName(item), scroll_suffix))
+                .{ .scroll = @field(progression.Spell, @tagName(item)[0 .. @tagName(item).len - scroll_suffix.len]) }
+            else if (@hasField(armor.Piece, @tagName(item)))
                 .{ .armor = @field(armor.Piece, @tagName(item)) }
+            else if (@hasField(Ring, @tagName(item)))
+                .{ .ring = @field(Ring, @tagName(item)) }
             else
                 .{ .weapon = @field(progression.Item, @tagName(item)) },
         };
@@ -58,13 +89,20 @@ pub const Item = enum {
 };
 
 comptime {
-    for (std.enums.values(progression.Item)) |weapon| if (weapon != .empty) requireTag(@tagName(weapon));
-    for (std.enums.values(armor.Piece)) |piece| requireTag(@tagName(piece));
-    for (std.enums.values(Consumable)) |item| requireTag(@tagName(item));
+    var tags = std.EnumSet(Item).initMany(&.{ .arrows, .empty_flask });
+    for (std.enums.values(progression.Item)) |weapon| if (weapon != .empty) requireTag(&tags, @tagName(weapon));
+    for (.{ armor.Piece, Ring, Consumable }) |T| {
+        for (std.enums.values(T)) |item| requireTag(&tags, @tagName(item));
+    }
+    for (std.enums.values(progression.Spell)) |spell| requireTag(&tags, @tagName(spell) ++ scroll_suffix);
+    if (tags.count() != std.enums.values(Item).len) @compileError("unassigned map loot tag");
 }
 
-fn requireTag(comptime name: []const u8) void {
+fn requireTag(tags: *std.EnumSet(Item), comptime name: []const u8) void {
     if (!@hasField(Item, name)) @compileError("item has no map loot tag: " ++ name);
+    const tag = @field(Item, name);
+    if (tags.contains(tag)) @compileError("ambiguous map loot tag: " ++ name);
+    tags.insert(tag);
 }
 
 pub const Loot = struct {
@@ -80,15 +118,11 @@ pub const Loot = struct {
     }
 
     pub fn count(loot: Loot, item: Item) u8 {
-        return switch (item) {
-            inline else => |tag| @field(loot.counts, @tagName(tag)),
-        };
+        return enum_fields.at(&loot.counts, item).*;
     }
 
     pub fn set(loot: *Loot, item: Item, quantity: u8) void {
-        switch (item) {
-            inline else => |tag| @field(loot.counts, @tagName(tag)) = quantity,
-        }
+        enum_fields.at(&loot.counts, item).* = quantity;
     }
 
     pub fn total(loot: Loot) u16 {

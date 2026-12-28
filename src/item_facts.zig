@@ -1,0 +1,105 @@
+const std = @import("std");
+const hero_action = @import("hero_action.zig");
+const progression = @import("progression.zig");
+const consumables = @import("consumables.zig");
+const Item = @import("map_items.zig").Item;
+const print = std.fmt.comptimePrint;
+const BeltItem = consumables.BeltItem;
+const Consumable = consumables.Consumable;
+const Lines = []const [:0]const u8;
+
+pub fn lines(item: Item) Lines {
+    @setEvalBranchQuota(100_000);
+    return switch (item) {
+        inline else => |tag| comptime described(tag),
+    };
+}
+
+pub fn effect(item: BeltItem) [:0]const u8 {
+    return switch (item) {
+        .life => comptime print("Restores {d} life", .{hero_action.flask_heal}),
+        .mana => comptime print("Restores {d}% of maximum mana", .{hero_action.flask_mana_fraction * 100}),
+        inline else => |tag| lines(@field(Item, @tagName(tag)))[0],
+    };
+}
+
+fn described(comptime item: Item) Lines {
+    return switch (item) {
+        .cracked_fragment => &.{print("Gives {d} Fragments when used", .{Consumable.cracked_fragment.fragments()})},
+        .murkberry => &.{"Cures poison"},
+        .arrows => &.{"Ammunition for the bow"},
+        .empty_flask => &.{ "Flask capacity +1", "Fills at a crystal" },
+        else => switch (item.gear().?) {
+            .weapon => |weapon| weaponLines(weapon),
+            .armor => |piece| &.{print("{s} slot, {d} armor", .{ piece.slot().name(), piece.rating() })},
+            .ring => |ring| ring.lines(),
+            .scroll => |spell| spellLines(spell),
+        },
+    };
+}
+
+fn weaponLines(comptime weapon: progression.Item) Lines {
+    const grip = if (weapon.twoHanded()) "Two-handed" else "One-handed";
+    const attack = weapon.attack() orelse return &.{ grip, "Guards and parries" };
+    const scaling: Lines = &.{print("{s}, scales with {s}", .{ grip, attack.scaling.name() })};
+    return scaling ++ switch (attack.kind) {
+        .melee => strikes(weapon, attack, .{ "Light", "Heavy" }),
+        .bow => strikes(weapon, attack, .{ "Quick", "Charged" }),
+        .hook => strikes(weapon, attack, .{"Hook"}),
+        .spell => spells: {
+            var each: Lines = &.{};
+            for (std.enums.values(progression.Spell)) |spell| {
+                each = each ++ [_][:0]const u8{print("{s} {d} damage", .{ spell.name(), hero_action.spellTuning(spell).damage.of(weapon) })};
+            }
+            break :spells each;
+        },
+    };
+}
+
+fn strikes(comptime weapon: progression.Item, comptime attack: progression.Item.Attack, comptime names: anytype) Lines {
+    var each: Lines = &.{};
+    for (names, 0..) |name, i| {
+        const weight = hero_action.Action.forAttack(attack, i == 1).weight(weapon).?;
+        each = each ++ [_][:0]const u8{print("{s} {d} damage, {d} stamina", .{ name, weight.damage, weight.cost })};
+    }
+    return each;
+}
+
+fn spellLines(comptime spell: progression.Spell) Lines {
+    const tuning = hero_action.spellTuning(spell);
+    return &.{print("{s} {d} mana, {d} wand or {d} staff damage", .{ spell.name(), tuning.mana, tuning.damage.wand, tuning.damage.staff })};
+}
+
+test "every item has a fact, and every piece of gear with a stat gives its number" {
+    for (std.enums.values(Item)) |item| {
+        const facts = lines(item);
+        try std.testing.expect(facts.len > 0);
+        if (item == .arrows or item == .buckler or item == .murkberry) continue;
+        var numbered = false;
+        for (facts) |fact| numbered = numbered or std.mem.indexOfAny(u8, fact, "0123456789") != null;
+        try std.testing.expect(numbered);
+    }
+}
+
+test "belt facts give each flask's amount" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "Restores {d} life", .{hero_action.flask_heal}), effect(.life));
+    const share: u32 = @intFromFloat(@round(hero_action.flask_mana_fraction * 100));
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "Restores {d}% of maximum mana", .{share}), effect(.mana));
+}
+
+test "weapon facts match the damage a starting hero deals" {
+    const stats = hero_action.Stats{};
+    for (std.enums.values(Item)) |item| {
+        const weapon = switch (item.gear() orelse continue) {
+            .weapon => |held| held,
+            .armor, .ring, .scroll => continue,
+        };
+        const attack = weapon.attack() orelse continue;
+        if (attack.kind == .spell) continue;
+        const weight = hero_action.Action.forAttack(attack, false).weight(weapon).?;
+        var buf: [64]u8 = undefined;
+        const wanted = try std.fmt.bufPrint(&buf, " {d} damage", .{stats.weaponDamage(weapon, weight.damage)});
+        try std.testing.expect(std.mem.indexOf(u8, lines(item)[1], wanted) != null);
+    }
+}

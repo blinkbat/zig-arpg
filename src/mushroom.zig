@@ -27,7 +27,7 @@ pub const Cap = struct {
     color: u24,
 };
 
-pub const Species = enum { broadcap, bellcap, tablecap, mushroom_cluster, puffballs, shelf_fungus };
+pub const Species = enum { broadcap, bellcap, tablecap, mushroom_cluster, puffballs };
 
 pub fn species(kind: Kind) ?Species {
     return switch (kind) {
@@ -40,7 +40,7 @@ fn landmark(s: Species) ?Cap {
         .broadcap => .{ .stalk = 1.47, .radius = 0.93, .dome = 0.40, .stem = 0.18, .sweep = 0.15, .shoulder = 0.62, .color = 0xa46046 },
         .bellcap => .{ .stalk = 2.44, .radius = 0.65, .dome = 0.69, .stem = 0.15, .sweep = 0.34, .shoulder = 0.51, .color = 0x83748d },
         .tablecap => .{ .stalk = 1.29, .radius = 1.29, .dome = 0.22, .stem = 0.25, .sweep = 0.10, .shoulder = 0.72, .color = 0xad854e },
-        .mushroom_cluster, .puffballs, .shelf_fungus => null,
+        .mushroom_cluster, .puffballs => null,
     };
 }
 
@@ -62,7 +62,6 @@ pub fn extents(kind: Kind) scenery.Extents {
     return switch (s) {
         .mushroom_cluster => .{ .height = 1.07, .reach = 0.98 },
         .puffballs => .{ .height = 0.52, .reach = 0.82 },
-        .shelf_fungus => .{ .height = 0.86, .reach = 0.79 },
         .broadcap, .bellcap, .tablecap => unreachable,
     };
 }
@@ -91,7 +90,7 @@ pub const Parts = struct {
 pub fn build(kind: Kind, seed: u64, recipes: gen.Recipes, sink: anytype) void {
     const s = species(kind).?;
     const style: gen.Mushroom, const parts: Parts = switch (s) {
-        inline .broadcap, .bellcap, .tablecap, .mushroom_cluster, .shelf_fungus => |k| .{ @field(recipes, @tagName(k)), comptime Parts.of(@field(Kind, @tagName(k))) },
+        inline .broadcap, .bellcap, .tablecap, .mushroom_cluster => |k| .{ @field(recipes, @tagName(k)), comptime Parts.of(@field(Kind, @tagName(k))) },
         .puffballs => .{ .{}, comptime Parts.of(.puffballs) },
     };
     const puffs = recipes.puffballs;
@@ -137,17 +136,7 @@ pub fn build(kind: Kind, seed: u64, recipes: gen.Recipes, sink: anytype) void {
                 const root = around(angle, if (i == 0) 0 else between(r, 0.22, puffball_spread) * spacing);
                 const radius = size * between(r, 0.88, 1.12) * scale;
                 stand(sink, root);
-                crown(sink, r, parts, style, root.add(v(0, radius * 0.64 * stretch, 0)), angle, radius, radius * 0.89 * stretch, 0.72, 1, if (i == 0) 0xb8a17f else 0xd1bd96);
-            }
-        },
-        .shelf_fungus => {
-            stand(sink, v(0, 0, 0));
-            stem(sink, r, parts.stalk.?, style, v(0, 0, 0), v(0.04, 0.78, 0.02), yaw, 0.18, 0x634638);
-            for ([_]f32{ 0.22, 0.35, 0.51, 0.65 }, 0..) |height, i| {
-                const angle = yaw + @as(f32, @floatFromInt(i)) * 1.9 + between(r, -0.24, 0.24);
-                const radius = between(r, 0.27, 0.34) - height * 0.10;
-                const center = around(angle, radius * 0.72).add(v(0, height, 0));
-                crown(sink, r, parts, style, center, angle, radius, radius * 0.32, 0.63, 1.26, if (i % 2 == 0) 0xa67548 else 0x8c573a);
+                crown(sink, r, parts, style, root.add(v(0, radius * 0.64 * stretch, 0)), angle, radius, radius * 0.89 * stretch, 0.72, if (i == 0) 0xb8a17f else 0xd1bd96);
             }
         },
         .broadcap, .bellcap, .tablecap => unreachable,
@@ -164,7 +153,7 @@ pub fn stalked(sink: anytype, r: std.Random, parts: Parts, style: gen.Mushroom, 
     const dome = spec.dome * scale * between(r, 0.88, 1.08);
     const stalk = parts.stalk.?;
     stem(sink, r, stalk, style, root, head, yaw, spec.stem * scale, stalk.pigment());
-    crown(sink, r, parts, style, head, yaw, spec.radius * scale * between(r, 0.94, 1.05), dome, spec.shoulder, 1, spec.color);
+    crown(sink, r, parts, style, head, yaw, spec.radius * scale * between(r, 0.94, 1.05), dome, spec.shoulder, spec.color);
 }
 
 const sides = 12;
@@ -216,8 +205,8 @@ fn stem(sink: anytype, r: std.Random, part: Part, style: gen.Mushroom, root: V, 
     fan(sink, r, part, skin, heel, sole, false);
 }
 
-fn crown(sink: anytype, r: std.Random, parts: Parts, style: gen.Mushroom, center: V, yaw: f32, base_radius: f32, base_dome: f32, base_shoulder: f32, stretch: f32, color: u24) void {
-    const points = sectors(r, yaw + 0.2, stretch);
+fn crown(sink: anytype, r: std.Random, parts: Parts, style: gen.Mushroom, center: V, yaw: f32, base_radius: f32, base_dome: f32, base_shoulder: f32, color: u24) void {
+    const points = sectors(r, yaw + 0.2, 1);
     const width: f32 = switch (style.cap_width) {
         .narrow => 0.78,
         .medium => 1,
@@ -302,7 +291,6 @@ test "mushroom silhouettes stay within placement bounds across seeds" {
                 .broadcap = wide,
                 .bellcap = wide,
                 .tablecap = wide,
-                .shelf_fungus = wide,
                 .puffballs = .{ .shape = .tall, .size = .large, .spacing = .loose },
             }, &large);
             try std.testing.expect(large.height <= limit.height and large.reach <= limit.reach);

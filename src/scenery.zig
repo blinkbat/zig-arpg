@@ -17,6 +17,7 @@ const paper = @import("paper.zig");
 const shade = paper.tint;
 const wreck = @import("wreck.zig");
 const mushroom = @import("mushroom.zig");
+const remains = @import("remains.zig");
 const camp = @import("camp.zig");
 const ricochet = @import("ricochet_stone.zig");
 
@@ -24,6 +25,7 @@ const ricochet = @import("ricochet_stone.zig");
 pub const Solid = struct { half: f32, height: f32, depth: ?f32 = null };
 
 pub fn solid(kind: Kind) ?Solid {
+    if (remains.pieceOf(kind)) |piece| return piece.solid();
     return switch (kind) {
         .boulder => .{ .half = 0.66, .height = 1.75 },
         .rock => .{ .half = 0.38, .height = 1.0 },
@@ -58,7 +60,6 @@ pub fn block(p: placement.Placement) ?masonry.Block {
     return (collision(p) orelse return null).box;
 }
 
-// Boxes that stop bodies beside the main one and never hide sight.
 pub fn wings(p: placement.Placement) ?[wreck.bow_blocks]masonry.Block {
     return switch (p.kind) {
         .shipwreck => wreck.bowBlocks(p),
@@ -92,6 +93,7 @@ const stump_height: f32 = 0.78;
 const stump_rim: f32 = 0.09;
 
 pub fn extents(kind: Kind) Extents {
+    if (remains.pieceOf(kind)) |piece| return piece.extents();
     if (wreck.pieceOf(kind)) |piece| return wreck.size(piece);
     if (mushroom.grows(kind)) return mushroom.extents(kind);
     if (camp.pieceOf(kind)) |piece| return camp.extents(piece);
@@ -127,6 +129,7 @@ pub fn extents(kind: Kind) Extents {
 pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zig").Recipes, sink: anytype) void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
+    if (remains.pieceOf(kind)) |piece| return remains.build(piece, wardrobe.Model.of(kind).parts(), seed, sink);
     if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, wardrobe.Model.of(kind).parts(), r, sink);
     if (mushroom.grows(kind)) return mushroom.build(kind, seed, recipes, sink);
     if (camp.pieceOf(kind)) |piece| return camp.build(piece, seed, recipes, sink);
@@ -146,7 +149,7 @@ pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zi
 }
 
 fn builtHere(kind: Kind) bool {
-    return kind.scenery() and wreck.pieceOf(kind) == null and !mushroom.grows(kind) and camp.pieceOf(kind) == null;
+    return kind.scenery() and remains.pieceOf(kind) == null and wreck.pieceOf(kind) == null and !mushroom.grows(kind) and camp.pieceOf(kind) == null;
 }
 
 fn facet(sink: anytype, r: std.Random, part: Part, a: V, b: V, c: V) void {
@@ -260,6 +263,23 @@ fn lump(sink: anytype, r: std.Random, comptime sides: usize, comptime profile: [
     }
 }
 
+pub fn fissure(s: anytype, tip: V, left: V, right: V, pigment: Color) [2]V {
+    const mix = rl.math.vector3Lerp;
+    const mouth = mix(left, right, 0.37);
+    const shoulder = mix(left, right, 0.405);
+    const bend = mix(tip, mix(left, right, 0.62), 0.48);
+    const lip = mix(bend, right, 0.022);
+    const dark = shade(pigment, 0.60);
+    s.triangle(tip, left, bend, pigment);
+    s.triangle(left, mouth, bend, pigment);
+    s.triangle(tip, bend, lip, dark);
+    s.triangle(bend, mouth, shoulder, dark);
+    s.triangle(bend, shoulder, lip, dark);
+    s.triangle(tip, lip, right, pigment);
+    s.triangle(lip, shoulder, right, pigment);
+    return .{ mouth, shoulder };
+}
+
 pub const max_fissures = placement.max_brittle + 1;
 
 pub fn fissuresShown(brittle: u8, cracks: u8) usize {
@@ -324,7 +344,7 @@ fn flank(sink: anytype, from: Cut, to: Cut, color: Color, fork: bool) void {
                 s.target.face(.boulder_rock, u, w, z, tone);
             }
         };
-        const mouth = @import("stone_art.zig").fissure(Stone{ .target = sink }, c, a, b, color);
+        const mouth = fissure(Stone{ .target = sink }, c, a, b, color);
         sink.face(.boulder_rock, a, from.root, mouth[0], dark);
         sink.face(.boulder_rock, mouth[0], from.root, mouth[1], dark);
         sink.face(.boulder_rock, mouth[1], from.root, b, dark);

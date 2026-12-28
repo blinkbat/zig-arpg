@@ -1,7 +1,10 @@
 const std = @import("std");
 const calc = @import("calc.zig");
+const enum_fields = @import("enum_fields.zig");
 const Outfit = @import("armor.zig").Outfit;
+const Rings = @import("rings.zig").Rings;
 const Pouch = @import("consumables.zig").Pouch;
+const Ring = @import("rings.zig").Ring;
 
 pub const Hand = enum { right, left };
 
@@ -181,13 +184,31 @@ pub const Loadout = struct {
 
 pub const Spell = enum {
     firebolt,
-    arc,
 
     pub fn name(spell: Spell) [:0]const u8 {
         return switch (spell) {
             .firebolt => "Firebolt",
-            .arc => "Arc",
         };
+    }
+
+    pub fn scrollName(spell: Spell) [:0]const u8 {
+        return switch (spell) {
+            inline else => |s| comptime s.name() ++ " Scroll",
+        };
+    }
+};
+
+pub const Scrolls = struct {
+    pub const all: Scrolls = .{ .owned = enum_fields.every(Spell) };
+
+    owned: enum_fields.Flags(Spell) = .{},
+
+    pub fn collect(s: *Scrolls, spell: Spell) void {
+        enum_fields.at(&s.owned, spell).* = true;
+    }
+
+    pub fn owns(s: Scrolls, spell: Spell) bool {
+        return enum_fields.at(&s.owned, spell).*;
     }
 };
 const passives = @import("passive_nodes.zig");
@@ -198,7 +219,7 @@ pub const Modifier = passives.Modifier;
 pub const Capstone = passives.Capstone;
 pub const nodes = passives.nodes;
 pub const node_label_max = passives.label_max;
-pub const bonus_label_max = passives.bonus_label_max;
+pub const Bonus = passives.Bonus;
 pub const node_ids = std.enums.values(NodeId);
 
 const NodeMask = u128;
@@ -225,27 +246,43 @@ fn bit(id: NodeId) NodeMask {
     return @as(NodeMask, 1) << @intCast(@intFromEnum(id));
 }
 
-fn connected(owned: NodeMask) bool {
+fn disconnected(owned: NodeMask, links: *const std.EnumArray(NodeId, NodeMask)) NodeMask {
     var remaining = owned;
     var frontier = root_bit;
     while (frontier != 0) {
         const here: NodeId = @enumFromInt(@ctz(frontier));
         frontier &= frontier - 1;
-        const discovered = remaining & neighbors.get(here);
+        const discovered = remaining & links.get(here);
         remaining &= ~discovered;
         frontier |= discovered;
     }
-    return remaining == 0;
+    return remaining;
 }
 
 pub const Bonuses = struct {
     attributes: std.EnumArray(Attribute, u8) = .initFill(0),
     modifiers: std.EnumArray(Modifier, u8) = .initFill(0),
+
+    pub fn add(total: *Bonuses, bonus: Bonus) void {
+        switch (bonus.effect) {
+            .attribute => |attr| total.attributes.getPtr(attr).* += bonus.gain,
+            .modifier => |effect| total.modifiers.getPtr(effect).* += bonus.gain,
+            .planned => {},
+        }
+    }
+
+    pub fn addRings(total: *Bonuses, rings: []const ?Ring) void {
+        for (rings) |slot| if (slot) |ring| if (ring.bonus()) |bonus| total.add(bonus);
+    }
 };
+
+const every_node = Tree{ .owned = available };
 
 pub const maximum_bonuses = totals: {
     @setEvalBranchQuota(5000);
-    break :totals (Tree{ .owned = available }).bonuses();
+    var total = every_node.bonuses();
+    for (std.enums.values(Ring)) |ring| total.addRings(&.{ring});
+    break :totals total;
 };
 
 pub const first_point_price: u16 = 40;
@@ -278,7 +315,30 @@ pub const Tree = struct {
     }
 
     pub fn valid(t: Tree) bool {
-        return t.owned & ~available == 0 and t.pointCount() <= point_capacity and connected(t.owned);
+        return t.owned & ~available == 0 and t.pointCount() <= point_capacity and disconnected(t.owned, &neighbors) == 0;
+    }
+
+    pub fn migrateSidePaths(t: *Tree) !void {
+        const old = comptime table: {
+            var links = neighbors;
+            for ([_][4]NodeId{
+                .{ .strength, .vitality, .hardy, .firm_grip },
+                .{ .dexterity, .endurance, .sure_footed, .fletching },
+                .{ .intelligence, .luck, .steady_hands, .living_vessel },
+            }) |row| {
+                for (row[2..]) |side| {
+                    links.getPtr(row[0]).* |= bit(side);
+                    links.getPtr(row[1]).* &= ~bit(side);
+                    links.set(side, (links.get(side) & ~bit(row[1])) | bit(row[0]));
+                }
+            }
+            break :table links;
+        };
+        const before = available & ~(bit(.void_ward) | bit(.deep_ward) | bit(.heat_ward) | bit(.frost_ward) | bit(.storm_ward) | bit(.ember_ward) | bit(.winter_ward) | bit(.thunder_ward) | bit(.prismatic_ward) | bit(.aegis));
+        if (t.owned & ~before != 0 or t.pointCount() > @popCount(before) or disconnected(t.owned, &old) != 0) return error.InvalidPassiveTree;
+        const detached = disconnected(t.owned, &neighbors);
+        t.owned &= ~detached;
+        t.unspent += @popCount(detached);
     }
 
     pub fn price(t: Tree) u16 {
@@ -362,7 +422,7 @@ pub const Tree = struct {
     }
 
     pub fn canRefund(t: Tree, id: NodeId) bool {
-        return id != .root and t.has(id) and connected(t.owned & ~bit(id));
+        return id != .root and t.has(id) and disconnected(t.owned & ~bit(id), &neighbors) == 0;
     }
 
     pub fn refund(t: *Tree, id: NodeId) bool {
@@ -376,32 +436,31 @@ pub const Tree = struct {
         var total = Bonuses{};
         for (node_ids) |id| {
             if (!t.has(id)) continue;
-            const b = nodes.get(id).bonus orelse continue;
-            switch (b.effect) {
-                .attribute => |attr| total.attributes.getPtr(attr).* += b.gain,
-                .modifier => |effect| total.modifiers.getPtr(effect).* += b.gain,
-                .planned => {},
-            }
+            if (nodes.get(id).bonus) |bonus| total.add(bonus);
         }
         return total;
     }
 };
 
-pub const default_life_flasks: u8 = 2;
-pub const flask_pool: u8 = 3;
+pub const starting_flasks: u8 = 1;
+pub const mana_flask_capacity: u8 = 2;
 
 pub const Character = struct {
-    pub const new_game: Character = .{ .loadout = .unarmed, .gear_access = .unarmed };
-    pub const everything: Character = .{ .outfit = .every_piece };
+    pub const new_game: Character = .{ .loadout = .unarmed, .gear_access = .unarmed, .scrolls = .{}, .belt = .starting };
+    pub const everything: Character = .{ .outfit = .every_piece, .rings = .every_ring };
 
     fragments: u16 = 0,
     loadout: Loadout = .{},
     tree: Tree = .{},
     memorized: ?Spell = null,
+    scrolls: Scrolls = .all,
     gear_access: GearAccess = .all,
     outfit: Outfit = .{},
+    rings: Rings = .{},
     pouch: Pouch = .{},
-    flask_life: u8 = default_life_flasks,
+    belt: @import("consumables.zig").Belt = .{},
+    flask_capacity: u8 = starting_flasks,
+    flask_life: u8 = starting_flasks,
 };
 
 pub const GearAccess = enum(u16) {
@@ -527,11 +586,11 @@ test "the expanded tree preserves legacy IDs and round trips the upper ownership
     try std.testing.expectEqual(@as(u8, 1), old.value.unspent);
 
     var tree = Tree{ .unspent = Tree.point_capacity };
-    const path = tree.pathTo(.fortunate_sign);
+    const path = tree.pathTo(.thunder_ward);
     for (path.constSlice()) |id| try std.testing.expect(tree.allocate(id));
-    try std.testing.expect(tree.reachable(.heat_ward));
+    try std.testing.expect(tree.reachable(.siphon));
     const unspent_before = tree.unspent;
-    try std.testing.expect(!tree.allocate(.heat_ward));
+    try std.testing.expect(!tree.allocate(.siphon));
     try std.testing.expectEqual(unspent_before, tree.unspent);
     var remaining: usize = tree.unspent;
     while (remaining > 0) {
@@ -541,13 +600,14 @@ test "the expanded tree preserves legacy IDs and round trips the upper ownership
     }
     try std.testing.expect(tree.valid());
     try std.testing.expect(tree.has(.wellspring));
-    try std.testing.expect(!tree.has(.storm_ward));
+    try std.testing.expect(tree.has(.storm_ward));
+    try std.testing.expect(!tree.has(.siphon));
     const bytes = try std.json.stringifyAlloc(allocator, tree, .{});
     defer allocator.free(bytes);
     const expanded = try std.json.parseFromSlice(Tree, allocator, bytes, .{});
     defer expanded.deinit();
     try std.testing.expectEqual(tree, expanded.value);
-    try std.testing.expectEqual(maximum_bonuses, tree.bonuses());
+    try std.testing.expectEqual(every_node.bonuses(), tree.bonuses());
 }
 
 test "a path to any open node is a shortest allocation order from the owned nodes" {

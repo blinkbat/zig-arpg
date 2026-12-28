@@ -18,7 +18,7 @@ pub const Expression = struct {
     }
 };
 
-// A curved mouth facing +Z. `bow` is how far its corners wrap back around the face.
+// Faces +Z. `bow` is how far the corners wrap back around the face.
 pub const Mouth = struct {
     at: V,
     reach: f32,

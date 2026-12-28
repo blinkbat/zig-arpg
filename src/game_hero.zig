@@ -28,7 +28,6 @@ const Feel = game.Feel;
 const Traveler = game.Traveler;
 const Action = hero_action.Action;
 const Charge = hero_action.Charge;
-const Flask = hero_action.Flask;
 const Input = hero_action.Input;
 const Jolt = game_harm.Jolt;
 const Loot = map_items.Loot;
@@ -36,6 +35,7 @@ const Step = Game.Step;
 const Tips = game.Tips;
 const V = rl.Vector3;
 const countDown = sim_time.countDown;
+const BeltItem = @import("consumables.zig").BeltItem;
 const Consumable = @import("consumables.zig").Consumable;
 const death_hold = game.death_hold;
 const distXZ = calc.distXZ;
@@ -51,38 +51,53 @@ pub const windrunner_cost_scale = hero_action.percentFactor(Capstone.windrunner_
 const zero = calc.zero;
 const Capstone = progression.Capstone;
 
-pub fn flaskCharges(hero: *const Traveler, kind: Flask) u8 {
-    return switch (kind) {
+pub fn beltCount(hero: *const Traveler, item: BeltItem) u16 {
+    return switch (item) {
         .life => hero.life_flasks,
         .mana => hero.mana_flasks,
+        else => hero.pouch.count(item.consumable().?),
     };
 }
 
-pub fn beginDrink(g: *Game) bool {
-    const flask = g.traveler.selected_flask;
-    if (flaskCharges(&g.traveler, flask) == 0) return false;
-    if (switch (flask) {
-        .life => g.traveler.hp >= g.traveler.stats.maxHp(),
-        .mana => g.traveler.mana >= g.traveler.stats.maxMana(),
+pub fn hasManaFlask(hero: *const Traveler) bool {
+    return hero.flask_capacity >= progression.mana_flask_capacity;
+}
+
+pub fn leastLifeFlasks(hero: *const Traveler) u8 {
+    return if (hero.hasManaFlask()) 0 else hero.flask_capacity;
+}
+
+fn beginUse(g: *Game) bool {
+    const hero = &g.traveler;
+    const item = hero.belt.current() orelse return false;
+    if (switch (item) {
+        .life => hero.life_flasks == 0 or hero.hp >= hero.stats.maxHp(),
+        .mana => hero.mana_flasks == 0 or hero.mana >= hero.stats.maxMana(),
+        else => hero.usableItems(item.consumable().?) == 0,
     }) return false;
     game_attack.beginAction(g, .drink, .empty, false, null);
-    g.drinking = flask;
+    g.drinking = item;
     return true;
 }
 
-pub fn finishDrink(g: *Game, flask: Flask) void {
-    switch (flask) {
+pub fn finishUse(g: *Game, item: BeltItem) void {
+    switch (item) {
         .life => {
             g.traveler.life_flasks -= 1;
-            g.traveler.hp = @min(g.traveler.stats.maxHp(), g.traveler.hp +| hero_action.flask_heal);
-            if (g.traveler.hp == g.traveler.stats.maxHp()) game_harm.clearLifeRecovery(&g.traveler);
+            g.traveler.hp +|= hero_action.flask_heal;
+            game_harm.clampLife(&g.traveler);
         },
         .mana => {
             const max = g.traveler.stats.maxMana();
             g.traveler.mana_flasks -= 1;
             g.traveler.mana = @min(max, g.traveler.mana + max * hero_action.flask_mana_fraction);
         },
+        else => {
+            if (!g.traveler.useItems(item.consumable().?, 1)) return;
+            if (item == .cracked_fragment) return;
+        },
     }
+    @import("sound_bank.zig").emit(.drink);
     healBurst(&g.fx, g.pos);
     game_harm.jolt(&g.feel, .{ .high = 0.15 });
 }
@@ -105,6 +120,7 @@ pub fn halt(g: *Game) void {
 
 pub fn think(g: *Game, comptime thought: *const script.Line) void {
     g.holdForScript();
+    @import("sound_bank.zig").emit(.inspect);
     g.script.openStandalone(thought);
 }
 
@@ -122,37 +138,63 @@ pub fn acquire(hero: *Traveler, loot: Loot) void {
         const count = loot.count(item);
         if (count == 0) continue;
         const gained = switch (item) {
-            .cracked_fragment => hero.pouch.add(.cracked_fragment, count),
+            .empty_flask => flask: {
+                const before = hero.flask_capacity;
+                const had_mana_flask = hero.hasManaFlask();
+                hero.flask_capacity +|= count;
+                if (!had_mana_flask and hero.hasManaFlask()) hero.belt.add(.mana);
+                const added = hero.flask_capacity - before;
+                hero.flask_life += added;
+                break :flask added;
+            },
             .arrows => arrows: {
                 const before = hero.arrows;
                 hero.arrows +|= count;
                 break :arrows hero.arrows - before;
             },
             inline else => |tag| gain: {
+                if (comptime tag.consumable()) |kind| break :gain hero.pouch.add(kind, count);
                 switch (comptime tag.gear().?) {
                     .weapon => |weapon| hero.gear_access = hero.gear_access.unlock(weapon),
                     .armor => |piece| hero.outfit.collect(piece),
-                }
-                if (@hasField(Tips, @tagName(tag)) and !hero.loot_notices.seen.contains(tag)) {
-                    @field(hero.tips, @tagName(tag)) = .{ .active = true };
+                    .ring => |ring| hero.rings.collect(ring),
+                    .scroll => |spell| hero.scrolls.collect(spell),
                 }
                 break :gain count;
             },
         };
-        if (gained != 0) hero.loot_notices.gain(item, gained);
+        if (gained == 0) continue;
+        if (!hero.loot_notices.seen.contains(item)) switch (item) {
+            inline else => |tag| if (@hasField(Tips, @tagName(tag))) {
+                @field(hero.tips, @tagName(tag)) = .{ .active = true };
+            },
+        };
+        hero.loot_notices.gain(item, gained);
     }
 }
 
+pub fn usableItems(hero: *const Traveler, item: Consumable) u16 {
+    if (item == .murkberry and !hero.ailments.poison.active()) return 0;
+    return hero.pouch.usable(item, hero.fragments);
+}
+
 pub fn useItems(hero: *Traveler, item: Consumable, count: u16) bool {
-    if (count == 0 or count > hero.pouch.usable(item, hero.fragments)) return false;
+    if (count == 0 or count > hero.usableItems(item)) return false;
+    switch (item) {
+        .cracked_fragment => hero.fragments += count * item.fragments(),
+        .murkberry => hero.ailments.poison = .{},
+    }
     hero.pouch.remove(item, count);
-    hero.fragments += count * item.fragments();
+    if (hero.pouch.count(item) == 0) {
+        hero.belt.remove(.of(item));
+    }
     return true;
 }
 
 pub fn collectChestLoot(g: *Game, i: usize) void {
     const c = &g.chests.slice()[i];
     if (c.opened == null or c.collected != null) return;
+    @import("sound_bank.zig").emit(.take_chest_loot);
     c.collected = g.time;
     acquire(&g.traveler, c.at.loot);
 }
@@ -160,6 +202,7 @@ pub fn collectChestLoot(g: *Game, i: usize) void {
 pub fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) void {
     switch (g.reachable(area) orelse return) {
         .crystalline_bud => {
+            @import("sound_bank.zig").emit(.reclaim_bud);
             const bud = g.traveler.bud.?;
             g.traveler.fragments +|= bud.fragments;
             g.fading_bud = crystalline_bud.Fade.start(bud, g.time, true);
@@ -167,25 +210,35 @@ pub fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) voi
         },
         .item => |i| {
             const pickup = &g.items.slice()[i];
+            @import("sound_bank.zig").emit(.pickup);
             pickup.collected = g.time;
             acquire(&g.traveler, pickup.loot);
         },
         .chest => |i| {
+            @import("sound_bank.zig").emit(.open_chest);
             g.chests.slice()[i].opened = g.time;
             if (map) |w| g.script.chestOpened(w, i, .{ .hero = g, .area = area });
         },
         .chest_item => |i| collectChestLoot(g, i),
         .mimic => |i| g.foes[i].windUpMove(mimic.Move, .reveal),
         .crystal => |i| game_rest.sit(g, i, area),
-        .cave => |i| g.cave_request = i,
+        .cave => |i| {
+            @import("sound_bank.zig").emit(.enter_cave);
+            g.cave_request = i;
+        },
         .inspect_vines => think(g, &script.vines_thought),
-        .gate => |i| area.openGate(i),
+        .gate => |i| {
+            @import("sound_bank.zig").emit(.open_gate);
+            area.openGate(i);
+        },
         .fog_door => |pass| {
+            @import("sound_bank.zig").emit(.cross_fog);
             g.crossing = .{ .gate = pass.gate, .from = g.pos, .to = pass.to };
             g.face = calc.dirXZ(g.pos, pass.to);
             halt(g);
         },
         .ladder => |climb| {
+            @import("sound_bank.zig").emit(.climb_ladder);
             g.climb = climb;
             halt(g);
             const ladder = area.groundMap().ladders.constSlice()[climb.ladder];
@@ -193,11 +246,14 @@ pub fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) voi
         },
         .inspect_gate => think(g, &script.gate_thought),
         .inspect_ricochet_stone => think(g, &script.ricochet_thought),
+        .inspect_hook_pole => think(g, &script.hook_thought),
+        .unlit_hook_pole => if (g.traveler.gear_access.allows(.hookshot)) think(g, &script.dark_hook_thought) else think(g, &script.hook_thought),
         .inspect_brazier, .inspect_torch => think(g, &script.unlit_thought),
         .drop_ladder => |i| {
             const ladder = area.groundMap().ladders.constSlice()[i];
             g.velocity = zero;
             g.face = v(-ladder.dx, 0, -ladder.dz);
+            @import("sound_bank.zig").emit(.drop_ladder);
             area.dropLadder(i);
         },
         .bridge => |i| {
@@ -243,7 +299,7 @@ pub fn advanceUpright(g: *Game, input: Input, step: *Step, area: *arena.Arena) b
 pub fn struggle(g: *Game, input: Input) Input {
     if (!g.hazards.rooted()) return input;
     g.velocity = zero;
-    if (input.requestedAction() != .idle or input.guard_pressed or input.interact or input.drink_flask) {
+    if (input.requestedAction() != .idle or input.guard_pressed or input.interact or input.use_item) {
         g.hazards.struggle();
         game_harm.jolt(&g.feel, .{ .shake = 0.05, .low = 0.2, .high = 0.3 });
     }
@@ -255,7 +311,8 @@ pub fn struggle(g: *Game, input: Input) Input {
         .switch_part = input.switch_part,
         .cycle_target = input.cycle_target,
         .flick_target = input.flick_target,
-        .cycle_flask = input.cycle_flask,
+        .cycle_item = input.cycle_item,
+        .first_item = input.first_item,
     };
 }
 
@@ -270,7 +327,7 @@ pub fn advanceInteraction(g: *Game, input: Input, area: *arena.Arena, map: ?*con
 pub const Intent = struct { request: Action, aim: V, locked_aim: ?V };
 
 pub fn readIntent(g: *Game, input: Input, step: *Step, area: *arena.Arena) Intent {
-    if (input.cycle_flask) g.traveler.selected_flask = calc.cycle(Flask, g.traveler.selected_flask, true);
+    if (input.first_item) g.traveler.belt.first() else if (input.cycle_item) g.traveler.belt.cycle();
     game_foes.shedSpores(&g.foes, &g.fx);
     countDown(&g.traveler.rest);
     const released_queue = ageQueue(&g.queue, input);
@@ -378,6 +435,7 @@ pub fn actOn(g: *Game, input: Input, intent: Intent, step: *Step, area: *arena.A
     }
     if (g.current.action != .idle and g.current.action != .drink) return action_input;
     g.face = calc.directionOrFacing(intent.aim, g.face);
+    if (g.current.action == .drink and g.actionProgress() >= hero_action.drink_commit) return action_input;
     refuseUnpaidQueue(g);
     const reeling = g.queue.action == .hook and g.hook != null;
     if (g.queue.action != .idle and !reeling and g.traveler.stamina >= game_attack.cost(&g.traveler, g.queue.action, g.queue.weapon)) {
@@ -387,7 +445,7 @@ pub fn actOn(g: *Game, input: Input, intent: Intent, step: *Step, area: *arena.A
         action_input.heavy_release_aim = null;
         action_input.guard_release_aim = null;
         g.queue.clear();
-    } else if (g.current.action == .idle and !(input.drink_flask and beginDrink(g))) {
+    } else if (g.current.action == .idle and !(input.use_item and beginUse(g))) {
         walk(g, input, step, area);
     }
     return action_input;
@@ -399,7 +457,7 @@ pub fn refuseUnpaidQueue(g: *Game) void {
         g.queue.clear();
     }
     const bolts_full = g.traveler.memorized == .firebolt and g.firebolts.len == g.firebolts.capacity();
-    if (g.queue.action == .cast and (g.traveler.memorized == null or g.traveler.mana < game_attack.castManaCost(&g.traveler, game_attack.castsCharged(g.queue.charge)) or bolts_full)) {
+    if (g.queue.action == .cast and (g.traveler.memorized == null or g.traveler.mana < game_attack.castManaCost(&g.traveler) or bolts_full)) {
         refuse(&g.feel, &g.feel.mana_flash, refused_kick);
         g.queue.clear();
     }

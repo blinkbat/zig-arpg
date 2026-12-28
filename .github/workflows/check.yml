@@ -45,10 +45,10 @@ jobs:
         run: Join-Path $env:RUNNER_TEMP "zig-x86_64-windows-$env:ZIG_VERSION" >> $env:GITHUB_PATH
       - name: Check Zig formatting
         run: zig fmt --check build.zig build.zig.zon src
-      - name: Test playtest filenames and archive layouts
-        run: python -B tools/test_playtest.py
-      - name: Check, test and build in one parallel build graph
-        run: ./build.cmd check test install -Doptimize=ReleaseSafe --summary failures
+      - name: Test build tools
+        run: python -B -m unittest discover -s tools
+      - name: Compile the game and run tests
+        run: ./build.cmd verify -Doptimize=ReleaseSafe --summary failures
 
   playtest:
     needs: windows

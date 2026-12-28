@@ -204,7 +204,7 @@ pub fn reloadFixture(renderer: *lighting.Renderer, area: *arena.Arena) void {
 
 pub fn drawScene(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, phase: f32, fx_time: f32, looks: Looks, area: *arena.Arena) !void {
     rl.clearBackground(.black);
-    try renderer.draw(g, camera, phase, &.{}, fx_time, looks, area);
+    try renderer.draw(g, camera, phase, &.{}, .{ .scene = fx_time, .film = fx_time }, looks, area);
 }
 
 pub fn sceneTile(sheet: *capture_image.Sheet, index: usize, renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, phase: f32, fx_time: f32, looks: Looks, area: *arena.Arena) !void {

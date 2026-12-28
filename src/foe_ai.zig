@@ -8,6 +8,7 @@ const imp = @import("fire_imp.zig");
 const fungal = @import("fungal_warden.zig");
 const fungal_ai = @import("fungal_warden_ai.zig");
 const warrior = @import("skeleton_warrior.zig");
+const scavenger = @import("quayside_scavenger.zig");
 const golem_model = @import("golem.zig");
 const slime_model = @import("slime.zig");
 const time = @import("sim_time.zig");
@@ -55,6 +56,8 @@ test "swept attacks reach the hero only where height and radius overlap" {
 
 pub const Hit = struct {
     damage: u16,
+    damage_type: foes.DamageType = .physical,
+    chaos_percent: u8 = 0,
     away: V,
     crushing: bool,
     afflictions: foes.Afflictions = .{},
@@ -63,7 +66,7 @@ pub const Hit = struct {
     hurt_flash: ?f32 = null,
 };
 pub const Tremor = struct { at: V, strength: f32, duration: f32 = combat.quake_during };
-pub const Strike = struct { hit: ?Hit = null, tremor: ?Tremor = null };
+pub const Strike = struct { hit: ?Hit = null, tremor: ?Tremor = null, eruption: ?V = null };
 
 pub const pib_trip_stun: f32 = 0.25;
 
@@ -136,7 +139,6 @@ pub fn updateSleep(f: *Foe, night: bool) bool {
     return asleep;
 }
 
-// Whether a wandering foe may stand there.
 fn onPatch(f: *const Foe, at: V, area: *arena.Arena) bool {
     return distXZ(at, f.home) <= Wander.radius and @abs(area.walkingHeight(at) - f.home.y) <= arena.touch_eps;
 }
@@ -175,9 +177,9 @@ pub fn tickCooldowns(f: *Foe) void {
     for (&f.recharge) |*wait| countDown(wait);
     f.settleStun();
     countDown(&f.heal_wait);
+    countDown(&f.warp.wait);
 }
 
-// Whether the hero has stayed beyond the leash past its grace.
 pub fn tallyOutside(f: *Foe, outside: bool) bool {
     f.outside_time = if (outside) f.outside_time + tick else 0;
     return f.outside_time >= leash_grace;
@@ -388,7 +390,8 @@ fn blowAvailable(f: *const Foe, index: u8, distance: f32, area: *arena.Arena) bo
         .skeleton_warrior => warrior.available(f, foes.blowOf(warrior.Move, index), distance),
         .fungal_warden => fungal_ai.offered(f, foes.blowOf(fungal.Move, index)),
         .fire_imp => imp.available(f, foes.blowOf(imp.Move, index), distance, area),
-        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .mimic, .corruptor, .fungal_brawler => true,
+        .quayside_scavenger => scavenger.available(f, foes.blowOf(scavenger.Move, index)),
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .mimic, .brain_mushroom, .corruptor, .fungal_oaf, .fungal_ravager, .fungal_shambler => true,
     };
 }
 
@@ -426,7 +429,29 @@ pub fn foeSpacing(girth: f32, other_girth: f32) f32 {
 }
 
 pub fn spacingBetween(a: *const Foe, b: *const Foe) f32 {
-    return foeSpacing(a.girth(), b.girth()) + @max(a.tune().berth, b.tune().berth);
+    return spacingFrom(a.girth(), a.tune().berth, b);
+}
+
+pub fn spacingFrom(girth: f32, berth: f32, other: *const Foe) f32 {
+    return foeSpacing(girth, other.girth()) + @max(berth, other.tune().berth);
+}
+
+pub fn fixedSpacingLimit(girth: f32, berth: f32) f32 {
+    const largest = comptime blk: {
+        var radius: f32 = 0;
+        var extra: f32 = 0;
+        for (std.enums.values(foes.FoeKind)) |kind| {
+            const rule = foes.tuning(kind);
+            radius = @max(radius, rule.girth);
+            extra = @max(extra, rule.berth);
+        }
+        break :blk .{ .girth = radius, .berth = extra };
+    };
+    return foeSpacing(girth, largest.girth) + @max(berth, largest.berth);
+}
+
+pub fn beyondFixedSpacing(at: V, other: *const Foe, limit: f32) bool {
+    return (@abs(at.x - other.pos.x) >= limit or @abs(at.z - other.pos.z) >= limit) and other.girthScale() == null;
 }
 
 pub fn bodiesOverlap(a: V, b: V) bool {
@@ -447,20 +472,25 @@ pub const Peers = struct {
     }
 
     pub fn occupied(p: *Peers) []Foe {
-        if (p.live_end == null) {
-            var n = p.slots.len;
-            while (n > 0 and p.slots[n - 1].hp == 0) n -= 1;
-            p.live_end = n;
-        }
+        if (p.live_end == null) p.live_end = Foe.liveEnd(p.slots);
         return p.slots[0..p.live_end.?];
     }
 
     pub fn wanderClear(p: *Peers, f: *Foe, next: V) bool {
+        if (p.clearAt(f, next)) return true;
+        f.wander.goal = null;
+        return false;
+    }
+
+    pub fn clearAt(p: *Peers, f: *const Foe, next: V) bool {
+        const girth = f.girth();
+        const berth = f.tune().berth;
+        const limit = fixedSpacingLimit(girth, berth);
         for (p.occupied()) |*other| {
             if (other.hp == 0 or other == f or !bodiesOverlap(next, other.pos)) continue;
-            const gap = spacingBetween(f, other);
+            if (beyondFixedSpacing(next, other, limit)) continue;
+            const gap = spacingFrom(girth, berth, other);
             if (calc.distSquaredXZ(next, other.pos) >= gap * gap or skipsSpacing(other)) continue;
-            f.wander.goal = null;
             return false;
         }
         return true;
@@ -475,6 +505,22 @@ pub const Peers = struct {
         return p.slots[0..p.wounded_end.?];
     }
 };
+
+test "the spacing limit excludes fixed bodies only and bounds every fixed pairing" {
+    for (std.enums.values(foes.FoeKind)) |kind| {
+        const f = Foe.spawn(kind, v(0, 0, 0));
+        const limit = fixedSpacingLimit(f.girth(), f.tune().berth);
+        for (std.enums.values(foes.FoeKind)) |other_kind| {
+            const other = Foe.spawn(other_kind, v(limit, 0, 0));
+            const fixed = switch (other.behavior()) {
+                .great_twinned_toad, .fungal_warden, .mimic => false,
+                else => true,
+            };
+            try std.testing.expectEqual(fixed, beyondFixedSpacing(f.pos, &other, limit));
+            if (fixed) try std.testing.expect(spacingBetween(&f, &other) <= limit);
+        }
+    }
+}
 
 test "healing stops at the last wound without hiding later peers from wandering" {
     var slots = [_]Foe{Foe.spawn(.slime, v(0, 0, 0))} ** 4;

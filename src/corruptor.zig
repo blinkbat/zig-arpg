@@ -21,7 +21,7 @@ const skin = wardrobe.Part.corruptor_skin.pigment();
 pub const marks = paper.Marks{ .bar = 3.95, .lock = 2.18 };
 pub const girth = 1.21;
 pub const poison_dose = 0.42;
-pub const pulse = foes.Blow{ .trigger = 4.6, .reach = 4.6, .tell = 1.22, .recover = 2.38, .damage = 60, .lunge = 0, .swipe = false };
+pub const pulse = foes.Blow{ .trigger = 4.6, .reach = 4.6, .tell = 1.22, .recover = 2.38, .damage_type = .chaos, .damage = 60, .lunge = 0, .swipe = false };
 const flight: f32 = 0.92;
 const tail: f32 = 0.32;
 const deflation = 0.88;
@@ -625,6 +625,9 @@ test "corruptor ring hits once at its moving edge, respects cover and stops when
     defer g.deinit();
     g.traveler.tips.dodge.seen = true;
     g.traveler.tips.damage.seen = true;
+    g.traveler.outfit = .every_piece;
+    for (std.enums.values(@import("armor.zig").Piece)) |piece| g.traveler.outfit.wear(piece.slot(), piece);
+    try expect(g.traveler.outfit.soften(pulse.damage) < pulse.damage);
     g.pos = v(0, 0, 3.65);
     g.vision.revealAll();
     const f = &g.foes[0];

@@ -75,7 +75,6 @@ pub const Kind = enum(u8) {
     fireflies,
     mushroom_cluster,
     puffballs,
-    shelf_fungus,
     broadcap,
     bellcap,
     tablecap,
@@ -87,6 +86,7 @@ pub const Kind = enum(u8) {
     skeleton_warrior,
     fire_imp,
     mimic,
+    quayside_scavenger,
     stalagmite,
     rock_shelf,
     basalt_columns,
@@ -102,8 +102,11 @@ pub const Kind = enum(u8) {
     floor_crystals,
     wall_crystals,
     corruptor,
+    brain_mushroom,
     fungal_warden,
-    fungal_brawler,
+    fungal_oaf,
+    fungal_ravager,
+    fungal_shambler,
     luido,
     wunda,
     wolf,
@@ -120,6 +123,12 @@ pub const Kind = enum(u8) {
     ricochet_stone,
     hook_pole,
     explosive_barrel,
+    huddled_corpse,
+    lying_corpse,
+    pointing_corpse,
+    huddled_skeleton,
+    lying_skeleton,
+    pointing_skeleton,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
@@ -136,8 +145,8 @@ pub const Kind = enum(u8) {
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
             .location => .location,
-            .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .ricochet_stone, .hook_pole, .explosive_barrel => .prop,
-            .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll => .decor,
+            .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .ricochet_stone, .hook_pole, .explosive_barrel, .huddled_corpse, .lying_corpse, .pointing_corpse, .huddled_skeleton, .lying_skeleton, .pointing_skeleton => .prop,
+            .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel, .mushroom_cluster, .puffballs, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll => .decor,
             .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge => .bridge,
             inline else => |kind| if (comptime kind.spawnKind() != null) .foe else @compileError("missing placement group for " ++ @tagName(kind)),
         };
@@ -309,12 +318,25 @@ pub const LocalWeather = enum {
     showers,
     light,
     moderate,
+    acid_rain,
     storm,
     fog,
     clearing,
     fair,
     birds,
+    sunbeams,
+    swamp,
     moonbeams,
+
+    pub const day_count = @intFromEnum(LocalWeather.moonbeams);
+
+    comptime {
+        if (day_count + 1 != std.enums.values(LocalWeather).len) @compileError("Night-only weather must follow the daytime options");
+    }
+
+    pub fn allowedByDay(w: LocalWeather) bool {
+        return @intFromEnum(w) < day_count;
+    }
 
     pub fn label(w: LocalWeather) [:0]const u8 {
         return switch (w) {
@@ -323,11 +345,14 @@ pub const LocalWeather = enum {
             .showers => "Showers",
             .light => "Light rain",
             .moderate => "Rain",
+            .acid_rain => "Acid rain",
             .storm => "Storm",
             .fog => "Fog",
             .clearing => "Clearing",
             .fair => "Fair",
             .birds => "Birds",
+            .sunbeams => "Sunbeams",
+            .swamp => "Swamp murk",
             .moonbeams => "Moonbeams",
         };
     }
@@ -560,8 +585,8 @@ pub fn fieldsOf(kind: Kind) []const Field {
     return switch (kind) {
         .standing_torch, .wall_torch => &.{ .lift, .seed, .unlit },
         .brazier => &.{ .lean, .lean_dir, .lift, .seed, .unlit },
-        .wall_crystals, .floor_crystals, .ricochet_stone => &.{ .lift, .seed },
-        .tree, .bush, .snag, .fungal_snag, .grass, .frost_bowl, .stump, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .hook_pole => &.{ .lean, .lean_dir, .lift, .seed },
+        .wall_crystals, .floor_crystals, .ricochet_stone, .huddled_corpse, .lying_corpse, .pointing_corpse, .huddled_skeleton, .lying_skeleton, .pointing_skeleton => &.{ .lift, .seed },
+        .tree, .bush, .snag, .fungal_snag, .grass, .frost_bowl, .stump, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .hook_pole => &.{ .lean, .lean_dir, .lift, .seed },
         .great_twinned_toad => &.{ .lean, .lean_dir, .lift, .seed, .spawn_time },
         .boulder => &.{ .lean, .lean_dir, .lift, .seed, .location_name, .roll_to, .brittle, .round },
         .rock, .small_rocks => &.{ .lean, .lean_dir, .lift, .seed, .round },
@@ -571,8 +596,9 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .fog_door => &.{ .w, .top, .seed, .boss },
         .mother_lantern => &.{ .spawn_time, .boss },
         .fungal_warden => &.{ .seed, .spawn_time, .boss },
-        .fungal_brawler => &.{ .seed, .spawn_time, .ai },
+        .fungal_oaf, .fungal_ravager => &.{ .seed, .spawn_time, .ai },
         .twinned_centipede, .corruptor => &.{.spawn_time},
+        .fungal_shambler => &.{ .spawn_time, .ai },
         .cracked_fragment, .chest => &.{.item},
         .bird, .fireflies => &.{ .lift, .seed, .spawn_time },
         .rat, .fish, .mimic => &.{ .seed, .spawn_time },
@@ -686,7 +712,7 @@ pub fn accepted(p: Placement) bool {
     if (p.spawn_time != null and !p.kind.has(.spawn_time)) return false;
     if (p.ai != null and !p.kind.has(.ai)) return false;
     if (p.boss != 0 and !p.kind.has(.boss)) return false;
-    if (p.weather == .moonbeams) return false;
+    if (!p.weather.allowedByDay()) return false;
     if (p.path.len != 0) {
         if (!p.kind.has(.path)) return false;
         for (p.path.constSlice()) |point| {
@@ -695,11 +721,17 @@ pub fn accepted(p: Placement) bool {
         if (!area_map.simple(p.path.constSlice(), true)) return false;
     }
     if ((p.weather != .map and !p.kind.has(.weather)) or (p.night_weather != .map and !p.kind.has(.night_weather))) return false;
+    const counts = comptime blk: {
+        var fields: std.BoundedArray(Field, std.enums.values(Field).len) = .{};
+        var probe = Placement{ .kind = .location, .x = 0, .z = 0 };
+        for (std.enums.values(Field)) |f| {
+            if (f != .brittle and f != .missing and countOf(&probe, f) != null) fields.appendAssumeCapacity(f);
+        }
+        break :blk fields;
+    };
     const default = Placement{ .kind = p.kind, .x = 0, .z = 0 };
-    for (std.enums.values(Field)) |f| {
-        var probe = default;
-        if (f == .brittle or f == .missing or countOf(&probe, f) == null) continue;
-        if (!p.kind.has(f) and numberOf(p, f) != numberOf(default, f)) return false;
+    inline for (comptime counts.constSlice()) |f| {
+        if (numberOf(p, f) != numberOf(default, f) and !p.kind.has(f)) return false;
     }
     if (p.brittle > (if (p.kind.has(.brittle)) max_brittle else 0)) return false;
     if (p.roll_to) |at| if (!p.kind.has(.roll_to) or !largest_floor.contains(at[0], at[1])) return false;

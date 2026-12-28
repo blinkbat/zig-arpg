@@ -1,3 +1,4 @@
+const SceneView = @import("scene_view.zig").View;
 const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
@@ -24,24 +25,9 @@ const terrain = arena.terrain;
 
 const tau: f32 = std.math.tau;
 
-pub const LampFace = struct {
-    origin: V,
-    direction: V,
-    near: f32,
-    far: f32,
+const LampFace = @import("scene_view.zig").LampFace;
 
-    pub fn sees(face: LampFace, center: V, radius: f32) bool {
-        const delta = rl.math.vector3Subtract(center, face.origin);
-        const depth = rl.math.vector3DotProduct(delta, face.direction);
-        if (depth + radius < face.near or depth - radius > face.far) return false;
-        const side = rl.math.vector3Subtract(delta, rl.math.vector3Scale(face.direction, depth));
-        return @max(@abs(side.x), @abs(side.y), @abs(side.z)) <= depth + std.math.sqrt2 * radius;
-    }
-};
-
-pub fn variationSample(seed: u64) [2]u8 {
-    return .{ @truncate(seed >> 8), @truncate(seed >> 16) };
-}
+const variationSample = wardrobe.variationSample;
 
 // Negative U tags stone. Fractions encode fog one cell inside, whole steps encode variation.
 pub const stone_uv_step: f32 = 2;
@@ -286,11 +272,13 @@ fn emitFixtures(gates: []const arena.Gate, braziers: []const arena.Brazier, list
         if (!stoneGate(at)) continue;
         const first = list.items.len;
         for (at.frame().constSlice()) |box| try list.appendSlice(gpa, &gateBlockVertices(box, variationSample(at.seed), at.fitting));
+        grove_mesh.showWhole(list.items[first..], .{ at.x, at.z }, arena.floor_y + at.y, .by_shape);
         try items.append(gpa, grove_mesh.itemFrom(list.items, first).?);
     }
     for (braziers) |b| {
         const first = list.items.len;
         brazierIn(null, b, variationSample(b.seed));
+        grove_mesh.showWhole(list.items[first..], .{ b.foot.x, b.foot.z }, b.foot.y, .by_shape);
         try grove_mesh.appendItem(items, list.items, first);
     }
 }
@@ -317,7 +305,7 @@ fn bakedGateway(scene: Props) ?*const grove_mesh.Batch {
     return &gateway_mesh.batch;
 }
 
-pub fn drawGateway(view: grove_mesh.View, shader: rl.Shader, scene: Props) void {
+pub fn drawGateway(view: SceneView, shader: rl.Shader, scene: Props) void {
     if (scene.gateway_batch) |batch| return grove_mesh.drawBatches(shader, view, &.{batch}, {});
     gateway(switch (view) {
         .lamp => |face| face,
@@ -354,8 +342,10 @@ test "a baked gateway holds exactly the vertices each fixture draws, one item pe
     var items = std.ArrayListUnmanaged(grove_mesh.Item){};
     defer items.deinit(gpa);
     try canvas.record(&list, emitFixtures, .{ &gates, &braziers, &list, &items });
-    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(drawn.items), std.mem.sliceAsBytes(list.items));
     try std.testing.expectEqual(gates.len + braziers.len, items.items.len);
+    for ([_][3]f32{ .{ gates[0].x, gates[0].z, arena.floor_y + gates[0].y }, .{ braziers[0].foot.x, braziers[0].foot.z, braziers[0].foot.y }, .{ braziers[1].foot.x, braziers[1].foot.z, braziers[1].foot.y } }, items.items) |foot, item|
+        grove_mesh.showWhole(drawn.items[item.first..][0..item.count], .{ foot[0], foot[1] }, foot[2], .by_shape);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(drawn.items), std.mem.sliceAsBytes(list.items));
     for (items.items) |item| for (list.items[item.first..][0..item.count]) |vertex| try std.testing.expect(rl.math.vector3Distance(vertex.p, item.center) <= item.radius + 1e-4);
     for (gates) |at| for (at.frame().constSlice()) |box| for (gateBlockVertices(box, variationSample(at.seed), at.fitting)) |vertex| {
         try std.testing.expectEqual(stoneUV(vertex.p.x, vertex.p.z, box, variationSample(at.seed)), vertex.uv);
@@ -363,28 +353,10 @@ test "a baked gateway holds exactly the vertices each fixture draws, one item pe
     };
 }
 
-pub const StoneVertex = @import("grove.zig").Vertex;
+pub const StoneVertex = paper.Vertex;
 
 pub fn solidVertex(p: V, c: Color, box: arena.Block, sample: [2]u8, fitting: wardrobe.Fitting, part: Part) StoneVertex {
     return .{ .p = p, .c = .{ .r = c.r, .g = c.g, .b = c.b, .a = fitting.solidAlpha(part) }, .uv = stoneUV(p.x, p.z, box, sample) };
-}
-
-// Split the face itself to keep the fracture flush.
-pub fn fissure(s: anytype, tip: V, left: V, right: V, pigment: Color) [2]V {
-    const mix = rl.math.vector3Lerp;
-    const mouth = mix(left, right, 0.37);
-    const shoulder = mix(left, right, 0.405);
-    const bend = mix(tip, mix(left, right, 0.62), 0.48);
-    const lip = mix(bend, right, 0.022);
-    const dark = tint(pigment, 0.60);
-    s.triangle(tip, left, bend, pigment);
-    s.triangle(left, mouth, bend, pigment);
-    s.triangle(tip, bend, lip, dark);
-    s.triangle(bend, mouth, shoulder, dark);
-    s.triangle(bend, shoulder, lip, dark);
-    s.triangle(tip, lip, right, pigment);
-    s.triangle(lip, shoulder, right, pigment);
-    return .{ mouth, shoulder };
 }
 
 const Ashlar = struct {
@@ -424,7 +396,7 @@ const Ashlar = struct {
             s.triangle(a, right, left, lip);
             s.triangle(next, after, right, tint(pigment, 0.79));
             if (i == seed % 4 and seed % 3 == 1)
-                _ = fissure(s, center, left, right, pigment)
+                _ = @import("scenery.zig").fissure(s, center, left, right, pigment)
             else
                 s.triangle(center, left, right, pigment);
             s.triangle(center, right, after, pigment);

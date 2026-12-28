@@ -7,6 +7,7 @@ const shot_ui = @import("shot_ui.zig");
 const wardrobe = @import("wardrobe.zig");
 const shot_check = @import("shot_check.zig");
 const arena = @import("arena.zig");
+const dragonfly = @import("dragonfly.zig");
 const calc = @import("calc.zig");
 const hero_action = @import("hero_action.zig");
 const play_view = @import("play_view.zig");
@@ -307,6 +308,42 @@ pub fn captureLavaCave(renderer: *lighting.Renderer, looks: Looks, area: *arena.
     try saveScene(renderer, &g, lookFrom(target.add(v(-1.1, 5.2, 7.8)), target, 5.3), looks, area, "lava-cave-close.png");
 }
 
+pub fn captureAmbience(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var map = world.World{};
+    defer map.deinit();
+    defer reloadFixture(renderer, area);
+    for (0..18) |i| {
+        const n: f32 = @floatFromInt(i);
+        _ = try map.add(.{ .kind = .cattails, .x = -29 + 3 * @mod(n, 6), .z = -5 + 3.4 * @floor(n / 6), .seed = i });
+    }
+    for ([_]placement.Kind{ .bellcap, .broadcap, .tablecap, .bellcap, .broadcap }, 0..) |kind, i| {
+        const n: f32 = @floatFromInt(i);
+        _ = try map.add(.{ .kind = kind, .x = -6 + 3.4 * n, .z = if (i % 2 == 0) -3.5 else 0.5, .seed = i + 3 });
+    }
+    for ([_]placement.Kind{ .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth }, 0..) |kind, i| {
+        const n: f32 = @floatFromInt(i);
+        _ = try map.add(.{ .kind = kind, .x = 16 + 2.9 * n, .z = if (i % 2 == 0) -2.4 else 0, .seed = i + 5 });
+    }
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    g.weather = .{};
+    g.time = 40;
+    g.pos = v(-21, arena.floor_y, 3.4);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "ambience-dragonflies.png");
+    var swarm: dragonfly.Swarm = undefined;
+    dragonfly.gather(&swarm, .{ .pos = g.pos, .vision = &g.vision, .fade = null }, g.time, vision.hourOf(vision.noon), 0, area);
+    try saveScene(renderer, &g, play_camera.at(swarm[0].?.pos, 2.6), looks, area, "ambience-dragonfly-close.png");
+    g.pos = v(1, arena.floor_y, 3);
+    inline for (.{ .{ vision.early_afternoon, "ambience-spores-day.png" }, .{ vision.midnight, "ambience-spores-night.png" } }) |study| {
+        try shot_scene.saveSceneAt(renderer, &g, cameraFor(&g), study[0], 0, looks, area, study[1]);
+    }
+    g.traveler.lantern = true;
+    inline for (.{ .{ 19, "ambience-glints-left.png" }, .{ 24, "ambience-glints-right.png" } }) |study| {
+        g.pos = v(study[0], arena.floor_y, 2);
+        try shot_scene.saveSceneAt(renderer, &g, play_camera.at(v(21.5, 0.8, -1), 7), vision.midnight, 0, looks, area, study[1]);
+    }
+}
+
 pub fn captureFormations(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var map = try map_bundle.loadBundled(map_bundle.formation_fixture);
     defer map.deinit();
@@ -432,12 +469,8 @@ pub fn captureMushrooms(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
     defer session.closeFixture(renderer);
     try session.enter(&map, map_bundle.mushroom_fixture, renderer, looks, area, false);
     const e = &session.editor;
-    const bell = map.placements.items[editor.firstOfKind(map.placements.items, .bellcap) orelse return error.MissingBellcap];
-    e.select(bell.id, false);
-    e.focus();
-    e.orbit.dist = 10;
+    try session.focusFixture(.bellcap, 10, error.MissingBellcap);
     session.panel.tab = .object;
-    session.look.selectModel(.bellcap);
     try e.stepStyle(0, true);
     try session.shootFixture(renderer, viewer, font, area, "bellcap-object.png");
     session.panel.tab = .look;
@@ -667,13 +700,8 @@ pub fn captureBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fo
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
     try session.enter(&map, map_bundle.bridge_fixture, renderer, looks, area, false);
-    const e = &session.editor;
-    const p = e.map.placements.items[editor.firstOfKind(e.map.placements.items, .trunk_bridge) orelse return error.FixtureBridgeUnreachable];
-    e.select(p.id, false);
-    e.focus();
-    e.orbit.dist = 14;
+    try session.focusFixture(.trunk_bridge, 14, error.FixtureBridgeUnreachable);
     session.panel.tab = .object;
-    session.followSelection();
     try session.shootFixture(renderer, viewer, font, area, "bridge-editor.png");
 }
 
@@ -851,9 +879,9 @@ pub fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
             g.advanceNotices(sim_time.tick);
             g.update(.{}, area);
         }
-        inline for (.{ g.traveler.loot_notices.popups.constSlice(), g.traveler.loot_notices.toasts.constSlice() }) |stack| {
-            if (stack.len != loot_model.LootNotices.item_count) return error.MissingLootNotice;
-            for (stack) |notice| if (notice.opacity(g.traveler.loot_notices.time) == 0) return error.MissingLootNotice;
+        inline for (.{ &g.traveler.loot_notices.popups, &g.traveler.loot_notices.toasts }) |stack| {
+            if (stack.len != map_items.Loot.items.len) return error.MissingLootNotice;
+            for (loot_model.LootNotices.shown(stack)) |notice| if (notice.opacity(g.traveler.loot_notices.time) == 0) return error.MissingLootNotice;
         }
         try capture(renderer, font, &g, vision.noon, play, "chest-loot-notices.png", area);
     }
@@ -957,7 +985,7 @@ pub fn captureRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, ar
         _ = try shrine.add(.{ .kind = .tree, .x = 16 + 4 * @sin(n * 2.6), .z = -16 + 3 * n, .seed = i + 15 });
     }
     const visits = .{
-        .{ vision.noon, "noon", "Wreckwatch", "Mirevein Coast", 2310 },
+        .{ vision.noon, "noon", "Wreckwatch", "Brinewake Coast", 2310 },
         .{ vision.midnight, "night", "Fisher’s Landing", "Murkwater Basin", 11460 },
     };
     inline for (visits, 0..) |visit, i| {
@@ -1013,6 +1041,25 @@ pub fn captureRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, ar
         try capture(renderer, font, &blocked, vision.dusk, panel, std.fmt.comptimePrint("crystal-wall-{d}.png", .{seconds}), area);
     }
     reloadFixture(renderer, area);
+}
+
+pub fn captureTallSight(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var map = world.World{};
+    defer map.deinit();
+    const tall = [_]struct { kind: placement.Kind, x: f32 }{ .{ .kind = .tree, .x = -5 }, .{ .kind = .pier, .x = -1.8 }, .{ .kind = .hook_pole, .x = 0.6 }, .{ .kind = .standing_torch, .x = 2.4 }, .{ .kind = .bellcap, .x = 4.4 } };
+    for (tall) |t| _ = try map.add(.{ .kind = t.kind, .x = t.x, .z = 2.5, .seed = 7, .unlit = t.kind == .standing_torch, .shape = @import("jitter.zig").defaultShape(t.kind) });
+    var g = try shot_scene.sceneOn(renderer, &map, area, false);
+    defer g.deinit();
+    defer shot_scene.reloadFixture(renderer, area);
+    for ([_]f32{ vision.midnight, vision.noon }, [_]f32{ 6.5, 13 }, [_][]const u8{ "tall-sight-night.png", "tall-sight-day.png" }) |phase, distance, name| {
+        g.vision.fillRows(0, vision.side, .blank);
+        g.pos = v(0, 0, 2.5 - distance);
+        g.traveler.lantern = phase == vision.midnight;
+        g.vision.setPhase(phase, null);
+        g.vision.observer = null;
+        g.vision.reveal(g.pos, area);
+        try shot_scene.saveSceneAt(renderer, &g, play_camera.at(v(0, play_camera.focus_y, 0), play_camera.height), phase, 0, looks, area, name);
+    }
 }
 
 pub fn captureBrazier(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {

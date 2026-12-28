@@ -38,6 +38,7 @@ pub const Location = union(enum) {
 
 pub const World = struct {
     climate: map_settings.Climate = .clear,
+    options: map_settings.Options = .{},
     skybox: map_settings.Skybox = .{},
     name: Name = no_name,
     floor_w: f32 = default_floor,
@@ -99,6 +100,9 @@ pub const World = struct {
     // Editor history and insertion preserve increasing ID order.
     pub fn indexOf(w: *const World, id: u32) ?usize {
         const items = w.placements.items;
+        if (id == unplaced_id) return null;
+        const slot = id - (unplaced_id + 1);
+        if (slot < items.len and items[slot].id == id) return slot;
         var lo: usize = 0;
         var hi: usize = items.len;
         while (lo < hi) {

@@ -46,7 +46,7 @@ comptime {
     for (std.enums.values(SceneSampler)) |s| std.debug.assert(s.slot() < texture_units);
 }
 
-pub const Uniform = enum { sunlightVP, lightningVP, lightning, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, lanternEnabled, itemCount, itemBounds, crystalCount, glowCount, glowBounds, fireflyCount, fireflyBounds, wakeCount, wakeBounds, locationCount, sightCircle, solidFoe, wallFog, premultiply, eye, viewSource, worldFromClip, terrainPass, figureMask, figureBounds, playView, portraitCrystal, groundFlat, groundPouring, groundLowest, groundExtent, visionScale, groundBlockCount, trunkCount, brazierCount, model, time, flamePass, rain, overcast, actorDither, boulderOpacity, submergedFish, sceneryTime, breeze, treadCount, treadArea, @"treads[0]", liveDebrisAnchor, mirrorPass, waterPlane, skyboxLook, waterLook, reflectionFadeHeight, sceneSize };
+pub const Uniform = enum { sunlightVP, lightningVP, lightning, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, lanternEnabled, itemCount, itemBounds, crystalCount, crystalBounds, glowCount, glowBounds, fireflyCount, fireflyBounds, wakeCount, wakeBounds, locationCount, sightCircle, solidFoe, wallFog, premultiply, eye, viewSource, worldFromClip, terrainPass, figureMask, figureBounds, playView, portraitCrystal, groundFlat, groundPouring, groundLowest, groundHighest, groundExtent, visionScale, groundBlockCount, trunkCount, brazierCount, model, time, flamePass, rain, overcast, actorDither, boulderOpacity, submergedFish, sceneryTime, breeze, treadCount, treadArea, @"treads[0]", liveDebrisAnchor, mirrorPass, waterPlane, skyboxLook, waterLook, @"liquidLook[0]", reflectionFadeHeight, sceneSize };
 pub const LayerUniform = enum { @"opacity[0]", @"bounds[0]", layerCount, rank };
 
 pub fn colorSlot(i: usize) i32 {
@@ -124,12 +124,13 @@ pub const GroundTexture = struct {
     shaped_rows: ?GroundRows = null,
     cover_version: u64 = 0,
 
-    var ground_texels: [lighting_map.ground_planes][terrain.count][4]f32 = undefined;
+    const Texels = extern struct { planes: [lighting_map.ground_planes][terrain.count][4]f32, rise_bounds: lighting_map.RiseBounds, relief: [terrain.relief.nodes]lighting_map.ReliefRow };
+    var ground_texels: Texels = undefined;
     // Track texture ownership to upload only changed rows on rebuild.
     var ground_texels_of: ?*const GroundTexture = null;
 
     pub fn upload(g: *GroundTexture, ground: *const terrain.Ground) !bool {
-        const cover = &ground_texels[@intFromEnum(GroundPlane.cover)];
+        const cover = &ground_texels.planes[@intFromEnum(GroundPlane.cover)];
         if (g.data) |texture| if (g.serial == ground.serial) {
             const rows = lighting_map.coverUploadRows(ground, g.cover_version) orelse return false;
             if (ground_texels_of != g) ground_texels_of = null;
@@ -141,7 +142,7 @@ pub const GroundTexture = struct {
         };
         const mirrored = g.data != null and ground_texels_of == g;
         if (!mirrored) ground_texels_of = null;
-        const shape = &ground_texels[@intFromEnum(GroundPlane.shape)];
+        const shape = &ground_texels.planes[@intFromEnum(GroundPlane.shape)];
         const shaped = lighting_map.shapeRows(ground);
         const candidates = if (mirrored) GroundRows.enclosing(g.shaped_rows, shaped) else GroundRows{ .first = 0, .end = terrain.side };
         var changed: ?GroundRows = null;
@@ -161,10 +162,14 @@ pub const GroundTexture = struct {
         };
         const cover_rows = if (mirrored) lighting_map.coverRowsChanged(ground, cover, g.painted_cover_rows) else GroundRows{ .first = 0, .end = terrain.side };
         if (cover_rows) |rows| refillCoverRows(ground, rows.first, rows.end);
+        const bounds_changed = lighting_map.packRiseBounds(&ground_texels.rise_bounds, ground);
+        const relief_rows = lighting_map.packRelief(&ground_texels.relief, ground);
         if (mirrored) {
+            if (relief_rows) |rows| uploadRows(g.data.?, lighting_map.relief_row + rows.first, rows.end - rows.first, &ground_texels.relief[rows.first]);
+            if (bounds_changed) uploadRows(g.data.?, lighting_map.ground_planes * terrain.side, lighting_map.rise_bound_rows, &ground_texels.rise_bounds);
             if (changed) |rows| uploadGroundRows(g.data.?, .shape, rows.first, rows.end);
             if (cover_rows) |rows| uploadGroundRows(g.data.?, .cover, rows.first, rows.end);
-        } else try render_target.uploadFloat(&g.data, &ground_texels, terrain.side, terrain.side * lighting_map.ground_planes);
+        } else try render_target.uploadFloat(&g.data, &ground_texels, terrain.side, lighting_map.ground_rows);
         ground_texels_of = g;
         g.serial = ground.serial;
         g.shaped_rows = shaped;
@@ -174,13 +179,16 @@ pub const GroundTexture = struct {
     }
 
     fn refillCoverRows(ground: *const terrain.Ground, first: usize, end: usize) void {
-        const cover = &ground_texels[@intFromEnum(GroundPlane.cover)];
+        const cover = &ground_texels.planes[@intFromEnum(GroundPlane.cover)];
         for (cover[first * terrain.side .. end * terrain.side], first * terrain.side..) |*c, i| c.* = lighting_map.coverTexel(ground, i);
     }
 
     fn uploadGroundRows(texture: rl.Texture2D, plane: GroundPlane, first: usize, end: usize) void {
-        const y = plane.rowOffset() + first;
-        rl.updateTextureRec(texture, .init(0, @floatFromInt(y), terrain.side, @floatFromInt(end - first)), &(&ground_texels)[@intFromEnum(plane)][first * terrain.side]);
+        uploadRows(texture, plane.rowOffset() + first, end - first, &ground_texels.planes[@intFromEnum(plane)][first * terrain.side]);
+    }
+
+    fn uploadRows(texture: rl.Texture2D, first: usize, rows: usize, texels: *const anyopaque) void {
+        rl.updateTextureRec(texture, .init(0, @floatFromInt(first), terrain.side, @floatFromInt(rows)), texels);
     }
 
     pub fn checkWaterDepth(g: *const GroundTexture, cell: usize, expected: f32) !void {

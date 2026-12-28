@@ -30,6 +30,7 @@ pub fn build(b: *std.Build) void {
         root.addSystemIncludePath(sdk.path("include"));
         root.addLibraryPath(sdk.path("lib"));
     }
+    library.addCSourceFile(.{ .file = b.path("src/sound_device.c"), .flags = &.{"-std=c99"} });
     root.linkLibrary(library);
     if (target.result.os.tag == .linux) {
         // Zig 0.14.1 otherwise puts the X11 shared libraries inside the static raylib archive.
@@ -49,9 +50,13 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Play Wanderer").dependOn(&run.step);
     const tests = b.addTest(.{ .root_module = root, .filters = filters });
     tests.stack_size = exe.stack_size;
-    b.step("test", "Run gameplay and engine tests").dependOn(&b.addRunArtifact(tests).step);
+    const test_step = b.step("test", "Run gameplay and engine tests");
+    test_step.dependOn(&b.addRunArtifact(tests).step);
+    const verify = b.step("verify", "Compile and install Wanderer and run its tests");
+    verify.dependOn(b.getInstallStep());
+    verify.dependOn(test_step);
     // Artifacts whose binary nothing asks for compile with -fno-emit-bin: analysis without LLVM.
-    const check = b.step("check", "Type-check the demo and tests");
+    const check = b.step("check", "Type-check the game and tests");
     check.dependOn(&addGame(b, root).step);
     check.dependOn(&b.addTest(.{ .root_module = root, .filters = filters }).step);
 }

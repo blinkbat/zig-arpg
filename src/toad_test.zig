@@ -136,7 +136,7 @@ test "Toad tracks a crossing hero with both tongues then commits and recoils wit
     const ready = f.toadPose(false);
     f.setWindupProgress(0.92);
     const extended = f.toadPose(false);
-    const trails = @import("effects_art.zig").foeEdges(.great_twinned_toad, f, null, 0, y.area);
+    const trails = @import("swipe_trail.zig").foeEdges(.great_twinned_toad, f, null, 0, y.area);
     try expect(trails.len == 2);
     for ([_]bool{ true, false }, trails.constSlice()) |paired, edge| {
         const long = extended.tongue(paired);

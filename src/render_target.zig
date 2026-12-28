@@ -1,6 +1,10 @@
 const std = @import("std");
 const rl = @import("raylib");
 const gl = rl.gl;
+const relief = @import("relief.zig");
+
+pub const ShadowUniform = enum { opacity, vertexOpacity, sceneryTime };
+pub const ShadowUniforms = Locations(ShadowUniform);
 
 pub const depth_buffer_bit: i32 = 0x0100;
 pub const color_buffer_bit: i32 = 0x4000;
@@ -277,6 +281,14 @@ pub const OrthoProjection = struct {
             .rx = radius * p.scale.x,
             .ry = radius * p.scale.y,
         };
+    }
+
+    // The vertex shaders raise and lower drawn geometry by the ground relief.
+    pub fn raised(p: OrthoProjection, bounds: Ellipse) Ellipse {
+        var result = bounds;
+        result.rx += @abs(p.matrix.m4) * relief.highest;
+        result.ry += @abs(p.matrix.m5) * relief.highest;
+        return result;
     }
 
     pub fn seesSphere(p: ?*const OrthoProjection, at: rl.Vector3, radius: f32) bool {

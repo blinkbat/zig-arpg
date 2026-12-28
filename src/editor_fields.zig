@@ -69,7 +69,7 @@ pub const Field = enum {
             .seed => .{ .lo = 0, .hi = seed_span - 1, .step = 1 },
             .lean => bounded(kind, f, 0.5),
             .missing, .brittle, .ricketiness, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => bounded(kind, f, 1),
-            .weather => .{ .lo = 0, .hi = last(placement.LocalWeather) - 1, .step = 1 },
+            .weather => .{ .lo = 0, .hi = @floatFromInt(placement.LocalWeather.day_count - 1), .step = 1 },
             .night_weather => .{ .lo = 0, .hi = last(placement.LocalWeather), .step = 1 },
             .spawn_time => .{ .lo = 0, .hi = last(placement.SpawnTime), .step = 1 },
             .ai => .{ .lo = 0, .hi = last(placement.FoeAI), .step = 1 },
@@ -103,16 +103,11 @@ pub const Field = enum {
         return @floatFromInt(std.enums.values(E).len - 1);
     }
 
-    comptime {
-        if (@intFromEnum(placement.LocalWeather.moonbeams) != std.enums.values(placement.LocalWeather).len - 1) @compileError("Day weather stops before the night-only weather, so moonbeams must stay last");
-    }
-
     fn bounded(kind: ?Kind, f: Field, step: f32) ui.Range {
         const r = placement.limits(kind.?, f.saved().?).?;
         return .{ .lo = r[0], .hi = r[1], .step = step };
     }
 
-    // The seed gauge edits only the seed's low bits.
     const seed_span = 1 << 16;
 
     fn saved(f: Field) ?placement.Field {

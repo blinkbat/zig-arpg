@@ -15,16 +15,18 @@ const CommandRow = @import("command_row.zig");
 
 const arrow_labels = [_][]const u8{ "arrow", "arrows" };
 const gain_text = text_format.Format("+{d} {s}", .{ u16, arrow_labels[1].len });
+const flask_text = text_format.Format("Flask capacity +{d}", .{u16});
 const item_text = text_format.Format("Item x{d}", .{u16});
 const equipment_text = text_format.Format("Equipment x{d}", .{u16});
-pub const ItemGain = text_format.Shared(.{ gain_text, item_text, equipment_text });
+pub const ItemGain = text_format.Shared(.{ gain_text, item_text, equipment_text, flask_text });
 
 pub fn itemGain(entry: loot_model.LootNotices.Entry, buf: *ItemGain) [:0]const u8 {
     return switch (entry.item) {
-        .cracked_fragment => if (entry.count == 1) "Item" else item_text.print(buf, .{entry.count}),
+        .cracked_fragment, .murkberry => if (entry.count == 1) "Item" else item_text.print(buf, .{entry.count}),
+        .empty_flask => flask_text.print(buf, .{entry.count}),
         .arrows => gain_text.print(buf, .{ entry.count, arrow_labels[@intFromBool(entry.count != 1)] }),
         inline else => |gear| blk: {
-            _ = comptime gear.gear().?;
+            if (comptime gear.gear().? == .scroll) break :blk if (entry.count == 1) "Item" else item_text.print(buf, .{entry.count});
             break :blk if (entry.count == 1) "Equipment" else equipment_text.print(buf, .{entry.count});
         },
     };
@@ -164,7 +166,6 @@ fn belowEquipment(h: f32, left: f32, right_edge: f32, bottom: f32) f32 {
     return lowest;
 }
 
-// The modal on top takes the confirm press, so the hint gives way to it.
 pub fn lootHintOpacity(g: *const sim.Game) f32 {
     return (1 - g.script.fade) * (1 - g.tipOpacity());
 }
@@ -172,13 +173,15 @@ pub fn lootHintOpacity(g: *const sim.Game) f32 {
 pub fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: hud.View, purse: rl.Rectangle, fade: f32) void {
     if (g.traveler.loot_notices.popups.len == 0 and g.traveler.loot_notices.toasts.len == 0) return;
     const edge = purse.x + purse.width;
-    const layout = lootLayout(view, purse, g.traveler.loot_notices.popups.len, g.traveler.loot_notices.toasts.len);
+    const popups = loot_model.LootNotices.shown(&g.traveler.loot_notices.popups);
+    const toasts = loot_model.LootNotices.shown(&g.traveler.loot_notices.toasts);
+    const layout = lootLayout(view, purse, popups.len, toasts.len);
     var banners: usize = 0;
     var banner_alpha: f32 = 0;
-    var i = g.traveler.loot_notices.popups.len;
+    var i = popups.len;
     while (i > 0) {
         i -= 1;
-        const entry = g.traveler.loot_notices.popups.constSlice()[i];
+        const entry = popups[i];
         const alpha = entry.opacity(g.traveler.loot_notices.time) * fade;
         if (alpha == 0) continue;
         acquiredBanner(font, entry, layout.bannerBounds(banners), alpha);
@@ -190,7 +193,7 @@ pub fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: hud.V
     const toast_height = loot_toast_height * toast_scale;
     const toast_width = layout.toastWidth();
     var toast_y = layout.toast_bottom - toast_height;
-    for (g.traveler.loot_notices.toasts.constSlice()) |entry| {
+    for (toasts) |entry| {
         const alpha = entry.opacity(g.traveler.loot_notices.time) * fade;
         if (alpha == 0) continue;
         const slide = 1 - calc.ease(g.traveler.loot_notices.time - entry.at, 0, loot_model.LootNotices.fade);

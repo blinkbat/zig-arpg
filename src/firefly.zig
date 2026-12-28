@@ -169,7 +169,7 @@ test "a bank outside the screen keeps its firefly light in visible water" {
     const area = try arena.Arena.loaded(&.{});
     defer area.destroy();
     const groups = [_]arena.FireflyGroup{ .{ .pos = v(0, 3.2, 0) }, .{ .pos = v(6, 3.2, 0) } };
-    const screen = @import("grove.zig").View{ .ortho = .init(rl.math.matrixOrtho(-2, 2, -5, 0.5, -10, 10)) };
+    const screen = @import("scene_view.zig").View{ .ortho = .init(rl.math.matrixOrtho(-2, 2, -5, 0.5, -10, 10)) };
     const direct = gather(&groups, null, 0, 0, area, .{ .screen = &screen });
     try std.testing.expectEqual(@as(usize, 0), direct.len);
     var water = ground_art.VisibleWater{};

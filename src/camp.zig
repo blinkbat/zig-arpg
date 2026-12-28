@@ -114,12 +114,7 @@ pub fn build(piece: Piece, seed: u64, recipes: gen.Recipes, sink: anytype) void 
             }
         },
     }
-    if (mesh.out_of_memory) {
-        if (comptime std.meta.hasMethod(@TypeOf(sink), "outOfMemory")) sink.outOfMemory();
-        return;
-    }
-    var triangles = std.mem.window(paper.Vertex, mesh.vertices.items, 3, 3);
-    while (triangles.next()) |tri| sink.face(wardrobe.partAt(tri[0].uv.x).?, tri[0].p, tri[1].p, tri[2].p, tri[0].c);
+    mesh.feed(sink);
 }
 
 pub fn Ink(comptime P: type) type {
@@ -183,12 +178,8 @@ pub fn turned(p: Figure, at: V, yaw: f32, pitch: f32, roll: f32) Figure {
 
 // Boxes rest on something, so they have no underside.
 pub fn box(i: Ink(Figure), center: V, half: V, shade: f32, salt: usize) void {
-    var low: [4]V = undefined;
-    var high: [4]V = undefined;
-    for (&low, &high, [_][2]f32{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ -1, 1 } }) |*a, *b, xz| {
-        a.* = center.add(v(xz[0] * half.x, -half.y, xz[1] * half.z));
-        b.* = center.add(v(xz[0] * half.x, half.y, xz[1] * half.z));
-    }
+    const corners = paper.boxCorners(center, half);
+    const low, const high = .{ corners.low, corners.high };
     for (0..4) |k| {
         const j = (k + 1) % 4;
         i.quad(low[k], low[j], high[j], high[k], shade * i.p.map.worn(salt + k, 0.16));
@@ -443,7 +434,6 @@ fn bedroll(p: Figure, r: gen.Bedroll) void {
     if (r.pillow == .bundle) box(ink(turned(p, v(0.05, 0.36, 0.01), 0.35, 0, 0), .bedroll_lining), v(0, 0, 0), v(0.2, 0.045, 0.11), 1.06, 90);
 }
 
-// The fire burns at these heights whatever the recipe says.
 pub const hearth_y: f32 = 0.13;
 const hook_y: f32 = 1.32;
 

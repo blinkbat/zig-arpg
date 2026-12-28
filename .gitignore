@@ -6,3 +6,4 @@ zig-out-dev/
 *.exe
 *.pdb
 saves/
+/sounds/

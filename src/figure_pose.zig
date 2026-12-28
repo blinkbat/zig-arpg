@@ -2,18 +2,22 @@ const std = @import("std");
 const bloat = @import("bloat.zig");
 const sporeling = @import("sporeling.zig");
 const mimic = @import("mimic.zig");
+const scavenger = @import("quayside_scavenger.zig");
 const imp = @import("fire_imp.zig");
 const warrior = @import("skeleton_warrior.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
+const wardrobe = @import("wardrobe.zig");
 const hero_model = @import("hero.zig");
 const paper = @import("paper.zig");
 const pib = @import("pib.zig");
 const slime = @import("slime.zig");
 const golem = @import("golem.zig");
 const corruptor = @import("corruptor.zig");
+const shambler = @import("fungal_shambler.zig");
+const brain = @import("brain_mushroom.zig");
 const fungal = @import("fungal_warden.zig");
 const brawler = @import("fungal_brawler.zig");
 const spitter = @import("spine_spitter.zig");
@@ -22,7 +26,7 @@ const mother_lantern = @import("mother_lantern.zig");
 const larva = @import("larva.zig");
 const toad = @import("great_twinned_toad.zig");
 const melee = @import("melee.zig");
-const stone_art = @import("stone_art.zig");
+const LampFace = @import("scene_view.zig").LampFace;
 const canvas = @import("canvas.zig");
 const foe_model = @import("foe.zig");
 const foe_kind = @import("foe_kind.zig");
@@ -61,7 +65,7 @@ pub fn heroBody(g: *const game.Game, t: f32, stroke: Stroke) Body {
     } else if (g.current.action == .stagger) {
         const grip = g.squeezed();
         const recoil = g.staggerArc();
-        b.tilt = -0.21 * recoil - 0.13 * grip.hold + 0.24 * grip.pressure;
+        b.tilt = -0.21 * recoil - 0.13 * grip.hold + 0.24 * grip.pressure + grip.pitch;
         b.bob = -0.09 * recoil + grip.lift;
     } else if (g.current.action == .idle) {
         b.tilt = g.motion.runLean() + 0.10 * g.motion.guard - 0.19 * g.startled;
@@ -81,7 +85,7 @@ pub fn heroBody(g: *const game.Game, t: f32, stroke: Stroke) Body {
     return b;
 }
 
-pub fn seen(b: paper.Bounds, face: stone_art.LampFace) bool {
+pub fn seen(b: paper.Bounds, face: LampFace) bool {
     return face.sees(b.center, b.radius);
 }
 
@@ -96,7 +100,7 @@ pub const Pose = struct {
         return .{ .center = height(b.pos, b.pos.y + b.bob + 0.80), .radius = 1.02 + p.weapon_reach };
     }
 
-    pub fn inView(p: Pose, face: stone_art.LampFace) bool {
+    pub fn inView(p: Pose, face: LampFace) bool {
         return seen(p.bounds(), face);
     }
 };
@@ -123,7 +127,10 @@ pub fn heroStroke(g: *const game.Game, t: f32) Stroke {
     if (g.state == .dead) return melee.blend(carry, melee.heroPose(v(0.45, 0.82, 0.16), 1.65, -0.08, 0.28), g.slump());
     if (g.current.action == .stagger) {
         const grip = g.squeezed();
-        if (grip.hold > 0) return melee.blend(carry, melee.heroPose(v(0.49, 1.24 + 0.11 * grip.struggle, 0.28), 1.27, 0.49, 0.25), grip.hold);
+        if (grip.hold > 0) {
+            const straining = melee.heroPose(v(0.49, 1.24 + 0.11 * grip.struggle, 0.28), 1.27, 0.49, 0.25);
+            return melee.blend(carry, melee.blend(straining, melee.heroPose(v(0.27, 0.86, 0.12), 0, -1.42, 0), grip.tuck), grip.hold);
+        }
         return melee.blend(carry, melee.heroPose(v(0.57, 0.91, 0.24), 1.07, 0.32, 0.19), g.staggerArc());
     }
     if (g.current.action == .roll) {
@@ -170,6 +177,8 @@ pub fn slimePose(foe: foe_model.Foe, time: f32) slime.Pose {
         .crown_glow = foe.heal_glow,
         .heal_motes = foe.heal_motes / slime.heal_mote_time,
         .heal_phase = foe.home.x * 1.63 + foe.home.z * 2.29,
+        .coil = foe.warp.coil,
+        .drain = foe.warp.depth,
     };
     const t = foe.attackProgress();
     switch (foe.state) {
@@ -214,6 +223,10 @@ pub fn slimePose(foe: foe_model.Foe, time: f32) slime.Pose {
         pose.stretch *= 1 - 0.28 * pose.crown_glow * (1 - spread) + 0.15 * recoil;
         pose.jiggle = @max(pose.jiggle, 0.46 * recoil);
     }
+    const wound = pose.coil * (1 - pose.drain);
+    pose.stretch *= 1 + 0.42 * wound;
+    pose.jiggle = @max(pose.jiggle, 0.45 * wound);
+    pose.crown_glow = @max(pose.crown_glow, 0.8 * pose.coil);
     const idle = foe.idleBlend();
     if (idle > 0) {
         const clock = foe.lifeClock(time);
@@ -490,9 +503,26 @@ pub const FoePose = union(foe_kind.Family) {
     skeleton_warrior: warrior.Pose,
     fire_imp: imp.Pose,
     mimic: mimic.Pose,
+    quayside_scavenger: scavenger.Pose,
     corruptor: corruptor.Pose,
+    brain_mushroom: brain.Pose,
     fungal_warden: fungal.Pose,
-    fungal_brawler: brawler.Pose,
+    fungal_oaf: brawler.Pose,
+    fungal_ravager: brawler.Pose,
+    fungal_shambler: shambler.Pose,
+
+    pub fn wear(foe: *FoePose, looks: *const wardrobe.Looks, cuts: *const wardrobe.Cuts) void {
+        switch (foe.*) {
+            .mother_lantern => |*pose| pose.look = .of(looks, cuts, pose.fitting),
+            .fungal_warden => |*pose| pose.wear(cuts, looks),
+            .fungal_oaf, .fungal_ravager => |*pose| pose.wear(looks),
+            .corruptor => |*pose| pose.bulbs = cuts.dyed(pose.fitting, .corruptor_bulbs, looks),
+            .fungal_shambler => |*pose| pose.glow = cuts.dyed(pose.fitting, .shambler_spores, looks),
+            .brain_mushroom => |*pose| pose.wear(cuts, looks),
+            .larva => |*pose| pose.eyes = cuts.dyed(pose.fitting, .larva_eyes, looks),
+            else => {},
+        }
+    }
 
     pub fn bounds(p: FoePose) paper.Bounds {
         return switch (p) {
@@ -503,7 +533,7 @@ pub const FoePose = union(foe_kind.Family) {
     pub fn meshLook(p: FoePose, look: paper.FoeLook) paper.FoeLook {
         return switch (p) {
             .bloat => .{},
-            .fire_imp, .skeleton_warrior, .sporeling, .mimic, .corruptor, .fungal_warden, .fungal_brawler, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
+            .fire_imp, .skeleton_warrior, .sporeling, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
             .pib, .golem, .slime, .twinned_centipede => look,
         };
     }
@@ -515,9 +545,12 @@ pub const FoePose = union(foe_kind.Family) {
             .bloat => |pose| bloat.dress(pose, body, membrane),
             .sporeling => |pose| sporeling.dress(pose, look.flash, body),
             .corruptor => |pose| corruptor.dress(pose, look.flash, body),
+            .fungal_shambler => |pose| shambler.dress(pose, look.flash, body),
+            .brain_mushroom => |pose| brain.dress(pose, look.flash, body),
             .fungal_warden => |pose| fungal.dress(pose, look.flash, body),
-            .fungal_brawler => |pose| brawler.dress(pose, look.flash, body),
+            .fungal_oaf, .fungal_ravager => |pose| brawler.dress(pose, look.flash, body),
             .mimic => |pose| mimic.dress(pose, look.flash, body),
+            .quayside_scavenger => |pose| scavenger.dress(pose, look.flash, body),
             .fire_imp => |pose| imp.dress(pose, look.flash, body),
             .skeleton_warrior => |pose| warrior.dress(pose, look.flash, body),
             .pib => |pose| pib.dress(pose, look, body),

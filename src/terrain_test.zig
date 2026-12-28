@@ -606,6 +606,7 @@ test "a pit is its own region and region links built in installments tell every 
     try std.testing.expect(r.of[pit] != r.of[rim]);
     try std.testing.expectEqual(r.of[rim], r.of[cellAt(-6.25, 3.75).?]);
     try std.testing.expect(!r.reaches(g, pit, rim) and r.reaches(g, rim, pit));
+    try std.testing.expectEqual(1, r.links.items.len);
     const a = try std.testing.allocator.create(Paths);
     defer std.testing.allocator.destroy(a);
     a.* = .{};
@@ -634,6 +635,13 @@ test "a pit is its own region and region links built in installments tell every 
                 var spare: usize = 97;
                 if (try r.advance(g, &spare)) break;
                 try std.testing.expectEqual(0, spare);
+            }
+            for (0..r.into_first.items.len - 1) |region| {
+                const incoming = r.links.items[r.into_first.items[region]..r.into_first.items[region + 1]];
+                for (incoming, 0..) |link, i| {
+                    try std.testing.expectEqual(region, link >> 32);
+                    try std.testing.expect(std.mem.indexOfScalar(u64, incoming[0..i], link) == null);
+                }
             }
             for (0..6) |_| {
                 const goal = cellAt(rand.float(f32) * 30 - 15, rand.float(f32) * 30 - 15).?;

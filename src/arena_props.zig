@@ -16,7 +16,7 @@ const wreck = @import("wreck.zig");
 const camp = @import("camp.zig");
 const wagon = @import("wagon.zig");
 const wunda = @import("wunda.zig");
-const Placing = @import("grove.zig").Placing;
+const Placing = @import("placing.zig").Placing;
 
 const V = rl.Vector3;
 const v = V.init;
@@ -280,7 +280,6 @@ pub const Brazier = struct {
         return b.strike_top > bottom and b.world(b.torchFoot()).y <= top;
     }
 
-    // What a shot takes on by passing through.
     pub fn source(b: Brazier) ?Element {
         return switch (b.kind) {
             .brazier, .standing_torch, .wall_torch => if (b.burning) .fire else null,
@@ -312,7 +311,6 @@ pub const Brazier = struct {
             return c.base.add(v(0, 0.45 * c.rise, 0));
         }
 
-        // How far along the way the flame is met.
         pub fn crossedBy(c: Catch, from: V, to: V) ?f32 {
             var t = @import("arena_motion.zig").Interval{};
             const a = from.subtract(c.base);
@@ -321,7 +319,6 @@ pub const Brazier = struct {
         }
     };
 
-    // Lanterns and staffs keep their flames shut away from passing shots.
     pub fn catches(b: Brazier) ?Catch {
         switch (b.kind) {
             .lantern_post, .wagon, .wunda => return null,
@@ -345,7 +342,6 @@ pub const Brazier = struct {
         return std.meta.eql(a.*, other);
     }
 
-    // Scenery carries these fires, so its own mesh and box stand for the fixture.
     pub fn carried(b: Brazier) bool {
         return switch (b.kind) {
             .brazier, .standing_torch, .wall_torch, .frost_bowl => false,
@@ -417,7 +413,6 @@ pub const Stance = struct {
     deck: ?f32 = null,
     on: ?struct { ground: *const terrain.Ground, at: V } = null,
 
-    // Solids on the same slope still block. A ledge separates bodies from solids below.
     pub fn meets(s: Stance, top: f32, x: f32, z: f32) bool {
         if (s.deck) |height| return top > floor_y + height;
         const on = s.on orelse return true;
@@ -852,8 +847,8 @@ pub fn spawnOf(p: placement.Placement) Spawn {
             .lean = p.lean,
             .direction = p.lean_dir,
         },
-        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .corruptor => {},
-        .fungal_brawler => spawn.brawler = .{ .seed = p.seed, .style = p.style },
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_shambler => {},
+        .fungal_oaf, .fungal_ravager => spawn.brawler = .{ .seed = p.seed, .style = p.style },
         .fungal_warden => spawn.fungal = .{ .size = p.scale, .seed = p.seed, .style = p.style },
     }
     return spawn;

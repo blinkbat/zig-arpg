@@ -166,7 +166,7 @@ pub fn fingerprint(g: *const sim.Game, area: *arena.Arena) u64 {
     const boulders = area.dropBoulders();
     const kegs = area.kegs();
     const ladders = area.groundMap().ladders.constSlice();
-    return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders), elements(kegs), elements(ladders) }));
+    return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders), elements(kegs), elements(area.fragile()), elements(area.loaded_layout.plants.items), elements(ladders), elements(area.braziers()) }));
 }
 
 test "cached empty trails, cooldowns and fittings retain the full replay digest" {
@@ -201,6 +201,22 @@ test "cached replay effects and recovery preserve stale fields and signed zero" 
         ends[ends.len - 1] = 1;
         try std.testing.expectEqual(digestItems(ends), elements(ends));
     }
+}
+
+test "replay fingerprints track both extinguishing a fire and its fading heat" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .brazier, .x = 0, .z = -3 });
+    const area = try @import("game_fixture.zig").loadedArena(&map);
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    const lit = fingerprint(&g, area);
+    area.setBurning(0, false);
+    const extinguished = fingerprint(&g, area);
+    try std.testing.expect(lit != extinguished);
+    area.advanceFires(sim_time.tick);
+    try std.testing.expect(extinguished != fingerprint(&g, area));
 }
 
 test "replay fingerprints track a ladder dropping without moving the player" {
@@ -251,11 +267,12 @@ const Player = struct {
     held: Input = .{},
 
     const presses = [_]Input.Field{.attack} ** 8 ++ [_]Input.Field{.heavy} ** 4 ++ [_]Input.Field{.roll} ** 3 ++
-        [_]Input.Field{ .parry, .cycle_target, .flick_target, .drink_flask, .interact } ++ Input.toggled_presses;
+        [_]Input.Field{ .parry, .cycle_target, .flick_target, .use_item, .interact, .cycle_item } ++ Input.toggled_presses;
 
     comptime {
         var covered = std.EnumSet(Input.Field).initMany(&presses);
         covered.insert(.guard_pressed);
+        covered.insert(.first_item);
         for (Input.latched_presses) |field| std.debug.assert(covered.contains(field));
         for (Input.combat_presses) |press| std.debug.assert(covered.contains(press.field));
     }
@@ -317,7 +334,7 @@ fn seedGame(g: *sim.Game, area: *const arena.Arena, seed: u64) void {
 pub fn record(map: *const world.World, seed: u64, trace: []u64) !void {
     const area = try arena.Arena.playable(map, null);
     defer area.destroy();
-    var phase = driver.new_game_phase;
+    var phase = driver.startPhase(driver.new_game_phase, area);
     var g = driver.freshGame(phase, area);
     defer g.deinit();
     seedGame(&g, area, seed);
@@ -437,6 +454,24 @@ test "foe attacks replay to the same state on every tick" {
     try std.testing.expectEqual(std.enums.values(imp.Move).len, moves.count());
 }
 
+test "a regal slime teleport replays to the same state on every tick" {
+    const Warp = @import("slime.zig").Warp;
+    var traces: [2][visit_ticks]u64 = undefined;
+    for (&traces) |*trace| {
+        const area = try arena.testArena();
+        defer area.destroy();
+        var g = foeEncounter(.regal_slime, 2.4, null, area);
+        defer g.deinit();
+        const from = g.foes[0].pos;
+        for (trace) |*mark| {
+            g.update(.{}, area);
+            mark.* = fingerprint(&g, area);
+        }
+        try std.testing.expect(calc.distXZ(from, g.foes[0].pos) > 3.5 and g.foes[0].warp.wait > Warp.cooldown / 2);
+    }
+    try expectSameReplay("regal_teleport", &traces[0], &traces[1]);
+}
+
 test "regal slime retreat and healing replay to the same state on every tick" {
     var traces: [2][visit_ticks]u64 = undefined;
     for (&traces) |*trace| {
@@ -445,6 +480,7 @@ test "regal slime retreat and healing replay to the same state on every tick" {
         var g = foeEncounter(.regal_slime, 4.2, null, area);
         defer g.deinit();
         const caster = &g.foes[0];
+        caster.warp.wait = @import("slime.zig").Warp.cooldown;
         const ally = &g.foes[1];
         ally.* = .spawn(.slime, caster.pos.add(v(1.6, 0, 0)));
         ally.ai = .idle_neutral;

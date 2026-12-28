@@ -46,7 +46,7 @@ pub const Title = struct {
 
     const fade_in: f32 = 0.85;
     const fade_out_start: f32 = 3;
-    const fade_out_end: f32 = 4.25;
+    pub const fade_out_end: f32 = 4.25;
 
     pub fn reveal(title: Title) f32 {
         return calc.ramp(title.age, 0, fade_in);
@@ -222,7 +222,7 @@ pub const Runtime = struct {
     current_area: ?usize = null,
     area_crossing: ?struct { index: usize, remaining: f32 } = null,
 
-    pub const area_settle_seconds: f32 = 0.5;
+    pub const area_settle_seconds: f32 = 1.5;
 
     pub fn resetLocationTracking(rt: *Runtime) void {
         rt.grounded_position = null;
@@ -256,7 +256,7 @@ pub const Runtime = struct {
             return;
         }
         rt.area_crossing.?.remaining -= dt;
-        if (rt.area_crossing.?.remaining > 0) return;
+        if (rt.area_crossing.?.remaining > 0 or rt.title != null) return;
         rt.current_area = index;
         rt.area_crossing = null;
         rt.showArea(w, index);
@@ -598,6 +598,7 @@ pub const Runtime = struct {
         const previous = rt.grounded_position;
         const pos = LocationPoint{ x, z };
         const area = w.areas.containing(pos);
+        if (scene) |play| play.hero.local_weather.advanceBasin(dt, w.areas.atmosphere(area) == .murkwater);
         if (grounded) {
             rt.grounded_position = pos;
             rt.trackArea(w, area, dt);

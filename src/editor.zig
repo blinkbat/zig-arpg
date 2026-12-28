@@ -28,7 +28,6 @@ const kindFields = editor_fields.kindFields;
 const Record = editor_history.Record;
 const Header = editor_history.Header;
 const LookChange = editor_history.LookChange;
-const Entry = editor_history.Entry;
 const terrain = arena.terrain;
 const World = world.World;
 const Placement = map_placement.Placement;
@@ -71,15 +70,6 @@ pub const CellCopy = struct {
     }
 };
 
-// Owns `present` even on failure.
-pub fn appearing(present: []Record) !Entry {
-    const empty = gpa.alloc(Record, present.len) catch |err| {
-        gpa.free(present);
-        return err;
-    };
-    for (present, empty) |r, *o| o.* = .{ .id = r.id, .placement = null };
-    return .{ .before = empty, .after = present };
-}
 pub const ActorOwner = enum { view, game };
 
 pub fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
@@ -93,16 +83,17 @@ pub fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
 pub const Armed = union(enum) {
     none,
     kind: Kind,
-    brawler: @import("generation.zig").FungalBrawler.Head,
     favorite: usize,
     start,
     floor,
+    map_options,
     skybox,
     ground,
     eraser,
     water: terrain.WaterKind,
     shallows: terrain.WaterKind,
     cover: terrain.Cover,
+    relief: terrain.Relief,
     area_border,
 
     pub fn paints(a: Armed) bool {
@@ -110,7 +101,7 @@ pub const Armed = union(enum) {
     }
 
     pub fn brushes(a: Armed) bool {
-        return a == .ground or a == .cover or a == .shallows or a == .eraser;
+        return a == .ground or a == .cover or a == .relief or a == .shallows or a == .eraser;
     }
 
     pub fn drawsLocation(a: Armed) bool {
@@ -120,20 +111,12 @@ pub const Armed = union(enum) {
     pub fn paletteKind(a: Armed) ?Kind {
         return switch (a) {
             .kind => |kind| kind,
-            .brawler => .fungal_brawler,
-            else => null,
-        };
-    }
-
-    pub fn paletteStyle(a: Armed) ?@import("generation.zig").Style {
-        return switch (a) {
-            .brawler => |head| .{ .fungal_brawler = .{ .head = head } },
             else => null,
         };
     }
 
     pub fn drivesPanel(a: Armed) bool {
-        return a == .floor or a == .skybox or a == .area_border or a.paints() or a.drawsLocation();
+        return a == .floor or a == .map_options or a == .skybox or a == .area_border or a.paints() or a.drawsLocation();
     }
 };
 
@@ -219,7 +202,6 @@ pub const Editor = struct {
     saved_doors: DoorList(SavedDoor) = .{},
     store: world_store.Store = .{ .root = null },
     favorites: editor_favorites.Library = .{},
-    dirty: bool = false,
     preview_night: bool = false,
     sky_preview_night: bool = false,
     history: editor_history.History = .{},
@@ -252,6 +234,7 @@ pub const Editor = struct {
     brush: Brush = .{},
     ground: terrain.Ground,
     ground_stale: bool = true,
+    relief_stale: bool = false,
     stroke: ?editor_history.Stroke = null,
     stroke_buffer: ?*terrain.Grid = null,
     erased: std.ArrayListUnmanaged(Record) = .{},
@@ -260,8 +243,13 @@ pub const Editor = struct {
     footing_of: ?editor_placement.FootingEdit = null,
     ghost_footing: jitter.Standing = .{},
     ghost_footing_of: ?editor_placement.FootingOf = null,
+    wall_targets: editor_placement.WallTargets = .{},
 
     const SavedDoor = struct { id: u32, name: map_names.Name };
+
+    pub fn dirty(e: *const Editor) bool {
+        return e.history.saved_revision != e.history.map_revision;
+    }
 
     pub fn init(store_root: ?std.fs.Dir) Editor {
         return .{ .store = .{ .root = store_root }, .ground = undefined };
@@ -342,7 +330,10 @@ pub const Editor = struct {
         if (e.ground_stale) {
             e.ground.buildEditorSurface(&e.map);
             e.ground_stale = false;
+        } else if (e.relief_stale) {
+            e.ground.refreshRelief(&e.map.terrain);
         }
+        e.relief_stale = false;
         return &e.ground;
     }
 
@@ -393,7 +384,14 @@ pub const Editor = struct {
     pub const wetOr = editor_placement.wetOr;
 
     pub fn header(e: *const Editor) Header {
-        return .{ .floor_w = e.map.floor_w, .floor_d = e.map.floor_d, .start = e.map.start, .skybox = e.map.skybox };
+        return .{
+            .floor_w = e.map.floor_w,
+            .floor_d = e.map.floor_d,
+            .start = e.map.start,
+            .climate = e.map.climate,
+            .options = e.map.options,
+            .skybox = e.map.skybox,
+        };
     }
 
     pub fn setHeader(e: *Editor, h: Header) !void {
@@ -412,6 +410,8 @@ pub const Editor = struct {
         e.map.floor_w = h.floor_w;
         e.map.floor_d = h.floor_d;
         e.map.start = h.start;
+        e.map.climate = h.climate;
+        e.map.options = h.options;
         e.map.skybox = h.skybox;
     }
 
@@ -443,7 +443,7 @@ pub const Editor = struct {
     }
 
     fn recordChange(e: *Editor, id: u32, kind: map_placement.Kind, material_only: bool) void {
-        e.placement_serial +%= 1;
+        if (!material_only) e.placement_serial +%= 1;
         if (arena.PlacementCap.of(kind)) |cap| {
             if (actorOwner(cap) != null or arena.litKind(kind)) e.actor_serial +%= 1;
         }
@@ -456,7 +456,7 @@ pub const Editor = struct {
     }
 
     pub fn sceneRevision(e: *const Editor) editor_history.SceneRevision {
-        return .{ .geometry = .{ .placements = e.placement_serial, .ground = e.ground.serial }, .actors = e.actor_serial, .start = e.map.start };
+        return .{ .geometry = .{ .placements = e.placement_serial, .ground = e.ground.serial }, .cuts = e.cuts_serial, .actors = e.actor_serial, .start = e.map.start };
     }
 
     pub fn selected(e: *const Editor, id: u32) bool {
@@ -550,6 +550,7 @@ pub const Editor = struct {
     }
 
     pub const editedRecords = editor_transactions.editedRecords;
+    pub const snapshotRecords = editor_transactions.snapshot;
     pub const placementOrder = editor_transactions.placementOrder;
     pub const replacePresent = editor_transactions.replacePresent;
     pub const pruneSelection = editor_transactions.pruneSelection;
@@ -716,6 +717,7 @@ pub const Editor = struct {
     pub const setMapTitle = editor_files.setMapTitle;
     pub const newMap = editor_files.newMap;
     pub const open = editor_files.open;
+    pub const openChecked = editor_files.openChecked;
     pub const rememberDoorNames = editor_files.rememberDoorNames;
     pub const renamedDoors = editor_files.renamedDoors;
     pub const canRenameFile = editor_files.canRenameFile;

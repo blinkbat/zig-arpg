@@ -52,7 +52,6 @@ fn writeMap(w: *const World, dir: std.fs.Dir, path: []const u8, publication: Pub
     try publishFile(dir, path, w, map_format.write, max_bytes, publication);
 }
 
-// Refuse saves over unreadable files.
 pub fn unreadableOnDisk(file_name: []const u8, err: anyerror) bool {
     if (err == error.FileNotFound) return false;
     std.log.warn("unreadable {s} ({s}); it will not be overwritten", .{ file_name, @errorName(err) });
@@ -71,21 +70,45 @@ fn writeJson(value: anytype, out: anytype) !void {
 pub fn publishFile(dir: std.fs.Dir, path: []const u8, context: anytype, comptime fill: anytype, limit: u64, publication: Publication) !void {
     var file = try dir.atomicFile(path, .{});
     defer file.deinit();
-    try fillAtomic(&file, context, fill, limit);
+    try fillAtomic(&file, file.file.writer(), context, fill, limit);
     try finishFile(&file, publication);
 }
 
-fn fillAtomic(file: *std.fs.AtomicFile, context: anytype, comptime fill: anytype, limit: u64) !void {
-    var buffered = std.io.bufferedWriter(file.file.writer());
+fn fillAtomic(file: *std.fs.AtomicFile, writer: anytype, context: anytype, comptime fill: anytype, limit: u64) !void {
+    var buffered = std.io.bufferedWriter(writer);
     try fill(context, buffered.writer());
     try buffered.flush();
     if (try file.file.getEndPos() > limit) return error.FileTooBig;
 }
 
+const Hasher = std.crypto.hash.Blake3;
+const Digest = [Hasher.digest_length]u8;
+
+fn digest(bytes: []const u8) Digest {
+    var result: Digest = undefined;
+    Hasher.hash(bytes, &result, .{});
+    return result;
+}
+
+fn stageFile(file: *std.fs.AtomicFile, context: anytype, comptime fill: anytype, limit: u64) !Digest {
+    var hash = Hasher.init(.{});
+    var output = std.io.multiWriter(.{ file.file.writer(), hash.writer() });
+    try fillAtomic(file, output.writer(), context, fill, limit);
+    var result: Digest = undefined;
+    hash.final(&result);
+    return result;
+}
+
 fn finishFile(file: *std.fs.AtomicFile, publication: Publication) !void {
     if (publication == .replace) return file.finish();
-    file.file.close();
-    file.file_open = false;
+    if (file.file_open) {
+        file.file.close();
+        file.file_open = false;
+    }
+    return publishNew(file);
+}
+
+fn publishNew(file: *std.fs.AtomicFile) !void {
     if (builtin.os.tag == .windows) {
         const windows = std.os.windows;
         const source = try windows.sliceToPrefixedFileW(file.dir.fd, &file.tmp_path_buf);
@@ -94,7 +117,94 @@ fn finishFile(file: *std.fs.AtomicFile, publication: Publication) !void {
         file.file_exists = false;
     } else {
         try std.posix.linkat(file.dir.fd, &file.tmp_path_buf, file.dir.fd, file.dest_basename, 0);
+        file.dir.deleteFile(&file.tmp_path_buf) catch return;
+        file.file_exists = false;
     }
+}
+
+fn retireFile(dir: std.fs.Dir, path: []const u8, original: Digest) !void {
+    var old = try dir.atomicFile(path, .{});
+    defer old.deinit();
+    try moveAside(&old);
+    try finishChange(&old, path, original, null);
+}
+
+fn moveAside(old: *std.fs.AtomicFile) !void {
+    old.file.close();
+    old.file_open = false;
+    if (builtin.os.tag != .windows) {
+        const probe = old.tmp_path_buf ++ ".link".*;
+        try std.posix.linkat(old.dir.fd, &old.tmp_path_buf, old.dir.fd, &probe, 0);
+        try old.dir.deleteFile(&probe);
+    }
+    try old.dir.rename(old.dest_basename, &old.tmp_path_buf);
+}
+
+fn retainBackup(backup: *std.fs.AtomicFile, path: []const u8, err: anyerror) void {
+    backup.file_exists = false;
+    std.log.warn("Cannot restore {s} ({s}). Original kept beside it as {s}", .{ path, @errorName(err), &backup.tmp_path_buf });
+}
+
+fn finishChange(old: *std.fs.AtomicFile, path: []const u8, original: Digest, replacement: ?*std.fs.AtomicFile) !void {
+    changeUnmodified(old, original, replacement) catch |err| {
+        publishNew(old) catch |restore_error| {
+            retainBackup(old, path, restore_error);
+            return error.LinkRollbackFailed;
+        };
+        return err;
+    };
+}
+
+fn fileDigest(dir: std.fs.Dir, path: []const u8) !Digest {
+    var file = try dir.openFile(path, .{});
+    defer file.close();
+    var hash = Hasher.init(.{});
+    var buffer: [16384]u8 = undefined;
+    while (true) {
+        const n = try file.read(&buffer);
+        if (n == 0) break;
+        hash.update(buffer[0..n]);
+    }
+    var result: Digest = undefined;
+    hash.final(&result);
+    return result;
+}
+
+fn changeUnmodified(old: *std.fs.AtomicFile, original: Digest, replacement: ?*std.fs.AtomicFile) !void {
+    const current = try fileDigest(old.dir, &old.tmp_path_buf);
+    if (!std.mem.eql(u8, &original, &current)) return error.LinkedFileChanged;
+    if (replacement) |file| return finishFile(file, .create);
+    try old.dir.deleteFile(&old.tmp_path_buf);
+    old.file_exists = false;
+}
+
+test "a map edited during rename survives retirement" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = "test_source.world";
+    try tmp.dir.writeFile(.{ .sub_path = path, .data = "outside edit" });
+    try std.testing.expectError(error.LinkedFileChanged, retireFile(tmp.dir, path, digest("original")));
+    var bytes: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("outside edit", try tmp.dir.readFile(path, &bytes));
+}
+
+test "a failed rename rollback keeps both the competing file and the backup" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = "test_conflict.world";
+    var old = try tmp.dir.atomicFile(path, .{});
+    const backup = old.tmp_path_buf;
+    {
+        defer old.deinit();
+        try old.file.writeAll("outside edit");
+        old.file.close();
+        old.file_open = false;
+        try tmp.dir.writeFile(.{ .sub_path = path, .data = "competing map" });
+        try std.testing.expectError(error.LinkRollbackFailed, finishChange(&old, path, digest("original"), null));
+    }
+    var bytes: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("outside edit", try tmp.dir.readFile(&backup, &bytes));
+    try std.testing.expectEqualStrings("competing map", try tmp.dir.readFile(path, &bytes));
 }
 
 pub fn storeDir(root: ?std.fs.Dir, sub: []const u8, create: bool) !std.fs.Dir {
@@ -116,8 +226,9 @@ fn appDataDir(create: bool) !std.fs.Dir {
 
 pub const FileUpdate = struct {
     path: []const u8,
-    before: ?std.fs.AtomicFile,
+    before: ?struct { file: std.fs.AtomicFile, original: Digest },
     after: std.fs.AtomicFile,
+    published: Digest,
 
     pub fn json(dir: std.fs.Dir, path: []const u8, original: []const u8, value: anytype, limit: u64) !FileUpdate {
         return stage(dir, path, original, value, writeJson, limit);
@@ -128,50 +239,53 @@ pub const FileUpdate = struct {
         errdefer gpa.free(owned);
         var after = try dir.atomicFile(owned, .{});
         errdefer after.deinit();
-        try fillAtomic(&after, value, fill, limit);
-        var before: ?std.fs.AtomicFile = null;
-        errdefer if (before) |*backup| backup.deinit();
-        if (original) |bytes| {
-            before = try dir.atomicFile(owned, .{});
-            try before.?.file.writeAll(bytes);
-        }
-        return .{ .path = owned, .before = before, .after = after };
+        const published = try stageFile(&after, value, fill, limit);
+        return .{
+            .path = owned,
+            .before = if (original) |bytes| .{ .file = try dir.atomicFile(owned, .{}), .original = digest(bytes) } else null,
+            .after = after,
+            .published = published,
+        };
     }
 
     pub fn deinit(update: *FileUpdate) void {
-        if (update.before) |*backup| backup.deinit();
+        if (update.before) |*backup| backup.file.deinit();
         update.after.deinit();
         gpa.free(update.path);
     }
 
     pub fn publish(update: *FileUpdate) !void {
-        const backup = if (update.before) |*file| file else return finishFile(&update.after, .create);
-        {
-            const original = try backup.dir.openFile(&backup.tmp_path_buf, .{});
-            defer original.close();
-            const current = try backup.dir.openFile(backup.dest_basename, .{});
-            defer current.close();
-            var a: [16384]u8 = undefined;
-            var b: [a.len]u8 = undefined;
-            while (true) {
-                const n = try original.readAll(&a);
-                if (n != try current.readAll(&b) or !std.mem.eql(u8, a[0..n], b[0..n])) return error.LinkedFileChanged;
-                if (n < a.len) break;
-            }
-        }
-        try update.after.finish();
+        const backup = if (update.before) |*old| old else return finishFile(&update.after, .create);
+        try moveAside(&backup.file);
+        try finishChange(&backup.file, update.path, backup.original, &update.after);
     }
 
     pub fn restore(update: *FileUpdate) !void {
-        if (update.before) |*backup| {
-            backup.finish() catch |err| {
-                std.log.warn("Cannot restore {s} ({s}). Original kept beside it as {s}", .{ update.path, @errorName(err), &backup.tmp_path_buf });
-                backup.file_exists = false;
-                return err;
-            };
-        } else try update.after.dir.deleteFile(update.after.dest_basename);
+        errdefer |err| if (update.before) |*backup| retainBackup(&backup.file, update.path, err);
+        try retireFile(update.after.dir, update.after.dest_basename, update.published);
+        if (update.before) |*backup| try finishFile(&backup.file, .create);
     }
 };
+
+test "rollback leaves a concurrent edit in place and retains any original backup" {
+    for ([_]?[]const u8{ null, "original" }) |original| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const path = "test_link.json";
+        if (original) |bytes| try tmp.dir.writeFile(.{ .sub_path = path, .data = bytes });
+        var update = try FileUpdate.stage(tmp.dir, path, original, .{ .new = true }, writeJson, 256);
+        const backup = if (update.before) |old| old.file.tmp_path_buf else null;
+        {
+            defer update.deinit();
+            try update.publish();
+            try tmp.dir.writeFile(.{ .sub_path = path, .data = "outside edit" });
+            try std.testing.expectError(error.LinkedFileChanged, update.restore());
+        }
+        var bytes: [32]u8 = undefined;
+        try std.testing.expectEqualStrings("outside edit", try tmp.dir.readFile(path, &bytes));
+        if (backup) |name| try std.testing.expectEqualStrings(original.?, try tmp.dir.readFile(&name, &bytes));
+    }
+}
 
 pub const Store = struct {
     root: ?std.fs.Dir,
@@ -306,13 +420,15 @@ pub const Store = struct {
         var dest_buf: Path = undefined;
         const dest_path = try relative(&dest_buf, dest);
         if (builtin.is_test and (!isTestMap(source_path) or !isTestMap(dest_path))) return error.TestsWriteOnlyTestMaps;
-        if (renamed != null) {
+        const original = if (renamed != null) blk: {
             if (try s.contains(dest)) return error.MapNameInUse;
-            dir.access(source_path, .{}) catch |err| switch (err) {
+            const bytes = dir.readFileAlloc(gpa, source_path, max_bytes) catch |err| switch (err) {
                 error.FileNotFound => return error.MapFileMissing,
                 else => return err,
             };
-        }
+            defer gpa.free(bytes);
+            break :blk digest(bytes);
+        } else null;
 
         var updates: std.ArrayListUnmanaged(FileUpdate) = .{};
         defer {
@@ -329,7 +445,7 @@ pub const Store = struct {
 
         var saved = try dir.atomicFile(dest_path, .{ .make_path = true });
         defer saved.deinit();
-        try fillAtomic(&saved, w, map_format.write, max_bytes);
+        const published_map = try stageFile(&saved, w, map_format.write, max_bytes);
         if (renamed != null) finishFile(&saved, .create) catch |err| switch (err) {
             error.PathAlreadyExists => return error.MapNameInUse,
             else => return err,
@@ -341,10 +457,10 @@ pub const Store = struct {
                 update.publish() catch |err| break :blk err;
                 done.* += 1;
             };
-            break :blk if (renamed != null) dir.deleteFile(source_path) else saved.finish();
+            break :blk if (original) |expected| retireFile(dir, source_path, expected) else saved.finish();
         };
         result catch |err| {
-            var rollback_failed = false;
+            var rollback_failed = err == error.LinkRollbackFailed;
             var i: usize = batches.len;
             while (i > 0) {
                 i -= 1;
@@ -353,7 +469,7 @@ pub const Store = struct {
                     rollback_failed = true;
                 };
             }
-            if (renamed != null and !rollback_failed) dir.deleteFile(dest_path) catch {
+            if (renamed != null and !rollback_failed) retireFile(dir, dest_path, published_map) catch {
                 rollback_failed = true;
             };
             return if (rollback_failed) error.LinkRollbackFailed else err;

@@ -106,6 +106,7 @@ pub const HitEffect = struct {
     spray: usize,
     spray_power: f32,
     stain: f32,
+    element: ?arena.Element = null,
 };
 
 pub const Feedback = enum {

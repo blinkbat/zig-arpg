@@ -15,6 +15,23 @@ const scatter = calc.scatter;
 
 pub const frameOf = melee.groundFrame;
 
+pub fn blendRig(a: anytype, b: @TypeOf(a), t: f32) @TypeOf(a) {
+    const T = @TypeOf(a);
+    if (T == f32) return lerp(a, b, t);
+    if (T == V) return a.lerp(b, t);
+    var out: T = undefined;
+    switch (@typeInfo(T)) {
+        .array => for (&out, a, b) |*o, x, y| {
+            o.* = blendRig(x, y, t);
+        },
+        .@"struct" => |info| inline for (info.fields) |field| {
+            @field(out, field.name) = blendRig(@field(a, field.name), @field(b, field.name), t);
+        },
+        else => @compileError("unsupported rig field " ++ @typeName(T)),
+    }
+    return out;
+}
+
 pub const Map = struct {
     uv_scale: f32 = 1,
     frame: paper.Frame,
@@ -58,14 +75,18 @@ pub fn framed(p: Figure, frame: paper.Frame) Figure {
 pub const Slice = struct { at: V, w: f32, h: f32, shade: f32 = 1 };
 
 pub fn loft(p: Figure, slices: []const Slice, up: V, comptime sides: usize, color: u24, salt: usize, rough: f32) void {
-    loftRings(p, slices, up, sides, color, salt, rough, false);
+    _ = loftRings(p, slices, up, sides, color, salt, rough, false, null);
 }
 
 pub fn limb(p: Figure, slices: []const Slice, up: V, comptime sides: usize, color: u24, salt: usize, rough: f32) void {
-    loftRings(p, slices, up, sides, color, salt, rough, true);
+    _ = loftRings(p, slices, up, sides, color, salt, rough, true, null);
 }
 
-fn loftRings(p: Figure, slices: []const Slice, up: V, comptime sides: usize, color: u24, salt: usize, rough: f32, comptime follow: bool) void {
+pub fn limbFrom(p: Figure, socket: anytype, slices: []const Slice, up: V, color: u24, salt: usize, rough: f32) [socket.len]V {
+    return loftRings(p, slices, up, socket.len, color, salt, rough, true, socket);
+}
+
+fn loftRings(p: Figure, slices: []const Slice, up: V, comptime sides: usize, color: u24, salt: usize, rough: f32, comptime follow: bool, socket: ?*const [sides]V) [sides]V {
     var previous: [sides]V = undefined;
     var tangent: V = undefined;
     var axis = up;
@@ -82,6 +103,10 @@ fn loftRings(p: Figure, slices: []const Slice, up: V, comptime sides: usize, col
             tangent = z;
             axis = y;
         }
+        if (j == 0) if (socket) |edge| {
+            previous = edge.*;
+            continue;
+        };
         const x = cross(y, z);
         var ring = paper.section(sides, slice.at, x, y, slice.w, slice.h);
         for (&ring, 0..) |*at, i| at.* = slice.at.lerp(at.*, p.map.worn(salt + 13 * j + i, rough));
@@ -90,9 +115,10 @@ fn loftRings(p: Figure, slices: []const Slice, up: V, comptime sides: usize, col
             const tint = lerp(1, slice.shade, 0.5 + 0.5 * p.map.facet_contrast);
             p.quad(previous[i], previous[k], ring[k], ring[i], paper.tintHex(color, tint * p.map.worn(salt + 29 * j + 3 * i, 0.30 * p.map.facet_contrast)));
         }
-        if (j + 1 == slices.len) p.fan(slice.at, &ring, paper.tintHex(color, 0.5));
+        if (j + 1 == slices.len and socket == null) p.fan(slice.at, &ring, paper.tintHex(color, 0.5));
         previous = ring;
     }
+    return previous;
 }
 
 pub const Blob = struct { center: V = v(0, 0, 0), radii: V, salt: usize, rough: f32 = 0.2, contrast: f32 = 0.2 };

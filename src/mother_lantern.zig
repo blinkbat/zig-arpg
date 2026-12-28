@@ -54,9 +54,7 @@ pub const Timing = struct {
     weapon: ?enum { claw, point } = null,
     // Maximum target angle from facing, in degrees.
     facing: f32 = 180,
-    // Selected by range and facing.
     regular: bool = false,
-    // Recovery interval with bonus damage to the soft or stuck tail.
     opening: ?struct { from: f32, until: f32, stuck: bool } = null,
 };
 
@@ -106,7 +104,6 @@ pub fn fastFrom(move: Move) f32 {
 
 pub const Beat = union(enum) {
     rest,
-    // Both phases use t from 0 to 1.
     windup: struct { move: Move, t: f32 },
     recover: struct { move: Move, t: f32 },
     reeling,
@@ -116,7 +113,6 @@ pub const Beat = union(enum) {
 
 pub const Cue = struct {
     beat: Beat = .rest,
-    // Resting tail side and striking claw side.
     tail: f32 = 1,
     claw: f32 = 1,
     // Snap or stab target in body space.
@@ -185,7 +181,6 @@ pub const Rig = struct {
     brace: f32 = 0,
     slack: f32 = 0,
     droop: f32 = 0,
-    // Goo filling the mouth.
     throat: f32 = 0,
     gulp: f32 = 0,
     drip: f32 = 0,
@@ -195,21 +190,7 @@ pub const Rig = struct {
     pub fn mix(a: Rig, b: Rig, t: f32) Rig {
         if (t <= 0) return a;
         if (t >= 1) return b;
-        var out: Rig = undefined;
-        inline for (@typeInfo(Rig).@"struct".fields) |field| {
-            const x = @field(a, field.name);
-            const y = @field(b, field.name);
-            @field(out, field.name) = switch (field.type) {
-                f32 => lerp(x, y, t),
-                V => x.lerp(y, t),
-                else => joints: {
-                    var points: field.type = undefined;
-                    for (&points, x, y) |*joint, from, to| joint.* = from.lerp(to, t);
-                    break :joints points;
-                },
-            };
-        }
-        return out;
+        return creature_figure.blendRig(a, b, t);
     }
 
     pub fn aimed(r: Rig) V {
@@ -931,7 +912,7 @@ fn sweepShare(t: f32) f32 {
 }
 
 pub const resting_bulb_power: f32 = 15;
-pub const Glow = struct { at: V, color: u24, power: f32, reach: f32, halo: f32, casts: bool = false };
+const Glow = paper.Glow;
 const eye_sides = [_]f32{ -1, 1 };
 const WeaponTips = [3]V;
 pub const glow_count = bulbs.len + eye_sides.len + @typeInfo(WeaponTips).array.len + 1;

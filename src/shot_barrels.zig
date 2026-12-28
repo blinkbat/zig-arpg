@@ -1,7 +1,6 @@
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const capture_image = @import("capture.zig");
-const editor = @import("editor.zig");
 const lighting = @import("lighting.zig");
 const map_bundle = @import("map_bundle.zig");
 const play_camera = @import("play_camera.zig");
@@ -77,12 +76,8 @@ fn captureEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, m
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
     try session.enter(map, map_bundle.barrel_fixture, renderer, looks, area, false);
-    const keg = map.placements.items[editor.firstOfKind(map.placements.items, .explosive_barrel) orelse return error.MissingBarrel];
-    session.editor.select(keg.id, false);
-    session.editor.focus();
-    session.editor.orbit.dist = 7;
+    try session.focusFixture(.explosive_barrel, 7, error.MissingBarrel);
     session.panel.tab = .look;
-    session.look.selectModel(.explosive_barrel);
     session.look.setIsolated(true);
     try session.shootFixture(renderer, viewer, font, area, "barrels-editor.png");
 }

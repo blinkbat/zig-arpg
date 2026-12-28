@@ -17,7 +17,6 @@ const v = V.init;
 const vm = rl.math;
 const tau = std.math.tau;
 
-// The authored figure is shrunk and hung higher so the tendrils trail well clear of the floor.
 pub const scale: f32 = 0.78;
 pub const lift: f32 = 0.45;
 const sac_center_y: f32 = 1.33;

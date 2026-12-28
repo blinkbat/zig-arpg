@@ -8,6 +8,7 @@ const gpa = std.heap.page_allocator;
 const map_settings = @import("map_settings.zig");
 const world = @import("world.zig");
 const Skybox = map_settings.Skybox;
+const Options = map_settings.Options;
 const World = world.World;
 const placement = @import("placement.zig");
 const FoeAI = placement.FoeAI;
@@ -25,6 +26,7 @@ const max_missing = placement.max_missing;
 const within = placement.within;
 const limits = placement.limits;
 const accepted = placement.accepted;
+const retired_brawler = @import("retired_brawler.zig");
 const map_items = @import("map_items.zig");
 const lootTag = map_items.lootTag;
 const Loot = map_items.Loot;
@@ -154,7 +156,7 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
     switch (field) {
         inline .weather, .night_weather => |f| {
             const value = try parseName(LocalWeather)(text);
-            if (f == .weather and value == .moonbeams) return error.UnknownOption;
+            if (f == .weather and !value.allowedByDay()) return error.UnknownOption;
             @field(p, @tagName(f)) = value;
         },
         .path => {
@@ -221,7 +223,11 @@ fn readTailoring(p: *Placement, key: []const u8, text: []const u8) !void {
         &retired
     else for (wardrobe.tailoredParts(p.kind)) |part| {
         if (std.mem.eql(u8, partKey(part), key[0..dot])) break p.tailoring.at(part);
-    } else return error.UnknownField;
+    } else switch (retired_brawler.partOf(key[0..dot], wardrobe.tailoredParts(p.kind))) {
+        .part => |part| p.tailoring.at(part),
+        .dropped => &retired,
+        .unknown => return error.UnknownField,
+    };
     inline for (comptime std.meta.fieldNames(wardrobe.Material)) |name| if (std.mem.eql(u8, key[dot + 1 ..], comptime styleKey(name))) {
         const field = &@field(t.values, name);
         field.* = switch (@TypeOf(field.*)) {
@@ -247,6 +253,49 @@ fn readStyle(p: *Placement, key: []const u8, text: []const u8) !void {
             return error.UnknownField;
         },
     }
+}
+
+fn writeOptions(o: Options, out: anytype) !void {
+    if (std.meta.eql(o, Options{})) return;
+    try out.print(keyed(.options, "cycle={s}"), .{@tagName(o.cycle)});
+    if (o.hour) |hour| try out.print(" hour={d}", .{hour});
+    if (o.day_minutes != Options.default_minutes) try out.print(" dayMinutes={d}", .{o.day_minutes});
+    if (o.weather != .map) try out.print(" weather={s}", .{@tagName(o.weather)});
+    if (o.night_weather != .map) try out.print(" nightWeather={s}", .{@tagName(o.night_weather)});
+    try out.writeByte('\n');
+}
+
+fn readOptions(tokens: *std.mem.TokenIterator(u8, .any)) ParseError!Options {
+    const Key = enum { cycle, hour, dayMinutes, weather, nightWeather };
+    var seen = std.EnumSet(Key).initEmpty();
+    var o = Options{};
+    while (tokens.next()) |pair| {
+        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse return error.MissingValue;
+        const key = std.meta.stringToEnum(Key, pair[0..eq]) orelse return error.UnknownField;
+        if (seen.contains(key)) return error.ExtraValue;
+        seen.insert(key);
+        const value = pair[eq + 1 ..];
+        if (value.len == 0) return error.MissingValue;
+        switch (key) {
+            .cycle => o.cycle = try parseName(Options.Cycle)(value),
+            .hour => {
+                const hour = try std.fmt.parseInt(u8, value, 10);
+                if (hour > 23) return error.ValueOutOfRange;
+                o.hour = hour;
+            },
+            .dayMinutes => {
+                o.day_minutes = try std.fmt.parseFloat(f32, value);
+                if (!within(Options.minutes_range, o.day_minutes)) return error.ValueOutOfRange;
+            },
+            .weather => {
+                o.weather = try parseName(LocalWeather)(value);
+                if (!o.weather.allowedByDay()) return error.UnknownOption;
+            },
+            .nightWeather => o.night_weather = try parseName(LocalWeather)(value),
+        }
+    }
+    if (seen.count() == 0) return error.MissingValue;
+    return o;
 }
 
 fn writeSkybox(s: Skybox, out: anytype) !void {
@@ -277,6 +326,7 @@ pub fn write(w: *const World, out: anytype) !void {
     if (w.name.len > 0) try out.print(keyed(.name, "{s}\n"), .{w.name.constSlice()});
     try out.print(keyed(.floor, "{d} {d}\n"), .{ w.floor_w, w.floor_d });
     if (w.climate != .clear) try out.print(keyed(.climate, "{s}\n"), .{@tagName(w.climate)});
+    try writeOptions(w.options, out);
     try writeSkybox(w.skybox, out);
     try out.print(keyed(.start, "{d} {d} {d}\n"), .{ w.start.x, w.start.z, w.start.yaw });
     inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
@@ -348,7 +398,7 @@ pub const ParseError = error{
     Overflow,
 };
 
-pub const Header = enum { version, name, floor, climate, skybox, start, at };
+pub const Header = enum { version, name, floor, climate, options, skybox, start, at };
 pub const spacing = " \t";
 const dry_water_token = "_";
 const water_tokens = std.EnumArray(terrain.WaterKind, struct { prefix: []const u8, shallow: []const u8 }).init(.{
@@ -396,6 +446,7 @@ pub fn parse(source: []const u8) ParseError!World {
                 w.setName(rest);
             },
             .climate => w.climate = std.meta.stringToEnum(@TypeOf(w.climate), rest) orelse return error.UnknownOption,
+            .options => w.options = try readOptions(&tokens),
             .skybox => w.skybox = try readSkybox(&tokens),
             .floor => {
                 w.floor_w = try std.fmt.parseFloat(f32, try nextNumber(&tokens));
@@ -494,6 +545,7 @@ fn cellParser(comptime layer: terrain.Grid.Layer) fn ([]const u8) ParseError!std
         .water => parseWater,
         .cover => parseName(terrain.Cover),
         .border => parseName(terrain.Border),
+        .relief => parseName(terrain.Relief),
     };
 }
 
@@ -539,7 +591,9 @@ fn parseRow(grid: anytype, tokens: *std.mem.TokenIterator(u8, .any), width: usiz
 }
 
 fn parsePlacement(tokens: *std.mem.TokenIterator(u8, .any), file_version: u32) ParseError!Placement {
-    const kind = lootTag(Kind, tokens.next() orelse return error.MissingValue) orelse return error.UnknownKind;
+    const tag = tokens.next() orelse return error.MissingValue;
+    const old_brawler = std.mem.eql(u8, tag, retired_brawler.tag);
+    const kind = if (old_brawler) try retired_brawler.kindOf(tokens.*) else lootTag(Kind, tag) orelse return error.UnknownKind;
     var p = Placement{
         .kind = kind,
         .x = try std.fmt.parseFloat(f32, try nextNumber(tokens)),
@@ -559,7 +613,7 @@ fn parsePlacement(tokens: *std.mem.TokenIterator(u8, .any), file_version: u32) P
                 if (try std.fmt.parseInt(u8, token[eq + 1 ..], 10) > max_missing) return error.ValueOutOfRange;
             } else if (std.mem.indexOfScalar(u8, key, '.') != null)
                 try readTailoring(&p, key, token[eq + 1 ..])
-            else
+            else if (!old_brawler or !std.mem.eql(u8, key, retired_brawler.head_key))
                 try readStyle(&p, key, token[eq + 1 ..]);
             positional = 2;
             continue;

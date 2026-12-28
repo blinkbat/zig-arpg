@@ -2,7 +2,9 @@ const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
+const centipede = @import("twinned_centipede.zig");
 const foe_model = @import("foe.zig");
+const foe_ai = @import("foe_ai.zig");
 const game = @import("game.zig");
 const game_foes = @import("game_foes.zig");
 const game_projectiles = @import("game_projectiles.zig");
@@ -55,6 +57,24 @@ fn settle(g: *Game, area: *arena.Arena, seconds: f32) void {
 fn blow(g: *Game, area: *arena.Arena, i: usize) void {
     area.lightKeg(i, 0);
     settle(g, area, tick);
+}
+
+test "every simultaneous barrel flare reaches the draw and light lists" {
+    var grid: [9]placement.Placement = undefined;
+    for (&grid, 0..) |*p, i| p.* = barrel(calc.number(i % 3) * 1.6, calc.number(i / 3) * 1.6);
+    const area = try arenaWith(&grid);
+    defer area.destroy();
+    var g = heroAt(area, v(0, 0, -5));
+    defer g.deinit();
+    g.vision.everything = true;
+    for (0..grid.len) |i| area.lightKeg(i, 0);
+    _ = area.advanceKegs(tick);
+    _ = area.advanceKegs(0.08);
+    const actors = @import("art.zig").Actors.init(&g, area);
+    try testing.expectEqual(grid.len, actors.blasts.len);
+    var lights: @import("lighting_lights.zig").PlacedLights = undefined;
+    lights.gather(&g, &actors, null, &.{}, area, false);
+    try testing.expectEqual(grid.len, lights.glows.len);
 }
 
 fn standing(area: *const arena.Arena) usize {
@@ -115,9 +135,13 @@ test "a fireball and an imp's breath each pop a barrel" {
         }
         try testing.expectEqual(@as(usize, 0), standing(area));
     }
-    {
+    for ([_]bool{ false, true }) |covered| {
         const imp = @import("fire_imp.zig");
-        const area = try arenaWith(&.{barrel(0, -1.4)});
+        const placements = [_]placement.Placement{
+            barrel(0, -3.95),
+            .{ .kind = .wall, .x = 0, .z = -3.5, .shape = .{ .w = 3, .d = 0.2, .top = 2.2 } },
+        };
+        const area = try arenaWith(placements[0..if (covered) 2 else 1]);
         defer area.destroy();
         var g = heroAt(area, v(0, 0, -8));
         defer g.deinit();
@@ -128,10 +152,11 @@ test "a fireball and an imp's breath each pop a barrel" {
         for (0..ticksOf(2)) |_| {
             if (standing(area) == 0) break;
             f.timer -= tick;
-            game_foes.impAttack(&g, f, area);
+            var peers = foe_ai.Peers{ .slots = &g.foes };
+            game_foes.impAttack(&g, f, area, &peers);
             _ = area.advanceKegs(tick);
         }
-        try testing.expectEqual(@as(usize, 0), standing(area));
+        try testing.expectEqual(@as(usize, @intFromBool(covered)), standing(area));
     }
 }
 
@@ -150,12 +175,23 @@ test "a blast hurts most up close, fades with distance and stops at its reach" {
         try testing.expect(lost < before);
         before = lost;
         if (i == 0) {
-            try testing.expectEqual(Blast.hero_damage, lost);
+            try testing.expectEqual(Blast.powder.hero_damage, lost);
             try testing.expect(lost * 5 > g.traveler.stats.maxHp() * 2);
             try testing.expect(g.velocity.x > 0 and g.traveler.ailments.burning.buildup.fraction > 0);
         }
         if (i == 3) try testing.expectEqual(@as(u16, 0), lost);
     }
+}
+
+test "a weapon rack shelters the hero from the blast that breaks it" {
+    const area = try arenaWith(&.{ barrel(0, 0), .{ .kind = .weapon_rack, .x = 0, .z = 1 } });
+    defer area.destroy();
+    var g = heroAt(area, v(0, 0, 2));
+    defer g.deinit();
+    const full = g.traveler.hp;
+    blow(&g, area, 0);
+    try testing.expect(area.fragile()[0].broken);
+    try testing.expectEqual(full, g.traveler.hp);
 }
 
 test "a wall shelters the hero from a blast and the start of a roll slips through it" {
@@ -192,8 +228,26 @@ test "a blast kills weak foes beside it and wounds each body once" {
     const far = g.foes[2].hp;
     blow(&g, area, 0);
     try testing.expectEqual(@as(@TypeOf(golem), 0), g.foes[0].hp);
-    try testing.expect(g.foes[1].hp < golem and golem - g.foes[1].hp <= Blast.foe_damage);
+    try testing.expect(g.foes[1].hp < golem and golem - g.foes[1].hp <= Blast.powder.foe_damage);
     try testing.expectEqual(far, g.foes[2].hp);
+}
+
+test "a blast wounds a long foe by its nearest part, whichever end it reaches" {
+    const area = try arenaWith(&.{barrel(0, 0)});
+    defer area.destroy();
+    for ([_]bool{ true, false }) |head_first| {
+        var g = heroAt(area, v(9, 0, 0));
+        defer g.deinit();
+        const f = &g.foes[0];
+        f.* = Foe.spawn(.twinned_centipede, v(0, 0, -1 - centipede.middle * centipede.spacing));
+        f.centipede_motion = foe_model.Centipede.init(f, area);
+        f.centipede_motion.?.burrow = .surface;
+        const body = &f.centipede_motion.?.body;
+        for (body, 0..) |*joint, i| joint.* = v(0, 0, -1 - calc.number(if (head_first) i else body.len - 1 - i) * centipede.spacing);
+        const full = f.hp;
+        blow(&g, area, 0);
+        try testing.expectEqual(Blast.powder.foe_damage, full - f.hp);
+    }
 }
 
 test "a blast bursts a hovering bloat in reach and spares one flying high or behind a wall" {
@@ -203,11 +257,75 @@ test "a blast bursts a hovering bloat in reach and spares one flying high or beh
     var g = heroAt(area, v(9, 0, 0));
     defer g.deinit();
     g.foes[0] = Foe.spawn(.bloat, v(0.8, 0, 0));
-    g.foes[1] = Foe.spawn(.bloat, v(0, Blast.reach, 0.8));
+    g.foes[1] = Foe.spawn(.bloat, v(0, Blast.powder.reach, 0.8));
     g.foes[2] = Foe.spawn(.bloat, v(-1.7, 0, 0));
     blow(&g, area, 0);
     try testing.expectEqual(0, g.foes[0].hp);
     try testing.expect(g.foes[1].hp > 0 and g.foes[2].hp > 0);
+}
+
+test "a Firebolt stopped at release cannot ignite a keg through the rack it breaks" {
+    var keg = barrel(0, -0.846);
+    keg.scale = 2;
+    const area = try arenaWith(&.{ keg, .{ .kind = .weapon_rack, .x = 0, .z = -0.4, .scale = 0.25, .lift = 0.73 } });
+    defer area.destroy();
+    var g = heroAt(area, calc.zero);
+    defer g.deinit();
+    g.target = .ofKeg(&area.kegs()[0]);
+    game_projectiles.fireBolt(&g, area);
+    try testing.expect(area.fragile()[0].broken);
+    try testing.expect(area.kegs()[0].state == .standing);
+}
+
+test "a shot clearing a crate lights the exposed top of the keg behind it" {
+    const area = try arenaWith(&.{ barrel(0, 0.29), .{ .kind = .crate, .x = 0, .z = -0.18 } });
+    defer area.destroy();
+    const from = v(0, 0.59, 0);
+    const tip = @import("projectile.zig").Flight.blockedTip(from, v(0, 0.59, 0.125), area).?;
+    try testing.expect(tip.z > 0.09);
+    area.kindleKegs(from, tip, arena.Keg.brush);
+    try testing.expect(area.kegs()[0].state == .lit);
+}
+
+test "a rotated keg catches the same grazing shot that aiming accepts" {
+    var angled = barrel(0, 0);
+    angled.yaw = 45;
+    const area = try arenaWith(&.{angled});
+    defer area.destroy();
+    const keg = &area.kegs()[0];
+    const brush = arena.Keg.brush;
+    try testing.expect(keg.contact(v(0.5, 0.4, -1), v(0.5, 0.4, 1), brush) == null);
+    try testing.expect(keg.contact(v(0.45, 0.4, -1), v(0.45, 0.4, 1), brush) != null);
+    const contact = keg.contact(v(0, keg.box.top + 1, 0), v(0, keg.box.bottom - 1, 0), brush).?;
+    try testing.expectApproxEqAbs((1 - brush) / (2 + keg.box.top - keg.box.bottom), contact.low, 0.00001);
+    try testing.expectApproxEqAbs(1 - contact.low, contact.high, 0.00001);
+}
+
+test "a rising shot touches the keg before passing above an overhang" {
+    const area = try arenaWith(&.{
+        barrel(0, 0),
+        .{ .kind = .wall, .x = 0, .z = 0, .lift = 2, .shape = .{ .w = 1, .d = 1, .top = 0.5 } },
+    });
+    defer area.destroy();
+    const keg = &area.kegs()[0];
+    const from = v(keg.box.w + arena.Keg.brush, keg.heart().y, 0);
+    const to = v(0, 3, 0);
+    try testing.expect(!area.clearToBox(to, keg.heart(), keg.box));
+    area.kindleKegs(from, to, arena.Keg.brush);
+    try testing.expect(keg.state == .lit);
+}
+
+test "a chain blast reaches a tall keg unless a wall shields it" {
+    var large = barrel(0, -1.7);
+    large.scale = 2;
+    const wall = placement.Placement{ .kind = .wall, .x = 0, .z = -0.9, .shape = .{ .w = 3, .d = 0.2, .top = 2.2 } };
+    for ([_]bool{ false, true }) |covered| {
+        const items = [_]placement.Placement{ large, wall };
+        const area = try arenaWith(items[0..if (covered) 2 else 1]);
+        defer area.destroy();
+        game_surroundings.catchKegs(v(0, 0, 0), Blast.chain_reach, area);
+        try testing.expectEqual(!covered, area.kegs()[0].state == .lit);
+    }
 }
 
 test "a blast sets off the next barrel in a row but not one beyond its reach" {

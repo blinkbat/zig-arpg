@@ -256,7 +256,6 @@ pub const Ladder = struct {
         return l.raised and l.drop == null and l.terrain_usable;
     }
 
-    // Sections nest at the lip and fall together until each locks below the one above.
     pub const Stack = struct {
         low: f32 = 0,
         rungs: usize = 0,

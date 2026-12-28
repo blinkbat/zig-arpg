@@ -91,6 +91,7 @@ pub fn advance(f: *Foe, prey: ai.Prey, peers: *ai.Peers, area: *arena.Arena, ran
                 if (f.timer > 0) return .{};
                 const blow = f.attack();
                 ai.finishLunge(f, blow);
+                defer @import("game_props.zig").swing(effects, area, f.pos, f.face, blow.reach, blow.zone.arc);
                 if (prey.vulnerable and combat.torsoStrike(f.pos, f.face, prey.pos, blow.reach, blow.zone.arc, area))
                     return .{ .hit = f.hitOf(blow, calc.dirXZ(f.pos, prey.pos)) };
             },
@@ -154,6 +155,7 @@ fn advanceLeap(f: *Foe, prey: ai.Prey, area: *arena.Arena, random: std.Random, e
     effects.burst(.violet_spore, f.pos, v(0, 0, 0), 24, 1.6);
     if (!fx.splashAt(effects, f.pos, area, 14, 1)) effects.burst(.dust, f.pos, f.face, 14, 0.66);
     const hit = prey.vulnerable and combat.radialReach(f.pos, prey.pos, b.reach, area);
+    @import("game_props.zig").blast(effects, area, f.pos, b.reach);
     return .{
         .spores = true,
         .hit = if (hit) f.hitOf(b, calc.faceToward(f.pos, prey.pos, f.face)) else null,

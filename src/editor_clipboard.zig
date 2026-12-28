@@ -58,10 +58,16 @@ pub fn deleteSelection(e: *Editor) !void {
         };
         if (linked and !e.selected(p.id)) try ids.append(gpa, p.id);
     }
-    var removal = try e.editedRecords(ids.items);
+    var removal = if (deleting == ids.items.len)
+        editor_history.Entry{ .before = try e.snapshotRecords(ids.items) }
+    else
+        try e.editedRecords(ids.items);
     errdefer removal.deinit();
-    for (removal.after[0..deleting]) |*change| change.placement = null;
-    for (removal.after[deleting..]) |*change| {
+    for (removal.after, 0..) |*change, i| {
+        if (i < deleting) {
+            change.placement = null;
+            continue;
+        }
         const p = &change.placement.?;
         if (p.kind == .fog_door) p.boss = 0 else if (p.isDropBoulder()) p.location_name = map_names.no_name else retargetDoor(p, map_names.no_name);
     }
@@ -70,7 +76,7 @@ pub fn deleteSelection(e: *Editor) !void {
         if (removal.script != null) break;
     }
     try e.reserveEdit();
-    try e.applyRecords(removal.after, false);
+    try e.applyRecords(removal.after, removal.before, false);
     errdefer e.restoreDeleted(removal.before, deleting);
     try e.commitReserved(&removal);
     e.pruneSelection();

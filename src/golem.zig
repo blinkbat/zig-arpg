@@ -330,6 +330,7 @@ fn cocked(base: Pose, blow: Blow) Pose {
             p.aim(sweepTarget(p, sweepAngle(false, 0)));
         },
         .slam => {
+            p.hand = v(0.9, 1.34, 0.66);
             p.swing = 0.12;
             p.rise = 1.85;
             p.length = 2.05;
@@ -377,6 +378,7 @@ fn struck(base: Pose, blow: Blow) Pose {
             p.aim(sweepTarget(p, sweepAngle(false, 1)));
         },
         .slam => {
+            p.hand = v(0.94, 1.18, -0.52);
             p.twist = -0.1;
             p.roll = 0.32;
             p.tilt = 0.48;
@@ -385,6 +387,33 @@ fn struck(base: Pose, blow: Blow) Pose {
             p.aim(slamLanding());
         },
     }
+    return p;
+}
+
+fn slamWindup(set: Pose, end: Pose, t: f32, flight: f32) Pose {
+    const drive = calc.ease(flight, 0, 1);
+    const swing = flight * flight * (1.5 - 0.5 * flight);
+    var p = mix(set, end, drive);
+    p.rise = std.math.lerp(set.rise, end.rise, swing);
+    p.length = std.math.lerp(set.length, end.length, calc.plunge(flight, 0.3));
+    const load = calc.ease(t, 0.62, 0.81) * (1 - calc.ease(flight, 0, 0.32));
+    p.drop += 0.19 * load;
+    return p;
+}
+
+fn slamRecovery(end: Pose, base: Pose, u: f32) Pose {
+    const settle = calc.ease(u, 0.3, 1);
+    const compress = calc.window(u, 0, 0.065, 0.065, 0.25);
+    var p = mix(end, base, settle);
+    p.drop += 0.12 * compress;
+    p.tilt += 0.09 * compress;
+    const pull = calc.ease(u, 0.4, 1);
+    var fist = vm.vector3Lerp(slamLanding(), base.fist(), pull);
+    const lift = calc.parabola(pull);
+    fist.x -= 0.38 * lift;
+    fist.y += 0.27 * lift;
+    p.aim(fist);
+    p.grit = 1 - settle;
     return p;
 }
 
@@ -409,8 +438,8 @@ pub fn of(foe: foes.Foe, time: f32) Pose {
             const cock: f32 = if (foe.return_sweep or blow == .punch) 1 else calc.ease(t, 0, hold - 0.1);
             const set = if (foe.return_sweep) struck(base, blow) else mix(base, cocked(base, blow), cock);
             const strike = calc.plunge(t, hold);
-            var impact = mix(set, end, strike);
             const flight = foes.golemFlight(blow, t);
+            var impact = if (blow == .slam) slamWindup(set, end, t, flight) else mix(set, end, strike);
             impact.hop = blow.move().hop * calc.parabola(flight);
             if (blow == .sweep and cock == 1) impact.aim(sweepTarget(impact, sweepAngle(foe.return_sweep, strike)));
             impact.grit = cock;
@@ -424,10 +453,10 @@ pub fn of(foe: foes.Foe, time: f32) Pose {
                 break :blk p;
             }
             const u = foe.recoverProgress();
-            const settle = calc.ease(u, if (blow == .slam) 0.3 else 0.15, 1);
+            if (blow == .slam) break :blk slamRecovery(end, base, u);
+            const settle = calc.ease(u, 0.15, 1);
             var p = mix(end, base, settle);
             p.grit = 1 - settle;
-            if (blow == .slam) p.aim(vm.vector3Lerp(slamLanding(), base.fist(), calc.ease(u, 0.4, 1)));
             break :blk p;
         },
         .stagger => blk: {
@@ -1318,6 +1347,42 @@ test "each fate breaks the golem apart in its own order, every heap low and insi
         firsts.insert(first.?);
     }
     try std.testing.expect(firsts.count() > 1);
+}
+
+test "the golem drives the slam forward during the leap and down through contact" {
+    const slam = foes.golem_blows.get(.slam);
+    const commit = foes.golemCommit(.slam);
+    const loaded = of(golemAt(.windup, .slam, commit - 0.1), 0);
+    try std.testing.expect(loaded.drop > 0.18 and loaded.hop == 0);
+    for ([_]f32{ -1, 1 }) |side| try std.testing.expectApproxEqAbs(ankle_y, leg(loaded, side).ankle.y, 0.001);
+
+    for ([_]f32{ 0, 0.5, 1, 1.5 }) |start| {
+        var previous = of(golemAt(.windup, .slam, commit), start + slam.tell * commit).worldFist();
+        try std.testing.expect(previous.z > 0 and previous.y > height);
+        var elapsed = slam.tell * commit;
+        while (elapsed < slam.tell) {
+            elapsed = @min(elapsed + tick, slam.tell);
+            const pose = of(golemAt(.windup, .slam, elapsed / slam.tell), start + elapsed);
+            const fist = pose.worldFist();
+            try std.testing.expect(fist.z >= previous.z - 0.001 and fist.y <= previous.y + 0.001);
+            try std.testing.expect(fist.distance(previous) < 1.15 * fist_radius);
+            previous = fist;
+        }
+    }
+}
+
+test "the golem absorbs the slam on planted feet and lifts the fist clear on recovery" {
+    const hit = of(golemAt(.recover, .slam, 0), 0);
+    const low = of(golemAt(.recover, .slam, 0.065), 0.09);
+    try std.testing.expect(low.shoulder().y < hit.shoulder().y - 0.1);
+    for ([_]f32{ -1, 1 }) |side| try std.testing.expect(leg(low, side).ankle.distance(leg(hit, side).ankle) < 0.001);
+    for (0..41) |i| {
+        const u = calc.number(i) / 100;
+        const p = of(golemAt(.recover, .slam, u), u * foes.golem_blows.get(.slam).recover);
+        try std.testing.expect(p.worldFist().distance(hit.worldFist()) < 0.001);
+    }
+    const pull = of(golemAt(.recover, .slam, 0.7), 1);
+    try std.testing.expect(pull.fist().y > knuckle + 0.2 and pull.fist().x < -stance_x);
 }
 
 test "the slam's fist comes down on the ground at the far end of its lane" {

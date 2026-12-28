@@ -2,6 +2,8 @@
 
 Read [Feeling and discovery](docs/DISCOVERY.md) before changing player-facing design, encounters, exploration or UI. Trust the player to discover tactics through the world and the consequences of their choices. Keep boss bars free of hints and preserve the player's target.
 
+A lock the player can’t open yet is a question to remember, so never put its key nearby or add pickups, chests, foes or routes to David’s maps unless he asks for that exact thing. Report what is missing. [Locks and keys](docs/DISCOVERY.md#a-lock-the-player-remembers)
+
 Before editing map data, placement, editor or surface code, ponds or foes, read the relevant guide. [Project and controls](README.md) · [Maps and editor](docs/MAP_EDITOR.md) · [Water](docs/WATER.md) · [Foes](docs/FOES.md) · [Bosses](docs/BOSSES.md)
 
 Follow the [UI wording guide](docs/UI_COPY.md) for every on-screen text change and check control prompts on every supported input device.

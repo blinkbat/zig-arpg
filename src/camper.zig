@@ -10,7 +10,7 @@ const scenery = @import("scenery.zig");
 const wardrobe = @import("wardrobe.zig");
 const wolf = @import("wolf.zig");
 const wunda = @import("wunda.zig");
-const Placing = @import("grove.zig").Placing;
+const Placing = @import("placing.zig").Placing;
 const V = rl.Vector3;
 
 pub const Kind = enum { luido, wunda, wolf };
@@ -108,10 +108,6 @@ pub const Pose = struct {
         switch (p.body) {
             inline else => |body| (if (still) @TypeOf(body).of(body.recipe, body.seed) else body).dressIn(own, p.fitting),
         }
-        for (own.vertices.items) |*vertex| {
-            vertex.p = p.placing.apply(vertex.p);
-            vertex.anchor = paper.shadowAnchor(p.shadow_opacity);
-        }
         mesh.appendVertices(own.vertices.items);
         mesh.out_of_memory = mesh.out_of_memory or own.out_of_memory;
     }
@@ -132,14 +128,35 @@ fn sameLayouts(a: []const ?Pose, b: []const ?Pose) bool {
     return true;
 }
 
-// Materials stay fixed to the still figure, so patterns move with the body.
+pub fn dressMaterials(vertices: []paper.Vertex, seed: u64, shadow_opacity: f32) void {
+    const sample = wardrobe.variationSample(seed);
+    for (vertices) |*vertex| {
+        const band: wardrobe.Band = @intCast(wardrobe.bandAt(vertex.uv.x));
+        vertex.anchor = .{ vertex.uv.x - wardrobe.bandOffset(band), vertex.uv.y, paper.material_anchor_offset + shadow_opacity };
+        vertex.uv = wardrobe.sampledBandUV(band, sample);
+    }
+}
+
 pub fn appendAll(poses: []const ?Pose, prior: ?[]const ?Pose, mesh: *paper.Mesh) void {
-    for (poses) |*optional| if (optional.*) |*pose| pose.append(mesh, false);
+    var ends: [@import("arena.zig").PlacementCap.campers.drawn()]usize = undefined;
+    for (poses, 0..) |*optional, i| if (optional.*) |*pose| {
+        pose.append(mesh, false);
+        ends[i] = mesh.vertices.items.len;
+    };
     const key = paper.Mesh.LayoutKey{ .shape = .campers };
-    if (prior) |last| if (sameLayouts(last, poses) and mesh.drapeCached(key)) return;
-    const rest = paper.restLayout();
-    for (poses) |*optional| if (optional.*) |*pose| pose.append(rest, true);
-    mesh.cacheDrape(key);
+    if (prior == null or !sameLayouts(prior.?, poses) or !mesh.drapeCached(key)) {
+        const rest = paper.restLayout();
+        for (poses) |*optional| if (optional.*) |*pose| pose.append(rest, true);
+        mesh.cacheDrape(key);
+    }
+    if (mesh.out_of_memory) return;
+    var start: usize = 0;
+    for (poses, 0..) |*optional, i| if (optional.*) |*pose| {
+        const vertices = mesh.vertices.items[start..ends[i]];
+        for (vertices) |*vertex| vertex.p = pose.placing.apply(vertex.p);
+        dressMaterials(vertices, pose.seed, pose.shadow_opacity);
+        start = ends[i];
+    };
 }
 
 test "a camper's materials stay put on its body through every posture" {
@@ -149,7 +166,7 @@ test "a camper's materials stay put on its body through every posture" {
     defer first.deinit(std.testing.allocator);
     var campers: [3]Camper = undefined;
     for (&campers, [_]placement.Kind{ .luido, .wunda, .wolf }, 0..) |*c, kind, i| {
-        c.* = .spawn(.{ .kind = kind, .x = @floatFromInt(4 * i), .z = 1, .yaw = 50, .scale = 1.2, .seed = i }, .{});
+        c.* = .spawn(.{ .kind = kind, .x = @floatFromInt(4 * i), .z = 1, .yaw = 50, .scale = 1.2, .seed = (i + 1) * 0x214300 }, .{});
     }
     var prior: ?[3]?Pose = null;
     for (0..160) |i| {
@@ -157,13 +174,24 @@ test "a camper's materials stay put on its body through every posture" {
         for (&campers, &poses) |*c, *pose| {
             c.update(i >= 20 and i < 100, 0.5);
             pose.* = c.pose(@as(f32, @floatFromInt(i)) * 0.5);
+            pose.*.?.shadow_opacity = 0.5;
         }
         appendAll(&poses, if (prior) |*last| last else null, mesh.start());
         prior = poses;
         try std.testing.expect(!mesh.out_of_memory);
-        if (i == 0) try first.appendSlice(std.testing.allocator, mesh.vertices.items);
+        if (i == 0) {
+            for (mesh.vertices.items, mesh.rest_uvs.items) |vertex, rest| {
+                const part = wardrobe.partAt(rest.x).?;
+                const kind = kindOf(wardrobe.part_models.get(part).sceneryKind().?).?;
+                const sample = wardrobe.variationSample(campers[@intFromEnum(kind)].seed);
+                try std.testing.expectEqual((wardrobe.Fitting{}).sampledUV(part, sample), vertex.uv);
+                try std.testing.expectEqual([3]f32{ rest.x - part.texCoord(), rest.y, paper.material_anchor_offset + 0.5 }, vertex.anchor);
+            }
+            try first.appendSlice(std.testing.allocator, mesh.vertices.items);
+        }
         try std.testing.expectEqual(first.items.len, mesh.vertices.items.len);
         for (first.items, mesh.vertices.items) |was, now| {
+            try std.testing.expectEqual(was.anchor, now.anchor);
             try std.testing.expectEqual(was.uv, now.uv);
             try std.testing.expectEqual(was.c, now.c);
         }

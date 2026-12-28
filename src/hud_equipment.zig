@@ -1,3 +1,4 @@
+const BeltItem = @import("consumables.zig").BeltItem;
 const hud = @import("hud.zig");
 const hud_play = @import("hud_play.zig");
 const text_format = @import("text_format.zig");
@@ -57,14 +58,20 @@ pub fn equipment(g: *const sim.Game, h: f32) void {
     }
     spellSlot(g, equipmentSlot(h, .spell));
     const slot = equipmentSlot(h, .flask);
-    art.slot(slot, 1);
-    const mana_selection = hud_play.transitions.mana_selection_reveal.update(g, g.traveler.selected_flask == .mana);
-    const life_charges = g.traveler.flaskCharges(.life);
-    const mana_charges = g.traveler.flaskCharges(.mana);
-    const life_fill = hud_play.transitions.life_flask_reveal.update(g, life_charges > 0);
-    const mana_fill = hud_play.transitions.mana_flask_reveal.update(g, mana_charges > 0);
-    flaskInSlot(slot, life_charges, hud.blood_edge, life_fill, 1 - mana_selection);
-    flaskInSlot(slot, mana_charges, hud.mana_tint, mana_fill, mana_selection);
+    const selected = g.traveler.belt.current();
+    art.slot(slot, hud_play.transitions.belt_visible.update(g, selected != null));
+    for (@import("std").enums.values(BeltItem)) |item| {
+        const count = g.traveler.beltCount(item);
+        const filled = switch (item) {
+            .life => hud_play.transitions.life_flask_reveal.update(g, count > 0),
+            .mana => hud_play.transitions.mana_flask_reveal.update(g, count > 0),
+            else => 1,
+        };
+        const opacity = hud_play.transitions.belt_reveals.getPtr(item).update(g, selected == item);
+        if (opacity == 0) continue;
+        beltIcon(item, slot.x + slot.width / 2, slot.y + slot.height / 2, equipment_icon_size, filled, opacity);
+        slotCount(slot, count, rl.colorLerp(hud.dim, hud.ivory, filled), opacity);
+    }
 }
 
 fn spellSlot(g: *const sim.Game, r: rl.Rectangle) void {
@@ -74,17 +81,17 @@ fn spellSlot(g: *const sim.Game, r: rl.Rectangle) void {
     art.slot(r, held);
     const spell = hud_play.transitions.shown_spell orelse return;
     if (held == 0) return;
-    const ready = hud_play.transitions.spell_ready_reveal.update(g, g.traveler.mana >= g.traveler.castManaCost(false));
+    const ready = hud_play.transitions.spell_ready_reveal.update(g, g.traveler.mana >= g.traveler.castManaCost());
     const tint = rl.colorLerp(art.faded(hud.dim, unready_spell_opacity), art.gild, ready);
     art.iconIn(spellIcon(spell), r.x + r.width / 2, r.y + r.height / 2, equipment_icon_size, art.faded(tint, held));
 }
 
 const unready_spell_opacity = 0.45;
 
-fn flaskInSlot(bounds: rl.Rectangle, charges: u8, tint: rl.Color, filled: f32, opacity: f32) void {
-    if (opacity == 0) return;
-    art.flaskIcon(tint, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, equipment_icon_size, filled, opacity);
-    slotCount(bounds, charges, rl.colorLerp(hud.dim, hud.ivory, filled), opacity);
+pub fn beltIcon(item: BeltItem, x: f32, y: f32, size: f32, filled: f32, alpha: f32) void {
+    if (item.consumable()) |kind| {
+        @import("items_view.zig").emblem(kind, .init(x, y), size * 0.46, alpha);
+    } else art.flaskIcon(if (item == .life) hud.blood_edge else hud.mana_tint, x, y, size, filled, alpha);
 }
 
 pub fn slotCount(bounds: rl.Rectangle, value: u16, tint: rl.Color, opacity: f32) void {
@@ -115,10 +122,14 @@ fn spellIcon(spell: progression.Spell) art.Icon {
 pub fn itemIcon(item: map_items.Item) ?art.Icon {
     return switch (item) {
         .cracked_fragment => .fragment,
+        .murkberry => .murkberry,
         .arrows => .arrows,
+        .empty_flask => .empty_flask,
         inline else => |tag| switch (comptime tag.gear().?) {
             .weapon => |weapon| equipmentIcon(weapon),
             .armor => |piece| @field(art.Icon, @tagName(piece)),
+            .ring => |ring| @field(art.Icon, @tagName(ring)),
+            .scroll => .scroll,
         },
     };
 }

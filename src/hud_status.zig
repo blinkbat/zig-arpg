@@ -251,7 +251,7 @@ pub const StatusSign = struct {
 
     pub fn stun(f: *const foe_model.Foe) StatusSign {
         if (f.state != .stunned) return .{};
-        const duration = foe_model.stun_time * f.stun_duration_scale;
+        const duration = f.stunDuration(1);
         const left = f.stunLevel() * duration;
         return from(.{ .age = duration - left, .left = left });
     }

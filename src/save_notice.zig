@@ -6,6 +6,7 @@ const rl = @import("raylib");
 const sim = @import("game.zig");
 const art = @import("hud_art.zig");
 const calc = @import("calc.zig");
+const loot_model = @import("loot.zig");
 const v2 = rl.Vector2.init;
 const col = rl.Color.init;
 
@@ -94,7 +95,7 @@ pub const SaveNotice = struct {
         const view = (if (playing) hud.View.unscaled(pixels) else hud.View.fromPixels(pixels)).enter();
         defer rl.endMode2D();
         const box = if (playing) null else ui.character.panelBounds(view);
-        const pos = layout(view, box, g.traveler.loot_notices.toasts.len, hud.width(art.data, caption, size, spacing), hud.width(art.data, word, size, spacing));
+        const pos = layout(view, box, loot_model.LootNotices.shown(&g.traveler.loot_notices.toasts).len, hud.width(art.data, caption, size, spacing), hud.width(art.data, word, size, spacing));
         const tint = col(163, 225, 255, 255).fade(alpha);
         const at = pos.crystal;
         const scale: f32 = if (pos.compact) 18.0 / 52.0 else 26.0 / 52.0;

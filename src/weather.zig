@@ -104,9 +104,38 @@ fn showerBounds(phase: Phase) ?[2]Shower {
 const Beams = struct { count: f32, brightness: f32, drift: f32, spread: f32 };
 const max_beams = 4;
 const beam_bounds = [2]Beams{
-    .{ .count = 1, .brightness = 0.14, .drift = 0.02, .spread = 7 },
-    .{ .count = max_beams + 0.99, .brightness = 0.28, .drift = 0.08, .spread = 14 },
+    .{ .count = 1, .brightness = 0.09, .drift = 0.02, .spread = 7 },
+    .{ .count = max_beams + 0.99, .brightness = 0.17, .drift = 0.08, .spread = 14 },
 };
+
+// Beams that stand for as long as the hero stays in a location.
+pub const Rays = enum {
+    sun,
+    murk,
+    moon,
+
+    const Style = struct { count: f32, spread: f32, light: f32, slant: f32, width: [2]f32, glow: Glow, motes: [3]u8 };
+
+    fn style(r: Rays) Style {
+        return switch (r) {
+            .sun => .{ .count = 1, .spread = 6, .light = 0.9, .slant = 0.3, .width = .{ 0.4, 1.2 }, .glow = .haze, .motes = mote_tint },
+            .murk => .{ .count = 2, .spread = 7, .light = 0.8, .slant = 0.42, .width = .{ 0.6, 2.1 }, .glow = .murk, .motes = .{ 198, 208, 142 } },
+            .moon => .{ .count = 2, .spread = 6, .light = 0.59, .slant = 0.38, .width = beam_width, .glow = .moon, .motes = .{ 158, 204, 255 } },
+        };
+    }
+
+    fn strength(r: Rays, elevation: f32) f32 {
+        const day = calc.ease(elevation, 0.12, 0.5);
+        return switch (r) {
+            .sun => day,
+            .murk => std.math.lerp(murk_night, 1, day),
+            .moon => 1,
+        };
+    }
+};
+const murk_night: f32 = 0.4;
+const swamp_fog: f32 = 0.92;
+const beam_width = [2]f32{ 0.62, 1.47 };
 
 const Flock = struct { height: f32, flap: f32, crossing: f32, drift: f32 };
 const flock_bounds = [2]Flock{
@@ -156,7 +185,7 @@ pub const Weather = struct {
     seed: u32 = 0,
     anchor: V = v(0, 0, 0),
     sunbeam_anchor: V = v(0, 0, 0),
-    moonbeams: bool = false,
+    rays: ?Rays = null,
     cloud_from: f32 = 0,
     previous_rain: ?PreviousRain = null,
 
@@ -223,6 +252,7 @@ pub const Weather = struct {
     }
 
     pub fn fogCover(w: Weather, phase: f32) f32 {
+        if (w.rays == .murk) return swamp_fog;
         const window = w.fogWindow() orelse return 0;
         const age = w.age - window.start;
         const opacity = windowEnvelope(age, window.duration, fog_ramp);
@@ -390,12 +420,17 @@ pub const Weather = struct {
 };
 
 const transition_time = 2.0;
-const Layer = struct { sky: Weather = .{}, weight: f32 = 0 };
+const Layer = struct { sky: Weather = .{}, weight: f32 = 0, acid: f32 = 0 };
 const layer_count = std.enums.values(LocalWeather).len;
 
 pub const Locations = struct {
     night: bool = false,
+    basin: f32 = 0,
     layers: std.EnumArray(LocalWeather, Layer) = .initFill(.{}),
+
+    pub fn advanceBasin(zones: *Locations, dt: f32, inside: bool) void {
+        zones.basin = calc.fadeToward(zones.basin, inside, dt / transition_time);
+    }
 
     pub fn advance(zones: *Locations, dt: f32, pos: V, map: Weather, target: LocalWeather) void {
         const step = dt / transition_time;
@@ -420,7 +455,10 @@ pub const Locations = struct {
             .map => unreachable,
             .clear => return .{},
             .showers => return .showers(seed),
-            .moonbeams => return .{ .moonbeams = true, .seed = seed },
+            .acid_rain => .moderate,
+            .moonbeams => return .{ .rays = .moon, .seed = seed },
+            .sunbeams => return .{ .rays = .sun, .seed = seed },
+            .swamp => return .{ .rays = .murk, .seed = seed },
             inline else => |tag| @field(Phase, @tagName(tag)),
         };
         var w = Weather{ .phase = phase, .duration = spellLength(phase, seed), .seed = seed, .anchor = pos, .sunbeam_anchor = pos };
@@ -432,7 +470,7 @@ pub const Locations = struct {
     }
 
     fn advanceLayer(w: *Weather, dt: f32, pos: V, kind: LocalWeather) void {
-        if (w.moonbeams) {
+        if (w.rays != null) {
             w.age += dt;
         } else if (kind == .showers or w.age + dt < w.duration) {
             w.advance(dt, pos);
@@ -442,14 +480,14 @@ pub const Locations = struct {
     }
 
     pub fn mix(zones: *const Locations, map: Weather) Mix {
-        var result = Mix{};
+        var result = Mix{ .basin = zones.basin };
         var remaining: f32 = 1;
-        for (zones.layers.values) |layer| {
+        for (zones.layers.values, std.enums.values(LocalWeather)) |layer, kind| {
             if (layer.weight <= 0) continue;
             remaining -= layer.weight;
-            result.layers.appendAssumeCapacity(layer);
+            result.layers.appendAssumeCapacity(.{ .sky = layer.sky, .weight = layer.weight, .acid = if (kind == .acid_rain) 1 else zones.basin });
         }
-        if (remaining > 0) result.layers.appendAssumeCapacity(.{ .sky = map, .weight = remaining });
+        if (remaining > 0) result.layers.appendAssumeCapacity(.{ .sky = map, .weight = remaining, .acid = zones.basin });
         return result;
     }
 };
@@ -458,6 +496,15 @@ pub const mixed_flyers = layer_count * flyover_slots;
 
 pub const Mix = struct {
     layers: std.BoundedArray(Layer, layer_count) = .{},
+    basin: f32 = 0,
+
+    pub fn risingMist(m: *const Mix) f32 {
+        var opacity = 0.16 * m.basin;
+        for (m.layers.constSlice()) |layer| {
+            if (layer.acid > 0) opacity += 0.105 * layer.acid * layer.weight * layer.sky.landing().strength;
+        }
+        return opacity;
+    }
 
     pub fn cloudCover(m: *const Mix) f32 {
         var value: f32 = 0;
@@ -468,6 +515,14 @@ pub const Mix = struct {
     pub fn fogCover(m: *const Mix, phase: f32) f32 {
         var value: f32 = 0;
         for (m.layers.constSlice()) |layer| value += layer.weight * layer.sky.fogCover(phase);
+        return value;
+    }
+
+    pub fn standing(m: *const Mix, rays: Rays) f32 {
+        var value: f32 = 0;
+        for (m.layers.constSlice()) |layer| if (layer.sky.rays == rays) {
+            value += layer.weight;
+        };
         return value;
     }
 
@@ -514,7 +569,7 @@ fn windowEnvelope(age: f32, duration: f32, ramp: f32) f32 {
     return calc.ease(@min(age, duration - age), 0, ramp);
 }
 
-fn diamond(point: V, right: V, up: V, half_width: f32, half_height: f32, color: rl.Color) void {
+pub fn diamond(point: V, right: V, up: V, half_width: f32, half_height: f32, color: rl.Color) void {
     paper.colorVertex(paper.along(point, right, -half_width), color);
     paper.colorVertex(paper.along(point, up, -half_height), color);
     paper.colorVertex(paper.along(point, right, half_width), color);
@@ -535,8 +590,17 @@ fn tint(rgb: [3]u8, alpha: f32) rl.Color {
     return .{ .r = rgb[0], .g = rgb[1], .b = rgb[2], .a = @intFromFloat(alpha) };
 }
 
-const splash_tint = [3]u8{ 183, 204, 212 };
-const streak_tint = [3]u8{ 174, 194, 202 };
+const RainColors = struct {
+    streak: rl.Color,
+    splash: rl.Color,
+
+    fn at(acid: f32) RainColors {
+        return .{
+            .streak = rl.colorLerp(.init(174, 194, 202, 76), .init(156, 230, 65, 117), acid),
+            .splash = rl.colorLerp(.init(183, 204, 212, 48), .init(196, 239, 91, 92), acid),
+        };
+    }
+};
 const mote_tint = [3]u8{ 255, 228, 170 };
 
 const fall_end: f32 = 0.6;
@@ -582,7 +646,7 @@ fn drawSplash(landing: V, event: u32, progress: f32, right: V, up: V, color: rl.
     }
 }
 
-fn shower(w: Weather, s: Shower, strength: f32, eye: V, camera: rl.Camera3D, flash: f32, fog: *const vision.Vision, fade: ?*const vision.TerrainFade, area: *arena.Arena) void {
+fn shower(w: Weather, s: Shower, strength: f32, colors: RainColors, eye: V, camera: rl.Camera3D, flash: f32, fog: *const vision.Vision, fade: ?*const vision.TerrainFade, area: *arena.Arena) void {
     const ground = area.groundMap();
     const view = render_target.cameraBasis(camera);
     const right = view.right;
@@ -616,14 +680,16 @@ fn shower(w: Weather, s: Shower, strength: f32, eye: V, camera: rl.Camera3D, fla
         const contained = floor.edgeFade(x, z);
         if (contained == 0) continue;
         const opacity = strength * presence * envelope * contained * fog.groundRenderOpacity(v(x, 0, z), fade);
-        const alpha = (if (splashing) @as(f32, 48) else 76) * opacity * glimmer;
+        var drop_color = if (splashing) colors.splash else colors.streak;
+        const alpha = @as(f32, @floatFromInt(drop_color.a)) * opacity * glimmer;
         if (alpha < 1) continue;
+        drop_color.a = @intFromFloat(@min(alpha, 255));
         const landing = v(x, ground.surfaceY(x, z) + 0.018, z);
         if (splashing) {
-            drawSplash(landing, event, progress, right, view.up, tint(splash_tint, alpha));
+            drawSplash(landing, event, progress, right, view.up, drop_color);
             continue;
         }
-        const color = fx.particleColor(tint(streak_tint, alpha), 1 - t / fall_end);
+        const color = fx.particleColor(drop_color, 1 - t / fall_end);
         if (color.a == 0) continue;
         const height = (fall_end - t) * 7;
         const length = s.streak + 0.20 * unit(salted(event, DropSalt.length));
@@ -642,14 +708,21 @@ fn dodge(light: f32) f32 {
     return light / (1 - light);
 }
 
-fn beamTint(light: f32, moon: bool) rl.Color {
-    if (moon) return calc.opaqueColor(v(light * 0.44, light * 0.72, light));
-    return calc.opaqueColor(v(dodge(light), dodge(light * 0.82), dodge(light * 0.58)));
+// Sunbeams brighten what they cross. Moonlight and haze glow over it.
+pub const Glow = enum { sun, moon, haze, murk };
+
+fn beamTint(light: f32, glow: Glow) rl.Color {
+    return calc.opaqueColor(switch (glow) {
+        .sun => v(dodge(light), dodge(light * 0.82), dodge(light * 0.58)),
+        .moon => v(light * 0.44, light * 0.72, light),
+        .haze => v(light, light * 0.84, light * 0.52),
+        .murk => v(light * 0.80, light, light * 0.46),
+    });
 }
 
-const SunbeamSpell = struct { age: f32, opacity: f32, anchor: V, moon: bool = false };
+const SunbeamSpell = struct { age: f32, opacity: f32, anchor: V, rays: ?Rays = null };
 
-const Beam = struct {
+pub const Beam = struct {
     foot: V,
     axis: V,
     width: f32,
@@ -658,9 +731,9 @@ const Beam = struct {
         return b.width * (1 - 0.055 * height);
     }
 
-    fn draw(b: Beam, right: V, light: f32, moon: bool) void {
+    fn draw(b: Beam, right: V, light: f32, glow: Glow) void {
         const levels = [_]f32{ 0, 1.6, 8 };
-        const core = beamTint(light, moon);
+        const core = beamTint(light, glow);
         var points: [levels.len][3]V = undefined;
         for (levels, &points) |height, *row| {
             const center = paper.along(b.foot, b.axis, height);
@@ -692,38 +765,43 @@ const Beam = struct {
     }
 };
 
+pub const Shaft = struct { beam: Beam, light: f32 };
+
+pub fn drawShafts(shafts: []const Shaft, right: V, glow: Glow) void {
+    if (shafts.len == 0) return;
+    gl.rlSetBlendFactors(if (glow == .sun) gl.rl_dst_color else gl.rl_one, gl.rl_one, gl.rl_func_add);
+    rl.beginBlendMode(.custom);
+    gl.rlBegin(gl.rl_quads);
+    for (shafts) |shaft| shaft.beam.draw(right, shaft.light, glow);
+    gl.rlEnd();
+    rl.endBlendMode();
+}
+
 fn beams(spell: SunbeamSpell, seed: u32, sun: V, camera: rl.Camera3D, fog: *const vision.Vision, fade: ?*const vision.TerrainFade, area: *arena.Arena) void {
     var b = vary(Beams, beam_bounds, seed);
-    if (spell.moon) {
-        b.count = 2;
-        b.spread = 6;
-        b.brightness *= 0.59;
-    }
+    const style = if (spell.rays) |rays| rays.style() else Rays.Style{ .count = b.count, .spread = b.spread, .light = 1, .slant = 0.18, .width = beam_width, .glow = .sun, .motes = mote_tint };
+    b.brightness *= style.light;
     const view = render_target.cameraBasis(camera);
     const ground = area.groundMap();
-    const slant: f32 = if (spell.moon) 0.38 else 0.18;
-    const axis = rl.math.vector3Normalize(v(sun.x * slant, sun.y, sun.z * slant));
+    const axis = rl.math.vector3Normalize(v(sun.x * style.slant, sun.y, sun.z * style.slant));
     var shown: std.BoundedArray(struct { beam: Beam, opacity: f32, seed: u32 }, max_beams) = .{};
-    for (0..@min(max_beams, @as(usize, @intFromFloat(b.count)))) |i| {
+    for (0..@min(max_beams, @as(usize, @intFromFloat(style.count)))) |i| {
         const n = salted(seed, Salt.beams) +% @as(u32, @intCast(i)) *% beam_stride;
-        const x = spell.anchor.x + (unit(salted(n, BeamSalt.x)) - 0.5) * b.spread + b.drift * (if (spell.moon) 1.3 * @sin(spell.age * 0.16) else spell.age);
+        const x = spell.anchor.x + (unit(salted(n, BeamSalt.x)) - 0.5) * style.spread + b.drift * (if (spell.rays != null) 1.3 * @sin(spell.age * 0.16) else spell.age);
         const z = spell.anchor.z + (unit(salted(n, BeamSalt.z)) - 0.5) * 9;
         const contained = ground.floor().edgeFade(x, z);
         if (contained == 0) continue;
         const foot = v(x, ground.surfaceY(x, z), z);
         const visible = spell.opacity * contained * fog.groundRenderOpacity(foot, fade);
         if (visible == 0) continue;
-        const beam = Beam{ .foot = foot, .axis = axis, .width = 0.62 + 0.85 * unit(salted(n, BeamSalt.width)) };
+        const beam = Beam{ .foot = foot, .axis = axis, .width = std.math.lerp(style.width[0], style.width[1], unit(salted(n, BeamSalt.width))) };
         shown.appendAssumeCapacity(.{ .beam = beam, .opacity = visible, .seed = n });
     }
     if (shown.len == 0) return;
 
-    gl.rlSetBlendFactors(if (spell.moon) gl.rl_one else gl.rl_dst_color, gl.rl_one, gl.rl_func_add);
-    rl.beginBlendMode(.custom);
-    gl.rlBegin(gl.rl_quads);
-    for (shown.constSlice()) |ray| ray.beam.draw(view.right, b.brightness * ray.opacity, spell.moon);
-    gl.rlEnd();
-    rl.endBlendMode();
+    var shafts = std.BoundedArray(Shaft, max_beams){};
+    for (shown.constSlice()) |ray| shafts.appendAssumeCapacity(.{ .beam = ray.beam, .light = b.brightness * ray.opacity });
+    drawShafts(shafts.constSlice(), view.right, style.glow);
 
     gl.rlBegin(gl.rl_quads);
     defer gl.rlEnd();
@@ -732,7 +810,7 @@ fn beams(spell: SunbeamSpell, seed: u32, sun: V, camera: rl.Camera3D, fog: *cons
             const mote = ray.beam.mote(spell.age, nthSeed(ray.seed, @intCast(j + 1)));
             const opacity = 78 * mote.opacity * @min(ray.opacity, spell.opacity * fog.groundRenderOpacity(mote.pos, fade));
             if (opacity < 1) continue;
-            diamond(mote.pos, view.right, view.up, mote.size, mote.size, tint(if (spell.moon) .{ 158, 204, 255 } else mote_tint, opacity));
+            diamond(mote.pos, view.right, view.up, mote.size, mote.size, tint(style.motes, opacity));
         }
     }
 }
@@ -775,7 +853,7 @@ pub fn flyover(weather: Weather) [flyover_slots]?BirdPose {
     return poses;
 }
 
-fn moonbeams(w: Weather, weight: f32, pos: V, sun: V, camera: rl.Camera3D, fog: *const vision.Vision, fade: ?*const vision.TerrainFade, area: *arena.Arena) void {
+fn standingRays(rays: Rays, w: Weather, weight: f32, pos: V, sun: V, camera: rl.Camera3D, fog: *const vision.Vision, fade: ?*const vision.TerrainFade, area: *arena.Arena) void {
     const spacing = 7.0;
     const x0: i32 = @intFromFloat(@round(pos.x / spacing));
     const z0: i32 = @intFromFloat(@round(pos.z / spacing));
@@ -786,26 +864,67 @@ fn moonbeams(w: Weather, weight: f32, pos: V, sun: V, camera: rl.Camera3D, fog: 
         const opacity = weight * (1 - calc.ease(calc.distSquaredXZ(anchor, pos), 16, 100));
         if (opacity <= 0) continue;
         const seed = nthSeed(w.seed, @bitCast(x + z * 257));
-        beams(.{ .anchor = anchor, .age = w.age, .opacity = opacity, .moon = true }, seed, sun, camera, fog, fade, area);
+        beams(.{ .anchor = anchor, .age = w.age, .opacity = opacity, .rays = rays }, seed, sun, camera, fog, fade, area);
     };
 }
 
 pub fn draw(sky: *const Mix, pos: V, camera: rl.Camera3D, flash: f32, fog: *const vision.Vision, fade: ?*const vision.TerrainFade, sun: V, elevation: f32, area: *arena.Arena) void {
     for (sky.layers.constSlice()) |layer| {
         const w = layer.sky;
-        if (w.moonbeams) {
-            paper.translucentColor(moonbeams, .{ w, layer.weight, pos, sun, camera, fog, fade, area });
+        if (w.rays) |rays| {
+            const strength = layer.weight * rays.strength(elevation);
+            if (strength > 0) paper.translucentColor(standingRays, .{ rays, w, strength, pos, sun, camera, fog, fade, area });
         } else if (w.rainTransition()) |rain| {
+            const colors = RainColors.at(layer.acid);
             if (rain.previous) |old| {
-                paper.translucentColor(shower, .{ old.weather, old.shower, old.strength * layer.weight, pos, camera, flash, fog, fade, area });
+                paper.translucentColor(shower, .{ old.weather, old.shower, old.strength * layer.weight, colors, pos, camera, flash, fog, fade, area });
             }
-            if (rain.strength > 0) paper.translucentColor(shower, .{ w, rain.shower, rain.strength * layer.weight, pos, camera, flash, fog, fade, area });
+            if (rain.strength > 0) paper.translucentColor(shower, .{ w, rain.shower, rain.strength * layer.weight, colors, pos, camera, flash, fog, fade, area });
         } else if (w.sunbeams(elevation)) |spell| {
             var faded = spell;
             faded.opacity *= layer.weight;
             paper.translucentColor(beams, .{ faded, w.seed, sun, camera, fog, fade, area });
         }
     }
+}
+
+test "acid rain changes only the rain colors and adds a hint of rising mist" {
+    const pos = v(0, 0, 0);
+    const base = Weather.clearSkies(42);
+    var local = Locations{};
+    local.advance(transition_time, pos, base, .moderate);
+    const plain = local.mix(base);
+    try std.testing.expectEqual(@as(f32, 0), plain.risingMist());
+    local.advance(transition_time, pos, base, .acid_rain);
+    const acid = local.mix(base);
+    try std.testing.expectEqual(plain.landing(), acid.landing());
+    try std.testing.expectEqual(plain.cloudCover(), acid.cloudCover());
+    try std.testing.expect(acid.risingMist() > 0 and acid.risingMist() < 0.12);
+    const colors = RainColors.at(acid.layers.constSlice()[0].acid);
+    try std.testing.expect(colors.streak.g > colors.streak.r and colors.splash.g > colors.splash.r);
+    try std.testing.expect(colors.streak.b < RainColors.at(0).streak.b);
+    local.advance(transition_time / 2, pos, base, .clear);
+    try std.testing.expectApproxEqAbs(acid.risingMist() / 2, local.mix(base).risingMist(), 0.001);
+    local.advance(transition_time / 2, pos, base, .clear);
+    try std.testing.expectEqual(@as(f32, 0), local.mix(base).risingMist());
+}
+
+test "Murkwater Basin keeps dry spells misty and turns passing rain green without changing the cycle" {
+    var local = Locations{};
+    const dry = Weather.clearSkies(19);
+    const rain = Weather{ .phase = .storm, .age = 20, .duration = 60, .seed = 19 };
+    local.advanceBasin(transition_time / 2, true);
+    const half = local.mix(dry).risingMist();
+    try std.testing.expectEqual(@as(f32, 0.5), local.mix(rain).layers.constSlice()[0].acid);
+    local.advanceBasin(transition_time / 2, true);
+    try std.testing.expect(half > 0 and local.mix(dry).risingMist() == 2 * half);
+    try std.testing.expectEqual(@as(f32, 0), local.mix(dry).landing().strength);
+    try std.testing.expectEqual(rain.landing(), local.mix(rain).landing());
+    try std.testing.expect(local.mix(rain).risingMist() > 2 * half);
+    local.advanceBasin(transition_time / 2, false);
+    try std.testing.expectEqual(half, local.mix(dry).risingMist());
+    local.advanceBasin(transition_time / 2, false);
+    try std.testing.expectEqual(@as(f32, 0), local.mix(rain).risingMist());
 }
 
 test "moonbeams replace day rain gradually and keep a cool tint" {
@@ -819,10 +938,34 @@ test "moonbeams replace day rain gradually and keep a cool tint" {
     try std.testing.expectApproxEqAbs(rain / 2, local.mix(base).landing().strength, 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), local.layers.get(.moonbeams).weight, 0.001);
     local.advance(transition_time / 2, pos, base, .moonbeams);
-    try std.testing.expect(local.layers.get(.moonbeams).sky.moonbeams);
+    try std.testing.expect(local.layers.get(.moonbeams).sky.rays == .moon);
     try std.testing.expectEqual(@as(f32, 0), local.mix(base).landing().strength);
-    const core = beamTint(0.18, true);
+    const core = beamTint(0.18, .moon);
     try std.testing.expect(core.b > core.g and core.g > core.r);
+}
+
+test "sunbeams need daylight while swamp murk keeps its fog and a weaker glow at night" {
+    const pos = v(0, 0, 0);
+    const base = Weather{};
+    const noon = vision.sunElevation(vision.noon);
+    const midnight = vision.sunElevation(vision.midnight);
+    try std.testing.expectEqual(@as(f32, 0), Rays.sun.strength(midnight));
+    try std.testing.expect(Rays.murk.strength(midnight) > 0 and Rays.murk.strength(midnight) < Rays.murk.strength(noon));
+    var local = Locations{};
+    local.advance(transition_time / 2, pos, base, .swamp);
+    const half = local.mix(base);
+    local.advance(transition_time / 2, pos, base, .swamp);
+    const full = local.mix(base);
+    try std.testing.expectApproxEqAbs(full.fogCover(vision.noon) / 2, half.fogCover(vision.noon), 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), full.standing(.murk), 1e-6);
+    try std.testing.expectEqual(full.fogCover(vision.noon), full.fogCover(vision.midnight));
+    local.advance(transition_time, pos, base, .sunbeams);
+    const sunny = local.mix(base);
+    try std.testing.expectEqual(@as(f32, 0), sunny.standing(.murk));
+    try std.testing.expectEqual(@as(f32, 0), sunny.fogCover(vision.noon));
+    try std.testing.expectApproxEqAbs(@as(f32, 1), sunny.standing(.sun), 1e-6);
+    const core = beamTint(0.18, .murk);
+    try std.testing.expect(core.g > core.r and core.r > core.b);
 }
 
 test "location weather fades inside the polygon and releases back to the moving map cycle" {
@@ -839,6 +982,17 @@ test "location weather fades inside the polygon and releases back to the moving 
     try std.testing.expectEqual(LocalWeather.storm, area.weatherAt(pos, false));
     try std.testing.expectEqual(LocalWeather.clear, area.weatherAt(v(-2, 0, -2), false));
     try std.testing.expectEqual(LocalWeather.map, area.weatherAt(v(2, 0, 2), false));
+    map.options = .{ .weather = .fog, .night_weather = .moonbeams };
+    area.setMapSettings(&map);
+    try std.testing.expectEqual(LocalWeather.fog, area.weatherAt(v(2, 0, 2), false));
+    try std.testing.expectEqual(LocalWeather.storm, area.weatherAt(pos, false));
+    try std.testing.expectEqual(LocalWeather.moonbeams, area.weatherAt(pos, true));
+    map.climate = .cave;
+    area.setMapSettings(&map);
+    try std.testing.expectEqual(LocalWeather.map, area.weatherAt(pos, true));
+    map.climate = .clear;
+    map.options = .{};
+    area.setMapSettings(&map);
     var base = Weather.clearSkies(19);
     var local = Locations{};
     local.advance(transition_time / 2, pos, base, area.weatherAt(pos, false));

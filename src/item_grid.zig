@@ -7,7 +7,7 @@ const art = @import("hud_art.zig");
 const R = rl.Rectangle;
 const V = rl.Vector2;
 
-const columns = 5;
+pub const columns = 5;
 const rows = 4;
 pub const capacity = columns * rows;
 pub const cell_size: f32 = 82;

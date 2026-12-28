@@ -6,6 +6,7 @@ const game = @import("game.zig");
 const consumables = @import("consumables.zig");
 const controls = @import("controls.zig");
 const grid = @import("item_grid.zig");
+const item_facts = @import("item_facts.zig");
 const hud = @import("hud.zig");
 const art = @import("hud_art.zig");
 const button = @import("character_view.zig").button;
@@ -104,7 +105,7 @@ const Amount = struct {
         return .init(box.x + 28 + (wide + 28) * calc.number(@intFromEnum(choice)), box.y + 184, wide, 42);
     }
 
-    // A fresh press at either end wraps round, so the whole stack is one press away. A held repeat stops there.
+    // Only a fresh press wraps round. A held repeat stops at either end.
     fn adjust(a: *Amount, input: controls.MenuInput, fresh: i8) void {
         const step = (controls.Axis{ .minus = input.left, .plus = input.right }).step();
         const jump = (controls.Axis{ .minus = input.down, .plus = input.up }).step();
@@ -149,7 +150,7 @@ fn focused(s: *const State, g: *const game.Game) ?Stack {
 
 fn use(s: *State, g: *game.Game, item: Consumable, count: u16) void {
     const held = g.traveler.pouch.count(item);
-    if (!g.traveler.useItems(item, count)) return;
+    if (g.loadoutLocked() or !g.traveler.useItems(item, count)) return;
     if (held == count) s.spent = .{ .stack = .{ .item = item, .count = held } };
     s.motion.flash();
     s.menu.?.closing = true;
@@ -183,13 +184,18 @@ pub fn update(s: *State, g: *const game.Game, input: controls.MenuInput, mouse: 
         chosen = chosen or input.mouse_pressed;
     };
     if (s.index != before) s.motion.flash();
-    if (!chosen) return;
+    if (!chosen or g.loadoutLocked()) return;
     const stack = s.focused(g) orelse return;
-    const most = g.traveler.pouch.usable(stack.item, g.traveler.fragments);
+    const most = g.traveler.usableItems(stack.item);
     if (most > 0) s.menu = .{ .item = stack.item, .most = most };
 }
 
 pub fn updateModal(s: *State, g: *game.Game, input: controls.MenuInput, fresh: i8, back: bool, mouse: V, origin: V, panel: R) void {
+    if (g.loadoutLocked()) {
+        s.menu.?.closing = true;
+        if (s.amount) |*amount| amount.closing = true;
+        return;
+    }
     if (s.amount) |*amount| {
         if (amount.closing) return;
         const box = Amount.frame(panel);
@@ -211,7 +217,10 @@ pub fn updateModal(s: *State, g: *game.Game, input: controls.MenuInput, fresh: i
         if (hud.pointedRow(mouse, menu.count(), box, Menu.rowAt)) |i| {
             menu.row = i;
             chosen = chosen or input.mouse_pressed;
-        } else if (input.mouse_pressed and !rl.checkCollisionPointRec(mouse, box)) menu.closing = true;
+        } else if (input.mouse_pressed and !rl.checkCollisionPointRec(mouse, box)) {
+            menu.closing = true;
+            return;
+        }
     }
     if (back) {
         menu.closing = true;
@@ -222,6 +231,7 @@ pub fn updateModal(s: *State, g: *game.Game, input: controls.MenuInput, fresh: i
 }
 
 pub fn commands(s: *const State, row: *hud.CommandRow, g: *const game.Game) void {
+    if (g.loadoutLocked()) return;
     if (s.menu) |menu| {
         if (menu.count() > 1) row.vertical("Move");
         row.bind(bindings.confirm, actions[menu.row].label());
@@ -229,7 +239,7 @@ pub fn commands(s: *const State, row: *hud.CommandRow, g: *const game.Game) void
     }
     if (s.stacks(g).len > 1) row.action(hud.moveGlyph(row.pad), "Move");
     const stack = s.focused(g) orelse return;
-    if (g.traveler.pouch.usable(stack.item, g.traveler.fragments) > 0) row.bind(bindings.confirm, "Select");
+    if (g.traveler.usableItems(stack.item) > 0) row.bind(bindings.confirm, "Select");
 }
 
 pub fn coverOpacity(s: *const State) f32 {
@@ -265,9 +275,24 @@ const Shard = struct {
     }
 };
 
-fn emblem(item: Consumable, at: V, size: f32, alpha: f32) void {
+pub fn emblem(item: Consumable, at: V, size: f32, alpha: f32) void {
     switch (item) {
         .cracked_fragment => (Shard{ .at = at, .size = size }).draw(alpha),
+        .murkberry => {
+            const stem = at.add(V.init(0, -0.35 * size));
+            const tip = at.add(V.init(0.83 * size, -size));
+            const fold = at.add(V.init(0.25 * size, -0.84 * size));
+            const edge = at.add(V.init(0.61 * size, -0.47 * size));
+            rl.drawTriangle(stem, tip, fold, art.faded(.init(138, 166, 85, 255), alpha));
+            rl.drawTriangle(stem, edge, tip, art.faded(.init(69, 119, 76, 255), alpha));
+            rl.drawLineEx(stem, at.add(V.init(-0.33 * size, -0.94 * size)), size * 0.1, art.faded(.init(167, 148, 83, 255), alpha));
+            for ([_]V{ .init(-0.42, 0.03), .init(0.42, 0.05), .init(0, 0.5) }, 0..) |pos, i| {
+                const center = at.add(pos.scale(size));
+                rl.drawPoly(center, 8, size * 0.49, 18, art.faded(.init(62, 37, 77, 255), alpha));
+                rl.drawPoly(center, 7, size * 0.42, 7, art.faded(if (i == 2) .init(179, 89, 148, 255) else .init(136, 81, 154, 255), alpha));
+                rl.drawPoly(center.add(pos.scale(0.26 * size)), 5, size * 0.14, 0, art.faded(.init(71, 39, 80, 255), alpha));
+            }
+        },
     }
 }
 
@@ -303,10 +328,16 @@ fn inspect(s: *const State, font: rl.Font, g: *const game.Game, x: f32, y: f32, 
     const worth_text = text_format.Format("{d} Fragments", .{u16});
     var buf: text_format.Shared(.{ held_text, worth_text }) = undefined;
     grid.detail(x, y + 196, "Held", held_text.print(&buf, .{stack.count}), hud.ivory, shown);
-    grid.detail(x, y + 196 + grid.detail_pitch, "Each gives", worth_text.print(&buf, .{stack.item.fragments()}), hud.ivory, shown);
-    if (g.traveler.pouch.count(stack.item) > 0 and g.traveler.pouch.usable(stack.item, g.traveler.fragments) == 0) {
-        hud.label(art.data, "You can't carry more Fragments", x, y + 196 + 2 * grid.detail_pitch, 19, 0, art.faded(hud.gild, shown));
+    switch (stack.item) {
+        .cracked_fragment => grid.detail(x, y + 196 + grid.detail_pitch, "Each gives", worth_text.print(&buf, .{stack.item.fragments()}), hud.ivory, shown),
+        .murkberry => grid.detail(x, y + 196 + grid.detail_pitch, "Effect", item_facts.effect(.of(stack.item)), hud.ivory, shown),
     }
+    if (g.traveler.pouch.count(stack.item) == 0) return;
+    const reason = if (g.loadoutLocked()) "Use your belt in combat" else if (g.traveler.usableItems(stack.item) > 0) return else switch (stack.item) {
+        .cracked_fragment => "You can't carry more Fragments",
+        .murkberry => "You aren't poisoned",
+    };
+    hud.label(art.data, reason, x, y + 196 + 2 * grid.detail_pitch, 19, 0, art.faded(hud.gild, shown));
 }
 
 fn drawMenu(s: *const State, font: rl.Font, menu: Menu, origin: V, alpha: f32) void {
@@ -355,6 +386,33 @@ fn carrying(count: u16) game.Game {
     return g;
 }
 
+test "menu use refuses nearby foes and rechecks danger before taking a berry or several fragments" {
+    var g = carrying(4);
+    _ = g.traveler.pouch.add(.murkberry, 2);
+    g.traveler.ailments.poison.start(@import("ailments.zig").environmental_poison);
+    var s = State{ .index = 1 };
+    g.foes[0] = .spawn(.pib, g.pos);
+    s.update(&g, confirm, away, away);
+    try std.testing.expect(!s.modal());
+    g.foes[0].pos.z = 40;
+    s.update(&g, confirm, away, away);
+    try std.testing.expectEqual(1, s.menu.?.count());
+    s.updateModal(&g, confirm, 0, false, away, away, area);
+    s.settle();
+    try std.testing.expect(!g.poisoned() and g.traveler.beltCount(.murkberry) == 1);
+    s.update(&g, confirm, away, away);
+    try std.testing.expect(!s.modal());
+    s.index = 0;
+    s.update(&g, confirm, away, away);
+    s.updateModal(&g, .{ .down = true, .confirm = true }, 0, false, away, away, area);
+    try std.testing.expect(s.amount != null);
+    g.foes[0].state = .chase;
+    s.updateModal(&g, confirm, 0, false, away, away, area);
+    s.settle();
+    try std.testing.expect(!s.modal() and s.amount == null);
+    try std.testing.expectEqual(4, g.traveler.beltCount(.cracked_fragment));
+}
+
 test "using one keeps the stack selected and using the rest fades the stack away" {
     const worth = Consumable.cracked_fragment.fragments();
     var g = carrying(5);
@@ -382,6 +440,20 @@ test "using one keeps the stack selected and using the rest fades the stack away
     try std.testing.expect(!s.modal() and s.focused(&g) == null);
     s.update(&g, confirm, away, away);
     try std.testing.expect(!s.modal());
+}
+
+test "clicking outside the item menu cancels a simultaneous confirm on either row" {
+    for ([_]bool{ false, true }) |several| {
+        var g = carrying(3);
+        var s = State{};
+        const origin = V.init(45, 106);
+        s.update(&g, confirm, away, origin);
+        if (several) s.updateModal(&g, .{ .down = true }, 0, false, away, origin, area);
+        s.updateModal(&g, .{ .confirm = true, .mouse_pressed = true }, 0, false, away, origin, area);
+        s.settle();
+        try std.testing.expect(!s.modal() and s.amount == null);
+        try std.testing.expectEqual(3, g.traveler.pouch.count(.cracked_fragment));
+    }
 }
 
 test "backing out of the selector returns to the menu and spends nothing" {

@@ -43,7 +43,7 @@ pub fn block(p: placement.Placement) masonry.Block {
 pub const bow_blocks = 2;
 
 pub fn bowBlocks(p: placement.Placement) [bow_blocks]masonry.Block {
-    const placing = @import("grove.zig").Placing.of(p);
+    const placing = @import("placing.zig").Placing.of(p);
     const foot_y = masonry.floor_y + p.lift;
     const bow = hull_spine[1..4];
     var result: [bow_blocks]masonry.Block = undefined;

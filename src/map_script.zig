@@ -113,6 +113,7 @@ fn thought(comptime text: []const u8) Line {
 
 pub const bridge_thought = thought("I bet I could fell this tree with a weapon...");
 pub const hook_thought = thought("This looks sturdy, like something could hook into it.");
+pub const dark_hook_thought = thought("It's too dark right now to see where this goes...");
 pub const vines_thought = thought("Dense vines block the way. Hmm...");
 pub const ricochet_thought = thought("I bet an arrow from the right angle would bounce right off this.");
 pub const unlit_thought = thought("Seems like a fire source would light this up.");

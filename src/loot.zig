@@ -67,7 +67,8 @@ pub const Chest = struct {
 pub const LootNotices = struct {
     pub const duration: f32 = 5;
     pub const fade: f32 = 0.22;
-    pub const item_count = std.enums.values(Item).len;
+    pub const stack_limit = 8;
+    const Stack = std.BoundedArray(Entry, std.enums.values(Item).len);
 
     pub const Entry = struct {
         item: Item,
@@ -80,6 +81,12 @@ pub const LootNotices = struct {
 
         pub fn init(item: Item, at: f32) Entry {
             return .{ .item = item, .at = at, .fade_at = at, .expires = at + duration };
+        }
+
+        fn hold(n: *Entry, dt: f32) void {
+            n.at += dt;
+            n.fade_at += dt;
+            n.expires += dt;
         }
 
         fn end(n: Entry) f32 {
@@ -95,8 +102,12 @@ pub const LootNotices = struct {
 
     seen: std.EnumSet(Item) = .{},
     time: f32 = 0,
-    popups: std.BoundedArray(Entry, item_count) = .{},
-    toasts: std.BoundedArray(Entry, item_count) = .{},
+    popups: Stack = .{},
+    toasts: Stack = .{},
+
+    pub fn shown(stack: *const Stack) []const Entry {
+        return stack.constSlice()[0..@min(stack.len, stack_limit)];
+    }
 
     pub fn gain(n: *LootNotices, item: Item, count: u16) void {
         var entry = Entry.init(item, n.time);
@@ -136,9 +147,10 @@ pub const LootNotices = struct {
         n.time += dt;
         inline for (.{ &n.popups, &n.toasts }) |stack| {
             var live: usize = 0;
-            for (stack.constSlice()) |entry| {
+            for (stack.slice(), 0..) |*entry, i| {
+                if (i >= stack_limit) entry.hold(dt);
                 if (entry.end() <= n.time) continue;
-                stack.buffer[live] = entry;
+                stack.buffer[live] = entry.*;
                 live += 1;
             }
             stack.len = @intCast(live);
@@ -161,6 +173,25 @@ test "repeat pickups extend a visible toast without replaying its entrance" {
     try std.testing.expectEqual(@as(f32, 1), toast.opacity(notices.time));
     notices.advance(0.5);
     try std.testing.expectEqual(@as(usize, 0), notices.toasts.len);
+}
+
+test "notices past the limit wait unseen, then each gets its full time on screen" {
+    var notices = LootNotices{};
+    for (Loot.items) |item| notices.gain(item, 1);
+    var seen = [_]f32{0} ** Loot.items.len;
+    const dt = LootNotices.fade / 4;
+    while (notices.popups.len != 0) {
+        notices.advance(dt);
+        var visible: usize = 0;
+        for (notices.popups.constSlice()) |entry| {
+            if (entry.opacity(notices.time) == 0) continue;
+            visible += 1;
+            seen[@intFromEnum(entry.item)] += dt;
+        }
+        try std.testing.expect(visible <= LootNotices.stack_limit);
+        for (LootNotices.shown(&notices.popups).len..notices.popups.len) |i| try std.testing.expectEqual(@as(f32, 0), notices.popups.get(i).opacity(notices.time));
+    }
+    for (seen) |time| try std.testing.expectApproxEqAbs(LootNotices.duration, time, 2 * dt);
 }
 
 test "confirm leaves repeat pickups visible and counting until they expire" {

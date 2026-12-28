@@ -1,7 +1,6 @@
 const std = @import("std");
 const map_format = @import("map_format.zig");
 const rl = @import("raylib");
-const arc = @import("arc.zig");
 const arena = @import("arena.zig");
 const ailments = @import("ailments.zig");
 const calc = @import("calc.zig");
@@ -534,24 +533,6 @@ test "a sword reaches the soft bulbs, the stuck bulbs and the stunned ones" {
         try std.testing.expect(reachable);
         try std.testing.expect(calc.distXZ(f.aimPoint(true), f.pos) > lantern.hole_radius);
     }
-}
-
-test "locked Arc follows the chosen part even when the tail drops" {
-    var p: Pit = undefined;
-    try p.open(pit);
-    defer p.close();
-    p.face(p.at(0, 3.4));
-    p.open_lantern(.flash);
-    p.g.target = .{ .foe = 0 };
-    p.g.target_tail = true;
-    p.g.face = calc.dirXZ(p.g.pos, p.boss().aimPoint(true));
-    const tip = p.g.castPoint();
-    const cast = arc.discharge(p.g.arcCaster(), tip, false, p.g.fx.random(), p.area);
-    try std.testing.expectEqual(@as(usize, 1), cast.strikes.len);
-    try std.testing.expectEqual(foe_model.Contact.Part.weak, cast.strikes.constSlice()[0].contact.part);
-    p.g.target_tail = false;
-    const body = arc.discharge(p.g.arcCaster(), tip, false, p.g.fx.random(), p.area);
-    try std.testing.expectEqual(foe_model.Contact.Part.body, body.strikes.constSlice()[0].contact.part);
 }
 
 test "a rock always saves the hero from the flash and open ground never does" {
@@ -1241,7 +1222,9 @@ test "furious flashes crack the rocks they light, a broken rock stops giving cov
     try std.testing.expect(rocks[0].stands() and rocks[1].broken() and rocks[2].cracks == 0);
 
     p.face(behind);
+    const generation = p.area.generation;
     p.attack(.flash);
+    try std.testing.expectEqual(generation + 1, p.area.generation);
     try std.testing.expect(!p.g.traveler.ailments.blinded.active());
     try std.testing.expect(rocks[0].broken() and rocks[2].broken());
     try std.testing.expectEqual(@as(usize, 0), p.area.landedBoulderBlocks().len);

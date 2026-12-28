@@ -46,7 +46,7 @@ pub fn paint(s: *editor_script.Workspace, w: *const World, p: *Pass, portrait: ?
     const covered = s.modal() != null;
     const click = board.cover(l, p, covered);
     const header = l.bounds.x + inset;
-    p.text(if (p.editor != null and p.editor.?.dirty) "Map Script  *" else "Map Script", R(header, l.bounds.y + 16, 240, 33), Size.title, ui.pen);
+    p.text(if (p.editor != null and p.editor.?.dirty()) "Map Script  *" else "Map Script", R(header, l.bounds.y + 16, 240, 33), Size.title, ui.pen);
     p.button(R(l.bounds.x + l.bounds.width - inset - 114, l.bounds.y + 19, 114, row_height), "Back to map", .close, false);
     for (std.enums.values(script_command.Page), 0..) |page, i| {
         p.button(R(header + @as(f32, @floatFromInt(i)) * 122, l.bounds.y + 58, 114, row_height), page_names.get(page), .{ .page = page }, page == s.page);
@@ -60,8 +60,8 @@ pub fn paint(s: *editor_script.Workspace, w: *const World, p: *Pass, portrait: ?
     paintList(s, data, p, l);
     p.typing = if (s.edit) |*edit| .{ .edit = edit, .at = .{ .text = edit.field } } else null;
     p.seek = if (s.picker) |pick| .{ .pick = pick } else null;
-    var measure = Pass{ .view = p.view, .pointer = .zero(), .blocked = true, .measuring = true, .typing = p.typing };
-    const content = measureDetails(s, w, &measure);
+    var measure = Pass{ .view = p.view, .pointer = .zero(), .blocked = true, .measuring = true, .typing = p.typing, .editor = p.editor };
+    const content, const missing_location = measureDetails(s, w, &measure);
     if (s.reveal_added != null) {
         s.detail_scroll = @max(s.detail_scroll, content.reveal_bottom - l.right.y - l.right.height);
         s.reveal_added = null;
@@ -73,7 +73,7 @@ pub fn paint(s: *editor_script.Workspace, w: *const World, p: *Pass, portrait: ?
     s.detail_scroll = p.scrollbar(l.right, content.y - l.right.y, s.detail_scroll, &s.detail_drag);
     p.clip(l.right);
     var details = Column.init(l.right, s.detail_scroll);
-    paintDetails(s, w, p, &details, portrait);
+    paintDetails(s, w, p, &details, portrait, missing_location);
     p.unclip();
     const bottom = board.commandRow(l);
     if (!covered) {
@@ -178,10 +178,11 @@ fn paintList(s: *editor_script.Workspace, data: *const script.Script, p: *Pass, 
     }
 }
 
-pub fn measureDetails(s: *const editor_script.Workspace, w: *const World, measure: *Pass) Column {
+pub fn measureDetails(s: *editor_script.Workspace, w: *const World, measure: *Pass) struct { Column, bool } {
+    const missing_location = s.missingLocation(w, measure.editor);
     var content = Column.init(Layout.init(measure.view).right, 0);
-    paintDetails(s, w, measure, &content, null);
-    return content;
+    paintDetails(s, w, measure, &content, null, missing_location);
+    return .{ content, missing_location };
 }
 
 const usage_text = text_format.Format("{d} of {d}", .{ usize, usize });
@@ -207,7 +208,7 @@ fn paintTyping(edit: *const script_text.Edit, p: *Pass, bottom: rl.Rectangle) vo
     row.draw(R(bottom.x + usage_width, bottom.y, bottom.width - 2 * usage_width, bottom.height), ui.muted);
 }
 
-fn paintDetails(s: *const editor_script.Workspace, w: *const World, p: *Pass, details: *Column, portrait: ?rl.Texture2D) void {
+fn paintDetails(s: *const editor_script.Workspace, w: *const World, p: *Pass, details: *Column, portrait: ?rl.Texture2D, missing_location: bool) void {
     const data = &w.script;
     if (s.selected == 0) {
         p.text(switch (s.page) {
@@ -225,7 +226,7 @@ fn paintDetails(s: *const editor_script.Workspace, w: *const World, p: *Pass, de
     } else switch (s.page) {
         .dialogue => paintLine(s, data, p, details, portrait),
         .speakers => paintSpeaker(s, p, details, portrait),
-        .triggers => paintTrigger(s, w, p, details),
+        .triggers => paintTrigger(s, w, p, details, missing_location),
         .flags => {
             const flag = script.Script.find(data.flags.items, s.selected).?;
             details.title(p, "Flag");
@@ -353,7 +354,7 @@ fn conditionRow(p: *Pass, col: *Column, data: *const script.Script, condition: s
     removeButton(p, row, remove);
 }
 
-fn paintTrigger(s: *const editor_script.Workspace, w: *const World, p: *Pass, col: *Column) void {
+fn paintTrigger(s: *const editor_script.Workspace, w: *const World, p: *Pass, col: *Column, missing_location: bool) void {
     const data = &w.script;
     const rule = s.selectedTrigger(data);
     col.title(p, "Trigger");
@@ -362,7 +363,7 @@ fn paintTrigger(s: *const editor_script.Workspace, w: *const World, p: *Pass, co
     p.help(event_row, script_command.eventTip(rule.event));
     if (rule.event.usesLocation()) {
         col.field(p, "Location", named(rule.location.items(), "Choose a named location"), .{ .pick = .{ .kind = .location } });
-        if (w.eventLocationId(rule) == null) p.text(
+        if (missing_location) p.text(
             if (rule.location.items().len == 0) "Name a location in the map editor, then choose it here." else "Location missing. Choose another location.",
             col.row(),
             Size.small,
@@ -429,7 +430,7 @@ fn paintTrigger(s: *const editor_script.Workspace, w: *const World, p: *Pass, co
                 .command = .{ .pick = .{ .kind = .action_shop, .index = i } },
             },
             .boulder_location => .{
-                .label = if (w.namedLocation(action.boulderLocation(rule))) |loc| loc.location_name.constSlice() else "Choose a location",
+                .label = if (p.font == null) "" else if (w.namedLocation(action.boulderLocation(rule))) |loc| loc.location_name.constSlice() else "Choose a location",
                 .command = .{ .pick = .{ .kind = .action_location, .index = i } },
             },
             .title => title: {
@@ -513,7 +514,7 @@ pub fn paintPicker(s: *editor_script.Workspace, w: *const World, p: *Pass, l: La
     var flag_label: new_flag_text.Buffer = undefined;
     const create: ?struct { label: []const u8, command: ?script_command.Command } = if (pick.kind == .branch or pick.kind == .choice_branch)
         .{ .label = "+ New line and link", .command = if (data.full(.dialog_line)) null else .new_branch }
-    else if (picksFlag(s, data, pick)) .{
+    else if (options.offers_flags) .{
         .label = if (query.len == 0) "Type a name to add a flag" else new_flag_text.print(&flag_label, .{query}),
         .command = if (query.len == 0 or data.full(.script_flag) or options.holds(query)) null else .new_flag,
     } else null;
@@ -603,7 +604,6 @@ const min_drop_width = 400;
 const max_drop_width = 600;
 const new_flag_text = text_format.Format("+ New flag  “{s}”", .{script.Label.max});
 
-// Opens under the field that asked, or above it when there is more room.
 pub fn dropdown(l: Layout, anchor: ?rl.Rectangle, options: usize, extra_rows: usize) struct { rl.Rectangle, usize } {
     const from = anchor orelse R(l.right.x, l.right.y, min_drop_width, row_height);
     const chrome = 2 * drop_pad + drop_footer + @as(f32, @floatFromInt(extra_rows)) * row_step;
@@ -619,16 +619,6 @@ pub fn dropdown(l: Layout, anchor: ?rl.Rectangle, options: usize, extra_rows: us
     const width = std.math.clamp(from.width, min_drop_width, max_drop_width);
     const right = l.bounds.x + l.bounds.width - inset - width;
     return .{ R(@min(from.x, right), if (down) from.y + from.height + drop_gap else from.y - drop_gap - height, width, height), rows };
-}
-
-fn picksFlag(s: *const editor_script.Workspace, data: *const script.Script, pick: script_command.Pick) bool {
-    return switch (pick.kind) {
-        .choice_flag => true,
-        .choice_condition_target => data.line(s.line_id).?.choices.items()[pick.index].conditions.items()[pick.part].kind.targetKind() == .flag,
-        .condition_target => s.selectedTrigger(data).conditions.items()[pick.index].kind.targetKind() == .flag,
-        .action_target => s.selectedTrigger(data).actions.items()[pick.index].kind.targetKind() == .flag,
-        else => false,
-    };
 }
 
 const page_names = std.EnumArray(script_command.Page, []const u8).init(.{
@@ -684,7 +674,6 @@ fn named(value: []const u8, fallback: []const u8) []const u8 {
     return if (value.len == 0) fallback else value;
 }
 
-// A line without a name goes by its first words.
 fn lineLabel(line: *const script.Line) []const u8 {
     if (line.name.items().len > 0) return line.name.items();
     var paragraphs = std.mem.tokenizeScalar(u8, line.text.items(), '\n');
@@ -728,8 +717,9 @@ const line_path = text_format.Format("{s}  /  {s}", .{ script.Label.max, script.
 const LineNames = [script.max_lines]line_path.Buffer;
 
 const ChoiceList = struct {
-    const capacity = 2 + @max(script.max_lines, script.max_flags, portraits.Library.max_refs, @import("arena.zig").PlacementCap.locations.limit() + area_map.max_areas);
+    const capacity = 2 + @max(script.max_lines, script.max_flags, portraits.Library.max_speakers, portraits.Library.max_refs, @import("arena.zig").PlacementCap.locations.limit() + area_map.max_areas);
     items: std.BoundedArray(Item, capacity) = .{},
+    offers_flags: bool = false,
 
     fn add(list: *ChoiceList, value: u32, label: []const u8) void {
         list.items.appendAssumeCapacity(.{ .value = value, .label = label });
@@ -783,6 +773,7 @@ const ChoiceList = struct {
     }
 
     fn flags(list: *ChoiceList, data: *const script.Script) void {
+        list.offers_flags = true;
         for (data.flags.items) |*flag| list.add(flag.id, flagLabel(flag));
     }
 };
@@ -815,7 +806,7 @@ const seconds_text = text_format.Format("{d} seconds", .{Seconds});
 const settle_text = text_format.Format("{d} ms", .{u16});
 
 fn secondsLabel(buffer: *seconds_text.Buffer, seconds: Seconds) []const u8 {
-    return seconds_text.print(buffer, .{seconds});
+    return if (seconds == 1) "1 second" else seconds_text.print(buffer, .{seconds});
 }
 
 fn settleLabel(buffer: *settle_text.Buffer, ms: u16) []const u8 {

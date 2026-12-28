@@ -718,16 +718,7 @@ pub fn place(recipe: Recipe, seed: u64, sink: anytype) void {
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     dress(.{ .pos = v(0, 0, 0), .face = forward, .recipe = recipe, .build = .{ .seed = seed } }, false, &mesh);
-    if (mesh.out_of_memory) {
-        if (comptime std.meta.hasMethod(@TypeOf(sink), "outOfMemory")) sink.outOfMemory();
-        return;
-    }
-    var triangles = std.mem.window(paper.Vertex, mesh.vertices.items, 3, 3);
-    while (triangles.next()) |tri| {
-        const part = wardrobe.partAt(tri[0].uv.x).?;
-        sink.face(part, tri[0].p, tri[1].p, tri[2].p, tri[0].c);
-        if (comptime std.meta.hasMethod(@TypeOf(sink), "inheritMotion")) sink.inheritMotion(tri);
-    }
+    mesh.feed(sink);
 }
 
 fn amount(choice: anytype, step: f32) f32 {
@@ -773,14 +764,14 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
             model.blob(world, .{ .center = tongue.tip(), .radii = v(1, 0.93, 1.13).scale(tongue.tip_radius), .salt = 814, .rough = 0.03, .contrast = 0.09 }, wardrobe.blendHex(tongue_tip, 0xffc080, a.flare));
         }
     }
-    const sample = @import("stone_art.zig").variationSample(pose.build.seed);
+    const sample = wardrobe.variationSample(pose.build.seed);
     const toe = pose.fitting.band(.toad_pads);
     const web = pose.fitting.band(.toad_web);
     const chest = pose.fitting.band(.toad_belly);
     var lowest = std.math.inf(f32);
     for (mesh.vertices.items) |*vertex| {
         const band: wardrobe.Band = @intCast(wardrobe.bandAt(vertex.uv.x));
-        vertex.uv = .init(wardrobe.bandOffset(band) + calc.fromByte(sample[0]), calc.fromByte(sample[1]));
+        vertex.uv = wardrobe.sampledBandUV(band, sample);
         if (vertex.arm < 0) vertex.arm = scaledArm(vertex.arm, @min(pose.build.size, size_steps - 1));
         lowest = @min(lowest, vertex.p.y - downward(vertex));
         if (!flash and a.flare > 0 and a.gape == 0 and (band == toe or band == web or band == chest)) {

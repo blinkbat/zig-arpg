@@ -304,8 +304,8 @@ pub const Tool = struct {
         } else if (in.pressed and !in.over_ui) {
             try t.endWheel(e);
             switch (e.armed) {
-                .kind, .brawler, .favorite => if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, e.armedKind().?),
-                .ground, .cover, .shallows, .eraser => if (hit) |h| {
+                .kind, .favorite => if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, e.armedKind().?),
+                .ground, .cover, .relief, .shallows, .eraser => if (hit) |h| {
                     try e.beginStroke();
                     t.painting = true;
                     t.stamp(e, null, h, in.shift);
@@ -313,7 +313,7 @@ pub const Tool = struct {
                 .water => |kind| if (hit) |h| try e.pour(h.x, h.z, if (in.shift) null else kind),
                 .start => if (hit) |h| try e.placeStart(h.x, h.z),
                 .area_border => unreachable,
-                .none, .floor, .skybox => if (t.hover) |id| {
+                .none, .floor, .map_options, .skybox => if (t.hover) |id| {
                     if (in.shift) e.select(id, true) else if (!e.selected(id)) e.select(id, false);
                     if (e.selected(id)) if (hit) |h| {
                         t.drag = .{ .from = h, .press = in.mouse };
@@ -539,17 +539,17 @@ test "finishing an edit for a file command validates drags and banks paint and g
     try t.finishGesture(&e);
     try testing.expectEqual(@as(f32, 0), e.map.get(id).?.x);
     try testing.expect(t.drag == null and e.gesture == null);
-    e.dirty = false;
+    e.markSaved();
     try e.beginGesture();
     e.setFloor(30, 30);
     try t.finishGesture(&e);
-    try testing.expect(e.dirty and e.gesture == null);
-    e.dirty = false;
+    try testing.expect(e.dirty() and e.gesture == null);
+    e.markSaved();
     try e.beginStroke();
     t.painting = true;
     e.paint(0, 0, false);
     try t.finishGesture(&e);
-    try testing.expect(e.dirty and e.stroke == null and !t.painting);
+    try testing.expect(e.dirty() and e.stroke == null and !t.painting);
 }
 
 test "dragging a group to the floor edge preserves its spacing and undoes as one move" {

@@ -33,6 +33,7 @@ pub const Workspace = struct {
     selected: Id = 0,
     line_id: Id = 0,
     from_location: ?u32 = null,
+    location_check: ?struct { key: LocationKey, missing: bool } = null,
     list_scroll: f32 = 0,
     detail_scroll: f32 = 0,
     list_drag: ui.Scrollbar.Drag = .{},
@@ -50,6 +51,19 @@ pub const Workspace = struct {
     notice: ?[:0]const u8 = null,
 
     pub const Modal = enum { deletion, picker };
+    const LocationKey = struct { map: u32, revision: u64, placements: u64, trigger: Id };
+
+    pub fn missingLocation(s: *Workspace, w: *const World, editor: ?*const Editor) bool {
+        if (s.page != .triggers or s.selected == 0) return false;
+        const rule = s.selectedTrigger(&w.script);
+        if (!rule.event.usesLocation()) return false;
+        const e = editor orelse return w.eventLocationId(rule) == null;
+        const key = LocationKey{ .map = e.map_serial, .revision = e.history.map_revision, .placements = e.placement_serial, .trigger = s.selected };
+        if (s.location_check) |check| if (std.meta.eql(key, check.key)) return check.missing;
+        const missing = w.eventLocationId(rule) == null;
+        s.location_check = .{ .key = key, .missing = missing };
+        return missing;
+    }
 
     pub fn modal(s: *const Workspace) ?Modal {
         if (s.deletion != null) return .deletion;
@@ -112,26 +126,27 @@ pub const Workspace = struct {
             return .none;
         }
         if (s.edit) |*edit| {
-            if (frame.menu.pause or (frame.menu.back and !rl.isKeyPressed(.backspace))) {
+            if (frame.menu.cancelEditing()) {
                 s.edit = null;
                 return .none;
             }
             const at = edit.field;
             const before = edit.text.now.bytes;
-            const keys = editor_input.Input.sampleKeys(.{ .ctrl = control.ctrlDown(), .shift = control.shiftDown() });
+            const held = editor_input.Modifiers.sample();
+            const keys = editor_input.Input.sampleKeys(held);
             const request: Request = if (keys.contains(.save)) .save else if (keys.contains(.playtest)) .playtest else .none;
             const tab = rl.isKeyPressed(.tab);
-            if (edit.update(control.ctrlDown()) or tab or request != .none) {
+            if (edit.update(held.shortcutCtrl()) or tab or request != .none) {
                 if (!s.commitDraft(e)) return .none;
                 if (tab) s.stepField(e, hud.View.fromPixels(size), at, if (control.shiftDown()) .previous else .next);
                 return request;
             }
             if (!std.mem.eql(u8, before.constSlice(), edit.value())) s.reveal_edit = true;
-        } else if (frame.menu.pause or (frame.menu.back and !(s.picker != null and rl.isKeyPressed(.backspace)))) {
+        } else if (if (s.picker != null) frame.menu.cancelEditing() else frame.menu.backRequested()) {
             if (s.picker != null) s.picker = null else if (s.deletion != null) s.deletion = null else s.open = false;
             return .none;
         } else if (s.picker == null and s.deletion == null) {
-            const keys = editor_input.Input.sampleKeys(.{ .ctrl = control.ctrlDown(), .shift = control.shiftDown() });
+            const keys = editor_input.Input.sampleKeys(.sample());
             if (keys.contains(.save)) {
                 s.notice = null;
                 return .save;
@@ -154,7 +169,7 @@ pub const Workspace = struct {
         if (s.picker) |pick| {
             if (pick.searchable()) {
                 const before = s.query.text.now.bytes;
-                _ = s.query.update(control.ctrlDown());
+                _ = s.query.update(editor_input.Modifiers.sample().shortcutCtrl());
                 if (!std.mem.eql(u8, before.constSlice(), s.query.value())) s.pick_focus = null;
             }
             const editing = pick.searchable() and s.query.value().len != 0;
@@ -202,7 +217,7 @@ pub const Workspace = struct {
         return .none;
     }
 
-    // Stores what is being typed. Returns whether the field closed.
+    // Returns whether the field closed.
     pub fn commitDraft(s: *Workspace, e: *Editor) bool {
         if (s.edit != null) s.applyNoticed(e, .apply_text);
         return s.edit == null;
@@ -629,7 +644,7 @@ test "reselecting a script kind preserves its settings" {
     try s.apply(&e, .{ .value = @intFromEnum(script.ActionKind.wait) });
     try std.testing.expectEqual(flag, e.map.script.triggers.items[0].conditions.items()[0].target);
     try std.testing.expectEqual(@as(u8, 5), e.map.script.triggers.items[0].actions.items()[0].seconds);
-    try std.testing.expect(!e.dirty);
+    try std.testing.expect(!e.dirty());
 }
 
 test "authoring a location conversation is undoable with the placement's rename" {
@@ -686,7 +701,7 @@ test "script pickers reveal the current row, filter and choose without changing 
     try std.testing.expectEqual(@as(usize, 18), s.pick_focus.?.index);
     try std.testing.expectEqual(last, data.line(root).?.next);
     try s.apply(&e, .dismiss);
-    try std.testing.expect(s.picker == null and !e.dirty);
+    try std.testing.expect(s.picker == null and !e.dirty());
     try s.apply(&e, .{ .pick = pick });
     s.query = script_text.Edit.init(.{ .kind = .name }, "missing");
     pass.nav = .{ .menu = .{ .confirm = true } };
@@ -720,7 +735,7 @@ test "trigger pickers preserve authored times between and beyond presets on conf
         script_view.paintPicker(&s, &e.map, &pass, script_view.Layout.init(view), pick);
         try std.testing.expectEqual(value, pass.command.?.value);
         try s.apply(&e, pass.command.?);
-        try std.testing.expect(s.picker == null and !e.dirty);
+        try std.testing.expect(s.picker == null and !e.dirty());
     }
 }
 
@@ -866,6 +881,27 @@ test "a speaker that cannot be saved leaves the selection on one that exists" {
     try s.apply(&e, .{ .page = .speakers });
     try std.testing.expectError(error.UnreadablePortraitsOnDisk, s.apply(&e, .add));
     try std.testing.expectEqual(0, s.selected);
+}
+
+test "the trigger location warning follows selection, edits and undo" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    const id = try e.map.add(.{ .kind = .location, .x = 3, .z = 0, .location_name = map_names.boundedName("Bridge") });
+    var s = Workspace{ .open = true, .page = .triggers };
+    try s.apply(&e, .add);
+    const first = s.selected;
+    try std.testing.expect(s.missingLocation(&e.map, &e));
+    try s.apply(&e, .{ .pick = .{ .kind = .location } });
+    try s.apply(&e, .{ .value = id });
+    try std.testing.expect(!s.missingLocation(&e.map, &e));
+    _ = try e.undo();
+    try std.testing.expect(s.missingLocation(&e.map, &e));
+    _ = try e.redo();
+    try std.testing.expect(!s.missingLocation(&e.map, &e));
+    try s.apply(&e, .add);
+    try std.testing.expect(s.missingLocation(&e.map, &e));
+    s.selected = first;
+    try std.testing.expect(!s.missingLocation(&e.map, &e));
 }
 
 test "trigger pickers resolve only locations accepted by the selected event and action" {
@@ -1031,6 +1067,38 @@ test "stepping between fields follows their order on the page and stops at the e
     try std.testing.expect(s.edit == null);
     s.stepField(&e, view, last, .previous);
     try std.testing.expectEqual(script_command.Field{ .kind = .title, .index = 0 }, s.edit.?.field);
+}
+
+test "only flag target pickers offer to create a missing flag" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    var s = Workspace{};
+    s.show(&e);
+    try s.apply(&e, .add);
+    try s.apply(&e, .add_choice);
+    try s.apply(&e, .{ .add_choice_condition = 0 });
+    try expectFlagCreation(&s, &e, .choice_condition_target, true);
+
+    try s.apply(&e, .{ .page = .triggers });
+    try s.apply(&e, .add);
+    try s.apply(&e, .add_condition);
+    try expectFlagCreation(&s, &e, .condition_target, true);
+    try s.apply(&e, .add_action);
+    try expectFlagCreation(&s, &e, .action_target, false);
+    try s.apply(&e, .{ .pick = .{ .kind = .action_kind } });
+    try s.apply(&e, .{ .value = @intFromEnum(script.ActionKind.set_flag) });
+    try expectFlagCreation(&s, &e, .action_target, true);
+}
+
+fn expectFlagCreation(s: *Workspace, e: *Editor, kind: script_command.PickKind, expected: bool) !void {
+    const pick = script_command.Pick{ .kind = kind };
+    try s.apply(e, .{ .pick = pick });
+    s.query.text.insert("Missing flag", true);
+    const view = hud.View.fromPixels(hud.View.reference);
+    var pass = script_view.Pass{ .view = view, .pointer = .zero(), .nav = .{ .menu = .{ .confirm = true } } };
+    script_view.paintPicker(s, &e.map, &pass, script_view.Layout.init(view), pick);
+    try std.testing.expectEqual(expected, pass.command != null and pass.command.? == .new_flag);
+    s.picker = null;
 }
 
 test "naming a flag in a picker creates it and links it in one undo step" {

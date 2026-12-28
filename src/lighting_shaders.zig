@@ -29,7 +29,7 @@ const V = rl.Vector3;
 const atlas_columns = lighting.atlas_columns;
 const bin_tiles = lighting_map.bin_tiles;
 const fire_range = lighting_map.fire_range;
-const hexRgb = lighting_lights.hexRgb;
+const liquids = @import("liquids.zig");
 const lamp_far = lighting_model.lamp_far;
 const lamp_near = lighting_model.lamp_near;
 const max_layers = foe_layers.max_layers;
@@ -41,7 +41,7 @@ const portrait_margin: f32 = 0.12;
 const terrain = arena.terrain;
 const waterfall = @import("waterfall.zig");
 const Jet = @import("fire_imp.zig").Jet;
-pub const material_glsl = wardrobe.material_glsl ++
+pub const material_glsl = @import("material_texture.zig").material_glsl ++
     render_target.glslEnum(wardrobe.FlameMode, "flame") ++
     "const float jetStartRadius = " ++ render_target.glslFloat(Jet.radius(0)) ++
     ", jetSpread = " ++ render_target.glslFloat(Jet.spread) ++ ";\n" ++
@@ -123,11 +123,7 @@ pub const surface_fragment = blk: {
         std.fmt.comptimePrint("const float sightSourceRadius = {d}, groundFeather = {d}, featherRatio = {d}, featherCap = {d}, dayReach = {d}, lanternReach = {d}, blindReach = {d}, fireReach = {d}, dimmestFire = {d}, falloffFraction = {d}, murkReach = {d};\n", .{
             arena.visibility.sight_source_radius, arena.visibility.ground_feather, arena.visibility.feather_ratio, arena.visibility.feather_cap, vision.day_radius, vision.lantern_radius, vision.blind_radius, vision.fire_reach, arena.Brazier.dimmest_light, vision.falloff_fraction, vision.murk_reach,
         });
-    const layout = std.fmt.comptimePrint("#define ATLAS_COLUMNS {d}\nconst float floorY = {d}, {s};\n", .{ atlas_columns, arena.floor_y, ground_art.tags_glsl }) ++ std.fmt.comptimePrint("const vec3 deepWater = {s}, shallowWater = {s}, foamColor = {s};\n", .{
-        render_target.glslVec(hexRgb(ground_art.deep_water)),
-        render_target.glslVec(ground_art.shallow_water),
-        render_target.glslVec(ground_art.water_foam),
-    }) ++ stone_art.stone_uv_glsl ++ cube_glsl;
+    const layout = std.fmt.comptimePrint("#define ATLAS_COLUMNS {d}\nconst float floorY = {d}, {s};\n", .{ atlas_columns, arena.floor_y, @import("surface_tags.zig").tags_glsl }) ++ std.fmt.comptimePrint("const vec3 foamColor = {s};\n", .{render_target.glslVec(ground_art.water_foam)}) ++ stone_art.stone_uv_glsl ++ cube_glsl;
     const golden = calc.golden_angle;
     const shapes = std.fmt.comptimePrint("const float trunkCorner = {d}, diagonalScale = {d};\nconst mat2 goldenTurn = mat2({d}, {d}, {d}, {d});\n", .{
         @import("trunks.zig").corner, @import("trunks.zig").diagonal, @cos(golden), @sin(golden), -@sin(golden), @cos(golden),
@@ -159,15 +155,15 @@ pub const surface_fragment = blk: {
         vision.span,                                      render_target.glslVec([_]f32{ lamp_near, lamp_far }),
     }) ++ render_target.glslChannels(lighting_lights.WakeRing, "wake");
     const ground_glsl = std.fmt.comptimePrint(
-        \\uniform sampler2D groundData;
         \\uniform bool groundFlat;
         \\uniform bool groundPouring;
         \\uniform float groundLowest;
+        \\uniform float groundHighest;
         \\uniform vec2 groundExtent;
         \\const float groundCell = {d}, groundHalf = {d}, dryWater = {d}, groundStride = {d}, groundStep = {d}, pondDepth = {d}, torrentReach = {d}, standardGravity = {d};
-        \\const int groundSide = {d}, shapePlane = {d}, coverPlane = {d}, coverRadius = {d};
+        \\const int groundSide = {d}, shapePlane = {d}, coverPlane = {d}, coverRadius = {d}, riseTile = {d}, riseTiles = {d}, riseRow = {d};
         \\
-    , .{ terrain.cell, terrain.half, lighting_map.dry_water, terrain.climb, terrain.step, terrain.step - terrain.water_drop, waterfall.reach, waterfall.gravity, terrain.side, GroundPlane.shape.rowOffset(), GroundPlane.cover.rowOffset(), lighting_map.cover_radius }) ++ ground_texel_glsl;
+    , .{ terrain.cell, terrain.half, lighting_map.dry_water, terrain.climb, terrain.step, terrain.step - terrain.water_drop, waterfall.reach, waterfall.gravity, terrain.side, GroundPlane.shape.rowOffset(), GroundPlane.cover.rowOffset(), lighting_map.cover_radius, terrain.rise_tile, terrain.rise_tiles, lighting_map.ground_planes * terrain.side }) ++ relief_glsl ++ ground_texel_glsl;
     const banks = bank_table: {
         var turns: [terrain.turns.len][]const u8 = undefined;
         for (terrain.turns, &turns) |d, *turn| turn.* = std.fmt.comptimePrint("ivec2({d},{d})", .{ d[0], d[1] });
@@ -177,8 +173,10 @@ pub const surface_fragment = blk: {
         const profile_list = profiles;
         break :bank_table render_target.glslArray("ivec2", "turns", "", &turn_list) ++ render_target.glslArray("vec4", "bankProfiles", "", &profile_list);
     };
-    break :blk render_target.glsl(layout ++ shapes ++ sight_geometry ++ ground_glsl ++ banks ++ lighting_constants ++ fog_glsl ++ dither_glsl ++ material_glsl ++ paper.anchor_glsl ++ water_look_glsl ++ rain_glsl ++ source);
+    break :blk render_target.glsl(layout ++ shapes ++ sight_geometry ++ ground_glsl ++ banks ++ lighting_constants ++ fog_glsl ++ dither_glsl ++ material_glsl ++ paper.anchor_glsl ++ water_look_glsl ++ liquids.glsl ++ rain_glsl ++ source);
 };
+
+pub const relief_glsl = terrain.relief.glsl(lighting_map.relief_row);
 
 pub const fog_glsl = sightGlsl("groundSight", vision.ground_channels) ++ sightGlsl("objectSight", vision.object_channels);
 
@@ -191,16 +189,14 @@ pub const rain_glsl = render_target.glslChannels(Rain, "rain");
 pub const water_look_glsl = blk: {
     const Factors = wardrobe.WaterLook.Factors;
     break :blk std.fmt.comptimePrint(
-        \\uniform vec4 waterLook;
+        \\uniform vec3 waterLook;
         \\float waterReflection() {{ return waterLook[{d}]; }}
-        \\float waterTransparency() {{ return waterLook[{d}]; }}
         \\float waterRefraction() {{ return waterLook[{d}]; }}
         \\float waterRipples() {{ return waterLook[{d}]; }}
         \\const float maxMirrorWarp = float({d});
         \\
     , .{
         texelChannel(Factors, "reflection"),
-        texelChannel(Factors, "transparency"),
         texelChannel(Factors, "refraction"),
         texelChannel(Factors, "ripples"),
         mirror_warp_pixels,

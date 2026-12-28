@@ -31,6 +31,7 @@ const gpa = std.heap.page_allocator;
 
 pub const bake_delay: f32 = 0.25;
 pub const day_phase = vision.early_afternoon;
+const driver = @import("driver.zig");
 
 const Key = struct {
     kind: map_placement.Kind,
@@ -131,13 +132,12 @@ const LayoutRevision = struct {
 };
 const CollectionInputs = struct {
     revision: editor_history.SceneRevision,
-    cuts_serial: u64,
     arena_serial: u64,
     ghost: ?Placement,
     recipes: gen.Recipes,
 
     fn sameCuts(a: CollectionInputs, b: CollectionInputs) bool {
-        return a.cuts_serial == b.cuts_serial and a.arena_serial == b.arena_serial;
+        return a.revision.cuts == b.revision.cuts and a.arena_serial == b.arena_serial;
     }
 
     fn sameBesidesStartAndGhost(a: CollectionInputs, b: CollectionInputs) bool {
@@ -392,7 +392,7 @@ pub const View = struct {
 
     fn sync(view: *View, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) !void {
         if (e.map_serial != view.map_serial) try view.rebuildMap(e, renderer, area);
-        area.setSkybox(e.map.skybox);
+        area.setMapSettings(&e.map);
         var it = e.changes.iterator();
         var shadows_moved = e.floor_changed;
         var went_live = false;
@@ -561,7 +561,10 @@ pub const View = struct {
             view.startBake(e, &renderer.grove, looks.generators, area) catch |err| view.bakeFailed(e, err);
         }
         try view.collect(e, looks.generators, area);
-        view.phase = if (e.leadKind() == .location and e.preview_night) vision.midnight else day_phase;
+        view.phase = if (e.leadKind() == .location)
+            if (e.preview_night) vision.midnight else day_phase
+        else
+            driver.mapPhase(driver.startPhase(day_phase, area), area);
         renderer.scene = .{
             .props = .{ .gates = view.gates.constSlice(), .braziers = view.braziers.constSlice(), .ground = e.builtGround() },
             .bridges = view.bridges.constSlice(),
@@ -594,7 +597,7 @@ pub const View = struct {
     }
 
     fn collect(view: *View, e: *editor.Editor, recipes: gen.Recipes, area: *arena.Arena) !void {
-        const inputs = CollectionInputs{ .revision = e.sceneRevision(), .cuts_serial = e.cuts_serial, .arena_serial = area.groundMap().serial, .ghost = e.ghost, .recipes = recipes };
+        const inputs = CollectionInputs{ .revision = e.sceneRevision(), .arena_serial = area.groundMap().serial, .ghost = e.ghost, .recipes = recipes };
         var sync_cuts = true;
         var kept_actors: ?Base = null;
         var previous_ghost: ?Placement = null;
@@ -639,7 +642,7 @@ pub const View = struct {
         view.trimSpecimens(c.specimens_used);
         view.poseHero(e);
         if (kept_actors == null) {
-            view.game.clearFoes();
+            view.game.resetEncounter();
             for (view.spawns.constSlice(), 0..) |spawn, i| view.game.placePreviewFoe(i, spawn, area);
         } else view.updatePreviewFoe(base, previous_ghost, e.ghost, area);
         try view.trackCasters();
@@ -760,7 +763,7 @@ pub const View = struct {
 
     pub fn draw(view: *View, renderer: *lighting.Renderer, camera: rl.Camera3D, looks: wardrobe.Looks, settings: *const retro.Settings, time: f32, area: *arena.Arena) !void {
         view.game.time = time;
-        try renderer.draw(&view.game, camera, view.phase, view.filter(settings), time, looks, area);
+        try renderer.draw(&view.game, camera, view.phase, view.filter(settings), .{ .scene = time, .film = time }, looks, area);
         view.live_moved = false;
     }
 };

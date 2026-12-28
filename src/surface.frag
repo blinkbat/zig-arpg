@@ -12,6 +12,7 @@ uniform vec4 lightning;
 uniform int itemCount;
 uniform vec4 itemBounds;
 uniform int crystalCount;
+uniform vec4 crystalBounds;
 uniform int glowCount;
 uniform vec4 glowBounds;
 uniform int fireflyCount;
@@ -184,6 +185,10 @@ float edgeDistance(vec2 p, vec2 a, vec2 b) {
     return length((p - a) - d * clamp(dot(p - a, d) / dot(d,d), 0.0, 1.0));
 }
 
+float bankDistance(vec4 bank, vec2 q) {
+    return min(edgeDistance(q, vec2(bank.x, 0), bank.zw), edgeDistance(q, bank.zw, vec2(0, bank.y)));
+}
+
 vec2 cornerLocal(vec2 local, int n) {
     return groundHalfCell - local * vec2(turns[n]);
 }
@@ -217,6 +222,32 @@ vec3 sampleGroundCover(int cover, vec4 patternUV, out vec2 finish) {
     return groundCover(cover, patternUV);
 }
 
+struct CoverEdge { vec2 offset; float sharpness; float grain; };
+
+CoverEdge coverEdge(int style, vec2 p, vec2 bend) {
+    CoverEdge e = CoverEdge(0.44 * bend, 2.0, 0.0);
+    if (style == border_blend) { e.offset *= 0.35; e.sharpness = 1.0; }
+    if (style == border_natural) { e.sharpness = 5.0; e.grain = 1.0; }
+    if (style == border_straight) { e.offset = vec2(0); e.sharpness = 18.0; }
+    if (style == border_frayed) {
+        e.offset += 0.7 * (smoothNoise(p * vec2(13, 3)) - 0.5) * vec2(0.4, 1);
+        e.sharpness = 9.0;
+    }
+    if (style == border_jagged) {
+        e.offset += 0.65 * (abs(fract(p.yx * 2.7 + bend) * 2.0 - 1.0) - 0.5);
+        e.sharpness = 14.0;
+    }
+    if (style == border_scallop) {
+        e.offset += 0.36 * cos(p.yx * 11.0 + bend * 3.0);
+        e.sharpness = 10.0;
+    }
+    if (style == border_speckle) {
+        e.offset += (vec2(smoothNoise(p * 18.0), smoothNoise(p * 18.0 + 37.0)) - 0.5) * 1.05;
+        e.sharpness = 16.0;
+    }
+    return e;
+}
+
 vec3 groundCoverAt(vec3 at, vec4 patternUV, out vec2 finish) {
     vec2 p = at.xz;
     vec2 q = (p + groundHalf) / groundCell - 0.5;
@@ -229,6 +260,9 @@ vec3 groundCoverAt(vec3 at, vec4 patternUV, out vec2 finish) {
     int materials[span * span];
     int style = border_inherit;
     float nearest = 1e9;
+    float pull[borderCount];
+    for (int s = 0; s < borderCount; ++s) pull[s] = 0.0;
+    float pulled = 0.0;
     int first = -1;
     bool mixed = false;
     float height = at.y - floorY;
@@ -251,40 +285,34 @@ vec3 groundCoverAt(vec3 at, vec4 patternUV, out vec2 finish) {
         mixed = mixed || material != first;
         vec2 d = q - vec2(c);
         float dist = dot(d, d);
-        if (border != border_inherit && dist < nearest) {
+        if (border == border_inherit) continue;
+        if (dist < nearest) {
             nearest = dist;
             style = border;
         }
+        if (border == border_tiled) continue;
+        float nearness = exp(-4.0 * dist);
+        pull[border] += nearness;
+        pulled += nearness;
     }
     if (!mixed && first >= 0) return sampleGroundCover(first, patternUV, finish);
     vec2 bend = vec2(smoothNoise(p * 0.91 + vec2(11, 3)), smoothNoise(p * 0.91 + vec2(-7, 23))) - 0.5;
-    vec2 offset = 0.44 * bend;
-    float sharpness = 2.0;
-    if (style == border_blend) { offset *= 0.35; sharpness = 1.0; }
-    if (style == border_natural) sharpness = 5.0;
-    if (style == border_straight) { offset = vec2(0); sharpness = 18.0; }
     int centre = coverRadius * span + coverRadius;
     if (style == border_tiled && materials[centre] >= 0) return sampleGroundCover(materials[centre], patternUV, finish);
-    if (style == border_frayed) {
-        offset += 0.7 * (smoothNoise(p * vec2(13, 3)) - 0.5) * vec2(0.4, 1);
-        sharpness = 9.0;
-    }
-    if (style == border_jagged) {
-        offset += 0.65 * (abs(fract(p.yx * 2.7 + bend) * 2.0 - 1.0) - 0.5);
-        sharpness = 14.0;
-    }
-    if (style == border_scallop) {
-        offset += 0.36 * cos(p.yx * 11.0 + bend * 3.0);
-        sharpness = 10.0;
-    }
-    if (style == border_speckle) {
-        offset += (vec2(smoothNoise(p * 18.0), smoothNoise(p * 18.0 + 37.0)) - 0.5) * 1.05;
-        sharpness = 16.0;
+    CoverEdge blend = CoverEdge(vec2(0), 0.0, 0.0);
+    if (pulled == 0.0) blend = coverEdge(border_inherit, p, bend);
+    else for (int s = 0; s < borderCount; ++s) {
+        if (pull[s] == 0.0) continue;
+        CoverEdge e = coverEdge(s, p, bend);
+        float part = pull[s] / pulled;
+        blend.offset += part * e.offset;
+        blend.sharpness += part * e.sharpness;
+        blend.grain += part * e.grain;
     }
     for (int j = 0; j < span; ++j) for (int i = 0; i < span; ++i) {
         int material = materials[j * span + i];
         if (material < 0) continue;
-        vec2 d = abs(q - vec2(home + ivec2(i - coverRadius, j - coverRadius)) + offset);
+        vec2 d = abs(q - vec2(home + ivec2(i - coverRadius, j - coverRadius)) + blend.offset);
         vec2 tail = max(1.5 - d, vec2(0));
         vec2 w = mix(0.75 - d*d, 0.5*tail*tail, step(vec2(0.5), d));
         float weight = w.x * w.y;
@@ -299,8 +327,8 @@ vec3 groundCoverAt(vec3 at, vec4 patternUV, out vec2 finish) {
         if (share[t] <= 0.0) continue;
         if (share[t] >= total) return sampleGroundCover(t, patternUV, finish);
         vec2 edge = mat2(0.8, 0.6, -0.6, 0.8) * p * coverEdgeScale[t] + vec2(17, 31) * float(t);
-        float grain = style == border_natural ? 0.55 + 0.9 * smoothNoise(edge) : 1.0;
-        float weight = pow(share[t] / total * grain, sharpness);
+        float grain = blend.grain > 0.0 ? mix(1.0, 0.55 + 0.9 * smoothNoise(edge), blend.grain) : 1.0;
+        float weight = pow(share[t] / total * grain, blend.sharpness);
         vec2 coverFinish;
         color += weight * sampleGroundCover(t, patternUV, coverFinish);
         finish += weight * coverFinish;
@@ -341,6 +369,80 @@ float groundRise(vec2 p) {
     return groundFlat ? 0.0 : cellLevel(groundSurface(p));
 }
 
+const float eclipseWidth = 0.45, eclipseShade = 0.46, eclipseNarrowing = 1.8, lipWidth = 0.13, lipLift = 0.13;
+
+void addRim(inout vec2 rim, float rise, float gap, float sideways) {
+    float height = smoothstep(groundStride, groundStep, abs(rise));
+    if (rise > 0.0) rim.x = max(rim.x, height * (1.0 - smoothstep(0.0, eclipseWidth, max(gap, eclipseNarrowing * sideways))));
+    else rim.y = max(rim.y, height * (1.0 - smoothstep(0.0, lipWidth, gap)));
+}
+
+float riseOver(vec4 k, ivec2 c, vec2 p, float y) {
+    float rise = cellRise(k, c, p) - y;
+    return rise < 0.0 ? min(max(rise, cellWater(k) - y), 0.0) : rise;
+}
+
+// Highest ground in a cell's tile and the ring around it.
+float riseBound(ivec2 c) {
+    ivec2 t = c / riseTile;
+    int i = t.y * riseTiles + t.x;
+    return texelFetch(groundData, ivec2(i / 4 % groundSide, riseRow + i / 4 / groundSide), 0)[i % 4];
+}
+
+void addCellRim(inout vec2 rim, ivec2 c, vec2 p, float y, vec2 lean, vec2 side) {
+    vec2 centre = groundCellCentre(c);
+    vec2 local = p - centre;
+    float sideReach = groundHalfCell * (abs(side.x) + abs(side.y)) + eclipseWidth / eclipseNarrowing;
+    if (any(greaterThan(abs(centre), groundExtent)) || abs(dot(local, side)) >= sideReach) return;
+    vec4 k = groundCellData(c);
+    float rise = riseOver(k, c, centre + clamp(local, -groundHalfCell, groundHalfCell), y);
+    vec2 seen = local + lean * max(rise, 0.0);
+    vec2 toward = seen - clamp(seen, -groundHalfCell, groundHalfCell);
+    float gap = length(toward);
+    if (hasCorners(k)) for (int n = 0; n < turns.length(); ++n) {
+        int profile = cornerProfile(k, n);
+        if (profile < 0) continue;
+        vec4 bank = bankProfiles[profile];
+        vec2 q = cornerLocal(seen, n);
+        if (clippedCorner(bank, clamp(q, 0.0, groundCell))) gap = bankDistance(bank, q);
+        ivec2 outside = c + cornerOutside(profile, turns[n]);
+        float beyond = riseOver(groundCellData(outside), outside, p, y);
+        q = cornerLocal(local + lean * max(beyond, 0.0), n);
+        bool within = all(greaterThanEqual(q, vec2(0.0))) && clippedCorner(bank, q);
+        addRim(rim, beyond, within ? 0.0 : bankDistance(bank, q), 0.0);
+    }
+    addRim(rim, rise, gap, abs(dot(toward, side)));
+}
+
+// Eclipse shade (x), lip (y). Ground hides its own footprint moved away from the eye by lean per unit of height.
+vec2 terrainRim(vec3 at, vec2 lean) {
+    vec2 rim = vec2(0.0);
+    float y = at.y - floorY;
+    int major = abs(lean.x) > abs(lean.y) ? 0 : 1;
+    float run = max(abs(lean[major]), 0.0001);
+    vec2 side = vec2(-lean.y, lean.x) / max(length(lean), 0.0001);
+    int rows = int(ceil((max(groundHighest - y, 0.0) * run + eclipseWidth) / groundCell));
+    ivec2 tile = ivec2(-1);
+    float bound = 0.0;
+    for (int row = -1; row <= rows; ++row) {
+        ivec2 c = groundCellOf(at.xz + float(row) * groundCell / run * lean);
+        if (!groundCellInside(c)) continue;
+        if (row > 1) {
+            if (c / riseTile != tile) {
+                tile = c / riseTile;
+                bound = riseBound(c) - y;
+            }
+            if (bound * run < float(row - 1) * groundCell - eclipseWidth) continue;
+        }
+        for (int column = -1; column <= 1; ++column) {
+            ivec2 beside = c;
+            beside[1 - major] += column;
+            addCellRim(rim, beside, at.xz, y, lean, side);
+        }
+    }
+    return rim;
+}
+
 float floorSight(vec2 at) {
     float range = sightRange(at, true);
     return range > 0.0 ? range * groundTransmission(sightCircle.xy, at) : 0.0;
@@ -349,25 +451,34 @@ float floorSight(vec2 at) {
 const float sunShadowDepth = 0.70;
 
 float directionalDepthGap(sampler2D depthMap, vec3 p, vec2 gradient, ivec2 tap, ivec2 size, float bias) {
+    tap = clamp(tap, ivec2(0), size - 1);
     vec2 delta = (vec2(tap) + 0.5) / vec2(size) - p.xy;
     float reference = clamp(p.z + dot(gradient, delta) - bias, 0.0, 1.0);
     return reference - texelFetch(depthMap, tap, 0).r;
 }
 
 // Compare before interpolating so a moving receiver never snaps to a shadow texel.
-vec2 directionalShadowSample(sampler2D depthMap, vec2 pixel, vec3 p, vec2 gradient, float bias, ivec2 size) {
-    ivec2 lo = ivec2(floor(pixel));
-    vec2 fraction = fract(pixel);
+vec2 shadowSample(vec4 gaps, vec2 fraction) {
     vec2 sampleSum = vec2(0.0);
     for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
-        ivec2 tap = clamp(lo + ivec2(x,y), ivec2(0), size - 1);
-        float gap = directionalDepthGap(depthMap, p, gradient, tap, size, bias);
+        float gap = gaps[2 * y + x];
         if (gap > 0.0) {
             float weight = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
             sampleSum += weight * vec2(1.0, gap);
         }
     }
     return sampleSum;
+}
+
+vec4 shadowGaps(sampler2D depthMap, ivec2 lo, vec3 p, vec2 gradient, float bias, ivec2 size) {
+    return vec4(directionalDepthGap(depthMap, p, gradient, lo, size, bias),
+                directionalDepthGap(depthMap, p, gradient, lo + ivec2(1, 0), size, bias),
+                directionalDepthGap(depthMap, p, gradient, lo + ivec2(0, 1), size, bias),
+                directionalDepthGap(depthMap, p, gradient, lo + ivec2(1, 1), size, bias));
+}
+
+vec2 directionalShadowSample(sampler2D depthMap, vec2 pixel, vec3 p, vec2 gradient, float bias, ivec2 size) {
+    return shadowSample(shadowGaps(depthMap, ivec2(floor(pixel)), p, gradient, bias, size), fract(pixel));
 }
 
 float spiralTap(int i, int count, out float weight) {
@@ -400,11 +511,22 @@ float sunlightVisibility(float cosine, vec3 p, vec3 dx, vec3 dy, bool relief) {
     ivec2 size = textureSize(sunlightDepth, 0);
     vec2 pixel = p.xy * vec2(size) - 0.5;
     float bias = mix(0.00010, 0.000035, cosine);
-    vec2 center = directionalShadowSample(sunlightDepth, pixel, p, gradient, bias, size);
-    vec2 horizontal = directionalShadowSample(sunlightDepth, pixel - vec2(1, 0), p, gradient, bias, size)
-                    + directionalShadowSample(sunlightDepth, pixel + vec2(1, 0), p, gradient, bias, size);
-    vec2 vertical = directionalShadowSample(sunlightDepth, pixel - vec2(0, 1), p, gradient, bias, size)
-                  + directionalShadowSample(sunlightDepth, pixel + vec2(0, 1), p, gradient, bias, size);
+    ivec2 lo = ivec2(floor(pixel));
+    vec4 gaps = shadowGaps(sunlightDepth, lo, p, gradient, bias, size);
+    vec4 left = vec4(directionalDepthGap(sunlightDepth, p, gradient, lo + ivec2(-1, 0), size, bias), gaps.x,
+                     directionalDepthGap(sunlightDepth, p, gradient, lo + ivec2(-1, 1), size, bias), gaps.z);
+    vec4 right = vec4(gaps.y, directionalDepthGap(sunlightDepth, p, gradient, lo + ivec2(2, 0), size, bias),
+                      gaps.w, directionalDepthGap(sunlightDepth, p, gradient, lo + ivec2(2, 1), size, bias));
+    vec4 above = vec4(directionalDepthGap(sunlightDepth, p, gradient, lo + ivec2(0, -1), size, bias),
+                      directionalDepthGap(sunlightDepth, p, gradient, lo + ivec2(1, -1), size, bias), gaps.xy);
+    vec4 below = vec4(gaps.zw, directionalDepthGap(sunlightDepth, p, gradient, lo + ivec2(0, 2), size, bias),
+                      directionalDepthGap(sunlightDepth, p, gradient, lo + ivec2(1, 2), size, bias));
+    vec2 f = fract(pixel);
+    vec2 prev = (pixel - 1.0) - vec2(lo - 1);
+    vec2 next = (pixel + 1.0) - vec2(lo + 1);
+    vec2 center = shadowSample(gaps, f);
+    vec2 horizontal = shadowSample(left, vec2(prev.x, f.y)) + shadowSample(right, vec2(next.x, f.y));
+    vec2 vertical = shadowSample(above, vec2(f.x, prev.y)) + shadowSample(below, vec2(f.x, next.y));
     vec2 blockers = 0.5 * center + 0.125 * (horizontal + vertical);
     float spread = smoothstep(0.5, 1.5, min(horizontal.x, vertical.x));
     if (spread == 0.0) return 1.0 - sunShadowDepth * blockers.x;
@@ -551,22 +673,23 @@ const float waterF0 = (waterIndex - 1.0) * (waterIndex - 1.0) / ((waterIndex + 1
 const vec3 skyHorizon = vec3(0.74, 0.83, 0.92), skyZenith = vec3(0.22, 0.44, 0.76);
 const int shoreRidges = 3;
 const float ridgeSpacing = 0.3, ridgeSpeed = 0.05, ridgeWidth = 0.045, ridgeFoam = 0.3;
-const float waterAbsorption = 0.55;
-const int clearLiquid = 0, murkLiquid = 1, soupLiquid = 2, moltenTorrent = 3;
-// Indexed by liquid. Thin water clears at the shore.
-const vec3 thinning = vec3(0.8, 0.7, 0.7), shoreOpacity = vec3(0.78, 0.995, 0.995);
-const vec3 waveScale = vec3(1.0, 0.0, 0.0), reflectionGain = vec3(0.85, 0.50, 0.30), mirror = vec3(0.28, 0.32, 0.20);
-const vec3 spillSpeed = vec3(0.84, 0.57, 0.46), spillBody = vec3(0.58, 0.70, 0.60);
 const float murkOpacity = 0.985, murkPatchOpacity = 0.995;
 const vec3 murkScum = vec3(0.70, 0.75, 0.43);
-const vec3 murkMud = vec3(0.22, 0.29, 0.17), murkSilt = vec3(0.39, 0.48, 0.25);
 const vec3 soupSkin = vec3(0.79, 0.67, 0.49);
-const vec3 soupCream = vec3(0.67, 0.53, 0.35);
-const vec3 soupBroth = vec3(0.54, 0.37, 0.23);
 const vec3 soupFat = vec3(0.74, 0.49, 0.20);
+
+const vec3 spillFroth = mix(foamColor, vec3(0.73, 0.84, 0.83), 0.68);
 
 vec3 scumOf(int liquid) {
     return liquid == soupLiquid ? soupSkin : liquid == murkLiquid ? murkScum : foamColor;
+}
+
+vec3 frothOf(int liquid, int look) {
+    return liquid == clearLiquid ? spillFroth : liquidDye(scumOf(liquid), look);
+}
+
+float tunedOpacity(float natural, float gain) {
+    return gain <= 1.0 ? natural * gain : mix(natural, 1.0, gain - 1.0);
 }
 
 float fatBeads(vec2 p, float footprint, float tile, vec2 sizes, ivec2 salt) {
@@ -587,7 +710,7 @@ vec3 soupColor(vec2 p, float bank, float footprint) {
     vec2 warp = vec2(smoothNoise(p * 0.55 + drift), smoothNoise(p.yx * 0.63 - drift + 23.0)) - 0.5;
     vec2 q = p + 1.7 * warp;
     float fold = 0.66 * smoothNoise(q * 1.2 - drift) + 0.34 * smoothNoise(q * 3.3 + drift + 11.0);
-    vec3 body = mix(soupBroth, soupCream, smoothstep(0.24, 0.76, fold));
+    vec3 body = mix(soupDeep, soupThin, smoothstep(0.24, 0.76, fold));
     vec2 flow = p + 0.5 * warp + drift * 1.6;
     float fat = max(fatBeads(flow, footprint, 0.62, vec2(0.05, 0.13), ivec2(31, 877)),
                     fatBeads(flow + 0.29, footprint, 0.34, vec2(0.02, 0.055), ivec2(6043, 149)));
@@ -601,7 +724,7 @@ vec3 lavaCrust(float heat) {
 }
 
 vec3 lavaMelt(float heat) {
-    return mix(vec3(0.64, 0.20, 0.09), vec3(0.90, 0.43, 0.16), heat);
+    return mix(lavaDeep, lavaThin, heat);
 }
 
 vec3 lavaColor(vec2 p, float bank, float thickness, float footprint) {
@@ -634,9 +757,7 @@ vec3 lavaColor(vec2 p, float bank, float thickness, float footprint) {
     return mix(crust, melt, cooling * min(1.0, cracks) * (0.67 + 0.33 * heat));
 }
 
-const vec3 spillFroth = mix(foamColor, vec3(0.73, 0.84, 0.83), 0.68);
-
-vec3 spillColor(vec3 bank, vec2 outside, int liquid) {
+vec3 spillColor(vec3 bank, vec2 outside, int liquid, int look) {
     vec4 lower = groundSurface(outside);
     float foot = floorY + max(cellLevel(lower), cellWater(lower));
     float lip = floorY + cellWater(groundSurface(2.0 * position.xz - outside));
@@ -648,15 +769,13 @@ vec3 spillColor(vec3 bank, vec2 outside, int liquid) {
     float churn = 1.0 - smoothstep(0.01, 0.05 + 0.19 * run, position.y - foot);
     float crest = 1.0 - smoothstep(0.0, 0.06 + 0.10 * phase, fall);
     float bubbles = smoothstep(0.57, 0.86, run);
-    vec3 body = liquid == soupLiquid ? mix(soupBroth, soupCream, 0.5 * lane + 0.5 * run)
-              : liquid == murkLiquid ? mix(murkMud, murkSilt, lane)
-                                     : mix(deepWater, shallowWater, 0.14 + 0.45 * lane + 0.41 * run);
-    vec3 sheet = mix(bank, body, spillBody[liquid]);
-    vec3 froth = liquid == clearLiquid ? spillFroth : scumOf(liquid);
-    return mix(sheet, froth, max(max(0.58 * churn, 0.20 * crest), bubbles * 0.32));
+    vec3 body = liquid == soupLiquid ? mix(soupDeep, soupThin, 0.5 * lane + 0.5 * run)
+              : liquid == murkLiquid ? mix(murkDeep, murkThin, lane)
+                                     : mix(clearDeep, clearThin, 0.14 + 0.45 * lane + 0.41 * run);
+    vec3 sheet = mix(bank, liquidDye(body, look), tunedOpacity(spillBody[liquid], liquidOpacity(look)));
+    return mix(sheet, frothOf(liquid, look), max(max(0.58 * churn, 0.20 * crest), bubbles * 0.32));
 }
 
-// Noise across the ground plane that also flows along a third axis.
 float streamNoise(vec2 across, float along) {
     float slice = floor(along);
     float t = along - slice;
@@ -664,16 +783,13 @@ float streamNoise(vec2 across, float along) {
     return mix(smoothNoise(across + near), smoothNoise(across + far), t * t * (3.0 - 2.0 * t));
 }
 
-// Indexed by the liquids above, with lava last.
-const vec4 torrentSpeed = vec4(0.92, 0.68, 0.44, 0.17), torrentGrain = vec4(1.0, 0.86, 0.60, 0.72);
-
 vec2 torrentStrands(vec2 p, float air, float grain) {
     float ropes = streamNoise(p * 4.6 * grain, 6.5 * air * grain);
     float strands = streamNoise(p * 13.0 * grain + 7.0, 15.0 * air * grain);
     return vec2(ropes, strands);
 }
 
-vec3 torrentColor(int liquid, float lip, float pool, float footprint, inout vec3 n) {
+vec3 torrentColor(int liquid, int look, float lip, float pool, float footprint, inout vec3 n) {
     float drop = max(0.0, lip - position.y), above = max(0.0, position.y - pool);
     float grain = torrentGrain[liquid];
     float air = sqrt(0.035 + 2.0 * drop / standardGravity) - time * torrentSpeed[liquid];
@@ -690,17 +806,16 @@ vec3 torrentColor(int liquid, float lip, float pool, float footprint, inout vec3
     float boil = streamNoise(p * 5.2, time * 2.3 * grain);
     float churn = 1.0 - smoothstep(0.03, 0.14 + 0.62 * boil * boil + 0.16 * flow.x, above);
     float aeration = smoothstep(0.1, 2.1, drop);
-    if (liquid == moltenTorrent) {
+    if (liquid == lavaLiquid) {
         float rafts = smoothstep(0.46, 0.62, broken + 0.07 * aeration) * (1.0 - 0.8 * churn);
         vec3 melt = lavaMelt(clamp(1.35 * flow.y - 0.12 + 0.5 * churn, 0.0, 1.0));
-        return mix(melt, lavaCrust(flow.x * 0.8), 0.86 * rafts);
+        return liquidDye(mix(melt, lavaCrust(flow.x * 0.8), 0.86 * rafts), look);
     }
-    vec3 deep = liquid == soupLiquid ? soupBroth : liquid == murkLiquid ? murkMud : deepWater;
-    vec3 thin = liquid == soupLiquid ? soupCream : liquid == murkLiquid ? murkSilt : shallowWater;
-    vec3 froth = liquid == clearLiquid ? spillFroth : scumOf(liquid);
-    vec3 sheet = mix(deep, thin, smoothstep(0.22, 0.78, 0.7 * flow.x + 0.3 * flow.y) * mix(0.55, 1.0, aeration));
+    vec3 deep = liquid == soupLiquid ? soupDeep : liquid == murkLiquid ? murkDeep : clearDeep;
+    vec3 thin = liquid == soupLiquid ? soupThin : liquid == murkLiquid ? murkThin : clearThin;
+    vec3 sheet = liquidDye(mix(deep, thin, smoothstep(0.22, 0.78, 0.7 * flow.x + 0.3 * flow.y) * mix(0.55, 1.0, aeration)), look);
     float white = smoothstep(mix(0.70, 0.40, aeration), mix(0.88, 0.70, aeration), broken);
-    return mix(sheet, froth, max(0.92 * churn, white * mix(0.38, 0.86, aeration)));
+    return mix(sheet, frothOf(liquid, look), max(0.92 * churn, white * mix(0.38, 0.86, aeration)));
 }
 
 const float surgeReach = 2.0 * groundCell, torrentDepth = 0.5 * pondDepth;
@@ -739,7 +854,6 @@ float plungeSurge(vec2 p, float plunge) {
     return max(churn * (0.52 + 0.34 * boil), 0.62 * spent * smoothstep(0.50, 0.74, lace));
 }
 
-// Streaks that stretch and quicken toward the lip.
 float brinkRace(vec2 p, float brink) {
     float pull = 1.0 - smoothstep(0.0, surgeReach, brink);
     float lane = smoothNoise(p * 5.3 + 3.0);
@@ -747,23 +861,33 @@ float brinkRace(vec2 p, float brink) {
     return 0.46 * pull * smoothstep(0.52, 0.80, streak);
 }
 
-// Caps the channels that would wash out the hue and gives their light to the one that carries it.
-vec3 keepHue(vec3 color, float opacity, int liquid) {
+// A dye shifts each channel's cap by as much as it shifts the liquid's own color.
+vec3 keepHue(vec3 color, float opacity, int liquid, int look) {
+    vec3 natural = liquid == soupLiquid ? mix(soupDeep, soupThin, 0.5) : mix(murkDeep, murkThin, 0.5);
+    vec3 dyed = liquidDye(natural, look);
+    float dyedLuma = dot(dyed, gradeLuma);
+    if (dyedLuma < 0.001) return color;
     float luma = dot(color, gradeLuma);
-    vec3 carrier = liquid == soupLiquid ? vec3(1, 0, 0) : vec3(0, 1, 0);
-    vec3 cap = liquid == soupLiquid ? vec3(0.0, 0.97, 0.72) : vec3(0.93, 0.0, 0.74);
-    vec3 held = mix(min(color, luma * cap), color, carrier);
-    held += carrier * (dot(color - held, gradeLuma) / dot(carrier, gradeLuma));
+    vec3 cap = liquid == soupLiquid ? vec3(1.0 / gradeLuma.r, 0.97, 0.72) : vec3(0.93, 1.0 / gradeLuma.g, 0.74);
+    vec3 most = luma * cap * (dyed / natural) * (dot(natural, gradeLuma) / dyedLuma);
+    float strongest = max(dyed.r, max(dyed.g, dyed.b));
+    vec3 carrier = dyed.g >= strongest ? vec3(0, 1, 0) : dyed.r >= strongest ? vec3(1, 0, 0) : vec3(0, 0, 1);
+    vec3 held = mix(min(color, most), color, carrier);
+    held = min(held + carrier * (dot(color - held, gradeLuma) / dot(carrier, gradeLuma)), most);
     float tint = smoothstep(0.1, 0.75, opacity) * (1.0 - smoothstep(0.55, 0.92, luma));
     return mix(color, held, tint);
 }
 
-float waterOpacity() {
-    float full = 1.0 - exp(-pondDepth * waterAbsorption);
-    float transparency = waterTransparency();
-    return transparency < 0.5 ? mix(1.0, full, 2.0 * transparency) : full * (2.0 - 2.0 * transparency);
+// The slider sets how solid the sheet is at its usual depth, and thinner liquid clears from there.
+float liquidCover(int liquid, int look, bool shallows, float full, float bank, float thickness) {
+    float usual = shallows ? shallowDepth : pondDepth;
+    float share = pow(usual / pondDepth, thinning[liquid]);
+    float seen = 1.0 - pow(1.0 - full, share);
+    float banked = 1.0 - pow(1.0 - full * bank, share);
+    float solid = tunedOpacity(seen * (shallows ? shallowBody[liquid] : 1.0), liquidOpacity(look)) * banked / seen;
+    return 1.0 - pow(1.0 - min(solid, 0.999), pow(thickness / usual, thinning[liquid]));
 }
-// Limit caustic gain past the focal depth.
+
 const float causticFloor = 0.3;
 
 // Slope (xy), Laplacian (z). swell is the longest crest's strength (0 to 1).
@@ -857,6 +981,8 @@ float bubbleDome(vec2 at, float size, float t, float blur) {
     return dome * (0.66 * gleam - 0.19) * smoothstep(0.0, 0.24, t) * (1.0 - smoothstep(0.83, 1.0, t));
 }
 
+float bubbleBurst(float size) { return 2.2 * size + 0.06; }
+
 float bubbleLayer(vec2 p, float footprint, float tile, vec2 sizes, vec2 periods, ivec2 salt, inout vec2 slope) {
     ivec2 cell = ivec2(floor(p / tile));
     uint seed = patchHash(cell + salt);
@@ -867,11 +993,14 @@ float bubbleLayer(vec2 p, float footprint, float tile, vec2 sizes, vec2 periods,
     float domeTime = 0.3 + 1.7 * size, ringTime = 0.45 + 1.9 * size;
     float age = mod(clock, period);
     if (age >= domeTime + ringTime) return 0.0;
-    vec2 center = (vec2(cell) + mix(vec2(0.15), vec2(0.85), vec2(spot & 0xffu, (spot >> 8) & 0xffu) / 255.0)) * tile;
+    // Only this tile draws the bubble, so its widest ring must stay inside.
+    float widest = bubbleBurst(size);
+    float inset = min(0.5, (widest + 2.0 * rippleRing) / tile);
+    vec2 center = (vec2(cell) + mix(vec2(inset), vec2(1.0 - inset), vec2(spot & 0xffu, (spot >> 8) & 0xffu) / 255.0)) * tile;
     vec2 at = p - center;
     if (age < domeTime) return bubbleDome(at, size, age / domeTime, clamp(footprint * 0.55, 0.01, 0.11));
     float t = (age - domeTime) / ringTime;
-    slope += ringSlope(at, mix(size, 2.2 * size + 0.06, t), smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.18, 1.0, t)));
+    slope += ringSlope(at, mix(size, widest, t), smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.18, 1.0, t)));
     return 0.0;
 }
 
@@ -972,7 +1101,7 @@ float rimDistance(vec2 p, float depth, out float impact) {
             vec2 q = cornerLocal(local, n);
             bool clipped = clippedCorner(bank, clamp(q, 0.0, groundCell));
             if ((!wet && !clipped) || wetCell(groundCellData(m + cornerOutside(profile, turns[n]))) == wet) continue;
-            float d = min(edgeDistance(q, vec2(bank.x, 0), bank.zw), edgeDistance(q, bank.zw, vec2(0, bank.y)));
+            float d = bankDistance(bank, q);
             dist = wet ? min(dist, clipped ? boxDist : d) : max(dist, d);
         }
         nearest = min(nearest, dist);
@@ -1038,8 +1167,8 @@ vec3 seenThrough(vec3 n, vec3 view, float depth, out float thickness) {
     return mix(base, texelFetch(belowColor, tap, 0).rgb, 1.0 - smoothstep(0.35, 1.5, drift));
 }
 
-vec4 overBackdrop(vec3 color, float alpha, bool water, vec3 backdrop) {
-    return water ? vec4(mix(backdrop, color, alpha), 1.0) : vec4(color, alpha);
+vec4 overBackdrop(vec3 color, float alpha, bool clear, vec3 backdrop) {
+    return clear ? vec4(mix(backdrop, color, alpha), 1.0) : vec4(color, alpha);
 }
 
 float waterReflectance(float cosine) {
@@ -1078,8 +1207,33 @@ vec3 waterGlint(vec3 toLight, vec3 n, vec3 reflected, vec3 color) {
     return color * incidence * (0.24 * pow(alignment, 28.0) + 2.8 * pow(alignment, 180.0));
 }
 
+const float glintCell = 0.085, glintTilt = 0.5;
+
+vec3 glintNormal(vec3 n, vec3 facet) {
+    vec3 across = abs(facet.y) < 0.9 ? normalize(cross(facet, vec3(0.0, 1.0, 0.0))) : vec3(1.0, 0.0, 0.0);
+    vec2 at = vec2(dot(position, across), dot(position, cross(facet, across))) / glintCell;
+    vec2 seed = floor(at) + floor(37.0 * facet.xz);
+    vec2 chip = vec2(smoothNoise(seed * 1.7 + 0.5), smoothNoise(seed * 1.7 + 41.5)) - 0.5;
+    float detail = 1.0 - smoothstep(0.35, 0.9, max(fwidth(at.x), fwidth(at.y)));
+    return normalize(n + glintTilt * detail * (across * chip.x + cross(facet, across) * chip.y));
+}
+
+float crystalGlint(vec3 toLight, vec3 n, vec3 view) {
+    float alignment = max(dot(reflect(-view, n), toLight), 0.0);
+    return 0.22 * pow(alignment, 22.0) + 3.4 * pow(alignment, 160.0);
+}
+
+// A facet mirrors the flame itself, so its glint outreaches the light the flame casts.
+vec3 glintLight(vec3 lit) {
+    return lit * inversesqrt(max(max(lit.r, max(lit.g, lit.b)), 0.02));
+}
+
 in vec2 paperUV;
 in vec3 anchor;
+in float coverReach;
+in vec3 tilt;
+// The near-overhead view flattens slopes, so the light sees them steeper.
+const float reliefShade = 8.0, hollowShade = 1.3;
 uniform sampler2D texture0;
 
 const float displayGamma = 2.2;
@@ -1100,6 +1254,14 @@ vec4 visionCoverage(vec2 uv) {
     uv = (uv - visionOrigin) * visionScale + visionOrigin;
     if (any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(1)))) return vec4(0);
     return texture(visionMask, uv);
+}
+
+vec2 coveredSight(vec2 foot, vec2 away, float reach) {
+    vec2 best = vec2(0.0);
+    int taps = int(ceil(reach / groundCell));
+    for (int i = 0; i <= taps; ++i)
+        best = max(best, objectSight(visionCoverage(visionUV(foot + away * min(float(i) * groundCell, reach)))));
+    return best;
 }
 
 // Use the highest stone at stone_art.stoneUV's inset. Map order breaks ties.
@@ -1216,7 +1378,6 @@ void shade() {
     vec3 shadowDx = dFdx(shadow), shadowDy = dFdy(shadow);
     vec3 lightningDx = dFdx(lightningSample), lightningDy = dFdy(lightningSample);
     float footprint = length(fwidth(position.xz));
-    // Stone UV fractions encode fog position, whole steps encode variation (stone_art.stoneUV).
     bool stone = terrainPass && stoneTagged(paperUV);
     vec2 uv = paperUV;
     vec2 stoneSample = vec2(0.5);
@@ -1227,6 +1388,7 @@ void shade() {
     }
     bool landform = terrainPass && paperUV.x == 0.0 && paperUV.y < groundTag + landTagTolerance;
     bool cliff = landform && landTagged(cliffTag);
+    bool lip = landform && landTagged(rimTag);
     bool lava = landform && landTagged(lavaTag);
     bool lavaTorrent = landform && landTagged(lavaTorrentTag);
     bool lavaSpill = lavaTorrent || (landform && landTagged(lavaSpillTag));
@@ -1238,6 +1400,11 @@ void shade() {
     bool thick = liquid != clearLiquid;
     bool water = landform && (landTagged(waterTag) || landTagged(murkwaterTag) || landTagged(soupTag));
     bool sheet = water || lava;
+    // Shallows fill to the brim of a level. Deep liquid lies waterDrop below one.
+    float level = (position.y - floorY) / groundStep;
+    bool shallows = sheet ? abs(level - round(level)) * groundStep < 0.5 * waterDrop : !torrent;
+    int look = liquidLookOf(lava || lavaSpill ? lavaLiquid : liquid, shallows);
+    bool clearLava = lava && liquidOpacity(look) < 1.0;
     if (landform) uv = vec2(0.0);
     int band = materialBand(uv);
     vec2 grain = grainUV(uv, band);
@@ -1259,9 +1426,13 @@ void shade() {
             hullOpacity = mix(1.0, 0.46, smoothstep(0.025, 0.16, submerged));
         }
     }
-    if (landform && !cliff && !sheet && abs(n.y) > 0.5) {
+    // The underside of a rim takes the light of the wall it hangs on.
+    if (lip && n.y < 0.0) n = normalize(vec3(n.x, 0.001, n.z));
+    if (landform && !cliff && !lip && !sheet && abs(n.y) > 0.5) {
         vec3 eased = easedGroundNormal(position.xz);
-        if (eased.y > 0.0) n = eased * sign(n.y);
+        float side = sign(n.y);
+        if (eased.y > 0.0) n = eased * side;
+        n = normalize(n - vec3(tilt.x, 0.0, tilt.y) * side * reliefShade);
     }
     if (submergedFish) {
         vec4 bed = groundSurface(position.xz);
@@ -1300,12 +1471,12 @@ void shade() {
         vec3 outward = dot(n, towardEye) < 0.0 ? -n : n;
         if (dot(outward.xz, outward.xz) > 0.01) fogAt += normalize(outward.xz) * 0.03;
     }
-    if (wallFog) fogAt = anchor.xy;
+    if (wallFog || lip) fogAt = anchor.xy;
     bool earth = landform || wallFog;
     vec2 mapUV = stone ? stoneMapUV(uv) : visionUV(fogAt);
     vec4 coverage = playView ? visionCoverage(mapUV) : vec4(1.0);
     if (playView && !solidFoe && (any(lessThan(mapUV, vec2(0))) || any(greaterThan(mapUV, vec2(1))))) discard;
-    bool ground = landform && landTagged(groundTag);
+    bool ground = lip || (landform && landTagged(groundTag));
     bool floorFog = earth || (plant && !overStone);
     vec2 filtered = solidFoe || boulderOpacity > 0.0 ? vec2(1.0) : (floorFog ? groundSight(coverage) : objectSight(coverage));
     // -1 means floorSight is unevaluated.
@@ -1321,15 +1492,19 @@ void shade() {
         if (branchSight > filtered.g && (!groundFlat || (live >= 0.0 ? live : floorSight(fogAt)) < branchSight))
             filtered = max(filtered, vec2(branchSight));
     }
+    vec2 whole = vec2(0.0);
+    if (coverReach > 0.0 && playView && viewSource.w == 0.0 && (filtered.g < 1.0 || footing > 0.0))
+        whole = coveredSight(anchor.xy, -normalize(towardEye.xz), coverReach);
     if (footing > 0.0 && !overStone) {
         // Fade footed parts into better-known ground to avoid dark silhouettes.
-        vec2 foot = objectSight(visionCoverage(visionUV(anchor.xy)));
+        vec2 foot = max(whole, objectSight(visionCoverage(visionUV(anchor.xy))));
         float held = mix(filtered.x, foot.x, footing);
         float shown = max(held, filtered.x);
         if (held < shown) ditherCoverage(held / shown);
         filtered = vec2(shown, mix(filtered.y, foot.y, footing));
         fogAt = mix(fogAt, anchor.xy, footing);
     }
+    filtered = max(filtered, whole);
     if (!earth && (filtered.r <= 0.001 || (!terrainPass && filtered.g <= 0.001))) discard;
     if (flamePass) {
         finalColor = flameColor(paperUV, pigment.rgb);
@@ -1347,12 +1522,14 @@ void shade() {
     }
     float crystalLight = 0.0;
     float crystalSpill = 0.0;
-    for (int i = 0; i < crystalCount; ++i) {
-        vec4 light = texelFetch(mapData, ivec2(i, crystalLightRow), 0);
-        float spillReach = crystalReach * mix(crystalIdle, 1.0, light.w);
-        float power = diffusePower(light, n, max(spillReach, fireRange), d2);
-        crystalSpill += power * lightWindow(d2, spillReach);
-        crystalLight += lightAttenuation(crystalPower * power * lightWindow(d2, fireRange), d2);
+    if (crystalCount > 0 && insideLightBounds(crystalBounds)) {
+        for (int i = 0; i < crystalCount; ++i) {
+            vec4 light = texelFetch(mapData, ivec2(i, crystalLightRow), 0);
+            float spillReach = crystalReach * mix(crystalIdle, 1.0, light.w);
+            float power = diffusePower(light, n, max(spillReach, fireRange), d2);
+            crystalSpill += power * lightWindow(d2, spillReach);
+            crystalLight += lightAttenuation(crystalPower * power * lightWindow(d2, fireRange), d2);
+        }
     }
     float fireflyLight = 0.0;
     if (fireflyCount > 0 && insideLightBounds(fireflyBounds)) {
@@ -1390,13 +1567,15 @@ void shade() {
     float sight = filtered.g;
     float submerged = submergedBy(ground || cliff, fogAt);
     vec2 finish;
-    vec3 base = ground ? groundCoverAt(position, patternUV, finish) : pigment.rgb;
+    vec3 paintAt = position;
+    if (lip) paintAt.y = floorY + groundRise(anchor.xy);
+    vec3 base = ground ? groundCoverAt(paintAt, patternUV, finish) : pigment.rgb;
     if (ground) {
         if (submerged <= 0.0) {
             float farAmount = smoothstep(-1.0, 1.0, clipY * gl_FragCoord.w);
             base *= mix(1.22, 0.78, farAmount);
         }
-        base *= max(0.6, 1.0 + 0.192 * (position.y - floorY) / groundStep);
+        base *= max(0.6, 1.0 + 0.192 * (position.y - floorY) / groundStep) * (1.0 + hollowShade * tilt.z);
     }
     if (!ground) finish = materialFinish(material);
     discardSacBack(part);
@@ -1406,8 +1585,8 @@ void shade() {
         vec3 sealedBase = pigment.rgb * (partDye[fogSealedPart].rgb / partDye[fogMistPart].rgb);
         base = mix(base, dyedMaterial(sealedBase, patternUV, fogSealedPart, sealedMaterial, vec2(0)), anchor.y);
     }
-    if (torrent) base = torrentColor(lavaTorrent ? moltenTorrent : liquid, anchor.x, anchor.y, footprint, n);
-    else if (spill && !lavaSpill) base = spillColor(base, fogAt, liquid);
+    if (torrent) base = torrentColor(lavaTorrent ? lavaLiquid : liquid, look, anchor.x, anchor.y, footprint, n);
+    else if (spill && !lavaSpill) base = spillColor(base, fogAt, liquid, look);
     if (ground && rain[rain_strength] > 0.0 && submerged <= 0.0) base *=1.0 - rain[rain_strength] * (wetShade + spatterShade * rainSpatter(position.xz, footprint));
     if (boulderOpacity > 0.0) ditherCoverage(boulderOpacity);
     if (actorDither) ditherCoverage(pigment.a * (terrainPass ? 1.0 : sight));
@@ -1426,15 +1605,19 @@ void shade() {
     if (edges.y < surgeReach) surge = max(surge, brinkRace(position.xz, edges.y));
     if (lava) {
         base = lavaColor(position.xz, margin, smoothstep(0.18, 0.55, depth), footprint);
-        base = mix(base, lavaMelt(surge), min(1.0, 1.2 * surge));
+        base = liquidDye(mix(base, lavaMelt(surge), min(1.0, 1.2 * surge)), look);
+        if (clearLava) {
+            backdrop = texelFetch(belowColor, ivec2(gl_FragCoord.xy), 0).rgb;
+            alpha = liquidOpacity(look);
+        }
     } else if (lavaSpill && !lavaTorrent) {
         vec2 flow = vec2(1.55 * (position.x + position.z), position.y * 0.31 + time * 0.13);
-        base = lavaColor(flow, 0.85, 0.0, footprint);
+        base = mix(base, liquidDye(lavaColor(flow, 0.85, 0.0, footprint), look), liquidOpacity(look));
     } else if (water) {
         vec2 p = position.xz;
         float waves = waveScale[liquid];
-        if (waves > 0.0) waveSlope = waterWaves(p, swell).xy * (waves * waterRipples());
-        float rippleGain = thick ? 1.0 : waterRipples();
+        float rippleGain = waterRipples();
+        if (waves > 0.0) waveSlope = waterWaves(p, swell).xy * (waves * rippleGain);
         vec3 wake = vec3(0.0);
         vec2 slope = waveSlope;
         if (rippleGain != 0.0) {
@@ -1446,7 +1629,7 @@ void shade() {
         if (thick) {
             vec2 rings;
             bubble = surfaceBubbles(p, footprint, rings) * bubbleShore;
-            slope += rings * bubbleShore;
+            slope += rings * bubbleShore * rippleGain;
             murkiness = murkPatch(p);
         }
         n = normalize(vec3(-slope.x, 1.0, -slope.y));
@@ -1455,13 +1638,14 @@ void shade() {
         if (liquid == murkLiquid) {
             float sediment = 0.74 * smoothNoise(p * 1.3) + 0.26 * smoothNoise(p * 4.8);
             float bank = 1.0 - smoothstep(0.025, 0.34, shore);
-            base = mix(murkMud, vec3(0.37, 0.45, 0.24), 0.68 * sediment + 0.32 * bank) * mix(1.0, 0.74, murkiness);
+            base = mix(murkDeep, vec3(0.37, 0.45, 0.24), 0.68 * sediment + 0.32 * bank) * mix(1.0, 0.74, murkiness);
         } else if (thick) {
             base = soupColor(p, 1.0 - smoothstep(0.07, 1.0, shore / max(min(depth, 0.34), 0.001)), footprint);
         } else {
             float body = 1.0 - exp(-thickness * waterAbsorption);
-            base = mix(shallowWater, deepWater, body * mix(0.62, 1.0, margin));
+            base = mix(clearThin, clearDeep, body * mix(0.62, 1.0, margin));
         }
+        base = liquidDye(base, look);
         float lap = 0.035 + 0.09 * swell;
         float width = max(shoreWidth, 0.012);
         foam = 0.38 * smoothstep(0.28, 0.84, swell) * (1.0 - smoothstep(0.008, 0.008 + width, abs(shore - lap)));
@@ -1473,20 +1657,25 @@ void shade() {
             foam = max(foam, lapping * (0.32 + 0.30 * spray));
         }
         foam = max(foam, surge);
-        float full = thick ? mix(murkOpacity, murkPatchOpacity, murkiness) : waterOpacity();
-        full *= mix(shoreOpacity[liquid], 1.0, margin);
-        alpha = 1.0 - pow(1.0 - min(full, 0.999), pow(thickness / pondDepth, thinning[liquid]));
-        if (thick) thickBody = alpha;
+        float full = thick ? mix(murkOpacity, murkPatchOpacity, murkiness) : 1.0 - exp(-pondDepth * waterAbsorption);
+        alpha = liquidCover(liquid, look, shallows, full, mix(shoreOpacity[liquid], 1.0, margin), thickness);
+        if (thick) thickBody = alpha / (shallows ? shallowBody[liquid] : 1.0);
     }
+    vec2 rim = vec2(0.0);
+    if (terrainPass && !groundFlat && submerged <= 0.0 && viewSource.w == 0.0 && towardEye.y > 0.0) rim = terrainRim(position, towardEye.xz / towardEye.y);
+    if (ground) base *= 1.0 + lipLift * rim.y;
     vec3 memory = murk + base * (vec3(43,47,78) / 255.0) * (0.77 + 0.23 * n.y);
     if (sight == 0.0) {
-        finalColor = overBackdrop(mix(murk, memory, known), alpha, water, backdrop);
+        finalColor = overBackdrop(mix(murk, memory, known), alpha, water || clearLava, backdrop);
         return;
     }
-    if (water && thick) base = mix(base * (1.0 + min(bubble, 0.0)), scumOf(liquid), max(bubble, 0.0));
+    if (water && thick) base = mix(base * (1.0 + min(bubble, 0.0)), frothOf(liquid, look), max(bubble, 0.0));
     vec3 view = normalize(towardEye);
     vec3 reflected = water ? reflect(-view, n) : vec3(0.0);
     vec3 lamp = lantern - position;
+    bool crystal = part >= 0 && partCrystal(part) && finish.y > 0.0;
+    vec3 cut = crystal ? glintNormal(n, facet) : n;
+    vec3 sparkle = vec3(0.0);
     float overhead = n.y * 0.5 + 0.5;
     float incidence = max(dot(n, lightDirection), 0.0);
     float visibility = incidence > 0.0 && any(greaterThan(directColor, vec3(0.0)))
@@ -1495,6 +1684,7 @@ void shade() {
     float fill = 1.0 - 0.40 * shadowed * smoothstep(0.0, 0.34, directColor.r);
     float focus = submerged > 0.0 ?causticFocus(fogAt, submerged) : 1.0;
     vec3 lighting = ambientColor * mix(0.48, 1.0, overhead) * fill + directColor * incidence * visibility * focus;
+    lighting *= 1.0 - eclipseShade * rim.x;
     if (locationCount > 0) lighting += locationLight(position.xz, false).rgb * mix(0.48, 1.0, overhead);
     vec3 flash = lightning.w * vec3(1.03, 1.16, 1.42);
     float strike = max(dot(n, lightning.xyz), 0.0);
@@ -1504,7 +1694,11 @@ void shade() {
         lighting += flash * (0.035 + 0.14 * overhead + 0.15 * strike) + flash * (1.95 * strike * strikeVisibility * focus);
     }
     lighting += itemColor * itemLight + crystalColor * crystalLight + fireflyColor * fireflyLight + glow;
-    if (lanternEnabled) lighting += firelight(fireColor, lantern, n, lanternPower, true, facet);
+    if (lanternEnabled) {
+        vec3 lit = firelight(fireColor, lantern, n, lanternPower, true, facet);
+        lighting += lit;
+        if (crystal) sparkle += glintLight(lit) * crystalGlint(normalize(lamp), cut, view);
+    }
     float reflection = water ? reflectionGain[liquid] * waterReflection() * (thick ? 1.0 - 0.8 * murkiness : 1.0) : 0.0;
     vec3 glints = vec3(0.0);
     ivec2 fires = tileFires(position.xz);
@@ -1514,7 +1708,9 @@ void shade() {
         bool cold = source.w < 0.0;
         vec3 hue = cold ? frostColor : fireColor;
         float power = cold ? -brazierPower * source.w : brazierIntensity(source.xyz) * source.w;
-        lighting += firelight(hue, source.xyz, n, power, false, facet);
+        vec3 lit = firelight(hue, source.xyz, n, power, false, facet);
+        lighting += lit;
+        if (crystal) sparkle += glintLight(lit) * crystalGlint(normalize(source.xyz - position), cut, view);
         if (reflection <= 0.0) continue;
         vec3 fire = source.xyz - position;
         glints += waterGlint(normalize(fire), n, reflected, hue * fireStrength(fire, power));
@@ -1562,17 +1758,21 @@ void shade() {
             glints *= reflection * (1.0 - foam);
         }
         alpha = max(alpha, foam);
-        vec3 froth = liquid == clearLiquid ? mix(foamColor, spillFroth, min(1.0, 1.6 * surge)) : scumOf(liquid);
+        vec3 froth = liquid == clearLiquid ? mix(foamColor, spillFroth, min(1.0, 1.6 * surge)) : frothOf(liquid, look);
         linear = mix(linear, pow(froth, vec3(displayGamma)) * max(lighting, 0.0), foam);
     }
     float peak = max(linear.r, max(linear.g,linear.b));
     float excess = max(peak - 0.58, 0.0);
     if (excess > 0.0) linear *= (0.58 + excess/(1.0 + excess/0.42)) / peak;
+    if (crystal) {
+        sparkle += directColor * incidence * visibility * crystalGlint(lightDirection, cut, view);
+        glints += sparkle * (finish.y / authoredShininess);
+    }
     linear += glints;
     const float lampSheenReach = 4.6;
     vec3 lit = litMaterial(pow(linear, vec3(1.0 / displayGamma)), base, part, band, pigment.rgb, paperUV, n, finish,
                            PartLight(view, lightDirection, directColor, sqrt(ambientColor), lamp, directColor * visibility, lanternEnabled ? lampSheenReach : 0.0, true));
-    if (lava || lavaSpill) lit = mix(base, min(lit, base * 1.12), 0.20);
+    if (lava || lavaSpill) lit = mix(lit, mix(base, min(lit, base * 1.12), 0.20), lavaSpill && !lavaTorrent ? liquidOpacity(look) : 1.0);
     if (lightning.w > 0.0 && band == steelBand) {
         float spec = pow(max(dot(reflect(-view, n), lightning.xyz), 0.0), 32.0);
         lit += flash * (0.16 * pigment.rgb + 1.3 * spec * strikeVisibility);
@@ -1585,7 +1785,6 @@ void shade() {
         vec3 glow = paperUV.y > 0.5 * (1.0 + ownGlow) ? pigment.rgb : vec3(1.0, 0.61, 0.23) * (1.0 - smoothstep(0.15, 0.85, daylight));
         lit = mix(lit, max(lit, glow), clamp(paperUV.y, 0.0, 1.0));
     }
-    // Start the skirt fade below the deepest ground.
     float below = max(floorY + groundLowest - position.y - 0.7, 0.0);
     float density = below*0.22 + (playView ? max(distance(position,eye)-30.0,0.0)*0.04 : 0.0);
     lit = mix(fogColor + 0.17 * flash, lit, exp(-density));
@@ -1602,9 +1801,9 @@ void shade() {
         }
         lit = mix(murk, mix(memory, lit, sight), known);
     }
-    finalColor = overBackdrop(lit, terrainPass || actorDither ? alpha : alpha * sight, water, backdrop);
+    finalColor = overBackdrop(lit, terrainPass || actorDither ? alpha : alpha * sight, water || clearLava, backdrop);
     if (torrent && thick) thickBody = 1.0;
-    if (thick && (water || torrent)) finalColor.rgb = keepHue(finalColor.rgb, thickBody * known * sight, liquid);
+    if (thick && (water || torrent)) finalColor.rgb = keepHue(finalColor.rgb, thickBody * known * sight, liquid, look);
 }
 
 void main() {

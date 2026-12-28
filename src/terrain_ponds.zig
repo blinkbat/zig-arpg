@@ -9,7 +9,6 @@ const CellSet = grid_data.CellSet;
 const WaterKind = grid_data.WaterKind;
 const Grid = grid_data.Grid;
 
-// Four-connected cells and drainage to lower ground or off the floor at surface.
 pub const Spread = struct {
     seen: CellSet = .empty,
     cells: [grid_data.count]CellId = undefined,

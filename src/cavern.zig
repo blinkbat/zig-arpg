@@ -144,7 +144,7 @@ const Grid = struct {
     }
 };
 
-pub fn draw(camera: rl.Camera3D, region: *const @import("grove.zig").View, ground: *const Ground, crystal: V, sky: Skybox, dye: V) void {
+pub fn draw(camera: rl.Camera3D, region: *const @import("scene_view.zig").View, ground: *const Ground, crystal: V, sky: Skybox, dye: V) void {
     const eye = camera.position;
     const highest = ground.highest;
     if (eye.y >= sky.roof(highest) - relief) return;

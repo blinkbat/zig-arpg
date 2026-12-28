@@ -17,6 +17,7 @@ const Game = game.Game;
 const Input = hero_action.Input;
 const Respawn = rest_model.Respawn;
 const Stats = hero_action.Stats;
+const Rings = @import("rings.zig").Rings;
 const Traveler = game.Traveler;
 const V = rl.Vector3;
 const faceToward = calc.faceToward;
@@ -41,18 +42,22 @@ pub fn canRefundPassive(g: *const Game, id: progression.NodeId) bool {
 
 pub fn allocatePassive(g: *Game, id: progression.NodeId) bool {
     if (!atCrystal(g) or !g.traveler.passives.take(id, &g.traveler.fragments)) return false;
+    @import("sound_bank.zig").emit(.learn_passive);
     refreshStats(&g.traveler);
     return true;
 }
 
 pub fn refundPassive(g: *Game, id: progression.NodeId) bool {
     if (!atCrystal(g) or !g.traveler.passives.refund(id)) return false;
+    @import("sound_bank.zig").emit(.refund_passive);
     refreshStats(&g.traveler);
     return true;
 }
 
 pub fn memorize(g: *Game, spell: ?progression.Spell) bool {
     if (!atCrystal(g)) return false;
+    if (spell) |s| if (!g.traveler.scrolls.owns(s)) return false;
+    @import("sound_bank.zig").emit(.memorize_spell);
     g.traveler.memorized = spell;
     return true;
 }
@@ -80,7 +85,7 @@ pub fn veiledInCloseUp(g: *const Game, slot: usize, area: *const arena.Arena) bo
 }
 
 pub fn allotFlasks(g: *Game, life: u8) bool {
-    if (!atCrystal(g) or life > progression.flask_pool) return false;
+    if (!atCrystal(g) or life < g.traveler.leastLifeFlasks() or life > g.traveler.flask_capacity) return false;
     g.traveler.flask_life = life;
     refillFlasks(&g.traveler);
     return true;
@@ -88,14 +93,19 @@ pub fn allotFlasks(g: *Game, life: u8) bool {
 
 pub fn refillFlasks(hero: *Traveler) void {
     hero.life_flasks = hero.flask_life;
-    hero.mana_flasks = progression.flask_pool - hero.flask_life;
+    hero.mana_flasks = hero.flask_capacity - hero.flask_life;
 }
 
 pub fn refreshStats(hero: *Traveler) void {
-    hero.stats = Stats.fromTree(hero.passives);
-    hero.hp = @min(hero.hp, hero.stats.maxHp());
+    hero.stats = Stats.from(hero.passives, hero.rings);
+    game_harm.clampLife(hero);
     hero.stamina = @min(hero.stamina, hero.stats.maxStamina());
     hero.mana = @min(hero.mana, hero.stats.maxMana());
+}
+
+pub fn editRings(hero: *Traveler, rings: Rings) void {
+    hero.rings = rings;
+    refreshStats(hero);
 }
 
 pub fn refillResources(hero: *Traveler) void {
@@ -113,20 +123,38 @@ pub fn replenish(hero: *Traveler) void {
     hero.last_stand_spent = false;
 }
 
+const character_fields = std.EnumArray(FieldOf(progression.Character), FieldOf(Traveler)).init(.{
+    .fragments = .fragments,
+    .loadout = .loadout,
+    .tree = .passives,
+    .memorized = .memorized,
+    .scrolls = .scrolls,
+    .gear_access = .gear_access,
+    .outfit = .outfit,
+    .rings = .rings,
+    .pouch = .pouch,
+    .belt = .belt,
+    .flask_capacity = .flask_capacity,
+    .flask_life = .flask_life,
+});
+
 pub fn character(g: *const Game) progression.Character {
-    return .{ .fragments = g.traveler.fragments, .loadout = g.configuredLoadout(), .tree = g.traveler.passives, .memorized = g.traveler.memorized, .gear_access = g.traveler.gear_access, .outfit = g.traveler.outfit, .pouch = g.traveler.pouch, .flask_life = g.traveler.flask_life };
+    var saved: progression.Character = undefined;
+    inline for (comptime std.enums.values(FieldOf(progression.Character))) |field| {
+        const name = comptime @tagName(character_fields.get(field));
+        @field(saved, @tagName(field)) = if (field == .loadout) g.configuredLoadout() else @field(g.traveler, name);
+    }
+    return saved;
 }
 
 pub fn restoreCharacter(g: *Game, saved: progression.Character) void {
-    g.traveler.fragments = saved.fragments;
-    g.traveler.loadout = saved.loadout;
+    inline for (comptime std.enums.values(FieldOf(progression.Character))) |field| {
+        const name = comptime @tagName(character_fields.get(field));
+        @field(g.traveler, name) = @field(saved, @tagName(field));
+    }
     g.pending_loadout = null;
-    g.traveler.gear_access = saved.gear_access;
-    g.traveler.outfit = saved.outfit;
-    g.traveler.pouch = saved.pouch;
-    g.traveler.passives = saved.tree;
-    g.traveler.memorized = saved.memorized;
-    g.traveler.flask_life = @min(saved.flask_life, progression.flask_pool);
+    g.traveler.flask_life = std.math.clamp(saved.flask_life, g.traveler.leastLifeFlasks(), saved.flask_capacity);
+    if (!g.traveler.hasManaFlask()) g.traveler.belt.remove(.mana);
     g.snapHeldItems();
     refreshStats(&g.traveler);
     replenish(&g.traveler);
@@ -141,6 +169,7 @@ pub fn sit(g: *Game, i: usize, area: *arena.Arena) void {
         candidate
     else
         area.walkingPoint(g.pos);
+    @import("sound_bank.zig").emit(.sit_at_crystal);
     g.resting = .{ .crystal = i, .from = g.pos, .seat = seat, .face_from = g.face, .face_to = g.face };
     setCrystalSeat(g, seat, area);
     g.holdForScript();
@@ -160,7 +189,7 @@ pub fn resetEncounterObstacles(area: *arena.Arena) void {
     area.resetFogDoors();
     area.resetFires();
     _ = area.mendBoulders(null);
-    area.resetKegs();
+    area.resetProps();
 }
 
 pub fn repairCrystalSeat(g: *Game, area: *arena.Arena) void {
@@ -183,9 +212,6 @@ pub fn renew(g: *Game, area: *arena.Arena) void {
 }
 
 pub fn returnFoes(g: *Game, area: *arena.Arena) void {
-    g.gas = @splat(.{});
-    g.hazards = .{};
-    g.fungi = .{};
     var i = g.items.len;
     while (i > 0) {
         i -= 1;
@@ -199,7 +225,10 @@ pub fn advanceRest(g: *Game, input: Input, area: *arena.Arena) void {
     const r = &g.resting.?;
     r.age += tick;
     if (r.rising) |began| {
-        if (r.age - began >= rest_model.leave_time) g.resting = null;
+        if (r.age - began >= rest_model.leave_time) {
+            @import("sound_bank.zig").emit(.leave_crystal);
+            g.resting = null;
+        }
         return;
     }
     const settle = calc.ease(r.age, 0, sit_time * rest_model.settle_share);
@@ -223,6 +252,7 @@ pub fn rise(g: *Game, area: *arena.Arena) void {
     const spot = (if (g.respawn) |saved| saved.clear(area) else null) orelse
         initial.clear(area) orelse Respawn{ .pos = area.nearestGround(initial.pos) orelse initial.pos, .face = initial.face };
     const loadout = g.configuredLoadout();
+    @import("sound_bank.zig").emit(.revive);
     resetFields(g, persists_death);
     resetFields(&g.traveler, traveler_persists_death);
     g.standAt(spot.pos, spot.face, !area.fitsAt(spot.pos, arena.actor_radius));
@@ -250,7 +280,7 @@ pub fn seatBud(g: *Game, area: *const arena.Arena) void {
 
 pub const persists_death = [_]FieldOf(Game){ .traveler, .items, .chests, .crystals, .caves, .respawn, .map_name, .fading_bud, .drop_luck, .birds, .rats, .campers, .schools, .pending_birds, .pending_rats, .pending_schools, .luck, .vision, .time, .weather, .local_weather, .fx, .script };
 
-pub const traveler_persists_death = [_]FieldOf(Traveler){ .bud, .loot_notices, .tips, .arrows, .loadout, .gear_access, .outfit, .pouch, .lantern, .selected_flask, .passives, .memorized, .stats, .flask_life, .last_stand_spent };
+pub const traveler_persists_death = character_fields.values ++ [_]FieldOf(Traveler){ .bud, .loot_notices, .tips, .arrows, .lantern, .stats, .last_stand_spent };
 
 pub fn FieldOf(comptime T: type) type {
     @setEvalBranchQuota(10_000);
