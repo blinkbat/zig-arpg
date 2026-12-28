@@ -138,6 +138,12 @@ pub const Project = struct {
         next.source = @intCast(p.sources.items.len - 1);
         p.state.blocks.appendAssumeCapacity(next);
     }
+    pub fn renderForPublication(p: *const Project) ![]f32 {
+        const data = try mix.render(&p.state, p.sources.items, null);
+        errdefer a.free(data);
+        if (mix.silentPcm(data)) return error.EmptyMix;
+        return data;
+    }
     pub fn save(p: *Project, root: ?std.fs.Dir, as_copy: bool) !void {
         if (!@import("map_names.zig").validTitle(p.state.name.items())) return error.NameRequired;
         var dir = try directory(root);

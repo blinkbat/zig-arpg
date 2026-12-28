@@ -56,7 +56,7 @@ Use the category buttons, search and **Unassigned** to find gaps. Each event acc
 | Bosses | Attack, hurt and death for Twinned Centipede, Mother Lantern, Great Twinned Toad and Fungal Warden |
 | Voices | One event per Script line on the named map. The line ID and map filename identify the recording. Reassign after renaming a map. Advancing dialogue stops the previous voice. |
 
-Attack plays as a foe winds up. Hurt requires health loss on a surviving foe. Distant foes get quieter. Empty events are silent. Assignments take effect immediately, including in editor playtests. Saving an assigned project refreshes all its links.
+Attack plays as a foe winds up. Hurt requires health loss on a surviving foe. Distant foes get quieter. Empty events are silent. Assignments take effect immediately, including in editor playtests. Events play the same 16-bit mix before and after reopening the bank. Saving an assigned project refreshes all its links.
 
 ## Files
 

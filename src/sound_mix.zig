@@ -16,12 +16,26 @@ pub fn validGain(gain: f32) bool {
     return gain >= min_gain and gain <= max_gain;
 }
 
+pub fn pcmSample(v: f32) i16 {
+    return @intFromFloat(@round(math.clamp(v, -1, 1) * pcm_peak));
+}
+
+pub fn silentPcm(data: Samples) bool {
+    for (data) |v| if (pcmSample(v) != 0) return false;
+    return true;
+}
+
+test "a quiet mix needs at least one nonzero sample after encoding" {
+    try std.testing.expect(silentPcm(&.{ 0, amp(-108), -amp(-108) }));
+    try std.testing.expect(!silentPcm(&.{ 0, -amp(-90) }));
+}
+
 pub fn writePcm(data: Samples, w: anytype) !void {
     var buffer: [2048]i16 = undefined;
     var chunks = std.mem.window(f32, data, buffer.len, buffer.len);
     while (chunks.next()) |chunk| {
         const dest = buffer[0..chunk.len];
-        for (chunk, dest) |v, *dst| dst.* = std.mem.nativeToLittle(i16, @intFromFloat(@round(math.clamp(v, -1, 1) * pcm_peak)));
+        for (chunk, dest) |v, *dst| dst.* = std.mem.nativeToLittle(i16, pcmSample(v));
         try w.writeAll(std.mem.sliceAsBytes(dest));
     }
 }
@@ -88,8 +102,9 @@ pub const Style = struct {
         }
     };
     const k = Knob.knob;
+    pub const gain_knob = k(.gain, "Gain", -36, 36, 0.5, "dB");
     pub const knobs = [_]Knob{
-        k(.gain, "Gain", -36, 36, 0.5, "dB"),        k(.fade_in, "Fade in", 0, 1000, 1, "ms"),       k(.fade_out, "Fade out", 0, 2000, 1, "ms"),
+        gain_knob,                                   k(.fade_in, "Fade in", 0, 1000, 1, "ms"),       k(.fade_out, "Fade out", 0, 2000, 1, "ms"),
         k(.high_pass, "Low cut", 0, 2000, 10, "Hz"), k(.low_pass, "High cut", 200, 20000, 50, "Hz"), k(.gate, "Noise gate", -80, -15, 1, "dB"),
         k(.compress, "Compressor", 0, 100, 1, "%"),  k(.drive, "Drive", 0, 100, 1, "%"),             k(.echo, "Echo", 0, 85, 1, "%"),
         k(.delay, "Delay", 20, 800, 1, "ms"),        k(.room, "Room", 0, 100, 1, "%"),               k(.tremolo, "Tremolo", 0, 100, 1, "%"),

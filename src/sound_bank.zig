@@ -316,8 +316,9 @@ pub const Bank = struct {
         if (keys.items.len > std.math.maxInt(u16)) return error.TooManyLinks;
         const fresh = Entry{ .id = id, .name = name, .keys = try keys.toOwnedSlice(), .data = undefined };
         errdefer a.free(fresh.keys);
-        const pcm = try a.dupe(f32, if (fresh.keys.len > 0) samples else &.{});
+        const pcm = try a.alloc(f32, if (fresh.keys.len > 0) samples.len else 0);
         errdefer a.free(pcm);
+        for (pcm, 0..) |*v, i| v.* = mix.readPcm(mix.pcmSample(samples[i]));
         var replacement = fresh;
         replacement.data = pcm;
         var entries: std.ArrayListUnmanaged(Entry) = .{};
@@ -348,12 +349,13 @@ test "assigned sounds rotate independently and unassignment removes unused audio
     defer bank.deinit();
     const key = foeKey(.pib, .attack);
     const name = try Name.fromSlice("test_pib");
-    try bank.change(1, name, &.{0.2}, key);
+    try bank.change(1, name, &.{ -2, 0.2, 2 }, key);
     try bank.change(2, name, &.{0.4}, key);
     try bank.change(2, name, &.{0.4}, foeKey(.pib, .hurt));
     var other = Bank{ .root = tmp.dir };
     defer other.deinit();
     try other.read();
+    try std.testing.expectEqualSlices(f32, other.find(1).?.data, bank.find(1).?.data);
     try std.testing.expectEqual(@as(u64, 1), other.next(key.items()).?.id);
     try std.testing.expectEqual(@as(u64, 2), other.next(key.items()).?.id);
     try std.testing.expectEqual(@as(u64, 1), other.next(key.items()).?.id);
@@ -372,6 +374,7 @@ test "a failed bank publication preserves the variations and next turn" {
     const name = try Name.fromSlice("step");
     try bank.change(1, name, &.{0.2}, key);
     try bank.change(2, name, &.{0.4}, key);
+    const original = bank.find(2).?.data[0];
     try std.testing.expectEqual(@as(u64, 1), bank.next(key.items()).?.id);
     const path = @import("looks_store.zig").asset_dir ++ "/" ++ file;
     try tmp.dir.deleteFile(path);
@@ -379,7 +382,7 @@ test "a failed bank publication preserves the variations and next turn" {
     if (bank.change(2, name, &.{0.3}, key)) |_| return error.UnexpectedPublication else |_| {}
     try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, bank.variations(key.items()));
     try std.testing.expectEqual(@as(u64, 2), bank.next(key.items()).?.id);
-    try std.testing.expectEqual(@as(f32, 0.4), bank.find(2).?.data[0]);
+    try std.testing.expectEqual(original, bank.find(2).?.data[0]);
 }
 
 test "sound events follow a Pib winding up and losing health and the hero sitting at a crystal" {

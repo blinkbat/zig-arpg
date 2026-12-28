@@ -7,7 +7,7 @@ extern fn wander_decode(bytes: [*]const u8, length: usize, out: [*]f32, capacity
 
 pub fn decode(bytes: []const u8) ![]f32 {
     const data = try mix.alloc.alloc(f32, mix.limit + 1);
-    defer mix.alloc.free(data);
+    errdefer mix.alloc.free(data);
     const n = wander_decode(bytes.ptr, bytes.len, data.ptr, @intCast(data.len), mix.rate);
     if (n == 0) return error.InvalidWave;
     if (n > mix.limit) return error.TakeTooLong;
@@ -15,7 +15,7 @@ pub fn decode(bytes: []const u8) ![]f32 {
         if (!std.math.isFinite(x.*)) return error.InvalidWave;
         x.* = std.math.clamp(x.*, -1, 1);
     }
-    return mix.alloc.dupe(f32, data[0..n]);
+    return mix.alloc.realloc(data, n);
 }
 
 const Voice = struct {
