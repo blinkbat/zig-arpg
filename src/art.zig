@@ -784,8 +784,8 @@ pub const Actors = struct {
             if (hero_visible) figures.hero.drawBound();
             uniforms.put(shader, .vertexOpacity, false);
         }
-        for (&a.foes, 0..) |*optional, i| {
-            const actor = if (optional.*) |*foe| foe else continue;
+        for (figures.built.casters.constSlice()) |i| {
+            const actor = &a.foes[i].?;
             if (!view.seesSphere(actor.bounds.center, actor.bounds.radius)) continue;
             uniforms.put(shader, .opacity, a.visibility[i]);
             figures.foes[i].drawBound();
@@ -904,9 +904,12 @@ pub const Figures = struct {
 
     const Hero = struct { rig: hero_model.Rig, flash: bool };
     const Foe = struct { pose: FoePose, flash: bool, tell: bool };
+    const Slot = std.math.IntFittingRange(0, foe_kind.slots - 1);
+    const Slots = std.BoundedArray(Slot, foe_kind.slots);
     const Built = struct {
         hero: ?Hero = null,
         foes: [foe_kind.slots]?Foe = @splat(null),
+        casters: Slots = .{},
 
         fn update(cache: *Built, models: anytype, a: *const Actors, g: *const game.Game) !void {
             const hero = Hero{ .rig = a.rig, .flash = g.flashing() };
@@ -916,8 +919,10 @@ pub const Figures = struct {
                 cache.hero = hero;
             }
             var changed: Changed = .{};
+            cache.casters.len = 0;
             for (&a.foes, &cache.foes, 0..) |*optional, *last, i| {
                 const pose = if (optional.*) |*actor| actor.pose else continue;
+                cache.casters.appendAssumeCapacity(@intCast(i));
                 const look = pose.meshLook(Actors.look(g, i));
                 const foe = Foe{ .pose = pose, .flash = look.flash, .tell = look.tell };
                 if (last.*) |previous| if (std.meta.eql(previous, foe)) continue;
@@ -935,7 +940,7 @@ pub const Figures = struct {
     };
 
     const Changed = struct {
-        slots: std.BoundedArray(std.math.IntFittingRange(0, foe_kind.slots - 1), foe_kind.slots) = .{},
+        slots: Slots = .{},
         foes: [foe_kind.slots]Foe = undefined,
     };
 
@@ -1288,6 +1293,7 @@ test "figure uploads follow individual poses and retry only unfinished meshes" {
     try cache.update(&uploads, &actors, &g);
     try std.testing.expectEqual(@as(usize, 2), uploads.hero);
     try std.testing.expectEqual([2]usize{ 1, 1 }, uploads.foes);
+    try std.testing.expectEqualSlices(Figures.Slot, &.{ 0, 1 }, cache.casters.constSlice());
 
     g.foes[0].flash = 1;
     var moved = actors.foes[1].?.pose;
@@ -1302,10 +1308,12 @@ test "figure uploads follow individual poses and retry only unfinished meshes" {
 
     actors.foes[0] = null;
     try cache.update(&uploads, &actors, &g);
+    try std.testing.expectEqualSlices(Figures.Slot, &.{1}, cache.casters.constSlice());
     g.foes[0] = .spawn(.slime, v(0, 0, 2));
     actors = Actors.init(&g, area);
     try cache.update(&uploads, &actors, &g);
     try std.testing.expectEqual([2]usize{ 3, 4 }, uploads.foes);
+    try std.testing.expectEqualSlices(Figures.Slot, &.{ 0, 1 }, cache.casters.constSlice());
 }
 
 test "lamp face culling respects cave and chest shadow flags and draw order" {
