@@ -12,7 +12,7 @@ Reuse existing helpers and prefer code without comments. Ask before making produ
 
 ## Build and verify
 
-- Keep `watch.cmd` running in the background while editing and read its latest output after each edit. Then check, test and install. Verify CPU-only on David's desktop unless he requests GPU use. Leave interactive play to the owner. [Verification](docs/VERIFY.md)
+- Keep `watch.cmd` running in the background while editing and read its latest output after each edit. Then check, test and install. Before ending the turn, stop the watcher you started and its child processes with `taskkill /T /F /PID <root>`. Verify CPU-only on David's desktop unless he requests GPU use. Leave interactive play to the owner. [Verification](docs/VERIFY.md)
 - Assert measurable behavior and list each new file with tests in `main.zig`'s `test {}` block. Use fixtures for experiments and reserve captures for new visuals. Never build an autoplay bot to judge balance or difficulty.
 - Preserve `.gitattributes` line endings. Keep raylib audio disabled.
 - Move owned fog buffers when parking a map and clone them for independent captures. Hoist computed grid indices or index through a pointer to avoid array copies. Index large `BoundedArray`s through `constSlice()` because `get` takes them by value.
