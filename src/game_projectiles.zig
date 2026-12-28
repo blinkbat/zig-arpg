@@ -185,7 +185,7 @@ pub fn advanceArrows(g: *Game, area: *arena.Arena, can_hit: bool) void {
         const passage = passFires(g, from, arrow.flight.tip, arrow.seeker(), area);
         arrow.crossed(&passage, foes, area);
         if (arrow.burning()) area.kindleKegs(from, arrow.flight.tip, arena.Keg.brush);
-        props.shot(&g.fx, area, from, arrow.flight.tip, 0.04);
+        props.shot(&g.fx, area, from, arrow.flight.tip, Flight.tip_radius);
         trailCharge(g, arrow);
         switch (outcome) {
             .clear => {},
@@ -315,7 +315,7 @@ pub fn advanceSpines(g: *Game, before: V, area: *arena.Arena, can_hit: bool) voi
     while (projectiles.nextFlying(&g.spines, &i, Spine.vanish)) |spine| {
         const from = spine.flight.tip;
         const event = spine.advance(projectileTarget(g, before, can_hit), area);
-        props.shot(&g.fx, area, from, spine.flight.tip, 0.04);
+        props.shot(&g.fx, area, from, spine.flight.tip, Flight.tip_radius);
         switch (event) {
             .clear => {},
             .cover => sparksAt(&g.fx, spine.flight.tip, spine.flight.dir.negate(), spine_cover_sparks),

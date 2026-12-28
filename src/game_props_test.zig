@@ -154,6 +154,25 @@ test "an enemy swing breaks a crate without hitting the traveler" {
     try expect(area.fragile()[0].broken and g.traveler.hp == hp);
 }
 
+test "an arrow breaks the rack that stops its first step" {
+    const shots = @import("game_projectiles.zig");
+    const hero = @import("hero_action.zig");
+    inline for (.{ &hero.quick_shot, &hero.charged_shot }, [_]f32{ 1.255, 1.24 }) |shot, z| {
+        var map = world.World{};
+        defer map.deinit();
+        _ = try map.add(.{ .kind = .weapon_rack, .x = 0, .z = z });
+        const area = try arena.Arena.loaded(&map);
+        defer area.destroy();
+        var g = Game.with(.{ .pos = v(0, 0, 0), .face = forward, .arrows = 1 }, area);
+        defer g.deinit();
+        g.aimBow(shot, area);
+        shots.fireArrow(&g, shot, area);
+        shots.advanceArrows(&g, area, true);
+        try expect(g.shots.len == 1 and g.shots.constSlice()[0].flight.stopped != null);
+        try expect(area.fragile()[0].broken);
+    }
+}
+
 test "a sword swing stops at the rack it breaks" {
     for ([_]bool{ false, true }) |covered| {
         var map = world.World{};

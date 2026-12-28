@@ -402,6 +402,21 @@ test "an arrow strikes a foe standing before a ricochet stone and one it is turn
     }
 }
 
+test "the arrow preview stops at a foe around a ricochet corner" {
+    const area = try loneStone(45);
+    defer area.destroy();
+    const shot = Arrow{ .flight = .{ .tip = v(0, 1, 0), .dir = north }, .shot = &charged_shot };
+    const empty = shot.course(&.{}, area);
+    var arrow = shot;
+    while (arrow.advance(&.{}, area) != .ricochet) try testing.expect(arrow.flight.stopped == null);
+    const at = arrow.flight.tip.add(arrow.flight.headingXZ().scale(2.1));
+    const foes = [_]Foe{.spawn(.pib, v(at.x, 0, at.z))};
+    while (arrow.advance(&foes, area) != .foe) try testing.expect(arrow.flight.stopped == null);
+    const preview = shot.course(&foes, area);
+    try testing.expect(preview.motes.len < empty.motes.len);
+    try testing.expect(preview.motes.constSlice()[preview.motes.len - 1].at.distance(arrow.flight.tip) <= Arrow.Course.spacing);
+}
+
 test "a free shot levels at the next mark but still drops toward a nearer foe or past cover" {
     const from = v(0, 1.19, 0);
     const Block = enum { none, foe, wall };

@@ -16,6 +16,8 @@ const spine_blow = foe_model.spine_blow;
 pub const BowShot = struct { weight: combat.Weight, pull: f32, speed: f32, reach: f32, feedback: combat.Feedback };
 
 pub const Flight = struct {
+    pub const tip_radius: f32 = 0.04;
+
     tip: V,
     dir: V,
     distance: f32 = 0,
@@ -62,7 +64,8 @@ pub const Flight = struct {
         if (area.clearStrike(from, to)) return null;
         var low: f32 = 0;
         var high: f32 = 1;
-        for (0..4) |_| {
+        var span = rl.math.vector3Distance(from, to);
+        while (high - low > 1.0 / 16.0 or span > tip_radius) : (span *= 0.5) {
             const middle = (low + high) * 0.5;
             if (area.clearStrike(from, rl.math.vector3Lerp(from, to, middle))) low = middle else high = middle;
         }
@@ -292,12 +295,12 @@ pub const Arrow = struct {
         var nearby: std.BoundedArray(usize, @import("foe_kind.zig").slots) = .{};
         if (foes.len > nearby.buffer.len) return nocked.trace(.{ .foes = foes }, area);
         const steps = @ceil(nocked.reach() / (nocked.shot.speed * nocked.speed_scale * tick));
-        const radius = nocked.reach() + (steps + 1) * bounce_gap;
-        const extent = V.init(radius, 0, radius);
-        const lo = nocked.flight.tip.subtract(extent);
-        const hi = nocked.flight.tip.add(extent);
+        const tip = nocked.flight.tip;
+        const straight = area.ricochetStones().len == 0;
+        const end = if (straight) tip.add(nocked.flight.headingXZ().scale(nocked.reach())) else tip;
+        const padding = (steps + 1) * bounce_gap + if (straight) 0 else nocked.reach();
         for (foes, 0..) |*foe, i| {
-            if (foe.hp != 0 and inBounds(foe, lo, hi, shellRadius(foe), 0)) nearby.appendAssumeCapacity(i);
+            if (foe.hp != 0 and inBounds(foe, tip, end, shellRadius(foe), padding)) nearby.appendAssumeCapacity(i);
         }
         var cache = foe_model.Contacts.Cache{};
         return nocked.trace(.{ .foes = foes, .indices = nearby.constSlice(), .cache = &cache }, area);
