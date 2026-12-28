@@ -135,13 +135,9 @@ test "a brawler's mesh stays on the ground, inside its bounds and near its peers
             if (row + 1 == std.meta.fields(brawler.Recipe).len and recipes.fungal_oaf.seed_variation > 6) break;
             first = false;
             for ([_]foes.FoeState{ .idle, .chase, .windup, .recover, .stagger, .stunned }) |state| for (std.enums.values(Move)) |move| for ([_]f32{ 0.2, 0.7, 1 }) |t| {
-                var f = foes.Foe.spawn(breed.kind(), v(1, 0, 2));
+                var f = fixture.posedFoe(breed.kind(), state, move, t);
                 f.brawler_build = .{ .seed = row, .recipe = recipes.fungal_oaf };
-                f.blow = @intFromEnum(move);
-                f.state = state;
-                f.pace = 1;
-                f.stride = std.math.tau * t;
-                f.setWindupProgress(if (state == .recover) 1 - t else t);
+                if (state == .recover) try std.testing.expectApproxEqAbs(t, f.recoverProgress(), 0.0001);
                 try fits(brawler.Pose.of(&f, 0.3), &mesh);
             };
             for ([_]f32{ 0.1, 0.4, 0.8, 1.2, 2.4 }) |age| {

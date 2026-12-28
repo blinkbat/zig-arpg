@@ -185,7 +185,8 @@ pub fn choose(f: *const Foe, hero: V, distance: f32, area: *arena.Arena, random:
     if (!combat.sameLevel(f.pos, hero) or calc.dotXZ(f.face, calc.dirXZ(f.pos, hero)) < 0.3) return null;
     if (guarded(f) and f.ready(Move, .sprout)) return foes.blowIndex(Move, .sprout);
     const ready = ai.readyBlows(f, hero, distance / size(f), area);
-    if (std.mem.indexOfScalar(u8, ready.constSlice(), @intFromEnum(Move.summon))) |at| return ready.get(at);
+    const summon = foes.blowIndex(Move, .summon);
+    if (std.mem.indexOfScalar(u8, ready.constSlice(), summon) != null) return summon;
     if (ready.len == 0 or hunting(f, distance)) return null;
     const idle = &f.fungal_motion.?.idle.values;
     var weights: [foes.max_blows]f32 = undefined;

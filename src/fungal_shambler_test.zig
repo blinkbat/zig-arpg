@@ -162,7 +162,7 @@ test "a volley lobs its pods in quick order, then cools down, and is held back u
     }
     try expectEqual(shambler.Volley.count, fired);
     for (launches, 0..) |at, i| try expectApproxEqAbs(shambler.Volley.shot(i), at, 1.5 * tick);
-    try expect(f.recharge[@intFromEnum(Move.volley)] > 3);
+    try expect(f.wait(Move, .volley).* > 3);
     for (0..time.ticksOf(1.5)) |_| y.step();
     try expect(y.lost() > 0);
     try expect(foes.shambler_blows.get(.volley).near > foes.shambler_blows.get(.flail).trigger);

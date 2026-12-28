@@ -39,6 +39,16 @@ pub fn sturdy(f: *Foe) void {
     f.max_hp = sturdy_hp;
 }
 
+pub fn posedFoe(kind: FoeKind, state: foe_model.FoeState, move: anytype, t: f32) Foe {
+    var f = Foe.spawn(kind, v(1, 0, 2));
+    f.blow = foe_model.blowIndex(@TypeOf(move), move);
+    f.state = state;
+    f.pace = 1;
+    f.stride = std.math.tau * t;
+    if (state == .recover) f.setRecoverProgress(t) else f.setWindupProgress(t);
+    return f;
+}
+
 pub fn landedBridge() !*arena.Arena {
     var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();

@@ -708,25 +708,28 @@ test "brain mushroom stays grounded and inside its bounds, and its eyes go dark 
     var f = Foe.spawn(.brain_mushroom, v(1, -0.15, 3));
     f.face = v(0.6, 0, 0.8);
     var rest: f32 = 0;
-    for (0..2 + 2 * std.enums.values(Move).len * 5 + 6) |i| {
+    const moves = std.enums.values(Move);
+    const samples = 5;
+    const phase_samples = moves.len * samples;
+    const death_start = 2 + 2 * phase_samples;
+    for (0..death_start + 6) |i| {
         f.state = .chase;
         f.pace = 0;
-        const moves = 2 * std.enums.values(Move).len * 5;
         if (i == 1) {
             f.pace = 1;
             f.stride = 1.1;
-        } else if (i >= 2 and i < 2 + moves) {
+        } else if (i >= 2 and i < death_start) {
             const k = i - 2;
-            f.windUpMove(Move, @enumFromInt(k / 5 % 2));
-            const t = number(k % 5) / 4;
-            if (k < moves / 2) f.setWindupProgress(t) else {
+            f.windUpMove(Move, moves[k / samples % moves.len]);
+            const t = number(k % samples) / (samples - 1);
+            if (k < phase_samples) f.setWindupProgress(t) else {
                 f.finishWindup();
-                f.timer = f.attack().recover * (1 - t);
+                f.setRecoverProgress(t);
             }
-        } else if (i >= 2 + moves) {
+        } else if (i >= death_start) {
             f.hp = 0;
             f.fate = @intCast(i);
-            f.slain = 0.5 * number(i - 2 - moves);
+            f.slain = 0.5 * number(i - death_start);
         }
         const p = Pose.of(&f, 0.37 * number(i));
         dress(p, false, &mesh);

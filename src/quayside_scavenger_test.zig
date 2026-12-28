@@ -83,13 +83,7 @@ const Yard = struct {
 };
 
 fn posed(state: foes.FoeState, move: Move, t: f32) Foe {
-    var f = Foe.spawn(.quayside_scavenger, v(1, 0, 2));
-    f.blow = @intFromEnum(move);
-    f.state = state;
-    f.pace = 1;
-    f.stride = std.math.tau * t;
-    if (state == .recover) f.setRecoverProgress(t) else f.setWindupProgress(t);
-    return f;
+    return fixture.posedFoe(.quayside_scavenger, state, move, t);
 }
 
 fn fits(f: *const Foe, pose: Pose, faces: *?usize, mesh: *paper.Mesh) !void {
