@@ -939,6 +939,7 @@ test "old side paths return only detached points and leave the next price alone"
     try std.testing.expect(after.valid() and after.has(.strength) and after.has(.fletching));
     try std.testing.expect(!after.has(.hardy) and !after.has(.mending));
     try std.testing.expectEqual(@as(u8, 3), after.unspent);
+    try std.testing.expectEqual(tree.level(), after.level());
     try std.testing.expectEqual(tree.price(), after.price());
 }
 

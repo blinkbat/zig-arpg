@@ -421,7 +421,7 @@ pub fn captureMotherLantern(renderer: *lighting.Renderer, looks: Looks, area: *a
 fn captureAntennae(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena) !void {
     const hero = v(0.8, 0, 4.6);
     const focus = v(0, 3, 0.8);
-    const view = lookFrom(focus.add(play_camera.offset), focus, 11);
+    const view = play_camera.at(focus, 11);
     const clocks = [_]f32{ 0.02, 0.08, 0.16, 0.24, 0.9, 1.6, 2.4, 3.4 };
     var resting = capture_image.Sheet.init(clocks.len, 4, 640, 560);
     defer resting.deinit();

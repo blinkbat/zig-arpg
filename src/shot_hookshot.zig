@@ -1,3 +1,4 @@
+const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
@@ -23,14 +24,15 @@ pub fn captureHookshot(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.F
     defer shot_scene.reloadFixture(renderer, area);
     var map = try map_bundle.loadBundled(map_bundle.hookshot_fixture);
     defer map.deinit();
-    try captureGrapple(renderer, &map, looks, area);
-    try captureScreen(renderer, font, &map, looks, area);
+    try renderer.loadMap(&map, area);
+    try captureGrapple(renderer, looks, area);
+    try captureScreen(renderer, font, looks, area);
     try capturePoles(renderer, looks, area);
     try captureEditor(renderer, viewer, font, &map, looks, area);
 }
 
-fn stand(renderer: *lighting.Renderer, map: *const world.World, left: bool, area: *arena.Arena) !sim.Game {
-    var g = try shot_scene.sceneOn(renderer, map, area, true);
+fn stand(left: bool, area: *arena.Arena) sim.Game {
+    var g = shot_scene.freshScene(area, true);
     const gear: progression.Loadout = if (left) .{ .right = .{ .sword, .bow }, .left = .{ .hookshot, .empty } } else .{ .right = .{ .hookshot, .bow } };
     g.restoreCharacter(.{ .loadout = gear });
     g.pos = area.walkingPoint(v(-4, 0, -1));
@@ -39,35 +41,58 @@ fn stand(renderer: *lighting.Renderer, map: *const world.World, left: bool, area
     return g;
 }
 
-fn captureGrapple(renderer: *lighting.Renderer, map: *const world.World, looks: Looks, area: *arena.Arena) !void {
-    const Moment = enum { held, raised, out, pulled };
-    var sheet = capture_image.Sheet.init(8, 4, 480, 480);
-    defer sheet.deinit();
-    for ([_]bool{ false, true }, 0..) |left, row| {
-        for (0..4) |column| {
-            const moment: Moment = @enumFromInt(column);
-            var g = try stand(renderer, map, left, area);
+const Moment = enum {
+    held,
+    raised,
+    out,
+    pulled,
+
+    fn reached(wanted: Moment, scene: *const sim.Game) bool {
+        return switch (wanted) {
+            .held => true,
+            .raised => scene.hookRaise() == 1,
+            .out => if (scene.hook) |*hook| hook.flight.distance > 4 else false,
+            .pulled => if (scene.pull()) |pull| pull.progress() > 0.5 else false,
+        };
+    }
+
+    fn stage(moment: Moment, g: *sim.Game, area: *arena.Arena) !void {
+        if (moment != .held) g.update(.{ .interact = true }, area);
+        try shot_scene.waitForTicks(g, area, 240, moment, reached, error.GrappleMomentMissed);
+    }
+};
+const moments = std.enums.values(Moment);
+const hands = [_]bool{ false, true };
+
+test "grapple capture reaches every pose with either hand" {
+    var map = try map_bundle.loadBundled(map_bundle.hookshot_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.playable(&map, null);
+    defer area.destroy();
+    for (hands) |left| {
+        for (moments) |moment| {
+            var g = stand(left, area);
             defer g.deinit();
-            if (moment != .held) g.update(.{ .interact = true }, area);
-            const Until = struct {
-                fn reached(scene: *sim.Game, wanted: Moment) bool {
-                    return switch (wanted) {
-                        .held => true,
-                        .raised => scene.hookRaise() == 1,
-                        .out => if (scene.hook) |*hook| hook.flight.distance > 4 else false,
-                        .pulled => if (scene.pull()) |pull| pull.progress() > 0.5 else false,
-                    };
-                }
-            };
-            for (0..240) |_| {
-                if (Until.reached(&g, moment)) break;
-                g.update(.{}, area);
-            } else return error.GrappleMomentMissed;
+            try moment.stage(&g, area);
+            try std.testing.expectEqual(if (left) progression.Hand.left else progression.Hand.right, g.traveler.loadout.handHolding(.hookshot).?);
+        }
+    }
+}
+
+fn captureGrapple(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var sheet = capture_image.Sheet.init(hands.len * moments.len, moments.len, 480, 480);
+    defer sheet.deinit();
+    for (hands, 0..) |left, row| {
+        for (moments, 0..) |moment, column| {
+            renderer.resetMapEffects();
+            var g = stand(left, area);
+            defer g.deinit();
+            try moment.stage(&g, area);
             const focus = g.pos.add(v(0.3, 0.9, 0));
-            try shot_scene.sceneTile(&sheet, row * 4 + column, renderer, &g, lookFrom(focus.add(v(-2, 4.5, 8)), focus, 3.2), vision.noon, 0, looks, area);
+            try shot_scene.sceneTile(&sheet, row * moments.len + column, renderer, &g, lookFrom(focus.add(v(-2, 4.5, 8)), focus, 3.2), vision.noon, 0, looks, area);
             if (left) continue;
             const middle = v(0.4, 0.9, 0);
-            const play = lookFrom(middle.add(play_camera.offset), middle, play_camera.height);
+            const play = play_camera.at(middle, play_camera.height);
             switch (moment) {
                 .held, .raised => {},
                 .out => try shot_scene.saveScene(renderer, &g, play, looks, area, "hookshot-play-out.png"),
@@ -82,8 +107,9 @@ fn captureGrapple(renderer: *lighting.Renderer, map: *const world.World, looks: 
     try sheet.save("hookshot-poses.png");
 }
 
-fn captureScreen(renderer: *lighting.Renderer, font: rl.Font, map: *const world.World, looks: Looks, area: *arena.Arena) !void {
-    var g = try stand(renderer, map, false, area);
+fn captureScreen(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    renderer.resetMapEffects();
+    var g = stand(false, area);
     defer g.deinit();
     try shot_scene.capture(renderer, font, &g, vision.noon, shot_scene.unmetered(looks), "hookshot-prompt.png", area);
     var ui = shot_scene.unmetered(looks);

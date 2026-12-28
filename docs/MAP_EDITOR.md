@@ -318,7 +318,7 @@ Murkwater Basin uses `"atmosphere":"murkwater"` on its existing area border. Eve
 ## Dialogue and triggers
 
 - **Dialogue.** **Script → Dialogue** holds lines, [speakers and portraits](#speakers-and-portraits) and response links. Responses can set flags, end dialogue or carry conditions. If none can show, the line follows **Continue to**. **Preview** starts at the selected line with every flag clear.
-- **Events** are interaction at a named location (**Add trigger**), map load, new game, location entry and exit, chest opening, a dialogue line appearing, linked boulders settling and conditions becoming true. Conditions check flags and completed conversations.
+- **Events** are interaction at a named location (**Add trigger**), map load, the start of a new game, first movement in a new game, location entry and exit, chest opening, a dialogue line appearing, linked boulders settling and conditions becoming true. Conditions check flags and completed conversations.
 - **Order.** Actions run in order. **Open dialogue** can start at any line, and later actions wait for it to close. Higher-priority rules start first. Repeating entry rules rearm on exit. **Dialogue line appears** runs flags and waits at once, and anything else after the dialogue closes.
 - **Crossings.** **Enter a location** and **Exit a location** accept named areas and locations. Filter by crossing edge or require **Settle time** on the new side. Crossing back cancels the wait.
 - **Shops.** **Open shop** has no stock yet. To open one from a response, set a flag, then add a repeating **Conditions become true** trigger that clears it and opens the shop. [Shop](../src/shop_view.zig)

@@ -234,7 +234,7 @@ pub const Editor = struct {
     brush: Brush = .{},
     ground: terrain.Ground,
     ground_stale: bool = true,
-    relief_stale: bool = false,
+    relief_changes: terrain.Window = .empty,
     stroke: ?editor_history.Stroke = null,
     stroke_buffer: ?*terrain.Grid = null,
     erased: std.ArrayListUnmanaged(Record) = .{},
@@ -330,10 +330,10 @@ pub const Editor = struct {
         if (e.ground_stale) {
             e.ground.buildEditorSurface(&e.map);
             e.ground_stale = false;
-        } else if (e.relief_stale) {
-            e.ground.refreshRelief(&e.map.terrain);
+        } else if (!e.relief_changes.isEmpty()) {
+            e.ground.refreshRelief(&e.map.terrain, e.relief_changes);
         }
-        e.relief_stale = false;
+        e.relief_changes = .empty;
         return &e.ground;
     }
 
@@ -456,7 +456,7 @@ pub const Editor = struct {
     }
 
     pub fn sceneRevision(e: *const Editor) editor_history.SceneRevision {
-        return .{ .geometry = .{ .placements = e.placement_serial, .ground = e.ground.serial }, .cuts = e.cuts_serial, .actors = e.actor_serial, .start = e.map.start };
+        return .{ .geometry = .{ .placements = e.placement_serial, .ground = e.ground.shape_serial }, .cuts = e.cuts_serial, .actors = e.actor_serial, .start = e.map.start };
     }
 
     pub fn selected(e: *const Editor, id: u32) bool {

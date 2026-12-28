@@ -510,19 +510,38 @@ pub fn captureCombatTips(renderer: *lighting.Renderer, font: rl.Font, looks: Loo
     try saveScene(renderer, &g, camera, looks, area, "drinking-looking-up.png");
 }
 
+const drink_stages = [_]f32{ 0.06, 0.14, 0.24, 0.32, 0.45, 0.60, 0.76, 0.84, 0.94 };
+
+fn drinkingAt(stage: f32, g: *const sim.Game) bool {
+    return g.current.action == .drink and g.actionProgress() >= stage;
+}
+
+test "drink capture reaches every stage and ignores other actions" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = driver.freshGame(vision.noon, area);
+    defer g.deinit();
+    g.clearFoes();
+    g.traveler.hp = g.traveler.stats.maxHp() / 2;
+    try selectFlask(&g, .life);
+    g.update(.{ .use_item = true }, area);
+    for (drink_stages) |stage| try waitFor(&g, area, stage, drinkingAt, error.DrinkStageMissed);
+    g.current.action = .stagger;
+    try std.testing.expect(!drinkingAt(drink_stages[0], &g));
+}
+
 fn captureDrink(renderer: *lighting.Renderer, source: *const sim.Game, looks: Looks, area: *arena.Arena) !void {
     var g = try source.clone();
     defer g.deinit();
     g.face = v(0.8, 0, 0.6);
     g.update(.{ .use_item = true }, area);
-    const stages = [_]f32{ 0.06, 0.14, 0.24, 0.32, 0.45, 0.60, 0.76, 0.84, 0.94 };
-    var close = capture_image.Sheet.init(stages.len, 3, 420, 420);
+    var close = capture_image.Sheet.init(drink_stages.len, 3, 420, 420);
     defer close.deinit();
-    var play = capture_image.Sheet.init(stages.len, 3, 420, 420);
+    var play = capture_image.Sheet.init(drink_stages.len, 3, 420, 420);
     defer play.deinit();
     const eye = g.pos.add(g.face.scale(4)).add(calc.rightXZ(g.face).scale(2.5)).add(v(0, 1.9, 0));
-    for (stages, 0..) |stage, i| {
-        while (g.actionProgress() < stage) g.update(.{}, area);
+    for (drink_stages, 0..) |stage, i| {
+        try waitFor(&g, area, stage, drinkingAt, error.DrinkStageMissed);
         try shot_scene.sceneTile(&close, i, renderer, &g, lookFrom(eye, g.pos.add(v(0, 1.0, 0)), 2.6), vision.noon, g.time, looks, area);
         const view = play_view.cameraFor(&g);
         const frame = try shot_scene.captureSceneAt(renderer, &g, view, vision.noon, g.time, looks, area);

@@ -338,8 +338,13 @@ pub const Model = enum {
             .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll, .floating_crate, .floating_barrel, .floating_plank, .cliff_vines => .decor,
             .floor => .ground,
             .chest, .cracked_fragment, .crystal, .crystalline_bud, .cave, .iron_gate, .fog_door, .ladder, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .hook_pole, .brazier, .standing_torch, .wall_torch, .frost_bowl, .ricochet_stone, .explosive_barrel => .interactables,
-            .crate, .barrel, .plank, .sack, .weapon_rack, .goods_table, .huddled_skeleton, .lying_skeleton, .pointing_skeleton => .interactables,
-            inline else => |model| if (comptime model.foeKind() != null) .units else @compileError("missing model group for " ++ @tagName(model)),
+            inline else => |model| block: {
+                if (comptime model.foeKind() != null) break :block .units;
+                if (comptime model.sceneryKind()) |kind| {
+                    if (comptime @import("breakables.zig").fragile(kind)) break :block .interactables;
+                }
+                @compileError("missing model group for " ++ @tagName(model));
+            },
         };
     }
 

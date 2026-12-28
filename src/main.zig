@@ -849,6 +849,7 @@ test {
     _ = @import("editor_test.zig");
     _ = @import("world_test.zig");
     _ = @import("terrain_test.zig");
+    _ = @import("game_surroundings.zig");
     _ = @import("hud_test.zig");
     _ = @import("effects_art_test.zig");
     _ = @import("grove_test.zig");
@@ -894,6 +895,8 @@ test {
     _ = shot;
     _ = @import("capture.zig");
     _ = @import("shot_scene.zig");
+    _ = @import("shot_hookshot.zig");
+    _ = @import("shot_ui.zig");
     _ = @import("shot_check.zig");
     _ = @import("explosive_barrel_test.zig");
     _ = @import("game_props_test.zig");

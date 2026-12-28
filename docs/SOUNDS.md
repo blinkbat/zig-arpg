@@ -54,7 +54,7 @@ Use the category buttons, search and **Unassigned** to find gaps. Each event acc
 | Loot | Open chest, take chest loot, pickup, reclaim bud |
 | Foes | Attack, hurt and death for Pib, Slime and both split sizes, Bloat, Golem, Spine Spitter, Regal Slime, Larva, Sporeling, Skeleton Warrior, Fire Imp, Mimic, Quayside Scavenger, Corruptor, Brain Mushroom, Fungal Oaf, Fungal Ravager and Fungal Shambler |
 | Bosses | Attack, hurt and death for Twinned Centipede, Mother Lantern, Great Twinned Toad and Fungal Warden |
-| Voices | One event per Script line on the named map. The line ID and map filename identify the recording. Reassign after renaming a map. Advancing dialogue stops the previous voice. |
+| Voices | One event per Script line on the named map. The line ID and map filename identify the recording. Windows ignores filename case when matching voices. Reassign after renaming a map. Advancing dialogue stops the previous voice. |
 
 Attack plays as a foe winds up. Hurt requires health loss on a surviving foe. Distant foes get quieter. Empty events are silent. Assignments take effect immediately, including in editor playtests. Events play the same 16-bit mix before and after reopening the bank. Saving an assigned project refreshes all its links.
 

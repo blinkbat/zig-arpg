@@ -517,7 +517,7 @@ test "deep water leaves its cliff as one torrent across mesh tiles in every liqu
             if (@abs(x) < 6 and @abs(z) < 4) stored.* = kind.store(level + 1);
         }
         g.buildEditorSurface(&map);
-        try std.testing.expect(g.pouring and !g.stranded_water);
+        try std.testing.expect(g.pouring() and !g.stranded_water);
         var list = std.ArrayListUnmanaged(StoneVertex){};
         defer list.deinit(gpa);
         var items = std.ArrayListUnmanaged(grove_mesh.Item){};
@@ -1118,15 +1118,17 @@ pub fn hangingLadders(hanging: *const Hanging, view: SceneView, shader: rl.Shade
     if (ground_mesh.serial != hanging.serial) return;
     const batch = ground_mesh.sheet(.hanging);
     const array = batch.array orelse return;
+    var runs = LiftedRuns{ .items = batch.items, .hanging = hanging, .view = view };
+    var lifted = runs.next() orelse return;
     const projection = paper.beginVertexArrays(shader, rl.gl.rlGetTextureIdDefault());
     defer paper.endVertexArrays();
     const transform = paper.ModelUniform.init(shader, projection, model);
     defer transform.reset();
-    var runs = LiftedRuns{ .items = batch.items, .hanging = hanging, .view = view };
-    while (runs.next()) |lifted| {
+    while (true) {
         transform.put(rl.math.matrixTranslate(0, lifted.lift, 0));
         var once = paper.Run.Once{ .run = lifted.run };
         array.drawRuns(&once);
+        lifted = runs.next() orelse break;
     }
 }
 

@@ -1341,6 +1341,10 @@ pub const Arena = struct {
         return same_map_geometry;
     }
 
+    pub fn refreshEditorRelief(self: *Arena, ground: *const terrain.Ground) void {
+        self.currentGround().copyRelief(ground);
+    }
+
     pub fn refreshEditorLayout(self: *Arena, w: *const world.World, cuts_state: CutState) !bool {
         const ground = self.currentGround();
         try self.stageLayout(w, ground, &self.loaded_layout.cuts, self.trunk_recipes, cuts_state);

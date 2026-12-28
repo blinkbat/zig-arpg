@@ -128,14 +128,17 @@ pub const Project = struct {
         if (data.len > mix.limit) return error.TakeTooLong;
         try p.addBlock(data, .{ .source = 0, .track = track, .at = at, .len = @intCast(data.len) });
     }
-    pub fn addBlock(p: *Project, data: mix.Samples, block: mix.Block) !void {
+    pub fn addBlock(p: *Project, new_source: ?mix.Samples, block: mix.Block) !void {
         if (!block.fitsTimeline()) return error.TakeTooLong;
+        const data = new_source orelse if (block.source < p.sources.items.len) p.sources.items[block.source] else return error.InvalidProject;
         if (!block.validSource(data.len)) return error.InvalidProject;
         if (p.state.blocks.len >= mix.capacity) return error.TooManyBlocks;
-        if (data.len > p.available()) return error.SaveAndReopen;
-        try p.sources.append(a, data);
         var next = block;
-        next.source = @intCast(p.sources.items.len - 1);
+        if (new_source != null) {
+            if (data.len > p.available()) return error.SaveAndReopen;
+            try p.sources.append(a, data);
+            next.source = @intCast(p.sources.items.len - 1);
+        }
         p.state.blocks.appendAssumeCapacity(next);
     }
     pub fn renderForPublication(p: *const Project) ![]f32 {

@@ -631,9 +631,16 @@ test "an unlit fire saves its flag and only fires that can be lit accept it" {
 }
 
 test "the editor offers to light a cold fire and put out a burning one" {
-    for ([_]placement.Kind{ .brazier, .standing_torch, .wall_torch }) |kind| for ([_]bool{ false, true }) |unlit| {
-        const offered = editor_commands.extras(&.{ .kind = kind, .x = 0, .z = 0, .unlit = unlit });
-        try testing.expectEqual(unlit, std.mem.indexOfScalar(editor_commands.Action, offered, .light_fire) != null);
-        try testing.expectEqual(!unlit, std.mem.indexOfScalar(editor_commands.Action, offered, .put_out_fire) != null);
+    for (std.enums.values(placement.Kind)) |kind| for ([_]bool{ false, true }) |unlit| {
+        const p = placement.Placement{ .kind = kind, .x = 0, .z = 0, .unlit = unlit };
+        const offered = editor_commands.extras(&p);
+        const switchable = kind.has(.unlit);
+        try testing.expectEqual(switchable and unlit, std.mem.indexOfScalar(editor_commands.Action, offered, .light_fire) != null);
+        try testing.expectEqual(switchable and !unlit, std.mem.indexOfScalar(editor_commands.Action, offered, .put_out_fire) != null);
+        if (arena.litKind(kind)) {
+            const fire = arena.brazierOf(p);
+            try testing.expectEqual(switchable, fire.switchable());
+            if (switchable) try testing.expectEqual(!unlit, fire.source() == .fire);
+        } else try testing.expect(!switchable);
     };
 }

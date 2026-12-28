@@ -57,7 +57,7 @@ Sit at a crystal to [level up, memorize spells or allot flasks](docs/SYSTEMS.md#
 - **Defend.** Guard frontal blows with a buckler or parry just before impact. A dodge evades attacks at the start of the roll. Passing through mobile foes requires Slipstream.
 - **Attack.** Hits and parries build stun, leaving foes open to stronger hits. Hold the heavy action to charge a bow shot or spell, then release. Quick and charged shots each use one arrow. Use the left-hand action for an off-hand wand. [Weapons, attributes and spells](docs/SYSTEMS.md)
 - **Travel.** Walk up ramps, drop from ledges or **Interact** with a ladder and hold up or down to climb. Drop folded iron ladders from above. Deep water and lava block walking. In the shallows, murkwater builds poison and lava drains health and builds burning.
-- **Interact** opens a chest from its latch side, then takes the contents. It also picks up loot, enters caves and rests at crystals. At the marked bank, strike a bridge trunk in melee or **Interact** with a melee weapon, bow, wand or staff equipped. Cut a door's vines from the front with any melee weapon.
+- **Interact** opens a chest from its latch side, then takes the contents. It also picks up loot, enters caves and rests at crystals. At the marked bank, strike a bridge trunk in melee or **Interact** with any weapon that can attack, including a hookshot. Cut a door's vines from the front with any melee weapon.
 - **Grapple.** Face a hook-pole across a gap and **Interact** to use a hookshot you own, equipped or not. An equipped one also fires with its attack action. [Hookshot](docs/SYSTEMS.md#hookshot)
 - **Recover.** **Interact** at the Crystalline Bud where you died to recover your Fragments. A second death first destroys the previous bud.
 

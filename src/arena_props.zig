@@ -266,8 +266,7 @@ pub const Brazier = struct {
 
     pub fn switchable(b: Brazier) bool {
         return switch (b.kind) {
-            .brazier, .standing_torch, .wall_torch => true,
-            .campfire, .lantern_post, .wagon, .wunda, .frost_bowl => false,
+            inline else => |kind| comptime @field(placement.Kind, @tagName(kind)).has(.unlit),
         };
     }
 

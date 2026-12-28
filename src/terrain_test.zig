@@ -784,13 +784,14 @@ test "a higher pond pours over its level rim until the lower pond catching it dr
     }
     const g = testGround(&w);
     defer std.testing.allocator.destroy(g);
-    try std.testing.expect(g.pouring and !g.stranded_water);
+    try std.testing.expect(g.pouring() and !g.stranded_water);
+    try std.testing.expect(g.falls.containsCell(low) and g.falls.cellCount() == 1);
     try std.testing.expect(g.cells[low].wet and g.cells[low + 1].pours(g.cells[low]));
     try std.testing.expect(!g.cells[low].pours(g.cells[low + 1]) and !g.cells[low + 1].pours(g.cells[low + 2]));
     try std.testing.expect(!g.submergedSegment(center(low + 1), center(low)));
     w.terrain.water[low] = dry;
     g.build(&w);
-    try std.testing.expect(!g.pouring and g.stranded_water);
+    try std.testing.expect(!g.pouring() and g.stranded_water);
     try std.testing.expect(!g.cells[low + 1].wet and !g.cells[low + 2].wet);
 }
 
@@ -808,7 +809,7 @@ test "filling a terrace above a pond pours into it and draining the pond empties
             try std.testing.expect(g.fillAt(&w.terrain, at[0], at[1], kind));
             g.build(&w);
             try std.testing.expect(!g.stranded_water);
-            try std.testing.expectEqual(i > 0, g.pouring);
+            try std.testing.expectEqual(i > 0, g.pouring());
         }
         for (terraces, 0..) |at, i| {
             const level: i8 = @as(i8, @intCast(i)) - 2;
@@ -816,7 +817,7 @@ test "filling a terrace above a pond pours into it and draining the pond empties
         }
         try std.testing.expect(g.drain(&w.terrain, cellAt(4, 0).?));
         g.build(&w);
-        try std.testing.expect(g.stranded_water and !g.pouring);
+        try std.testing.expect(g.stranded_water and !g.pouring());
         for (terraces) |at| try std.testing.expect(!g.wet(at[0], at[1]));
     }
 }

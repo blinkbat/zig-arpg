@@ -39,7 +39,7 @@ fn captureCamp(renderer: *lighting.Renderer, map: *const world.World, looks: Loo
     g.pos = v(2, 0, 3.4);
     g.face = v(-0.35, 0, -1).normalize();
     const focus = v(-0.6, 0.9, 0.6);
-    const wide = lookFrom(focus.add(play_camera.offset), focus, play_camera.height);
+    const wide = play_camera.at(focus, play_camera.height);
     try shot_scene.saveScene(renderer, &g, wide, looks, area, "npc-play.png");
 
     const back = v(-0.8, 0, -2.4);

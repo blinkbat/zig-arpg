@@ -120,12 +120,13 @@ pub const MapTexture = struct {
 pub const GroundTexture = struct {
     data: ?rl.Texture2D = null,
     serial: u64 = 0,
+    shape_serial: u64 = 0,
     painted_cover_rows: terrain.CoverRows = .initEmpty(),
     shaped_rows: ?GroundRows = null,
     cover_version: u64 = 0,
 
     const Texels = extern struct { planes: [lighting_map.ground_planes][terrain.count][4]f32, rise_bounds: lighting_map.RiseBounds, relief: [terrain.relief.nodes]lighting_map.ReliefRow };
-    var ground_texels: Texels = undefined;
+    var ground_texels = std.mem.zeroes(Texels);
     // Track texture ownership to upload only changed rows on rebuild.
     var ground_texels_of: ?*const GroundTexture = null;
 
@@ -142,6 +143,14 @@ pub const GroundTexture = struct {
         };
         const mirrored = g.data != null and ground_texels_of == g;
         if (!mirrored) ground_texels_of = null;
+        const relief_rows = lighting_map.packRelief(&ground_texels.relief, ground);
+        if (mirrored) {
+            if (relief_rows) |rows| uploadRows(g.data.?, lighting_map.relief_row + rows.first, rows.end - rows.first, &ground_texels.relief[rows.first]);
+            if (g.shape_serial == ground.shape_serial and g.cover_version == ground.cover_version) {
+                g.serial = ground.serial;
+                return true;
+            }
+        }
         const shape = &ground_texels.planes[@intFromEnum(GroundPlane.shape)];
         const shaped = lighting_map.shapeRows(ground);
         const candidates = if (mirrored) GroundRows.enclosing(g.shaped_rows, shaped) else GroundRows{ .first = 0, .end = terrain.side };
@@ -163,15 +172,14 @@ pub const GroundTexture = struct {
         const cover_rows = if (mirrored) lighting_map.coverRowsChanged(ground, cover, g.painted_cover_rows) else GroundRows{ .first = 0, .end = terrain.side };
         if (cover_rows) |rows| refillCoverRows(ground, rows.first, rows.end);
         const bounds_changed = lighting_map.packRiseBounds(&ground_texels.rise_bounds, ground);
-        const relief_rows = lighting_map.packRelief(&ground_texels.relief, ground);
         if (mirrored) {
-            if (relief_rows) |rows| uploadRows(g.data.?, lighting_map.relief_row + rows.first, rows.end - rows.first, &ground_texels.relief[rows.first]);
             if (bounds_changed) uploadRows(g.data.?, lighting_map.ground_planes * terrain.side, lighting_map.rise_bound_rows, &ground_texels.rise_bounds);
             if (changed) |rows| uploadGroundRows(g.data.?, .shape, rows.first, rows.end);
             if (cover_rows) |rows| uploadGroundRows(g.data.?, .cover, rows.first, rows.end);
         } else try render_target.uploadFloat(&g.data, &ground_texels, terrain.side, lighting_map.ground_rows);
         ground_texels_of = g;
         g.serial = ground.serial;
+        g.shape_serial = ground.shape_serial;
         g.shaped_rows = shaped;
         g.cover_version = ground.cover_version;
         g.painted_cover_rows = ground.painted_cover_rows;
@@ -210,6 +218,33 @@ pub const GroundTexture = struct {
         if (ground_texels_of == g) ground_texels_of = null;
     }
 };
+
+test "relief texture edits update neighboring slopes and undo restores the packed rows" {
+    var map = world.World{};
+    defer map.deinit();
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    ground.buildEditorSurface(&map);
+    const rows = try std.testing.allocator.create([terrain.relief.nodes]lighting_map.ReliefRow);
+    defer std.testing.allocator.destroy(rows);
+    @memset(rows, @splat(@splat(0)));
+    _ = lighting_map.packRelief(rows, ground);
+    const original = try std.testing.allocator.dupe(lighting_map.ReliefRow, rows);
+    defer std.testing.allocator.free(original);
+    const middle = terrain.side / 2;
+    const node = middle / terrain.relief.cells_per_node;
+    var changed = terrain.Window.empty;
+    changed.include(middle, middle);
+    for ([_]terrain.Relief{ .smooth, .natural }) |style| {
+        map.terrain.relief[terrain.index(middle, middle)] = style;
+        ground.refreshRelief(&map.terrain, changed);
+        const dirty = lighting_map.packRelief(rows, ground).?;
+        try std.testing.expectEqual(node - 1, dirty.first);
+        try std.testing.expectEqual(node + 3, dirty.end);
+        try std.testing.expect(lighting_map.packRelief(rows, ground) == null);
+    }
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(original), std.mem.sliceAsBytes(rows));
+}
 
 test "editor map packing skips sight and keeps stone and fire data" {
     var map = world.World{};

@@ -14,7 +14,7 @@ pub const Spread = struct {
     cells: [grid_data.count]CellId = undefined,
     len: usize = 0,
     leaked: bool = false,
-    pours: bool = false,
+    falls: grid_data.Window = .empty,
 
     fn joins(a: Cell, b: Cell, d: [2]isize, surface: f32) bool {
         if (!a.sloped() and !b.sloped()) return (if (b.shallow) b.water else b.y) < surface;
@@ -40,7 +40,7 @@ pub const Spread = struct {
         s.cells[0] = @intCast(from);
         s.len = 1;
         s.leaked = false;
-        s.pours = false;
+        s.falls = .empty;
         const floor = g.floorWindow();
         var head: usize = 0;
         while (head < s.len) : (head += 1) {
@@ -64,7 +64,8 @@ pub const Spread = struct {
                 const k = g.cells[m];
                 if (!joins(from_cell, k, d, surface)) continue;
                 if (k.catches(from_cell)) {
-                    s.pours = true;
+                    const i, const j = grid_data.coords(m);
+                    s.falls.include(i, j);
                     continue;
                 }
                 if (!only_body and k.shallow) {
@@ -99,7 +100,7 @@ pub const Seeds = struct {
 // Settle upward so each pond meets lower water that has already kept or lost its hold.
 pub fn settle(g: *Ground, seeds: *const Seeds) void {
     g.stranded_water = false;
-    g.pouring = false;
+    g.falls = .empty;
     if (seeds.levels.count() == 0) return;
     var s = Spread{};
     var levels = seeds.levels.iterator(.{});
@@ -115,7 +116,7 @@ pub fn settle(g: *Ground, seeds: *const Seeds) void {
             if (k.water != surface or s.seen.isSet(c)) continue;
             s.run(g, c, surface, true);
             if (!s.leaked) {
-                g.pouring = g.pouring or s.pours;
+                if (!s.falls.isEmpty()) g.falls.merge(s.falls);
                 continue;
             }
             g.stranded_water = true;

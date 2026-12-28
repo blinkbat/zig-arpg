@@ -247,8 +247,8 @@ fn stirBubbles(effects: *fx.Effects, rng: std.Random, hero: V, area: *const aren
 }
 
 fn stirFalls(effects: *fx.Effects, rng: std.Random, hero: V, ground: *const terrain.Ground) void {
-    if (!ground.pouring) return;
-    var cells = terrain.Window.around(hero.x, hero.z, plunge_reach, plunge_reach).clip(ground.floorWindow()).cells();
+    if (!ground.pouring()) return;
+    var cells = terrain.Window.around(hero.x, hero.z, plunge_reach, plunge_reach).clip(ground.falls).cells();
     while (cells.next()) |c| {
         const lower = &ground.cells[c];
         if (!lower.wet) continue;
@@ -262,6 +262,38 @@ fn stirFalls(effects: *fx.Effects, rng: std.Random, hero: V, ground: *const terr
             effects.plunge(foot, out, upper.water_kind);
         }
     }
+}
+
+test "waterfall bounds preserve spray and random order as separate ponds drain" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    terrain.paint(&map, -6, 6, -3, 3, 2);
+    const lows = [_]usize{ terrain.cellAt(-3.25, -1.25).?, terrain.cellAt(3.25, 1.25).? };
+    for (lows) |low| {
+        map.terrain.levels[low] = -1;
+        map.terrain.water[low] = 0;
+        map.terrain.levels[low + 1] = 0;
+        map.terrain.water[low + 1] = 1;
+    }
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    for (lows, 0..) |low, drained| {
+        ground.build(&map);
+        for (lows, 0..) |c, i| try std.testing.expectEqual(i >= drained, ground.falls.containsCell(c));
+        var clipped = fx.Effects{};
+        var reference = fx.Effects{};
+        var a = std.Random.DefaultPrng.init(42);
+        var b = a;
+        for (0..120) |_| stirFalls(&clipped, a.random(), calc.zero, ground);
+        ground.falls = ground.floorWindow();
+        for (0..120) |_| stirFalls(&reference, b.random(), calc.zero, ground);
+        try std.testing.expect(reference.next_particle > 0);
+        try std.testing.expectEqualDeep(a, b);
+        try std.testing.expectEqualDeep(reference.particles[0..reference.next_particle], clipped.particles[0..clipped.next_particle]);
+        map.terrain.water[low] = terrain.dry;
+    }
+    ground.build(&map);
+    try std.testing.expect(!ground.pouring());
 }
 
 pub fn releaseGas(gas: *[game.gas_slots]GasCloud, random: std.Random, kind: GasCloud.Kind, at: V, area: *arena.Arena) void {

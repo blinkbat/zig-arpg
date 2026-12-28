@@ -1512,7 +1512,7 @@ test "the relief brush keeps heights and paint, saves with the map and undoes in
     e.setCell(.relief, cell, @intFromEnum(terrain.Relief.smooth));
     e.setCell(.levels, cell, 2);
     try testing.expect(e.groundNow().shape_serial != prior);
-    try testing.expect(!e.relief_stale);
+    try testing.expect(e.relief_changes.isEmpty());
     full.buildEditorSurface(&e.map);
     try testing.expectEqualSlices(f32, &full.relief_heights, &e.ground.relief_heights);
 }

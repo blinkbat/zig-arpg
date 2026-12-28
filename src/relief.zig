@@ -84,13 +84,22 @@ fn position(n: usize) terrain_grid.Point {
 
 // Water and smoothed cells level every node they touch, so a painted patch is flat to its edge.
 pub fn build(heights: *Heights, styles: *const [terrain_grid.count]Style, floor: Floor, water: ?Window, context: anytype, comptime wetAt: fn (@TypeOf(context), usize) bool) void {
-    fields_once.call();
     @memset(heights, 0);
+    refresh(heights, styles, floor, water, Window.floor(floor.hx, floor.hz), context, wetAt);
+}
+
+pub fn refresh(heights: *Heights, styles: *const [terrain_grid.count]Style, floor: Floor, water: ?Window, changed: Window, context: anytype, comptime wetAt: fn (@TypeOf(context), usize) bool) void {
+    fields_once.call();
+    const inside = Window.floor(floor.hx, floor.hz);
+    const first_i = @max(inside.i0, changed.i0) / cells_per_node;
+    const first_j = @max(inside.j0, changed.j0) / cells_per_node;
+    const last_i = @min(inside.i1 / cells_per_node, changed.i1 / cells_per_node + 1);
+    const last_j = @min(inside.j1 / cells_per_node, changed.j1 / cells_per_node + 1);
+    if (first_i > last_i or first_j > last_j) return;
     const natural: [terrain_grid.side]Style = @splat(.natural);
     var plain: [terrain_grid.side]bool = undefined;
-    for (&plain, 0..) |*same, j| same.* = std.mem.eql(Style, terrain_grid.row(styles, j), &natural);
-    const inside = Window.floor(floor.hx, floor.hz);
-    for (inside.j0 / cells_per_node..inside.j1 / cells_per_node + 1) |j| for (inside.i0 / cells_per_node..inside.i1 / cells_per_node + 1) |i| {
+    for ((first_j -| 1) * cells_per_node..@min(terrain_grid.side, (last_j + 1) * cells_per_node)) |j| plain[j] = std.mem.eql(Style, terrain_grid.row(styles, j), &natural);
+    for (first_j..last_j + 1) |j| for (first_i..last_i + 1) |i| {
         const n = index(i, j);
         const p = position(n);
         if (floor.clearance(p[0], p[1]) < spacing) continue;
@@ -167,6 +176,25 @@ fn testHeights(styles: *const [terrain_grid.count]Style) !*Heights {
     const heights = try std.testing.allocator.create(Heights);
     build(heights, styles, .of(40, 30), null, {}, Dry.wet);
     return heights;
+}
+
+test "incremental relief matches a full rebuild at both cell offsets and floor edges" {
+    var styles: [terrain_grid.count]Style = @splat(.natural);
+    const heights = try testHeights(&styles);
+    defer std.testing.allocator.destroy(heights);
+    const floor = Floor.of(40, 30);
+    const bounds = Window.floor(floor.hx, floor.hz);
+    for ([_]usize{ bounds.i0, bounds.i0 + 1, bounds.i1 - 1, bounds.i1 }, 0..) |i, offset| {
+        for ([_]usize{ bounds.j0 + offset, bounds.j1 - offset }) |j| {
+            var changed = Window.empty;
+            changed.include(i, j);
+            styles[terrain_grid.index(i, j)] = .rolling;
+            refresh(heights, &styles, floor, null, changed, {}, Dry.wet);
+            const expected = try testHeights(&styles);
+            defer std.testing.allocator.destroy(expected);
+            try std.testing.expectEqualSlices(f32, expected, heights);
+        }
+    }
 }
 
 test "every style stays inside its own height and the floor's edge stays level" {

@@ -30,7 +30,10 @@ pub fn setCell(e: *Editor, layer: terrain.Grid.Layer, c: usize, value: i8) void 
     if (e.ground_stale) return;
     switch (layer) {
         .levels, .water => e.ground_stale = true,
-        .relief => e.relief_stale = true,
+        .relief => {
+            const i, const j = terrain.coords(c);
+            e.relief_changes.include(i, j);
+        },
         .cover, .border => e.ground.setCover(c, e.map.terrain.cover[c], e.map.terrain.border[c]),
     }
 }

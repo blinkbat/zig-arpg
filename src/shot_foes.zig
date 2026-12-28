@@ -277,10 +277,12 @@ pub fn captureWarriorSlam(renderer: *lighting.Renderer, looks: Looks, area: *are
     const eyes = [_]?V{ null, v(6, 2.2, 1.5) };
     var sheet = capture_image.Sheet.init(eyes.len * moments.len, moments.len, 400, 400);
     defer sheet.deinit();
+    try renderer.loadMap(&.{}, area);
+    defer reloadFixture(renderer, area);
     for (eyes, 0..) |eye, row| {
-        var g = try sceneOn(renderer, &.{}, area, true);
+        renderer.resetMapEffects();
+        var g = shot_scene.freshScene(area, true);
         defer g.deinit();
-        defer reloadFixture(renderer, area);
         g.pos = v(0, 0, 3);
         g.face = v(0, 0, -1);
         const foe = &g.foes[0];

@@ -350,7 +350,7 @@ pub const Tree = struct {
     }
 
     pub fn level(t: Tree) usize {
-        return @popCount(t.owned) + 1;
+        return t.pointCount() + 1;
     }
 
     fn pointCount(t: Tree) usize {
@@ -562,6 +562,7 @@ test "tree purchases and refunds preserve the pool and root connectivity" {
     }
     fragments = 0;
     const owed = t.price();
+    try std.testing.expectEqual(@as(usize, 6), t.level());
     try std.testing.expect(!t.allocate(.vitality));
     try std.testing.expect(t.allocate(.strength));
     try std.testing.expect(t.allocate(.vitality));
@@ -570,6 +571,7 @@ test "tree purchases and refunds preserve the pool and root connectivity" {
     try std.testing.expect(t.allocate(.endurance));
     try std.testing.expect(t.allocate(.dexterity));
     try std.testing.expect(t.refund(.strength));
+    try std.testing.expectEqual(@as(usize, 6), t.level());
     try std.testing.expectEqual(@as(u8, 1), t.unspent);
     try std.testing.expectEqual(owed, t.price());
     try std.testing.expectEqual(@as(u16, 0), fragments);

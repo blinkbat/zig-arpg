@@ -23,7 +23,21 @@ const Tab = enum { arrange, effects, assign };
 const Destination = union(enum) { close, quit, new, load: u64 };
 const Link = struct { id: u64, key: bank_mod.Key };
 const Dialog = union(enum) { name, copy, delete, leave: Destination, unlink: Link };
-const Clipboard = struct { data: mix.Samples, block: mix.Block };
+const Clipboard = struct {
+    block: mix.Block,
+    detached: ?mix.Samples = null,
+
+    fn detach(clip: *Clipboard, project: *files.Project) void {
+        if (clip.detached != null) return;
+        const source = &project.sources.items[clip.block.source];
+        clip.detached = source.*;
+        source.* = &.{};
+    }
+
+    fn deinit(clip: Clipboard) void {
+        if (clip.detached) |samples| a.free(samples);
+    }
+};
 const Mode = enum { idle, playing, recording, example };
 const Preset = enum {
     dry,
@@ -158,7 +172,7 @@ pub const Desk = struct {
     track: u8 = 0,
     cursor: u32 = 0,
     origin: u32 = 0,
-    span: u32 = mix.rate * 5,
+    span: u32 = initial_span,
     selected: ?usize = null,
     clipboard: ?Clipboard = null,
     style: ?Style = null,
@@ -189,6 +203,8 @@ pub const Desk = struct {
     warning: bool = false,
     sync_failed: bool = false,
     after_name: ?Destination = null,
+    const initial_span = mix.rate * 5;
+
     pub fn create(bank: *Bank) !*Desk {
         const s = try a.create(Desk);
         s.* = .{ .bank = bank };
@@ -198,7 +214,7 @@ pub const Desk = struct {
         s.stop();
         s.library.deinit();
         s.project.deinit();
-        if (s.clipboard) |clip| a.free(clip.data);
+        if (s.clipboard) |clip| clip.deinit();
         a.destroy(s);
     }
     pub fn show(s: *Desk, editor: anytype) void {
@@ -226,10 +242,10 @@ pub const Desk = struct {
             error.DuplicateName => "That name is in the library. Choose a different name.",
             error.NameRequired => "Enter a name without leading or trailing spaces.",
             error.PlaceCursorInsideBlock => "Place the cursor inside the selected block.",
-            error.TakeTooLong => "The take must fit within 60 seconds. Move the cursor earlier.",
+            error.TakeTooLong => std.fmt.comptimePrint("The take must fit within {d} seconds. Move the cursor earlier.", .{mix.limit / mix.rate}),
             error.UnreadableBank => "Cannot read the sound bank. Assignments are protected.",
             error.SaveAndReopen => "Save and reopen to clear unused recordings.",
-            error.TooManyBlocks => "All 96 blocks are in use.",
+            error.TooManyBlocks => std.fmt.comptimePrint("All {d} blocks are in use.", .{mix.capacity}),
             error.EmptyMix => "The mix is silent. Check mute, solo and gain.",
             error.SomeSoundsUnreadable => "Some sessions could not be read. Their files are unchanged.",
             else => @errorName(err),
@@ -253,7 +269,7 @@ pub const Desk = struct {
     fn fit(s: *Desk) void {
         s.origin = 0;
         const len = s.project.state.duration();
-        s.span = if (len == 0) mix.rate * 5 else std.math.clamp(len + len / 12, mix.rate / 2, mix.limit);
+        s.span = if (len == 0) initial_span else std.math.clamp(len + len / 12, mix.rate / 2, mix.limit);
     }
     fn zoom(s: *Desk, factor: f32, t: f32) void {
         const anchor = f(s.origin) + t * f(s.span);
@@ -330,21 +346,27 @@ pub const Desk = struct {
             if ((copy or item.id != s.project.id) and std.ascii.eqlIgnoreCase(item.name.items(), name)) return error.DuplicateName;
         }
     }
-    fn save(s: *Desk, copy: bool) !void {
+    fn save(s: *Desk, name: mix.Name, copy: bool) !void {
         s.stop();
         const p = &s.project;
-        try s.checkName(p.state.name.items(), copy);
+        try s.checkName(name.items(), copy);
         const linked = !copy and s.bank.find(p.id) != null;
         const data = if (linked) try p.renderForPublication() else &.{};
         defer a.free(data);
-        try p.save(s.bank.root, copy);
+        const before = p.state;
+        p.state.name = name;
+        p.save(s.bank.root, copy) catch |err| {
+            p.state.name = before.name;
+            return err;
+        };
+        p.change(&before);
+        defer s.refresh();
         if (linked) {
             s.sync_failed = true;
             try s.bank.change(p.id, p.state.name, data, null);
         }
         s.sync_failed = false;
         s.say("Saved {s}", .{p.state.name.items()});
-        s.refresh();
     }
     fn askName(s: *Desk, copy: bool) void {
         s.after_name = null;
@@ -366,6 +388,7 @@ pub const Desk = struct {
             if (!s.dirty()) return;
         }
         const project = if (dest == .load) try files.Project.load(s.bank.root, dest.load) else files.Project{};
+        if (s.clipboard) |*clip| clip.detach(&s.project);
         s.project.deinit();
         s.project = project;
         s.sync_failed = false;
@@ -410,17 +433,21 @@ pub const Desk = struct {
             .close => try s.go(.close, false),
             .new => try s.go(.new, false),
             .load => |id| try s.go(.{ .load = id }, false),
-            .save => if (state.name.items().len == 0) s.askName(false) else try s.save(false),
+            .save => if (state.name.items().len == 0) s.askName(false) else try s.save(state.name, false),
             .save_copy => s.askName(true),
             .rename => s.askName(false),
             .apply_text => {
                 if (!@import("map_names.zig").validTitle(s.edit.value())) return error.NameRequired;
                 const copy = s.modal.? == .copy;
-                try s.checkName(s.edit.value(), copy);
-                const before = state.*;
-                state.name = try mix.Name.fromSlice(s.edit.value());
-                project.change(&before);
-                if (copy or project.id == 0 or s.after_name != null) try s.save(copy);
+                const name = try mix.Name.fromSlice(s.edit.value());
+                if (copy or project.id == 0 or s.after_name != null) {
+                    try s.save(name, copy);
+                } else {
+                    try s.checkName(name.items(), false);
+                    const before = state.*;
+                    state.name = name;
+                    project.change(&before);
+                }
                 s.modal = null;
                 if (s.after_name) |dest| {
                     s.after_name = null;
@@ -449,7 +476,7 @@ pub const Desk = struct {
                         s.after_name = dest;
                         return;
                     }
-                    try s.save(false);
+                    try s.save(state.name, false);
                     try s.go(dest, true);
                 }
             },
@@ -492,10 +519,8 @@ pub const Desk = struct {
                 s.fit();
             },
             .copy => if (b) |block_ptr| {
-                const src = project.sources.items[block_ptr.source];
-                const copy = try a.dupe(f32, src);
-                if (s.clipboard) |clip| a.free(clip.data);
-                s.clipboard = .{ .data = copy, .block = block_ptr.* };
+                if (s.clipboard) |clip| clip.deinit();
+                s.clipboard = .{ .block = block_ptr.* };
                 s.say("Block copied", .{});
             },
             .copy_style => if (b) |selected| {
@@ -570,16 +595,14 @@ pub const Desk = struct {
                     .solo => |t| state.lanes[t].solo = !state.lanes[t].solo,
                     .normalize => state.normalize = !state.normalize,
                     .paste => {
-                        const clip = s.clipboard orelse return;
-                        const data = try a.dupe(f32, clip.data);
+                        const clip = if (s.clipboard) |*value| value else return;
                         var pasted = clip.block;
                         pasted.at = s.cursor;
                         pasted.track = s.track;
-                        project.addBlock(data, pasted) catch |err| {
-                            a.free(data);
-                            return err;
-                        };
+                        try project.addBlock(clip.detached, pasted);
                         s.last();
+                        clip.block.source = s.block().?.source;
+                        clip.detached = null;
                         s.cursor = s.block().?.end();
                         s.follow(s.cursor);
                     },
@@ -1254,6 +1277,114 @@ test "sound desk copies blocks and styles between sessions, saves variations and
     try std.testing.expect(bank.find(id) == null and s.library.list.items.len == 1);
 }
 
+test "sound desk shares a copied take across pastes, undo and session changes" {
+    var bank = Bank{};
+    const s = try Desk.create(&bank);
+    defer s.destroy();
+    const take = try a.dupe(f32, &.{ 0.1, 0.2, 0.3, 0.4 });
+    try s.insert(take);
+    s.block().?.crop(1, 3);
+    try s.apply(.copy);
+    const space = s.project.available();
+    try s.apply(.paste);
+    try s.apply(.reverse);
+    try s.apply(.paste);
+    try std.testing.expect(!s.block().?.reverse and s.project.state.blocks.constSlice()[1].reverse);
+    try std.testing.expectEqual(space, s.project.available());
+    try s.apply(.undo);
+    try s.apply(.redo);
+    try s.go(.new, true);
+    s.cursor = mix.limit;
+    try std.testing.expectError(error.TakeTooLong, s.apply(.paste));
+    try s.go(.new, true);
+    try s.insert(try a.dupe(f32, &.{0.9}));
+    try s.apply(.paste);
+    try s.apply(.paste);
+    try std.testing.expectEqual(@as(usize, 2), s.project.sources.items.len);
+    try std.testing.expect(s.project.sources.items[s.block().?.source].ptr == take.ptr);
+    try std.testing.expectEqual(@as(u32, 1), s.block().?.first);
+    try std.testing.expectEqual(@as(u32, 2), s.block().?.len);
+}
+
+test "sound desk keeps a copied take through undo and saving without that take" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const s = try Desk.create(&bank);
+    defer s.destroy();
+    s.project.state.name = try mix.Name.fromSlice("edited");
+    try s.insert(try a.dupe(f32, &.{0.25}));
+    const take = try a.dupe(f32, &.{ 0.75, 0.5 });
+    try s.insert(take);
+    try s.apply(.copy);
+    try s.apply(.undo);
+    try s.apply(.save);
+    try s.go(.{ .load = s.project.id }, false);
+    try std.testing.expectEqual(1, s.project.sources.items.len);
+    try s.apply(.paste);
+    try std.testing.expectEqual(2, s.project.sources.items.len);
+    try std.testing.expect(s.project.sources.items[s.block().?.source].ptr == take.ptr);
+}
+
+test "a failed sound copy keeps the original name and redo history" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const s = try Desk.create(&bank);
+    defer s.destroy();
+    try s.insert(try a.dupe(f32, &.{ 0.1, -0.5, 0.25 }));
+    s.project.state.name = try mix.Name.fromSlice("original");
+    try s.apply(.save);
+    const id = s.project.id;
+    try s.apply(.reverse);
+    try s.apply(.undo);
+    const undo = s.project.undo.items.len;
+    try tmp.dir.rename("sounds", "backup");
+    try tmp.dir.writeFile(.{ .sub_path = "sounds", .data = "" });
+    try s.apply(.save_copy);
+    s.edit = Edit.init(.{ .kind = .name }, "copy");
+    if (s.apply(.apply_text)) |_| return error.UnexpectedPublication else |_| {}
+    try s.apply(.dismiss);
+    try std.testing.expectEqual(id, s.project.id);
+    try std.testing.expectEqualStrings("original", s.project.state.name.items());
+    try std.testing.expect(!s.dirty());
+    try std.testing.expectEqual(undo, s.project.undo.items.len);
+    try s.apply(.redo);
+    try std.testing.expect(s.block().?.reverse);
+}
+
+test "a sound name stays saved when publishing its assignments needs a retry" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const s = try Desk.create(&bank);
+    defer s.destroy();
+    s.events = bank_mod.catalog("test_sound", &.{});
+    try s.insert(try a.dupe(f32, &.{ 0.1, -0.5, 0.25 }));
+    try s.apply(.save);
+    s.edit = Edit.init(.{ .kind = .name }, "original");
+    try s.apply(.apply_text);
+    const id = s.project.id;
+    try s.apply(.{ .assign = 0 });
+    try s.apply(.undo);
+    try s.apply(.new);
+    try s.apply(.confirm);
+    s.edit = Edit.init(.{ .kind = .name }, "renamed");
+    bank.blocked = true;
+    try std.testing.expectError(error.UnreadableBank, s.apply(.apply_text));
+    try std.testing.expect(s.dirty() and !s.project.dirty());
+    try std.testing.expectEqualStrings("renamed", s.project.state.name.items());
+    try std.testing.expectEqualStrings("renamed", s.library.list.items[0].name.items());
+    try std.testing.expectEqualStrings("original", bank.find(id).?.name.items());
+    bank.blocked = false;
+    try s.apply(.apply_text);
+    try std.testing.expectEqualStrings("renamed", bank.find(id).?.name.items());
+    try std.testing.expectEqual(@as(u64, 0), s.project.id);
+}
+
 test "silent output cannot be published but a legacy silent assignment can be removed" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1264,12 +1395,12 @@ test "silent output cannot be published but a legacy silent assignment can be re
     s.events = bank_mod.catalog("test_sound", &.{});
     try s.insert(try a.dupe(f32, &.{ 0, 0.000001, 0 }));
     s.project.state.name = try mix.Name.fromSlice("test_quiet");
-    try s.save(false);
+    try s.apply(.save);
     const id = s.project.id;
     try std.testing.expectError(error.EmptyMix, s.apply(.{ .assign = 0 }));
     try std.testing.expectError(error.EmptyMix, s.apply(.export_wave));
     try bank.change(id, s.project.state.name, &.{0}, s.events.constSlice()[0].key);
-    try std.testing.expectError(error.EmptyMix, s.save(false));
+    try std.testing.expectError(error.EmptyMix, s.apply(.save));
     try s.apply(.{ .assign = 0 });
     try std.testing.expect(bank.find(id) == null);
 }

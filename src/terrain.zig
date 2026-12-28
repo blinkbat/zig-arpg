@@ -196,7 +196,7 @@ pub const Ground = struct {
     shape_window: ?Window,
     flat: bool,
     stranded_water: bool,
-    pouring: bool,
+    falls: Window,
     lowest: f32,
     highest: f32,
     hx: f32,
@@ -209,6 +209,10 @@ pub const Ground = struct {
     painted_cover_rows: CoverRows,
     rise_bounds: [rise_tiles * rise_tiles]f32,
     relief_heights: relief.Heights,
+
+    pub fn pouring(g: *const Ground) bool {
+        return !g.falls.isEmpty();
+    }
 
     pub fn setCover(g: *Ground, c: usize, cover: Cover, border: Border) void {
         if (g.cells[c].cover == cover and g.cells[c].border == border) return;
@@ -348,7 +352,8 @@ pub const Ground = struct {
         var shaped: [side]ShapeRow = @splat(.{});
         g.resolveCells(w, &shaped);
         const grid = &w.terrain;
-        g.refreshRelief(grid);
+        relief.build(&g.relief_heights, &grid.relief, g.floor(), g.water_window, @as(*const Ground, g), wetCell);
+        g.serial = builds.fetchAdd(1, .monotonic) + 1;
         g.shape_serial = g.serial;
         g.flat = true;
         g.lowest = 0;
@@ -388,8 +393,14 @@ pub const Ground = struct {
         }
     }
 
-    pub fn refreshRelief(g: *Ground, grid: *const Grid) void {
-        relief.build(&g.relief_heights, &grid.relief, g.floor(), g.water_window, @as(*const Ground, g), wetCell);
+    pub fn refreshRelief(g: *Ground, grid: *const Grid, changed: Window) void {
+        relief.refresh(&g.relief_heights, &grid.relief, g.floor(), g.water_window, changed, @as(*const Ground, g), wetCell);
+        g.serial = builds.fetchAdd(1, .monotonic) + 1;
+    }
+
+    pub fn copyRelief(g: *Ground, source: *const Ground) void {
+        std.debug.assert(g.shape_serial == source.shape_serial);
+        @memcpy(&g.relief_heights, &source.relief_heights);
         g.serial = builds.fetchAdd(1, .monotonic) + 1;
     }
 

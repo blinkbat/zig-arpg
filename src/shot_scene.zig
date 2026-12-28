@@ -183,6 +183,10 @@ pub fn infront(x: f32, z: f32) V {
 // A foe-free game on a throwaway map; the caller reloads the fixture when done.
 pub fn sceneOn(renderer: *lighting.Renderer, map: *const world.World, area: *arena.Arena, reveal: bool) !sim.Game {
     try renderer.loadMap(map, area);
+    return freshScene(area, reveal);
+}
+
+pub fn freshScene(area: *arena.Arena, reveal: bool) sim.Game {
     var g = sim.Game.fresh(area);
     g.weather = .forArea(area, weather_seed);
     g.clearFoes();

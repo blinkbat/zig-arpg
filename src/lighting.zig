@@ -325,7 +325,7 @@ pub const Renderer = struct {
         if (try ground_art.bakeGround(ground, area.caves(), area.cuts())) r.dropCachedShadows();
         if (!try r.ground_texture.upload(ground)) return;
         r.set(.groundFlat, ground.flat);
-        r.set(.groundPouring, ground.pouring);
+        r.set(.groundPouring, ground.pouring());
         r.set(.groundLowest, ground.lowest);
         r.set(.groundHighest, ground.highest);
         r.set(.groundExtent, rl.Vector2.init(ground.hx, ground.hz));

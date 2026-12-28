@@ -154,7 +154,7 @@ const CutsRevision = struct {
     ground: u64,
 
     fn of(e: *const editor.Editor, area: *const arena.Arena) CutsRevision {
-        return .{ .edits = e.cuts_serial, .layout = area.version(), .ground = area.groundMap().serial };
+        return .{ .edits = e.cuts_serial, .layout = area.version(), .ground = area.groundMap().shape_serial };
     }
 };
 
@@ -422,11 +422,28 @@ pub const View = struct {
             view.markStale();
         }
         if (went_live) renderer.grove.hide(&view.live);
+        const ground = e.groundNow();
+        const previous = area.groundMap();
+        if (ground.serial != view.ground_serial and view.bake_failure == null and !layout_changed and
+            view.layout_ground_serial == view.ground_serial and view.layout_area_serial == previous.serial and
+            ground.shape_serial == previous.shape_serial and ground.cover_version == previous.cover_version)
+        {
+            const before = area.sightRevision();
+            area.refreshEditorRelief(ground);
+            const after = area.sightRevision();
+            renderer.map_texture.keep(before, after);
+            if (view.layout_revision) |*revision| {
+                if (revision.arena_sight.eql(before)) revision.arena_sight = after;
+            }
+            view.ground_serial = ground.serial;
+            view.layout_ground_serial = ground.serial;
+            view.layout_area_serial = area.groundMap().serial;
+            shadows_moved = true;
+        }
         // Rebake for new ground only if baked objects need reseating.
         if (view.groundChanged(e, &renderer.grove, area)) shadows_moved = true;
         if (view.fixtureGhostMoved(e.ghost)) shadows_moved = true;
         if (shadows_moved) renderer.dropCachedShadows();
-        const ground = e.builtGround();
         const copy_surface = !view.matchesLayoutGround(ground, area);
         if (copy_surface or layout_changed) {
             const before = area.sightRevision();
@@ -597,7 +614,7 @@ pub const View = struct {
     }
 
     fn collect(view: *View, e: *editor.Editor, recipes: gen.Recipes, area: *arena.Arena) !void {
-        const inputs = CollectionInputs{ .revision = e.sceneRevision(), .arena_serial = area.groundMap().serial, .ghost = e.ghost, .recipes = recipes };
+        const inputs = CollectionInputs{ .revision = e.sceneRevision(), .arena_serial = area.groundMap().shape_serial, .ghost = e.ghost, .recipes = recipes };
         var sync_cuts = true;
         var kept_actors: ?Base = null;
         var previous_ghost: ?Placement = null;
@@ -1024,6 +1041,56 @@ test "fog door colors update the live gate without restaging collision or scener
         try std.testing.expectEqual(version, area.version());
         try std.testing.expect(!view.stale and view.live.count() == 0 and view.bake == null);
     }
+}
+
+test "relief edits and undo keep the staged layout and actors until the ground shape changes" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    const tree = try e.place(.{ .kind = .tree, .x = 4, .z = 0 });
+    _ = try e.place(.{ .kind = .pib, .x = 2, .z = 2 });
+    var renderer = testRenderer(try grove.Mesh.snapshot(&e.map, .{}, area.cuts()));
+    defer renderer.grove.deinit();
+    var view = View{};
+    defer view.deinit();
+    try view.adopt(&e, &renderer, area);
+    try view.collect(&e, .{}, area);
+    const version = area.version();
+    const original = area.groundMap().reliefAt(0.4, 0.3);
+    try std.testing.expect(original != 0);
+    e.arm(.{ .relief = .smooth });
+    try e.beginStroke();
+    e.paint(0.25, 0.25, false);
+    try e.endStroke();
+    for ([_]f32{ 0, original }, 0..) |expected, step| {
+        const before = area.groundMap().serial;
+        if (step == 1) _ = try e.undo();
+        try view.sync(&e, &renderer, area);
+        try view.collect(&e, .{}, area);
+        try std.testing.expectEqual(version, area.version());
+        try std.testing.expectEqual(1, view.collected);
+        try std.testing.expectEqual(v(2, 0, 2), view.game.foes[0].pos);
+        try std.testing.expect(view.layout_revision.?.matches(LayoutRevision.of(&e, area)));
+        try std.testing.expect(!view.stale and area.groundMap().serial != before);
+        try std.testing.expect(view.matchesLayoutGround(e.builtGround(), area));
+        try std.testing.expectEqual(expected, area.groundMap().reliefAt(0.4, 0.3));
+        try std.testing.expectEqualSlices(f32, &e.ground.relief_heights, &area.groundMap().relief_heights);
+    }
+    const cell = arena.terrain.cellAt(0.25, 0.25).?;
+    e.setCell(.levels, cell, 1);
+    try view.sync(&e, &renderer, area);
+    try std.testing.expect(area.version() != version);
+    e.setCell(.relief, cell, @intFromEnum(arena.terrain.Relief.smooth));
+    e.setCell(.cover, cell, @intFromEnum(arena.terrain.Cover.sand));
+    try view.sync(&e, &renderer, area);
+    try std.testing.expectEqual(arena.terrain.Cover.sand, area.groundMap().cells[cell].cover);
+    e.setCell(.relief, cell, @intFromEnum(arena.terrain.Relief.rolling));
+    e.map.get(tree).?.x = 6;
+    e.touchGeometry(tree, .tree);
+    try view.sync(&e, &renderer, area);
+    try std.testing.expectEqual(@as(f32, 6), area.trees()[0].x);
+    try std.testing.expectEqualSlices(f32, &e.ground.relief_heights, &area.groundMap().relief_heights);
 }
 
 test "a tree's color refreshes cuts without rebuilding collision or hiding a pending move" {

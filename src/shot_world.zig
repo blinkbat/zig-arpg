@@ -168,6 +168,7 @@ pub fn captureIronGate(renderer: *lighting.Renderer, looks: Looks, area: *arena.
 }
 
 pub fn captureDropLadder(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    defer reloadFixture(renderer, area);
     const names = .{
         .{ 1, "ladder-low" },
         .{ 4, "ladder-tall" },
@@ -180,7 +181,6 @@ pub fn captureDropLadder(renderer: *lighting.Renderer, looks: Looks, area: *aren
         _ = try map.add(.{ .kind = .ladder, .x = 0.25, .z = 0.25, .yaw = 180, .raised = true });
         var g = try sceneOn(renderer, &map, area, true);
         defer g.deinit();
-        defer reloadFixture(renderer, area);
         const ladder = area.groundMap().ladders.constSlice()[0];
         const below = g.pos;
         const rise = ladder.high - ladder.low;
@@ -240,6 +240,7 @@ pub fn captureWaterfalls(renderer: *lighting.Renderer, looks: Looks, area: *aren
 }
 
 pub fn captureTorrents(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    defer reloadFixture(renderer, area);
     const terrain = arena.terrain;
     const Pair = struct { kinds: [2]terrain.WaterKind, name: []const u8 };
     inline for ([_]Pair{
@@ -263,8 +264,7 @@ pub fn captureTorrents(renderer: *lighting.Renderer, looks: Looks, area: *arena.
         }
         var g = try sceneOn(renderer, &map, area, true);
         defer g.deinit();
-        defer reloadFixture(renderer, area);
-        if (area.groundMap().stranded_water or !area.groundMap().pouring) return error.TorrentDrained;
+        if (area.groundMap().stranded_water or !area.groundMap().pouring()) return error.TorrentDrained;
         for (0..sim_time.ticksOf(1.5)) |_| g.update(.{}, area);
         try saveScene(renderer, &g, cameraFor(&g), looks, area, pair.name ++ "-play.png");
         for ([_]f32{ -3.25, 3.25 }, pair.kinds) |x, kind| {

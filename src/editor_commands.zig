@@ -142,12 +142,12 @@ pub fn kindLabel(kind: Kind) [:0]const u8 {
 
 pub fn extras(p: *const Placement) []const Action {
     const kind = p.kind;
+    if (kind.has(.raised)) return if (p.raised) &.{.lower_ladder} else &.{.raise_ladder};
+    if (kind.has(.unlit)) return if (p.unlit) &.{ .new_seed, .light_fire } else &.{ .new_seed, .put_out_fire };
+    if (kind.has(.round) and !p.isDropBoulder()) return if (p.round) &.{ .new_seed, .make_angular } else &.{ .new_seed, .make_round };
     return switch (kind) {
         .cave => &.{ .new_seed, .add_door_vines },
         .vine_cave => &.{ .new_seed, .remove_door_vines },
-        .boulder, .rock, .small_rocks => if (p.isDropBoulder()) &.{.new_seed} else if (p.round) &.{ .new_seed, .make_angular } else &.{ .new_seed, .make_round },
-        .ladder => if (p.raised) &.{.lower_ladder} else &.{.raise_ladder},
-        .brazier, .standing_torch, .wall_torch => if (p.unlit) &.{ .new_seed, .light_fire } else &.{ .new_seed, .put_out_fire },
         else => if (kind.mirrors()) &.{ .new_seed, .mirror } else if (kind.seeded()) &.{.new_seed} else &.{},
     };
 }

@@ -32,7 +32,7 @@ fn captureStanding(renderer: *lighting.Renderer, map: *const world.World, looks:
     g.pos = v(2.4, 0, 2.2);
     for (0..10) |_| g.update(.{}, area);
     const middle = v(2.2, 0.5, 0);
-    try shot_scene.saveScene(renderer, &g, lookFrom(middle.add(play_camera.offset), middle, play_camera.height), looks, area, "barrels-play.png");
+    try shot_scene.saveScene(renderer, &g, play_camera.at(middle, play_camera.height), looks, area, "barrels-play.png");
     const pair = v(3.9, 0.36, 1.1);
     try shot_scene.saveScene(renderer, &g, lookFrom(pair.add(v(0, 4, 8)), pair, 1.5), looks, area, "barrels-close.png");
 }
@@ -64,9 +64,9 @@ fn captureBlast(renderer: *lighting.Renderer, map: *const world.World, looks: Lo
             if (g.time - from >= moment) break;
             g.update(.{}, area);
         }
-        const view = lookFrom(focus.add(play_camera.offset), focus, 0.62 * play_camera.height);
+        const view = play_camera.at(focus, 0.62 * play_camera.height);
         try shot_scene.sceneTile(&sheet, i, renderer, &g, view, vision.midnight, 0, looks, area);
-        if (i == 2) try shot_scene.saveScene(renderer, &g, lookFrom(focus.add(play_camera.offset), focus, play_camera.height), looks, area, "barrels-blast-play.png");
+        if (i == 2) try shot_scene.saveScene(renderer, &g, play_camera.at(focus, play_camera.height), looks, area, "barrels-blast-play.png");
     }
     try sheet.save("barrels-blast.png");
 }

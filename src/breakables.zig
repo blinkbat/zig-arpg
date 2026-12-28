@@ -9,11 +9,25 @@ const arena_props = @import("arena_props.zig");
 const V = rl.Vector3;
 const v = V.init;
 
+pub const Breakage = enum {
+    crate,
+    barrel,
+    plank,
+    sack,
+    weapon_rack,
+    goods_table,
+    bones,
+
+    pub fn of(kind: placement.Kind) ?Breakage {
+        return switch (kind) {
+            .huddled_skeleton, .lying_skeleton, .pointing_skeleton => .bones,
+            else => placement.sameTag(Breakage, kind),
+        };
+    }
+};
+
 pub fn fragile(kind: placement.Kind) bool {
-    return switch (kind) {
-        .crate, .barrel, .plank, .sack, .weapon_rack, .goods_table, .huddled_skeleton, .lying_skeleton, .pointing_skeleton => true,
-        else => false,
-    };
+    return Breakage.of(kind) != null;
 }
 
 pub fn sheds(kind: placement.Kind) bool {

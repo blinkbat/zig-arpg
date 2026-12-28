@@ -63,6 +63,28 @@ pub const Cue = enum {
 };
 pub const Action = enum { attack, hurt, death };
 pub const Key = script.List(u8, 96);
+const line_prefix = "line/";
+
+const EventContext = struct {
+    pub fn hash(_: EventContext, key: []const u8) u64 {
+        var buf: [Key.max]u8 = undefined;
+        if (@import("builtin").os.tag == .windows and key.len <= buf.len and std.mem.startsWith(u8, key, line_prefix))
+            return std.hash_map.hashString(std.ascii.lowerString(&buf, key));
+        return std.hash_map.hashString(key);
+    }
+
+    pub fn eql(_: EventContext, left: []const u8, right: []const u8) bool {
+        return sameEvent(left, right);
+    }
+};
+
+fn sameEvent(left: []const u8, right: []const u8) bool {
+    if (left.len != right.len) return false;
+    if (left.len <= Key.max and std.mem.startsWith(u8, left, line_prefix) and std.mem.startsWith(u8, right, line_prefix))
+        return @import("map_files.zig").sameName(left, right);
+    return std.mem.eql(u8, left, right);
+}
+
 pub fn foeKey(kind: Kind, action: Action) Key {
     var buf: [Key.max]u8 = undefined;
     return Key.fromSlice(std.fmt.bufPrint(&buf, "{s}/{s}", .{ @tagName(kind), @tagName(action) }) catch unreachable) catch unreachable;
@@ -70,7 +92,7 @@ pub fn foeKey(kind: Kind, action: Action) Key {
 pub fn lineKey(map: []const u8, id: u32) Key {
     var buf: [Key.max]u8 = undefined;
     const name = @import("map_names.zig").boundedName(map);
-    return Key.fromSlice(std.fmt.bufPrint(&buf, "line/{s}/{d}", .{ name.constSlice(), id }) catch unreachable) catch unreachable;
+    return Key.fromSlice(std.fmt.bufPrint(&buf, line_prefix ++ "{s}/{d}", .{ name.constSlice(), id }) catch unreachable) catch unreachable;
 }
 pub fn foeGroup(kind: Kind) Group {
     return switch (kind) {
@@ -129,7 +151,7 @@ const Entry = struct {
         a.free(e.data);
     }
     pub fn has(e: Entry, key: []const u8) bool {
-        for (e.keys) |*k| if (std.mem.eql(u8, k.items(), key)) return true;
+        for (e.keys) |*k| if (sameEvent(k.items(), key)) return true;
         return false;
     }
 };
@@ -150,7 +172,7 @@ const Variations = struct {
 
 const Index = struct {
     ids: std.AutoHashMapUnmanaged(u64, usize) = .{},
-    events: std.StringHashMapUnmanaged(Variations) = .{},
+    events: std.HashMapUnmanaged([]const u8, Variations, EventContext, std.hash_map.default_max_load_percentage) = .{},
 
     fn deinit(index: *Index) void {
         var it = index.events.valueIterator();
@@ -207,7 +229,7 @@ pub const Bank = struct {
         bank.z = g.pos.z;
         if (!g.script.active or g.script.shown == 0) return bank.endLine();
         const key = lineKey(map, g.script.shown);
-        if (std.mem.eql(u8, key.items(), bank.speech.items())) return;
+        if (sameEvent(key.items(), bank.speech.items())) return;
         bank.endLine();
         bank.speech = key;
         bank.trigger(key.items(), 1, true);
@@ -307,7 +329,7 @@ pub const Bank = struct {
         defer keys.deinit();
         if (samples.len != 0) {
             if (old) |e| for (e.keys) |key| {
-                if (toggle == null or !std.mem.eql(u8, toggle.?.items(), key.items())) try keys.append(key);
+                if (toggle == null or !sameEvent(toggle.?.items(), key.items())) try keys.append(key);
             };
             if (toggle) |key| if (!bank.assigned(id, key.items())) {
                 try keys.append(key);
@@ -363,6 +385,27 @@ test "assigned sounds rotate independently and unassignment removes unused audio
     try std.testing.expect(other.find(1) == null and other.find(2).?.keys.len == 2);
     try std.testing.expectEqualSlices(usize, &.{0}, other.variations(key.items()));
     try std.testing.expectEqual(@as(u64, 2), other.next(key.items()).?.id);
+}
+
+test "voices follow map filename matching without changing saved spelling" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const name = try Name.fromSlice("test_voice");
+    const original = lineKey("test_Cave", 42);
+    const link = lineKey("test_cave", 42);
+    try bank.change(1, name, &.{0.2}, original);
+    var loaded = Bank{ .root = tmp.dir };
+    defer loaded.deinit();
+    try loaded.read();
+    try std.testing.expectEqualStrings(original.items(), loaded.find(1).?.keys[0].items());
+    const same = @import("map_files.zig").sameName("test_Cave", "test_cave");
+    try std.testing.expectEqual(same, loaded.assigned(1, link.items()));
+    try std.testing.expectEqual(same, loaded.next(link.items()) != null);
+    try std.testing.expectEqual(same, loaded.variations(link.items()).len == 1);
+    try loaded.change(1, name, &.{0.2}, link);
+    try std.testing.expectEqual(same, loaded.find(1) == null);
 }
 
 test "a failed bank publication preserves the variations and next turn" {

@@ -166,7 +166,25 @@ pub fn fingerprint(g: *const sim.Game, area: *arena.Arena) u64 {
     const boulders = area.dropBoulders();
     const kegs = area.kegs();
     const ladders = area.groundMap().ladders.constSlice();
-    return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders), elements(kegs), elements(area.fragile()), elements(area.loaded_layout.plants.items), elements(ladders), elements(area.braziers()) }));
+    const plants = area.loaded_layout.plants.items;
+    const plant_state = if (plants.len == 0) elements(plants) else leaves(&.{ plants, area.loaded_layout.plant_time });
+    return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders), elements(kegs), elements(area.fragile()), plant_state, elements(ladders), elements(area.braziers()) }));
+}
+
+test "replay fingerprints track plant recovery without moving the player" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .bush, .x = 0, .z = 1.25 });
+    const area = try @import("game_fixture.zig").loadedArena(&map);
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    @import("game_props.zig").blast(&g.fx, area, calc.zero, 2);
+    const cooldown = area.loaded_layout.plants.items[0].ready_at;
+    try std.testing.expect(cooldown > 0);
+    const hit = fingerprint(&g, area);
+    area.advanceProps(cooldown);
+    try std.testing.expect(hit != fingerprint(&g, area));
 }
 
 test "cached empty trails, cooldowns and fittings retain the full replay digest" {

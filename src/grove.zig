@@ -489,6 +489,8 @@ pub const Mesh = struct {
 
     fn drawPosed(batch: *const Batch, shader: rl.Shader, view: View, poses: []const LoosePose, unposed: rl.Matrix, pass: LoosePass) void {
         const array = batch.array orelse return;
+        var runs = LooseRuns{ .items = batch.items, .poses = poses, .view = view, .unposed = unposed, .shadow = pass == .shadow };
+        var group = runs.next() orelse return;
         const projection = paper.beginVertexArrays(shader, gl.rlGetTextureIdDefault());
         defer paper.endVertexArrays();
         const transform = paper.ModelUniform.init(shader, projection, if (pass == .surface) pass.surface.model else null);
@@ -497,8 +499,7 @@ pub const Mesh = struct {
             .surface => |uniforms| rl.setShaderValue(shader, uniforms.opacity, &@as(f32, 0), .float),
             .shadow => |uniforms| uniforms.put(shader, .opacity, @as(f32, 1)),
         };
-        var runs = LooseRuns{ .items = batch.items, .poses = poses, .view = view, .unposed = unposed, .shadow = pass == .shadow };
-        while (runs.next()) |group| {
+        while (true) {
             switch (pass) {
                 .surface => |uniforms| rl.setShaderValue(shader, uniforms.opacity, &group.opacity, .float),
                 .shadow => |uniforms| uniforms.put(shader, .opacity, group.opacity),
@@ -506,6 +507,7 @@ pub const Mesh = struct {
             transform.put(group.model orelse unposed);
             var once = paper.Run.Once{ .run = group.run };
             array.drawRuns(&once);
+            group = runs.next() orelse break;
         }
     }
 
@@ -631,6 +633,9 @@ pub fn castsShadow(kind: placement.Kind) bool {
 }
 
 pub fn drawBatches(shader: rl.Shader, view: ?View, list: []const *const Batch, selection: anytype) void {
+    for (list) |batch| {
+        if (batch.array != null) break;
+    } else return;
     _ = paper.beginVertexArrays(shader, gl.rlGetTextureIdDefault());
     defer paper.endVertexArrays();
     for (list) |batch| {

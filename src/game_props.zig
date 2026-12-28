@@ -4,7 +4,8 @@ const motion = @import("arena_motion.zig");
 const calc = @import("calc.zig");
 const combat = @import("combat.zig");
 const fx = @import("fx.zig");
-const Target = @import("breakables.zig").Target;
+const breakables = @import("breakables.zig");
+const Target = breakables.Target;
 const V = @import("raylib").Vector3;
 const v = V.init;
 
@@ -112,13 +113,14 @@ pub fn sweep(effects: *fx.Effects, area: *arena.Arena, source: V, from: V, to: V
 fn scatter(effects: *fx.Effects, prop: *const Target, direction: V) void {
     const at = prop.center();
     const out = direction.scale(0.6);
-    @import("sound_bank.zig").emit(switch (prop.kind) {
-        .huddled_skeleton, .lying_skeleton, .pointing_skeleton => .break_bones,
+    const debris = breakables.Breakage.of(prop.kind).?;
+    @import("sound_bank.zig").emit(switch (debris) {
+        .bones => .break_bones,
         .goods_table, .sack => .break_goods,
-        else => .break_wood,
+        .crate, .plank, .barrel, .weapon_rack => .break_wood,
     });
-    switch (prop.kind) {
-        .huddled_skeleton, .lying_skeleton, .pointing_skeleton => {
+    switch (debris) {
+        .bones => {
             effects.burstAt(.bone, at, out, 10, 0.94);
             effects.burstAt(.skull, at, out, 1, 1.12);
             return;
@@ -135,8 +137,7 @@ fn scatter(effects: *fx.Effects, prop: *const Target, direction: V) void {
             effects.burstAt(.cloth, at, out, 2, 0.9);
         },
         .crate, .plank => {},
-        else => unreachable,
     }
-    effects.burstAt(.board, at, out, if (prop.kind == .plank) 2 else 6, 0.86);
+    effects.burstAt(.board, at, out, if (debris == .plank) 2 else 6, 0.86);
     effects.burstAt(.splinter, at, out, 8, 1.12);
 }

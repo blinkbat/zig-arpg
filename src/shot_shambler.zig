@@ -6,6 +6,7 @@ const foes = @import("foe.zig");
 const hero_action = @import("hero_action.zig");
 const lighting = @import("lighting.zig");
 const map_bundle = @import("map_bundle.zig");
+const play_camera = @import("play_camera.zig");
 const play_view = @import("play_view.zig");
 const shambler = @import("fungal_shambler.zig");
 const shot_scene = @import("shot_scene.zig");
@@ -137,7 +138,7 @@ fn captureVolley(s: Stage) !void {
         while (g.time - from < moment) g.update(.{}, s.area);
         g.traveler.hp = g.traveler.stats.maxHp();
         if (i == 1) try s.save(&g, around(&g, 0.3, 4.6), vision.noon, "shambler-aim.png");
-        const view = lookFrom(focus.add(@import("play_camera.zig").offset), focus, 0.75 * @import("play_camera.zig").height);
+        const view = play_camera.at(focus, 0.75 * play_camera.height);
         try s.tile(&sheet, i, &g, view, if (i < 3) vision.noon else vision.midnight);
     }
     try sheet.save("shambler-volley.png");
