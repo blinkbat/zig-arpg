@@ -1,6 +1,7 @@
 const std = @import("std");
 const mix = @import("sound_mix.zig");
 const store = @import("world_store.zig");
+const Bank = @import("sound_bank.zig").Bank;
 const a = mix.alloc;
 const Name = mix.Name;
 const magic = "WTRACK1\n";
@@ -82,11 +83,19 @@ fn readHeader(reader: anytype) !std.json.Parsed(Info) {
     }
     return result;
 }
-pub fn remove(root: ?std.fs.Dir, id: u64) !void {
-    var dir = try directory(root);
+pub fn remove(bank: *Bank, id: u64) !void {
+    if (bank.blocked) return error.UnreadableBank;
+    var dir = try directory(bank.root);
     defer dir.close();
     var buf: [32]u8 = undefined;
-    try dir.deleteFile(path(&buf, id));
+    const file = path(&buf, id);
+    const entry = bank.find(id) orelse return dir.deleteFile(file);
+    var old = try store.stageRemoval(dir, file);
+    defer old.deinit();
+    bank.change(id, entry.name, &.{}, null) catch |err| {
+        try store.restoreRemoval(&old, file);
+        return err;
+    };
 }
 pub const Project = struct {
     id: u64 = 0,
@@ -248,7 +257,10 @@ test "project lifecycle saves split takes once with non destructive filters and 
     var result = try Project.load(temp.dir, p.id);
     defer result.deinit();
     try std.testing.expect(result.state.same(&p.state) and result.sources.items.len == 1);
-    try remove(temp.dir, p.id);
+    var bank = Bank{ .root = temp.dir, .blocked = true };
+    try std.testing.expectError(error.UnreadableBank, remove(&bank, p.id));
+    bank.blocked = false;
+    try remove(&bank, p.id);
     try std.testing.expectError(error.FileNotFound, Project.load(temp.dir, p.id));
 }
 
@@ -264,7 +276,8 @@ test "the library ignores noncanonical session filenames" {
     defer lib.deinit();
     try lib.scan(temp.dir);
     try std.testing.expectEqual(1, lib.list.items.len);
-    try remove(temp.dir, 1);
+    var bank = Bank{ .root = temp.dir };
+    try remove(&bank, 1);
     try lib.scan(temp.dir);
     try std.testing.expectEqual(0, lib.list.items.len);
 }

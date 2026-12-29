@@ -4,6 +4,20 @@ const map_files = @import("map_files.zig");
 pub const name_capacity = map_files.max_name;
 pub const Name = std.BoundedArray(u8, name_capacity);
 pub const no_name = Name{ .buffer = @splat(0) };
+
+pub const Rename = struct {
+    before: []const u8,
+    after: []const u8,
+    changed: bool = false,
+    occupied: bool = false,
+
+    pub fn follow(rename: *Rename, name: *Name) bool {
+        const matched = map_files.follow(name, rename.before, rename.after);
+        if (matched) rename.changed = true else if (map_files.sameName(name.constSlice(), rename.after)) rename.occupied = true;
+        return matched;
+    }
+};
+
 pub fn validMapNameByte(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c == '-';
 }

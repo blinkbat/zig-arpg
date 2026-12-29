@@ -4,12 +4,15 @@
 
 ## Adding a foe
 
+Start with the [animation checklist](CREATURES.md#animation-coverage). List the resting behavior, ways of moving, attacks, reactions and ending this foe needs. Pick a visible difference between the two actions most easily confused, as in [bite and charge](CREATURES.md#bite-or-charge).
+
 1. Register spawn, family and split descendants in [`foe_kind.zig`](../src/foe_kind.zig) for shared slot accounting. A placeable foe also needs matching `placement.Kind` and `wardrobe.Model` tags and a `foe_kind.placeable` entry in palette order.
 2. Set reach, windup and contact zones in [`foe.zig`](../src/foe.zig). Keep shared pursuit and attack choices in [`foe_ai.zig`](../src/foe_ai.zig) and creature-specific movement and contact in the creature module. Return hits, tremors and other outcomes to the game tick to apply.
 3. Give it a `foe_kind.Behavior` tag and handle it in every phase of [`game_foes.zig`](../src/game_foes.zig) and [`game_attack.zig`](../src/game_attack.zig). Their switches name every tag, so a missed phase fails to compile.
 4. Register Look parts in `wardrobe.zig`. Shared poses can have distinct materials, as with the Regal Slime.
 5. Define `Pose`, `bounds` and `dress`. Register in `figure_pose.FoePose` and `art.Actors.prepare`. `Foe.marks` supplies health-bar and lock heights. [Picking](../src/pick.zig) uses them unless a Toad pose supplies bounds. [Projectiles](../src/projectile.zig) fall back to them when contacts lack height spans.
-6. Register death and fast swings, test the model, [capture visuals and benchmark significant draw costs](VERIFY.md#game-captures-and-timing), then add tells to the [foe table](../README.md#foe-guide).
+6. Register death and fast swings. Test the order of moving parts, contact, misses and continuity into recovery. Include a transition out of an unfinished move.
+7. [Review the full set of animations](CREATURES.md#review-a-change) with the [shot guide](VERIFY.md#creature-shots), [benchmark significant draw costs](VERIFY.md#game-captures-and-timing) and add tells to the [foe table](../README.md#foe-guide).
 
 ## Shape and combat
 
@@ -18,9 +21,9 @@
 - Keep `dress` local to its meshes for concurrent posing. In [`FoePose.meshLook`](../src/figure_pose.zig), keep only the flags from `art.Actors.look` that affect this mesh.
 - Share posed contact geometry with the simulation, as `Foe.spitterPose` does for the muzzle. Assert that strike points reach their hit zones. Test mesh bounds and ground contact.
 - Use the configured `fluid` for impact particles and stains.
-- Sporelings, Fungal Shamblers, the Brain Mushroom, Neruj and his brawlers deal varying amounts of chaos damage. Melee hits carry a smaller share than thrown spores and exploding mushrooms. The screech is pure chaos. Armor applies once to the whole hit, then [wards](SYSTEMS.md#wards-against-foe-attacks) reduce their matching shares.
+- Sporelings, Fungal Shamblers, the Split Morel, Neruj and his brawlers deal varying amounts of chaos damage. Melee hits carry a smaller share than thrown spores and exploding mushrooms. The screech is pure chaos. Armor applies once to the whole hit, then [wards](SYSTEMS.md#wards-against-foe-attacks) reduce their matching shares.
 - Use `appendTrail` for every fast swing. Add its tag to `foe_kind.SwipeFamily`, define the fast phase in `foeSwing` and sample the striking edge in `foeEdges`. Verify the trail follows the edge and fades at both ends. [Trails](../src/swipe_trail.zig)
-- **Grabs.** Describe the hold with [`grab.Hold`](../src/grab.zig) and return it from `Foe.holdOf`. `game_foes.clutch` seizes the hero or cuts the recovery short on a miss, and `squeeze` runs the hold. `Grip` places the hero: lift, pitch, distance, size and tucked arms. Give every grab a struggle before the first crush, a beat after the last one while it sets the hero down, and an opening once he is free. A hero dropped early falls from where he was held. The test in `grab.zig` covers every foe with a hold.
+- **Grabs.** Describe the hold with [`grab.Hold`](../src/grab.zig) and return it from `Foe.holdOf`. `game_foes.clutch` seizes the hero or cuts the recovery short on a miss, and `squeeze` runs the hold. `Grip` sets the hero’s lift, pitch, distance, size and tucked arms. Give every grab a struggle before the first crush, a beat after the last one while it sets the hero down, and an opening once he is free. A hero dropped early falls from where he was held. Use `gripping()` for control and hit reactions. Poses use `grabLanded()` and the last held position to finish the motion after release. The test in `grab.zig` covers every foe with a hold.
 - Keep [poise and stun](SYSTEMS.md#poise-and-stun) separate. `Foe.poise` tracks recent damage for a brief interruption. [`Tuning.poise`](../src/foe.zig) sets the base threshold for the visible stun bar. Test both during windup and recovery.
 - [Arrows and Firebolts](../src/projectile.zig) check for solid cover between the impact point and the center of each body part at the same height. A closed gate shields a foe even when its hitbox extends through.
 - **Hurting other foes.** These attacks hit any other foe, including their owner's own kind and summons. Only the attacker is spared, and nothing on screen explains it.
@@ -79,15 +82,24 @@ The [golem](../src/golem.zig) crouches under its raised pillar arm and swings fo
 - Its dim, slack body stays until foes reset. The murkwater stays poisonous.
 - Lopsided body on six thin, crooked legs. Two bulbs have burst and weep. The rest throb out of step. **Skin** and **Bulbs** have separate Looks.
 
-### Brain Mushroom
+### Split Morel
 
-[Code](../src/brain_mushroom.zig) · [Test map](../worlds/test/test_brain_mushroom.world)
+[Concept](../concept-art/split-morel.png) · [Code](../src/split_morel.zig) · [Test map](../worlds/test/test_split_morel.world)
 
 - Turns and runs when it notices the hero, slower than a walk. It picks the most open way out, stays inside its territory and goes home once the hero is far behind.
 - **Screech.** It crouches and swells, then throws its jaw open. The bright rim hits once as it passes. Fainter ripples trail behind it. Guards and parries don't stop it. A roll or solid cover does. Stunning or killing it ends the harm while the ring fades.
 - **Mushrooms.** It strains and raises a few exploding mushrooms between itself and the hero. They share [Neruj's](FUNGAL_WARDEN.md) code through `fungal_hazards.Strain`, which sets their size, damage and Looks. None sprout under its own body.
-- The brain is a pile of curled rolls of different sizes on a pleated funnel that narrows into the body. Fine spores drift from the two shelf fungi while it lives. Keep the rolls, legs, eyes and teeth uneven.
-- **Brain**, **Skull**, **Flesh**, **Eyes** and **Exploding mushrooms** have separate Looks.
+- One red lobe curls higher than the other. Three green eyes sit above a tapering jaw. The front and rear feet lift in staggered diagonal pairs. Spores drift from the shelves along its flanks.
+- **Brain**, **Skull**, **Flesh**, **Eyes** and **Exploding mushrooms** have separate Looks. Old Brain Mushroom placements, Looks and sound assignments load under Split Morel.
+
+### Fungal Devourer
+
+[Concept](../concept-art/fungal-devourer.png) · [Code](../src/fungal_devourer.zig) · [Test map](../worlds/test/test_fungal_devourer.world)
+
+- The pale hood splits around an exposed brain. Amber eyes sit above the purple rim. The bell sways over each planted foot while the opposite arm swings forward. It tilts to expose its teal gills when the mouth opens.
+- **Inhale.** It opens the bell and draws the hero toward it, then snaps once. The pull stops outside the arc, behind solid cover or during a dodge. The bite has a shorter reach than the pull.
+- **Swallow.** It crouches, rocks back and lunges. If it catches the hero, it lifts them into the bell, crushes once and spits them clear. A stun breaks the hold. If it misses, it recovers sooner.
+- **Hood**, **Brain**, **Gills**, **Roots** and **Eyes** have separate Looks.
 
 ### Mimic
 
@@ -109,7 +121,8 @@ The [golem](../src/golem.zig) crouches under its raised pillar arm and swings fo
 - **Peck.** The head draws back and stabs straight ahead. Quick, narrow and often repeated.
 - **Sweep.** The head winds to one side, then the bill swings across the front.
 - **Swallow.** It can open with a grab at peck range. If the hero stays close while the peck recharges, it favors a ready grab over a sweep. It rears with the bill wide open, turning with the hero until the lunge starts. It scoops up the hero, tosses him, catches him head first and gulps three times, then lowers him and sets him down. A miss leaves it open for a moment.
-- The hero shrinks into the gullet as the bill shuts, so no arm or weapon shows through the pouch. `Held` and the bill share `Stance.gulping`, so change the timing there.
+- `Held.cradle` places the hero on the lower jaw. The upper bill swings clear before launch. The hero turns in the air, dives along the middle of the open bill and shrinks into the gullet. The bill closes from both sides. The bird draws back as the hero slides out feet first.
+- `Game.endAction` clears `landed` on release. The old pose still had its jaw down when that happened, so the next tick jumped to the end of the miss animation. Both paths now reach the same resting pose by `let_go`. [Check the handoff frame by frame](VERIFY.md#frame-by-frame-grab-review).
 - **Down**, **Flight feathers**, **Bill**, **Bare skin**, **Fangs**, **Eyes** and **Legs** have separate Looks.
 
 ### Fire Imp
@@ -181,7 +194,8 @@ The [golem](../src/golem.zig) crouches under its raised pillar arm and swings fo
 
 [Code](../src/fungal_shambler.zig) · [Exploding pods](../src/volatile_spores.zig) · [Practice map](../worlds/test/test_fungal_shambler.world)
 
-- A lanky skeleton stoops under a branching growth rooted in one eye socket. Three fluted bells and the trumpet on its arm shed a few fine glowing spores and wisps of gas. They shed more as it curls up to burst. At rest it occasionally lifts its chin and cocks its head.
+- A lanky skeleton stoops under a branching growth that splits the skull around one eye. Crimson strands wind around the spine and through the broken ribs. The same growth climbs the dragging shin and wraps the forearm from elbow to trumpet.
+- Three fluted bells and the trumpet shed a few fine glowing spores and wisps of gas. They shed more as the Shambler curls up to burst. At rest it occasionally lifts its chin and cocks its head.
 - Its long arms swing opposite its legs. The sound leg takes a long step and the club foot drags after it. Stride follows distance traveled, so planted feet stay put. Shelf fungus grows along the belly and the dragging leg.
 - **Volley.** It levels the trumpet, whose mouth swells and brightens, then lobs exploding pods in quick order. The first goes to the hero and the rest scatter around them. Up close it flails instead, and a cooldown separates volleys.
 - **Flail.** Both arms go up, then it swings them in turn while lurching forward. Each swing can hit.
@@ -194,7 +208,7 @@ The [golem](../src/golem.zig) crouches under its raised pillar arm and swings fo
 
 ### Twinned Centipede
 
-[Code](../src/twinned_centipede.zig) · [Burrow effects](../src/centipede_ai.zig) · [Practice map](../worlds/test/test_twinned_centipede.world)
+[Code](../src/twinned_centipede.zig) · [Burrow effects](../src/centipede_ai.zig) · [Practice map](../worlds/test/test_twinned_centipede.world) · [Bite and charge at play zoom](CREATURES.md#bite-or-charge)
 
 - The leading head traces S-curves and the joints follow. Blockage or a clear bite at the other end can reverse the lead.
 - **Bite.** The head withdraws, raises and spreads its pincers, then thrusts and snaps. Contact follows the jaws.

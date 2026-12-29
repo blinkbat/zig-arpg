@@ -76,13 +76,7 @@ const Items = @import("items_view.zig");
 const item_grid = @import("item_grid.zig");
 const bindings = controls.bindings;
 const node_ids = rules.node_ids;
-const tree_stick = struct {
-    const release: f32 = 0.42;
-    const press: f32 = 0.72;
-    const same_heading: f32 = 0.766;
-    const repeat_delay: f32 = 0.42;
-    const repeat_interval: f32 = 0.20;
-};
+const tree_stick = controls.tree_stick;
 const BranchTitle = struct { attribute: rules.Attribute, ink: u24, x: f32 };
 const branch_titles = std.enums.EnumMap(rules.Branch, BranchTitle).init(.{
     .strength = .{ .attribute = .strength, .ink = 0xe3957f, .x = 208 },

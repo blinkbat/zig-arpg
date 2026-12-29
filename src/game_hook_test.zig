@@ -294,7 +294,14 @@ test "a pole offers no grapple when walking reaches it, when faced away or when 
     try expect(taken.reachable(area) != null);
     taken.foes[0] = .spawn(.golem, area.walkingPoint(far.foot));
     const open = @import("interaction.zig").landingOpen;
-    try expect(!open(&taken.foes, area.walkingPoint(far.foot.add(v(-0.6, 0, 0)))));
+    const landing = area.walkingPoint(far.foot.add(v(-0.6, 0, 0)));
+    try expect(!open(&taken.foes, landing));
+    taken.foes[0] = .spawn(.corruptor, landing);
+    taken.foes[0].hp = 0;
+    taken.foes[0].slain = 1;
+    try expect(!open(&taken.foes, landing));
+    taken.foes[0].slain = null;
+    try expect(open(&taken.foes, landing));
 }
 
 test "a pole on a ledge the hero cannot see from below offers no grapple" {

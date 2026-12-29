@@ -490,7 +490,7 @@ test "a worn Mourner's Ring keeps every Fragment through one death, then breaks"
     try std.testing.expect(g.traveler.fragments == 0 and g.traveler.bud.?.fragments == 137);
 }
 
-test "resting moves the crystal seat clear of a returning fog door" {
+test "resting leaves a defeated boss's fog door open at the crystal seat" {
     var map = World{};
     defer map.deinit();
     try crystalTestWorld(&map);
@@ -505,7 +505,8 @@ test "resting moves the crystal seat clear of a returning fog door" {
     game_foes.defeat(&g, &g.foes[area.firstSpawn(.mother_lantern).?], area);
     g.pos.z = approach;
     try game_fixture.restUntilRenewed(&g, area);
-    try std.testing.expect(!area.gates()[0].fog.?.mist.cleared);
+    try std.testing.expect(area.gates()[0].fog.?.mist.cleared);
+    try std.testing.expectEqual(0, g.foes[area.firstSpawn(.mother_lantern).?].hp);
     try std.testing.expect(area.fitsAt(g.pos, arena.actor_radius));
     try std.testing.expectEqual(g.pos, g.respawn.?.pos);
     try std.testing.expectEqual(g.pos, g.resting.?.seat);

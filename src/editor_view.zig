@@ -638,7 +638,7 @@ pub const View = struct {
         view.collected += 1;
         inline for (actor_caps) |cap| {
             const list = actorList(view, cap);
-            if (kept_actors) |base| list.len = base.actors.get(cap) else list.* = .{};
+            list.len = if (kept_actors) |base| base.actors.get(cap) else 0;
         }
         var c = Collection{ .recipes = recipes };
         const ground = e.builtGround();

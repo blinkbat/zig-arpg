@@ -233,6 +233,10 @@ test "a kind uses the Object tab's detail rows for at most one purpose" {
     for (std.enums.values(map_placement.Kind)) |kind| {
         const count = @as(usize, @intFromBool(kind.holdsItem())) + @intFromBool(kind.styled() != null) + @intFromBool(kind.has(.destination)) + @intFromBool(kind == .crystal);
         try std.testing.expect(count <= 1);
+        if (DetailRows.of(kind) == .item) {
+            const p = Placement{ .kind = kind, .x = 0, .z = 0 };
+            try std.testing.expect(@import("editor_facts.zig").placementText(&p) != null);
+        }
     }
 }
 
@@ -1359,10 +1363,12 @@ test "each liquid brush tunes and resets its own shared look without editing ter
     var draft = wardrobe.Looks{};
     const size = hud.View.reference;
     const view = ui.view(size);
-    var brushes: usize = 0;
+    var brushes = std.EnumArray(liquids.Depth, std.EnumSet(terrain.WaterKind)).initFill(.{});
     for (palette, 0..) |entry, row| {
         const place = tunedLiquid(entry.armed) orelse continue;
-        brushes += 1;
+        const kinds = brushes.getPtr(place.depth);
+        try std.testing.expect(!kinds.contains(place.kind));
+        kinds.insert(place.kind);
         panel.tab = .look;
         _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, PaletteLayout.init(view, .ground, false).row(row).?) }, size, 0, area);
         try std.testing.expect(panel.tab == .object and std.meta.eql(place, tunedLiquid(e.armed).?));
@@ -1382,7 +1388,7 @@ test "each liquid brush tunes and resets its own shared look without editing ter
         try std.testing.expectEqual(wardrobe.Looks{}, draft);
         try std.testing.expect(!panel.adjustingLiquid() and !e.dirty() and e.gesture == null);
     }
-    try std.testing.expectEqual(std.enums.values(terrain.WaterKind).len * std.enums.values(liquids.Depth).len, brushes);
+    for (brushes.values) |kinds| try std.testing.expectEqual(std.enums.values(terrain.WaterKind).len, kinds.count());
 }
 
 test "the group rotation button orbits both props in one undo step" {

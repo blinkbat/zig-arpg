@@ -77,7 +77,7 @@ const Placement = struct {
 
     fn clear(search: *Placement, pos: V) bool {
         for (search.foes) |*foe| {
-            if (foe.hp == 0) continue;
+            if (!foe.occupiesSpace()) continue;
             const margin = if (foe.tune().gait == .anchored) clearance + reach else clearance;
             var plain: @import("foe.zig").Contacts = undefined;
             const bodies = if (foe.lantern_motion != null) cached: {
@@ -298,6 +298,10 @@ test "a bud clears the far end of a buried centipede and hatching larvae" {
     try std.testing.expect(!std.meta.eql(end, seat(area, &.{larva}, end).?));
     larva.hp = 0;
     try std.testing.expectEqual(end, seat(area, &.{larva}, end).?);
+    var root = Foe.spawn(.corruptor, end);
+    root.hp = 0;
+    root.slain = 1;
+    try std.testing.expect(!std.meta.eql(end, seat(area, &.{root}, end).?));
 }
 
 test "a Crystalline Bud is rooted, below head height and within its placement clearance" {
@@ -319,7 +323,7 @@ test "a Crystalline Bud is rooted, below head height and within its placement cl
         }
     }
     try std.testing.expect(leaves and low == 0);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.38), high, 0.01);
+    try std.testing.expectApproxEqAbs(tip.y * mature_scale, high, 0.01);
 }
 
 test "a Crystalline Bud fades in and its last visible size fades out" {

@@ -76,8 +76,7 @@ pub const Target = struct {
 
     pub fn closestFoot(t: *const Target, origin: V) V {
         const box = t.box;
-        const local = box.local(origin.x, origin.z);
-        const edge = box.world(std.math.clamp(local.x, -box.w, box.w), std.math.clamp(local.y, -box.d, box.d));
+        const edge = box.closestXZ(origin.x, origin.z);
         return v(edge.x, box.bottom - masonry.floor_y, edge.y);
     }
 

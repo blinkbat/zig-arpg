@@ -72,9 +72,21 @@ pub const Gob = struct {
         if (g.doused == null) g.doused = 0;
     }
 
-    pub const Flight = union(enum) { flying, gone, landed: struct { foot: V, struck: ?V, splash: ?Splash } };
+    const Landing = struct { gob: Gob, foot: V, struck: ?V, splash: ?Splash };
+    const Flight = union(enum) { flying, gone, landed: Landing };
 
-    pub fn advance(g: *Gob, hero: ?Target, foes: []const Foe, area: *arena.Arena) Flight {
+    pub fn nextLanding(list: anytype, index: *usize, hero: ?Target, foes: []const Foe, area: *arena.Arena) ?Landing {
+        while (index.* > 0) {
+            index.* -= 1;
+            const result = list.slice()[index.*].advance(hero, foes, area);
+            if (result == .flying) continue;
+            _ = list.orderedRemove(index.*);
+            if (result == .landed) return result.landed;
+        }
+        return null;
+    }
+
+    fn advance(g: *Gob, hero: ?Target, foes: []const Foe, area: *arena.Arena) Flight {
         if (g.doused) |*age| {
             age.* += tick;
             return if (g.shown() == 0) .gone else .flying;
@@ -92,6 +104,7 @@ pub const Gob = struct {
         const splashed = if (hero) |target| target.vulnerable and !blocked and combat.sameLevel(foot, target.pos) and distXZ(foot, target.pos) <= splash else false;
         const clear = (struck or splashed) and area.clearStrike(now, combat.torso(hero.?.pos));
         return .{ .landed = .{
+            .gob = g.*,
             .foot = foot,
             .struck = if (clear) calc.dirXZ(g.from, hero.?.pos) else null,
             .splash = if (blocked) null else .{ .foot = foot, .source = g.source, .direct = if (caught) |hit| hit.index else null },
@@ -315,21 +328,12 @@ pub const Hazards = struct {
 
     fn stepGobs(h: *Hazards, hero: ?Target, foes: []const Foe, area: *arena.Arena, effects: *fx.Effects, out: *Outcome) void {
         var i = h.gobs.len;
-        while (i > 0) {
-            i -= 1;
-            const gob = &h.gobs.slice()[i];
-            switch (gob.advance(hero, foes, area)) {
-                .flying => continue,
-                .gone => {},
-                .landed => |landing| {
-                    out.struck = landing.struck orelse out.struck;
-                    out.landings.appendAssumeCapacity(landing.foot);
-                    if (landing.splash) |splash| out.splashes.appendAssumeCapacity(splash);
-                    if (area.floorClearance(landing.foot) > 0 and !fx.splashAt(effects, landing.foot, area, 16, 0.9))
-                        h.pool(landing.foot, gob.seed, gob.source);
-                },
-            }
-            _ = h.gobs.orderedRemove(i);
+        while (Gob.nextLanding(&h.gobs, &i, hero, foes, area)) |landing| {
+            out.struck = landing.struck orelse out.struck;
+            out.landings.appendAssumeCapacity(landing.foot);
+            if (landing.splash) |splash| out.splashes.appendAssumeCapacity(splash);
+            if (area.floorClearance(landing.foot) > 0 and !fx.splashAt(effects, landing.foot, area, 16, 0.9))
+                h.pool(landing.foot, landing.gob.seed, landing.gob.source);
         }
     }
 

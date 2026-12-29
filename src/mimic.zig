@@ -42,8 +42,10 @@ pub const commit = 0.68;
 pub const corpse_hold = 0.95;
 pub const swipe_tint: u24 = 0xe96daf;
 pub const lash_length = 3.25;
+pub const lash_trigger = lash_length + 0.20;
 pub const grab_length = 1.52;
 pub const bite_length = 0.91;
+pub const bite_radius = 0.08;
 const grown = 1.4;
 const burst_start = 0.67;
 pub const burst_at = 0.72;
@@ -159,7 +161,7 @@ pub fn marks(f: *const Foe) paper.Marks {
 }
 
 pub fn pursue(f: *Foe, goal: V, area: *arena.Arena, effects: *fx.Effects) void {
-    if (f.stride == 0 and f.state == .chase and combat.sameLevel(f.pos, goal) and combat.clearTorso(f.pos, goal, area)) {
+    if (f.stride == 0 and f.state == .chase and combat.clearLevelTorso(f.pos, goal, area)) {
         f.face = calc.faceToward(f.pos, goal, f.face);
         const distance = calc.distXZ(f.pos, goal);
         const close_enough = distance <= f.blowFor(Move, .bite).trigger;
@@ -200,9 +202,8 @@ pub fn strike(f: *Foe, prey: ai.Prey, time: f32, area: *arena.Arena) ?ai.Hit {
     const hit = switch (move) {
         .reveal, .grab => unreachable,
         .bite => bite: {
-            if (now.snap < 0.68) return null;
-            const jaw = now.jaw();
-            break :bite prey.touchedBy(jaw[0], jaw[1], 0.08);
+            const jaw = now.biteContact() orelse return null;
+            break :bite prey.touchedBy(jaw[0], jaw[1], bite_radius);
         },
         .lash, .backhand => now.lashTouches(before.?, prey),
     };
@@ -303,8 +304,10 @@ pub const Pose = struct {
                     p.gape += 0.20 * load - 0.23 * drive;
                 },
                 .grab => {
-                    p.squeeze = if (f.landed) squeezed(back) else .{};
-                    const release = if (f.landed) ease(back, 0.71, let_go) else ease(back, 0, 0.32);
+                    const caught = f.grabLanded();
+                    if (caught and !f.gripping()) p = p.around(f.grab_anchor.?);
+                    p.squeeze = if (caught) squeezed(back) else .{};
+                    const release = if (caught) ease(back, 0.71, let_go) else ease(back, 0, 0.32);
                     p.grab = ease(t, commit, 1) * (1 - release);
                     p.coil = load;
                     p.gape += 0.23 * p.coil - 0.32 * p.squeeze.pressure;
@@ -353,6 +356,10 @@ pub const Pose = struct {
             return f.nested(tilt);
         }
         return f;
+    }
+
+    pub fn biteContact(p: Pose) ?[2]V {
+        return if (p.snap >= 0.68) p.jaw() else null;
     }
 
     pub fn jaw(p: Pose) [2]V {

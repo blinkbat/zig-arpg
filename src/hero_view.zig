@@ -117,7 +117,8 @@ pub fn framing(model: wardrobe.Model) Framing {
             const scale = brawler.physique(brawler.Breed.of(model).?).scale;
             break :blk .{ .target_y = 1.35 * scale, .height = 3.4 * scale, .width = 3.0 * scale, .pitch = 0.2 };
         },
-        .brain_mushroom => .{ .target_y = 1.05, .height = 3.1, .width = 4.3, .pitch = 0.4 },
+        .fungal_devourer => .{ .target_y = 1.56, .height = 4.05, .width = 3.7, .pitch = 0.31 },
+        .split_morel => .{ .target_y = 1.23, .height = 3.28, .width = 3.8, .pitch = 0.32 },
         .corruptor => .{ .target_y = 1.62, .height = 4.3, .width = 4.5, .pitch = 0.38 },
         .mimic => .{ .target_y = 0.75, .height = 2.1, .width = 3.0, .pitch = 0.32 },
         .quayside_scavenger => .{ .target_y = 1.45, .height = 3.9, .width = 4.2, .pitch = 0.2 },
@@ -645,8 +646,9 @@ pub const Viewer = struct {
                             @unionInit(figure_pose.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing });
                         var animated = true;
                         switch (family) {
-                            .pib => if (sitting) |s| {
-                                pose.pib.mood = s.style.face();
+                            .pib => {
+                                animated = sitting != null;
+                                if (sitting) |s| pose.pib.mood = s.style.face();
                             },
                             .golem => pose.golem.wave = viewer.golem_time * golem_model.wave_rate,
                             .mother_lantern => pose.mother_lantern.clock = time,
@@ -654,7 +656,8 @@ pub const Viewer = struct {
                             .sporeling => pose.sporeling.clock = time,
                             .mimic => pose.mimic.clock = time,
                             .quayside_scavenger => pose.quayside_scavenger.preview(time),
-                            .brain_mushroom => pose.brain_mushroom.clock = time,
+                            .fungal_devourer => pose.fungal_devourer.clock = time,
+                            .split_morel => pose.split_morel.clock = time,
                             .corruptor => pose.corruptor.preview(time),
                             .fungal_warden => pose.fungal_warden.preview(time),
                             .fungal_oaf, .fungal_ravager => @field(pose, @tagName(kind)).preview(time),
@@ -686,9 +689,9 @@ pub const Viewer = struct {
             pose.wear(&.{}, &looks);
             paper.translucent(@import("fungal_hazard_art.zig").previewBall, .{ pose.muzzle().add(calc.rightXZ(pose.face).scale(1.3)), wardrobe.Cuts.dyed(&.{}, .{}, .neruj_spores, &looks), camera });
         }
-        if (sitting == null and part == .brain_shrooms) {
+        if (sitting == null and part == .morel_shrooms) {
             viewer.figure_model = null;
-            const shroom = @import("fungal_hazard_art.zig").ShroomPose.preview(.brain_mushroom, preview_origin.add(V(1.15, 0, 0.55)), wardrobe.Cuts.dyed(&.{}, .{}, .brain_shrooms, &looks), time);
+            const shroom = @import("fungal_hazard_art.zig").ShroomPose.preview(.split_morel, preview_origin.add(V(1.15, 0, 0.55)), wardrobe.Cuts.dyed(&.{}, .{}, .morel_shrooms, &looks), time);
             shroom.append(viewer.figure.start());
             try viewer.figure.upload();
             viewer.drawFigure(m, false);

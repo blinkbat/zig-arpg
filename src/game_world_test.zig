@@ -131,9 +131,13 @@ test "fog doors block sight and combat both ways, seal on entry and clear only f
     try std.testing.expect(g.vision.canSee(near, far, area));
     game_rest.rise(&g, area);
     area.advanceGates(0.5);
-    const returning = area.gates()[0].fog.?.mist;
-    try std.testing.expect(!returning.locked and returning.opacity > 0 and returning.opacity < 1);
-    try std.testing.expect(g.reachable(area).? == .fog_door and !g.vision.canSee(near, far, area));
+    const cleared = area.gates()[0].fog.?.mist;
+    try std.testing.expect(!cleared.locked and cleared.cleared and cleared.opacity == 0);
+    try std.testing.expect(g.foes[0].hp == 0 and g.foes[1].hp == 0);
+    try std.testing.expect(g.reachable(area) == null and g.vision.canSee(near, far, area));
+    g.reset(area);
+    try std.testing.expect(g.foes[0].hp > 0 and g.foes[1].hp > 0);
+    try std.testing.expect(!area.gates()[0].fog.?.mist.cleared and !g.vision.canSee(near, far, area));
 }
 
 test "a burning puddle keeps aging without hurting the hero during a fog crossing" {

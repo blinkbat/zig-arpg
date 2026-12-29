@@ -123,10 +123,16 @@ fn publishNew(file: *std.fs.AtomicFile) !void {
 }
 
 fn retireFile(dir: std.fs.Dir, path: []const u8, original: Digest) !void {
-    var old = try dir.atomicFile(path, .{});
+    var old = try stageRemoval(dir, path);
     defer old.deinit();
-    try moveAside(&old);
     try finishChange(&old, path, original, null);
+}
+
+pub fn stageRemoval(dir: std.fs.Dir, path: []const u8) !std.fs.AtomicFile {
+    var old = try dir.atomicFile(path, .{});
+    errdefer old.deinit();
+    try moveAside(&old);
+    return old;
 }
 
 fn moveAside(old: *std.fs.AtomicFile) !void {
@@ -145,12 +151,16 @@ fn retainBackup(backup: *std.fs.AtomicFile, path: []const u8, err: anyerror) voi
     std.log.warn("Cannot restore {s} ({s}). Original kept beside it as {s}", .{ path, @errorName(err), &backup.tmp_path_buf });
 }
 
+pub fn restoreRemoval(old: *std.fs.AtomicFile, path: []const u8) !void {
+    publishNew(old) catch |err| {
+        retainBackup(old, path, err);
+        return error.LinkRollbackFailed;
+    };
+}
+
 fn finishChange(old: *std.fs.AtomicFile, path: []const u8, original: Digest, replacement: ?*std.fs.AtomicFile) !void {
     changeUnmodified(old, original, replacement) catch |err| {
-        publishNew(old) catch |restore_error| {
-            retainBackup(old, path, restore_error);
-            return error.LinkRollbackFailed;
-        };
+        try restoreRemoval(old, path);
         return err;
     };
 }

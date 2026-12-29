@@ -31,7 +31,7 @@ pub const AI = enum {
     }
 };
 
-pub const placeable = [_]Kind{ .pib, .slime, .regal_slime, .bloat, .sporeling, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .skeleton_warrior, .fire_imp, .mimic, .quayside_scavenger, .corruptor, .brain_mushroom, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler };
+pub const placeable = [_]Kind{ .pib, .slime, .regal_slime, .bloat, .sporeling, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .skeleton_warrior, .fire_imp, .mimic, .quayside_scavenger, .corruptor, .split_morel, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .fungal_devourer };
 
 comptime {
     var listed = std.EnumSet(Kind).initEmpty();
@@ -75,11 +75,12 @@ pub const Kind = enum {
     mimic,
     quayside_scavenger,
     corruptor,
-    brain_mushroom,
+    split_morel,
     fungal_warden,
     fungal_oaf,
     fungal_ravager,
     fungal_shambler,
+    fungal_devourer,
 
     pub fn defaultAI(kind: Kind) AI {
         return switch (kind) {
@@ -125,11 +126,12 @@ pub const Behavior = enum {
     mimic,
     quayside_scavenger,
     corruptor,
-    brain_mushroom,
+    split_morel,
     fungal_warden,
     fungal_oaf,
     fungal_ravager,
     fungal_shambler,
+    fungal_devourer,
 
     pub fn of(kind: Kind) Behavior {
         return switch (kind) {
@@ -157,11 +159,12 @@ pub const Family = enum {
     mimic,
     quayside_scavenger,
     corruptor,
-    brain_mushroom,
+    split_morel,
     fungal_warden,
     fungal_oaf,
     fungal_ravager,
     fungal_shambler,
+    fungal_devourer,
 
     pub fn of(kind: Kind) Family {
         return switch (kind) {

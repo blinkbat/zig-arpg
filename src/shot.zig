@@ -69,12 +69,14 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_world.captureLavaCave, .{ renderer, looks, area });
     try step(shot_foes.captureCorruptor, .{ renderer, looks, area });
     try step(shot_shambler.capture, .{ renderer, looks, area });
-    try step(shot_foes.captureBrainMushroom, .{ renderer, looks, area });
+    try step(shot_foes.captureDevourer, .{ renderer, looks, area });
+    try step(shot_foes.captureSplitMorel, .{ renderer, looks, area });
     try step(shot_foes.captureSporelings, .{ renderer, font, looks, area });
     try step(shot_foes.captureFireImp, .{ renderer, font, looks, area });
     try step(shot_foes.captureSleepingFoes, .{ renderer, font, looks, area });
     try step(shot_world.capturePlankBridges, .{ renderer, viewer, font, looks, area });
     try step(shot_world.captureWaterfalls, .{ renderer, looks, area });
+    try step(shot_world.captureDodge, .{ renderer, looks, area });
     try step(shot_world.captureTorrents, .{ renderer, looks, area });
     try step(shot_world.captureMushrooms, .{ renderer, viewer, font, looks, area });
     try step(shot_world.captureBoulderFractures, .{ renderer, looks, area });

@@ -82,7 +82,8 @@ Sit at a crystal to [level up, memorize spells or allot flasks](docs/SYSTEMS.md#
 | Fungal Oaf | The big oyster swings slowly and hits hard. Step away when both fists go up, because the pound breaks a guard. |
 | Fungal Shambler | Lifts its trumpet, which glows before a quick volley of exploding pods. Up close it flails both arms again and again. When it falls it curls up and brightens, and it isn't finished yet. |
 | Murkwater Corruptor | Its bulbs swell and brighten before a ring of gas rolls out. The ring hurts and builds up poison. |
-| Brain Mushroom | Runs away on stubby legs. It crouches and draws in its skull before a screech, so roll through the ring. Keep clear of the small glowing mushrooms it leaves behind. |
+| Split Morel | Scuttles away on four legs. Its red cap swells and its jaw opens wide before a screech. Roll through the ring and watch for the glowing mushrooms it leaves behind. |
+| Fungal Devourer | When the bell opens wide, it draws you in for a bite. When it crouches and pulls back, it can lunge, swallow you whole and spit you out. |
 | Spine Spitter | Sleeps inside its shell at night. Gapes before firing a spine and leaves a mucus trail. |
 | Twinned Centipede | Watch for raised, open pincers before a bite and a crouch before a charge. Bites can cause bleeding. A dust ring signals where it will erupt. |
 | [Amphis, Great Twinned Toad](docs/GREAT_TWINNED_TOAD.md) | Stays calm until struck. He lashes with both tongues, slaps and throws his weight around. At half health he can leap twice and spit a stream of flies. |

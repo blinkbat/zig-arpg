@@ -123,6 +123,7 @@ pub const max_campers = 32;
 pub const max_schools = 512;
 pub const max_firefly_groups = 512;
 pub const max_spawns = foes.slots / 2;
+pub const DefeatedBosses = std.StaticBitSet(max_spawns);
 pub const max_chests = 256;
 pub const max_crystals = 128;
 pub const max_items = 512;
@@ -517,12 +518,14 @@ pub const Arena = struct {
         return false;
     }
 
-    pub fn resetFogDoors(self: *Arena) void {
+    pub fn resetFogDoors(self: *Arena, new_game: bool) void {
         var changed = false;
         for (self.loaded_layout.gates.slice()) |*gate| {
             if (gate.mist()) |mist| {
-                changed = changed or mist.cleared;
-                mist.cleared = false;
+                if (new_game and mist.cleared) {
+                    changed = true;
+                    mist.cleared = false;
+                }
                 mist.locked = false;
             }
         }
@@ -1541,6 +1544,8 @@ pub const Arena = struct {
     pub fn flightFloor(self: *Arena, p: V) f32 {
         var height = self.groundMap().top(p.x, p.z);
         for (self.gates()) |gate| {
+            const reach = gate.collisionReach() + actor_radius;
+            if (!segmentNear(p, p, gate.x, gate.z, reach, reach)) continue;
             for (gate.solids().constSlice()) |box| {
                 if (box.within(p.x, p.z, actor_radius)) height = @max(height, box.top - floor_y);
             }
@@ -1623,11 +1628,13 @@ pub const Arena = struct {
         return fitsIn(self.loaded_layout, self.groundMap(), p, radius, null);
     }
 
+    const fog_exit = Gate.Fog.half_depth + actor_radius + 0.49;
+
     pub fn fogLanding(self: *const Arena, i: usize, from: V) ?V {
         const gate = self.gates()[i];
         const panel = gate.panel() orelse return null;
         const local = panel.local(from.x, from.z);
-        const far = panel.world(local.x, -std.math.sign(local.y) * 1.24);
+        const far = panel.world(local.x, -std.math.sign(local.y) * fog_exit);
         const to = v(far.x, gate.y, far.y);
         const samples = 16;
         for (1..samples + 1) |n| {
@@ -1732,6 +1739,8 @@ pub const Arena = struct {
             if (bridgeContact(a, b, span.collisionPose(), 0) != null) return false;
         }
         for (self.loaded_layout.gates.constSlice()) |gate| {
+            const reach = gate.collisionReach() + touch_eps;
+            if (!segmentNear(a, b, gate.x, gate.z, reach, reach)) continue;
             for (gate.solids().constSlice()) |box| {
                 var t = Interval{};
                 if (t.solid(a, b, box)) return false;

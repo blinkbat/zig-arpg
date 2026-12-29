@@ -115,9 +115,9 @@ Armor still softens direct hits. Wards then reduce the matching part of a foe's 
 | --- | --- |
 | Physical | Pib chops, Mud Golem slams, Fire Imp claws, Mother Lantern's pincers |
 | Fire | Fire Imp breath and fireballs, the fiery share of Fungal Shambler pods and death blasts |
-| Cold | The cold share of Neruj's spore balls and the exploding mushrooms he and the Brain Mushroom grow |
+| Cold | The cold share of Neruj's spore balls and the exploding mushrooms he and the Split Morel grow |
 | Lightning | Mother Lantern's flash |
-| Chaos | Caustic Bloat gas, Murkwater Corruptor rings, Brain Mushroom screeches, Mother Lantern's acid and the chaos share of fungal attacks |
+| Chaos | Caustic Bloat gas, Murkwater Corruptor rings, Split Morel screeches, Mother Lantern's acid and the chaos share of fungal attacks |
 
 Prismatic ward and Aegis add to fire, cold and lightning resistance. Only Void ward and Deep ward reduce chaos damage. Physical damage gets no ward reduction. Wards leave ailment buildup and ongoing ailment damage alone. They also leave lava, barrel blasts, attacks by the traveler and damage between foes alone.
 
@@ -179,10 +179,11 @@ In the tree, select with WASD, arrows, left stick or a click. Pan with a mouse d
 
 ## Rest, death and saves
 
-- **Rest.** **Interact** at a crystal to sit and set your respawn point. It replenishes resources and flasks, clears ailments and returns foes to their posts. [Resting](../src/rest.zig)
+- **Rest.** **Interact** at a crystal to sit and set your respawn point. It replenishes resources and flasks, clears ailments and returns ordinary foes to their posts. Defeated bosses stay dead and their fog doors stay open through rest, death and travel. [Resting](../src/rest.zig)
 - **Death.** A Crystalline Bud holds your Fragments where you fell or on nearby clear ground. If no spot is free it waits until foes return. You wake at your last crystal, even across maps, or at the map start. Dying empty-handed leaves no new bud. A worn Mourner's Ring keeps all your Fragments and breaks, and leaves no bud. It stays whole if you had none.
 - **Continue** restores the traveler, clock, any outstanding bud on a named map and the chain of return doors.
-- **Saved for the rest map only:** chests, placed pickups, vines, gates, bridges, dropped ladders, cave-ins, dialogue and triggers. Pending crossings resume if the trigger still matches and you remain on the destination side. Explored terrain and progress on other maps last for the session.
+- **World progress.** Resting saves every visited named map, including explored terrain, defeated bosses, chests, placed pickups, vines, gates, bridges, dropped ladders, cave-ins, dialogue and triggers. Pending crossings resume if the trigger still matches and you remain on the destination side. Continue restores the last successful save, so rest after a victory before quitting.
+- **Returning to a map.** Saved changes apply before arrival. Current sight is recalculated from where you stand. Boss defeats match the map, species and original position, even if the editor reorders placements. Older slots keep their saved map changes and begin tracking other maps, exploration and boss defeats from then on. [Checkpoints](../src/save_slots.zig)
 - **Slots** show the area, the crystal name, playtime and a picture. The next rest updates an older save's picture and name.
 - **Notices.** A turning light blue crystal above **SAVING...** marks a write, and a failure names the slot. If you heal fully before the first damage tip appears, it waits for the next damage.
 

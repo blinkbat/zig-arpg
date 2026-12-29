@@ -57,6 +57,8 @@ const Preset = enum {
         };
     }
 };
+const trim_floor_db = -45;
+
 const Command = union(enum) {
     dismiss,
     apply_text,
@@ -120,9 +122,9 @@ const Command = union(enum) {
     pub fn tip(c: Command) ?[]const u8 {
         return switch (c) {
             .record => "Record the default microphone on the selected track. Existing audio plays through your headphones. Stop to keep the take.",
-            .normalize => "Match active loudness across sounds at -18 dB RMS. Leave 1 dB for peaks before the master fader.",
+            .normalize => std.fmt.comptimePrint("Match active loudness across sounds at {d} dB RMS. Leave {d} dB for peaks before the master fader.", .{ mix.active_rms_db, mix.peak_room_db }),
             .level => "Set this block’s gain from the original recording. Effects and track gain still apply.",
-            .trim => "Trim quiet ends below -45 dB. Leave a small margin around the sound.",
+            .trim => std.fmt.comptimePrint("Trim quiet ends below {d} dB. Leave a small margin around the sound.", .{trim_floor_db}),
             .loop => "Repeat from the cursor. Turn on before playing.",
             .play => "Play the mix from the gold cursor. Stop returns to that position.",
             .audition => "Hear just the selected block and its effects.",
@@ -151,7 +153,8 @@ const Command = union(enum) {
     }
 };
 const Pass = board.Pass(Command);
-const Drag = union(enum) { block: struct { index: usize, origin: u32, kind: enum { move, left, right } }, knob: usize, seek };
+const Slider = union(enum) { track: u8, master, effect: Style.Field };
+const Drag = union(enum) { block: struct { index: usize, origin: u32, kind: enum { move, left, right } }, knob: Slider, seek };
 const Scroll = struct {
     offset: f32 = 0,
     drag: ui.Scrollbar.Drag = .{},
@@ -166,6 +169,7 @@ pub const Desk = struct {
     open: bool = false,
     quit: bool = false,
     project: files.Project = .{},
+    waves: [mix.capacity]Waveform = @splat(.{}),
     library: files.Library = .{},
     events: bank_mod.Catalog = .{},
     tab: Tab = .arrange,
@@ -228,6 +232,37 @@ pub const Desk = struct {
     }
     fn dirty(s: *const Desk) bool {
         return s.sync_failed or s.project.dirty();
+    }
+    const Assignment = enum {
+        blocked,
+        remove_only,
+        ready,
+
+        fn allows(status: Assignment, active: bool) bool {
+            return status == .ready or (status == .remove_only and active);
+        }
+    };
+    fn assignmentStatus(s: *const Desk) Assignment {
+        if (s.project.id == 0 or s.project.dirty()) return .blocked;
+        if (s.sync_failed or s.project.state.blocks.len == 0) return .remove_only;
+        return .ready;
+    }
+    fn unlink(s: *Desk, link: Link) !void {
+        const entry = s.bank.find(link.id) orelse return;
+        if (!entry.has(link.key.items())) return;
+        try s.bank.change(link.id, entry.name, entry.data, link.key);
+        if (link.id == s.project.id and s.bank.find(link.id) == null) s.sync_failed = false;
+    }
+    fn needsPublication(s: *const Desk, project: *const files.Project) !bool {
+        const entry = s.bank.find(project.id) orelse return false;
+        const state = &project.state;
+        if (!std.mem.eql(u8, state.name.items(), entry.name.items()) or state.duration() != entry.data.len) return true;
+        const samples = try mix.render(state, project.sources.items, null);
+        defer a.free(samples);
+        for (samples, entry.data) |sample, published| {
+            if (mix.quantize(sample) != published) return true;
+        }
+        return false;
     }
     fn say(s: *Desk, comptime pattern: []const u8, args: anytype) void {
         s.notice_len = (std.fmt.bufPrint(&s.notice, pattern, args) catch "Error").len;
@@ -323,10 +358,10 @@ pub const Desk = struct {
         errdefer a.free(samples);
         if (!record and samples.len == 0) return error.EmptyMix;
         const start = if (only) s.block().?.at else if (!record and s.cursor >= samples.len) 0 else s.cursor;
-        const end = if (only) s.block().?.end() + s.block().?.tail() else samples.len;
+        const playback = if (only) samples else samples[@min(start, samples.len)..];
         const capture = try a.alloc(f32, if (record) mix.limit - start else 0);
         errdefer a.free(capture);
-        try io.start(samples[@min(start, end)..end], s.loop and !record, capture);
+        try io.start(playback, s.loop and !record, capture);
         s.recording = capture;
         s.output = samples;
         s.start = start;
@@ -360,7 +395,7 @@ pub const Desk = struct {
             return err;
         };
         p.change(&before);
-        defer s.refresh();
+        s.refresh();
         if (linked) {
             s.sync_failed = true;
             try s.bank.change(p.id, p.state.name, data, null);
@@ -387,11 +422,14 @@ pub const Desk = struct {
             s.quit = dest == .quit;
             if (!s.dirty()) return;
         }
-        const project = if (dest == .load) try files.Project.load(s.bank.root, dest.load) else files.Project{};
+        var project = if (dest == .load) try files.Project.load(s.bank.root, dest.load) else files.Project{};
+        errdefer project.deinit();
+        const pending = try s.needsPublication(&project);
         if (s.clipboard) |*clip| clip.detach(&s.project);
         s.project.deinit();
         s.project = project;
-        s.sync_failed = false;
+        for (&s.waves) |*wave| wave.key = null;
+        s.sync_failed = pending;
         s.cursor = 0;
         s.track = 0;
         s.last();
@@ -458,15 +496,11 @@ pub const Desk = struct {
             .discard => try s.go(s.modal.?.leave, true),
             .confirm => {
                 if (s.modal.? == .unlink) {
-                    const link = s.modal.?.unlink;
-                    if (s.bank.find(link.id)) |entry| {
-                        if (entry.has(link.key.items())) try s.bank.change(link.id, entry.name, entry.data, link.key);
-                    }
+                    try s.unlink(s.modal.?.unlink);
                     s.modal = null;
                     s.say("Assignment removed", .{});
                 } else if (s.modal.? == .delete) {
-                    if (s.bank.find(project.id) != null) try s.bank.change(project.id, state.name, &.{}, null);
-                    try files.remove(s.bank.root, project.id);
+                    try files.remove(s.bank, project.id);
                     try s.go(.new, true);
                     s.refresh();
                 } else {
@@ -546,14 +580,6 @@ pub const Desk = struct {
                 s.stop();
                 s.modal = .{ .unlink = link };
             },
-            .hear => |id| {
-                s.stop();
-                const entry = s.bank.find(id) orelse return;
-                try io.start(entry.data, false, &.{});
-                s.mode = .example;
-                s.clipped = false;
-                s.say("Playing {s}", .{entry.name.items()});
-            },
             .missing => {
                 s.links = false;
                 s.missing = !s.missing;
@@ -564,9 +590,9 @@ pub const Desk = struct {
                 s.filter = group;
                 s.detail = .{};
             },
-            .example => |i| {
+            .hear, .example => {
                 s.stop();
-                const item = s.bank.next(s.events.constSlice()[i].key.items()) orelse return;
+                const item = (if (c == .hear) s.bank.find(c.hear) else s.bank.next(s.events.constSlice()[c.example].key.items())) orelse return;
                 try io.start(item.data, false, &.{});
                 s.mode = .example;
                 s.clipped = false;
@@ -574,11 +600,11 @@ pub const Desk = struct {
             },
             .assign => |i| {
                 s.stop();
-                if (s.dirty() or project.id == 0) return s.say("Save this sound before assigning it", .{});
                 const key = s.events.constSlice()[i].key;
-                if (s.bank.assigned(project.id, key.items())) {
-                    const entry = s.bank.find(project.id).?;
-                    try s.bank.change(project.id, entry.name, entry.data, key);
+                const active = s.bank.assigned(project.id, key.items());
+                if (!s.assignmentStatus().allows(active)) return s.say("Save this sound before assigning it", .{});
+                if (active) {
+                    try s.unlink(.{ .id = project.id, .key = key });
                 } else {
                     const data = try project.renderForPublication();
                     defer a.free(data);
@@ -633,11 +659,12 @@ pub const Desk = struct {
                             },
                             .trim => {
                                 const data = project.sources.items[selected.source];
+                                const floor = mix.amp(trim_floor_db);
                                 var first: u32 = 0;
                                 var end = selected.len;
-                                while (first < end and @abs(selected.sample(data, first)) < 0.00562) first += 1;
+                                while (first < end and @abs(selected.sample(data, first)) < floor) first += 1;
                                 if (first == end) return error.EmptyMix;
-                                while (end > first and @abs(selected.sample(data, end - 1)) < 0.00562) end -= 1;
+                                while (end > first and @abs(selected.sample(data, end - 1)) < floor) end -= 1;
                                 const margin = 10 * mix.frames_per_ms;
                                 selected.crop(selected.at + (first -| margin), selected.at + @min(selected.len, end + margin));
                             },
@@ -891,16 +918,16 @@ pub const Desk = struct {
         p.button(cell(bottom, 2, 0), "Export WAV", if (s.project.state.blocks.len > 0) .export_wave else null, false);
         p.button(cell(bottom, 2, 1), "Delete", if (s.project.id != 0) .delete else null, false);
     }
-    fn slide(s: *Desk, p: *Pass, row: Box, index: usize, label: []const u8, unit: []const u8, range: ui.Range, value: f32) ?f32 {
+    fn slide(s: *Desk, p: *Pass, row: Box, slider: Slider, label: []const u8, unit: []const u8, range: ui.Range, value: f32) ?f32 {
         var buf: [32]u8 = undefined;
-        const held = s.drag != null and s.drag.? == .knob and s.drag.?.knob == index;
+        const held = s.drag != null and s.drag.? == .knob and std.meta.eql(s.drag.?.knob, slider);
         const shown = if (range.step == 1) fmt(&buf, "{d:.0}", .{value}) else fmt(&buf, "{d:.1}", .{value});
         var caption: [48]u8 = undefined;
         const title = if (unit.len == 0) label else fmt(&caption, "{s}  {s}", .{ label, unit });
         if (p.slider(row, title, shown, range, value, held, false)) |new| {
             if (!held) {
                 s.before = s.project.state;
-                s.drag = .{ .knob = index };
+                s.drag = .{ .knob = slider };
             }
             return new;
         }
@@ -921,8 +948,8 @@ pub const Desk = struct {
         const range = ui.Range{ .lo = mix.min_gain, .hi = mix.max_gain, .step = 0.5 };
         var buf: [96]u8 = undefined;
         const lane = &state.lanes[s.track];
-        if (s.slide(p, cell(gains, 2, 0), 100, fmt(&buf, "Track {d} dB", .{s.track + 1}), "", range, lane.gain)) |v| lane.gain = v;
-        if (s.slide(p, cell(gains, 2, 1), 101, "Master dB", "", range, state.gain)) |v| state.gain = v;
+        if (s.slide(p, cell(gains, 2, 0), .{ .track = s.track }, fmt(&buf, "Track {d} dB", .{s.track + 1}), "", range, lane.gain)) |v| lane.gain = v;
+        if (s.slide(p, cell(gains, 2, 1), .master, "Master dB", "", range, state.gain)) |v| state.gain = v;
         const bottom = rowAt(box, box.height - 40, 34);
         const buttons = R(bottom.x + bottom.width - 162, bottom.y, 162, 34);
         const has_blocks = state.blocks.len != 0;
@@ -976,7 +1003,7 @@ pub const Desk = struct {
             if (p.font != null) {
                 const active = s.selected == i;
                 rl.drawRectangleRec(rect, if (active) ui.chosen else if (s.project.state.audible(block_value.track)) ui.moss_ink else ui.rule);
-                waveform(rect, wave, block_value, s.project.sources.items[block_value.source]);
+                s.waves[i].draw(rect, wave, block_value, s.project.sources.items[block_value.source]);
                 if (active and rect.width > 17) {
                     for ([_]f32{ rect.x + 3, rect.x + rect.width - 6 }) |x| rl.drawRectangleRec(R(x, rect.y + 4, 3, rect.height - 8), ui.forest);
                 }
@@ -986,7 +1013,8 @@ pub const Desk = struct {
         if (p.font != null and rec and s.head > s.start) {
             const rect = R(wave.x + (f(s.start) - f(s.origin)) * scale, top + step * f(s.track), @max(1, f(s.head - s.start) * scale), step - 4);
             rl.drawRectangleRec(rect, ui.warn);
-            waveform(rect, wave, .{ .at = 0, .len = s.head - s.start, .track = 0, .source = 0 }, s.recording);
+            var live = Waveform{};
+            live.draw(rect, wave, .{ .at = 0, .len = s.head - s.start, .track = 0, .source = 0 }, s.recording);
         }
         if (p.click and p.hit(wave)) {
             s.stop();
@@ -1061,7 +1089,7 @@ pub const Desk = struct {
         defer p.unclip();
         for (Style.knobs, 0..) |knob, i| {
             const row = R(view.x, view.y + f(i) * 36 - s.detail.offset, view.width - 22, 34);
-            if (s.slide(p, row, i, knob.label, knob.unit, .{ .lo = knob.low, .hi = knob.high, .step = knob.step }, knob.get(&b.style))) |v| {
+            if (s.slide(p, row, .{ .effect = knob.key }, knob.label, knob.unit, .{ .lo = knob.low, .hi = knob.high, .step = knob.step }, knob.get(&b.style))) |v| {
                 knob.set(&b.style, v);
                 b.style.bypass = false;
             }
@@ -1124,7 +1152,8 @@ pub const Desk = struct {
             indices.appendAssumeCapacity(i);
         }
         var buf: [256]u8 = undefined;
-        const ready = s.project.id != 0 and !s.dirty() and s.project.state.blocks.len > 0;
+        const status = s.assignmentStatus();
+        const ready = status == .ready;
         p.text(if (!ready) "Save a sound to assign it. You can still preview existing variations." else fmt(&buf, "{d} events    /    {d} assigned    /    {s}", .{ indices.len, assigned, s.project.state.name.items() }), summary, Size.body, if (!ready) ui.chosen else ui.muted);
         if (indices.len == 0) p.text(if (s.filter == .voices) "No matching lines. Save the map and add dialogue in Script." else "No matching events.", rowAt(view, 10, 35), Size.body, ui.muted);
         s.detail.begin(p, view, f(indices.len) * 59);
@@ -1152,7 +1181,7 @@ pub const Desk = struct {
             p.text(names.constSlice(), R(title.x, row.y + 28, title.width, 23), Size.small, ui.muted);
             const actions = R(row.x + row.width - 230, row.y + 9, 222, 36);
             p.button(cell(actions, 2, 0), if (n == 0) "Empty" else fmt(&buf, "Play  {d}", .{n}), if (n > 0) .{ .example = i } else null, false);
-            p.button(cell(actions, 2, 1), if (active) "Unassign" else "Assign", if (ready) .{ .assign = i } else null, active);
+            p.button(cell(actions, 2, 1), if (active) "Unassign" else "Assign", if (status.allows(active)) .{ .assign = i } else null, active);
         }
     }
 };
@@ -1175,20 +1204,72 @@ fn matches(value: []const u8, query: []const u8) bool {
     while (words.next()) |word| if (std.ascii.indexOfIgnoreCase(value, word) == null) return false;
     return true;
 }
-fn waveform(rect: Box, wave: Box, b: mix.Block, data: mix.Samples) void {
-    const left = @max(wave.x, rect.x);
-    const right = @min(wave.x + wave.width, rect.x + rect.width);
-    var x = left;
-    const scale = f(b.len) / rect.width;
-    while (x < right) : (x += 1) {
-        const start = @min(b.len - 1, mix.frames((x - rect.x) * scale));
-        const end = @min(b.len, @max(start + 1, mix.frames((x + 1 - rect.x) * scale)));
-        var peak: f32 = 0;
-        var i = start;
-        while (i < end) : (i += @max(1, (end - start) / 96)) peak = @max(peak, @abs(b.sample(data, i)));
-        const h = @max(1, @sqrt(peak) * (rect.height - 6));
-        rl.drawRectangleRec(R(x, rect.y + (rect.height - h) / 2, 1, h), ui.forest);
+const Waveform = struct {
+    const Key = struct { source: u16, first: u32, len: u32, reverse: bool, x: f32, width: f32, left: f32, right: f32 };
+    key: ?Key = null,
+    peaks: std.BoundedArray(f32, board.max_width) = .{},
+
+    fn update(w: *Waveform, rect: Box, wave: Box, b: mix.Block, data: mix.Samples) void {
+        const key = Key{
+            .source = b.source,
+            .first = b.first,
+            .len = b.len,
+            .reverse = b.reverse,
+            .x = rect.x,
+            .width = rect.width,
+            .left = @max(wave.x, rect.x),
+            .right = @min(wave.x + wave.width, rect.x + rect.width),
+        };
+        if (w.key) |old| if (std.meta.eql(old, key)) return;
+        w.key = key;
+        w.peaks.len = 0;
+        var x = key.left;
+        const scale = f(b.len) / rect.width;
+        while (x < key.right) : (x += 1) {
+            const start = @min(b.len - 1, mix.frames((x - rect.x) * scale));
+            const end = @min(b.len, @max(start + 1, mix.frames((x + 1 - rect.x) * scale)));
+            var peak: f32 = 0;
+            var i = start;
+            while (i < end) : (i += @max(1, (end - start) / 96)) peak = @max(peak, @abs(b.sample(data, i)));
+            w.peaks.appendAssumeCapacity(@sqrt(peak));
+        }
     }
+
+    fn draw(w: *Waveform, rect: Box, wave: Box, b: mix.Block, data: mix.Samples) void {
+        w.update(rect, wave, b, data);
+        var x = w.key.?.left;
+        for (w.peaks.constSlice()) |peak| {
+            const h = @max(1, peak * (rect.height - 6));
+            rl.drawRectangleRec(R(x, rect.y + (rect.height - h) / 2, 1, h), ui.forest);
+            x += 1;
+        }
+    }
+};
+
+test "waveform samples follow source edits, visible columns and project changes" {
+    var bank = Bank{};
+    const s = try Desk.create(&bank);
+    defer s.destroy();
+    const w = &s.waves[0];
+    const data = [_]f32{ 0, 0.25, 1, 0.0625, 0 };
+    var b = mix.Block{ .at = 0, .len = 4, .track = 0, .source = 0 };
+    const rect = R(1, 0, 4, 10);
+    w.update(rect, rect, b, &data);
+    try std.testing.expectEqualSlices(f32, &.{ 0, 0.5, 1, 0.25 }, w.peaks.constSlice());
+    b.reverse = true;
+    w.update(rect, rect, b, &data);
+    try std.testing.expectEqualSlices(f32, &.{ 0.25, 1, 0.5, 0 }, w.peaks.constSlice());
+    b.first = 1;
+    w.update(rect, rect, b, &data);
+    try std.testing.expectEqualSlices(f32, &.{ 0, 0.25, 1, 0.5 }, w.peaks.constSlice());
+    const clipped = R(2, 0, 2, 10);
+    w.update(rect, clipped, b, &data);
+    try std.testing.expectEqualSlices(f32, &.{ 0.25, 1 }, w.peaks.constSlice());
+    b.source = 1;
+    w.update(rect, clipped, b, &.{ 0, 1, 0, 1, 0 });
+    try std.testing.expectEqualSlices(f32, &.{ 1, 0 }, w.peaks.constSlice());
+    try s.go(.new, true);
+    try std.testing.expect(w.key == null);
 }
 
 test "sound desk keeps only the recorded samples and releases empty or refused takes" {
@@ -1273,6 +1354,21 @@ test "sound desk copies blocks and styles between sessions, saves variations and
     try s.apply(.dismiss);
     try std.testing.expect(bank.find(id) != null);
     try s.apply(.delete);
+    try tmp.dir.rename("sounds", "backup");
+    try std.testing.expectError(error.FileNotFound, s.apply(.confirm));
+    try std.testing.expect(bank.assigned(id, "footstep"));
+    try tmp.dir.deleteDir("sounds");
+    try tmp.dir.rename("backup", "sounds");
+    const bank_path = bank_mod.checkout_path;
+    try tmp.dir.rename(bank_path, "saved.bank");
+    try tmp.dir.makeDir(bank_path);
+    if (s.apply(.confirm)) |_| return error.UnexpectedPublication else |_| {}
+    var restored = try files.Project.load(tmp.dir, id);
+    defer restored.deinit();
+    try std.testing.expect(restored.state.same(&s.project.state));
+    try std.testing.expect(bank.assigned(id, "footstep"));
+    try tmp.dir.deleteDir(bank_path);
+    try tmp.dir.rename("saved.bank", bank_path);
     try s.apply(.confirm);
     try std.testing.expect(bank.find(id) == null and s.library.list.items.len == 1);
 }
@@ -1355,6 +1451,24 @@ test "a failed sound copy keeps the original name and redo history" {
     try std.testing.expect(s.block().?.reverse);
 }
 
+test "saving is confirmed even when another session in the library cannot be read" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const s = try Desk.create(&bank);
+    defer s.destroy();
+    try s.insert(try a.dupe(f32, &.{ 0.1, -0.5, 0.25 }));
+    s.project.state.name = try mix.Name.fromSlice("original");
+    try s.apply(.save);
+    try s.apply(.reverse);
+    try tmp.dir.writeFile(.{ .sub_path = "sounds/1.take", .data = "unreadable" });
+    try std.testing.expectError(error.SomeSoundsUnreadable, s.library.scan(tmp.dir));
+    try s.apply(.save);
+    try std.testing.expect(!s.dirty() and !s.warning);
+    try std.testing.expectEqualStrings("Saved original", s.notice[0..s.notice_len]);
+}
+
 test "a sound name stays saved when publishing its assignments needs a retry" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1385,6 +1499,43 @@ test "a sound name stays saved when publishing its assignments needs a retry" {
     try std.testing.expectEqual(@as(u64, 0), s.project.id);
 }
 
+test "reopening an assigned session detects a missed publication until retry or unlink" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const s = try Desk.create(&bank);
+    defer s.destroy();
+    s.events = bank_mod.catalog("test_sound", &.{});
+    try s.insert(try a.dupe(f32, &.{ 0, -0.5, 0.25, 0 }));
+    s.project.state.name = try mix.Name.fromSlice("original");
+    try s.apply(.save);
+    const id = s.project.id;
+    try s.apply(.{ .assign = 0 });
+    try s.apply(.reverse);
+    bank.blocked = true;
+    try std.testing.expectError(error.UnreadableBank, s.apply(.save));
+    bank.blocked = false;
+    try s.apply(.new);
+    try s.apply(.discard);
+    try s.apply(.{ .load = id });
+    try std.testing.expect(s.dirty() and !s.project.dirty() and s.block().?.reverse);
+    try s.apply(.{ .assign = 1 });
+    try std.testing.expect(!bank.assigned(id, s.events.constSlice()[1].key.items()));
+    try s.apply(.save);
+    try s.apply(.{ .load = id });
+    try std.testing.expect(!s.dirty());
+
+    bank.blocked = true;
+    try std.testing.expectError(error.UnreadableBank, s.save(try mix.Name.fromSlice("renamed"), false));
+    bank.blocked = false;
+    try s.go(.{ .load = id }, true);
+    try std.testing.expect(s.dirty() and !s.project.dirty());
+    try s.apply(.{ .unlink = .{ .id = id, .key = s.events.constSlice()[0].key } });
+    try s.apply(.confirm);
+    try std.testing.expect(!s.dirty() and bank.find(id) == null);
+}
+
 test "silent output cannot be published but a legacy silent assignment can be removed" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1400,9 +1551,31 @@ test "silent output cannot be published but a legacy silent assignment can be re
     try std.testing.expectError(error.EmptyMix, s.apply(.{ .assign = 0 }));
     try std.testing.expectError(error.EmptyMix, s.apply(.export_wave));
     try bank.change(id, s.project.state.name, &.{0}, s.events.constSlice()[0].key);
+    try s.go(.{ .load = id }, true);
+    try std.testing.expect(s.dirty());
     try std.testing.expectError(error.EmptyMix, s.apply(.save));
     try s.apply(.{ .assign = 0 });
-    try std.testing.expect(bank.find(id) == null);
+    try std.testing.expect(!s.dirty() and bank.find(id) == null);
+}
+
+test "a track gain drag stays on the original slider when crossing the master control" {
+    var bank = Bank{};
+    const s = try Desk.create(&bank);
+    defer s.destroy();
+    const box = R(0, 0, 900, 500);
+    const gains = rowAt(box, box.height - 82, 34);
+    const track = Pass.sliderTrack(cell(gains, 2, 0));
+    const master = Pass.sliderTrack(cell(gains, 2, 1));
+    var p = Pass{ .view = hud.View.fromPixels(.init(1000, 720)), .pointer = .init(track.x, track.y), .click = true, .menu = .{ .mouse_down = true } };
+    s.arrange(&p, box);
+    try std.testing.expectEqual(mix.min_gain, s.project.state.lanes[s.track].gain);
+    p.click = false;
+    p.pointer = .init(master.x, master.y);
+    s.arrange(&p, box);
+    try std.testing.expectEqual(mix.max_gain, s.project.state.lanes[s.track].gain);
+    try std.testing.expectEqual(0, s.project.state.gain);
+    s.cancelDrag();
+    try std.testing.expectEqual(0, s.project.state.lanes[s.track].gain);
 }
 
 test "sound desk timeline drag takes one history step, trims reversed ends and keeps the pointer captured" {

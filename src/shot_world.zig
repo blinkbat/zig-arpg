@@ -239,6 +239,19 @@ pub fn captureWaterfalls(renderer: *lighting.Renderer, looks: Looks, area: *aren
     try shot_scene.saveSceneAt(renderer, &g, close, vision.noon, 0.14, looks, area, "waterfall-later.png");
 }
 
+pub fn captureDodge(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var g = try sceneOn(renderer, &.{}, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    const view = cameraFor(&g);
+    const move = v(1, 0, 0);
+    g.update(.{ .roll = true, .move = move }, area);
+    inline for (.{ "launch", "tumble", "landing" }, .{ 0.15, 0.55, 0.92 }) |name, progress| {
+        while (g.current.action == .roll and g.actionProgress() < progress) g.update(.{}, area);
+        try saveScene(renderer, &g, view, looks, area, "dodge-" ++ name ++ ".png");
+    }
+}
+
 pub fn captureTorrents(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     defer reloadFixture(renderer, area);
     const terrain = arena.terrain;

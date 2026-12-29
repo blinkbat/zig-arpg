@@ -754,3 +754,15 @@ test "old Fungal Brawlers load as the Oaf or the Ravager with their own shape an
     try std.testing.expectError(error.UnknownField, parse("version: 9\nat: fungal_oaf 0 0 head=oyster\n"));
     try std.testing.expectError(error.UnknownField, parse("version: 9\nat: golem 0 0 brawlerFlesh.red=1\n"));
 }
+
+test "old brain mushroom placements keep their Looks when saved as Split Morels" {
+    var map = try parse("version: 9\nat: brain_mushroom 1 2 45 brainFolds.red=77 brainEyes.green=93\n");
+    defer map.deinit();
+    const saved = try map_format.encode(&map);
+    defer gpa.free(saved);
+    try std.testing.expect(std.mem.indexOf(u8, saved, "split_morel") != null and std.mem.indexOf(u8, saved, "brain") == null);
+    var back = try parse(saved);
+    defer back.deinit();
+    const p = &back.placements.items[0];
+    try std.testing.expect(p.kind == .split_morel and p.tailoring.of(.morel_folds).values.red == 77 and p.tailoring.of(.morel_eyes).values.green == 93);
+}

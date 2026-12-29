@@ -73,7 +73,7 @@ pub fn placementName(p: *const Placement) [:0]const u8 {
 }
 
 pub fn placementText(p: *const Placement) ?Message {
-    if (p.kind == .chest or p.kind == .cracked_fragment) return contents(if (p.kind == .chest) chest_title else pickup_title, p.loot);
+    if (p.kind.holdsItem()) return contents(if (p.kind == .chest) chest_title else pickup_title, p.loot);
     const kind = p.kind.spawnKind() orelse return null;
     var out = Message{};
     out.writer().print("{s}   {s}\nAI   {s}\nSpawn time   {s}", .{

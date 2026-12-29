@@ -433,11 +433,13 @@ fn buryBody(p: Paper) void {
     const Scratch = struct {
         threadlocal var body: paper.Mesh = .{};
     };
-    const still = Scratch.body.start();
-    const stand = pib.Pose{ .pos = calc.zero, .face = v(0, 0, 1) };
-    const plain = Paper{ .map = .{ .pose = &stand, .lean = stand.lean(), .grounded = true }, .mesh = still };
-    pib.legs(plain);
-    pib.body(plain);
+    const still = &Scratch.body;
+    if (still.vertices.items.len == 0 or still.out_of_memory) {
+        const stand = pib.Pose{ .pos = calc.zero, .face = v(0, 0, 1) };
+        const plain = Paper{ .map = .{ .pose = &stand, .lean = stand.lean(), .grounded = true }, .mesh = still.start() };
+        pib.legs(plain);
+        pib.body(plain);
+    }
     const list = &p.mesh.vertices;
     if (still.out_of_memory or list.items.len != still.vertices.items.len) {
         p.mesh.out_of_memory = true;

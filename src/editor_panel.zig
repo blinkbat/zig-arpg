@@ -438,7 +438,8 @@ pub const Entry = struct {
                 .sporeling => "Hops and lands in a cloud of confusing spores.",
                 .skeleton_warrior => "Carries a double axe and a battered shield.",
                 .fire_imp => "Slashes with its claws, breathes fire and throws bouncing fireballs.",
-                .brain_mushroom => "Runs from the hero, screeches and leaves small exploding mushrooms.",
+                .fungal_devourer => "Draws the hero in for a bite or lunges, swallows and spits them out.",
+                .split_morel => "Runs from the hero, screeches and leaves small exploding mushrooms.",
                 .corruptor => "Stays rooted and releases rings of poisonous gas.",
                 .fungal_warden => "A boss with a long stride. Link fog doors to him with Set boss.",
                 .fungal_oaf => "Big and slow, with a one-sided oyster cap.",
@@ -611,6 +612,17 @@ pub const foe_entries = entries: {
     break :entries entries;
 };
 
+const water_entries = entries: {
+    const kinds = [std.enums.values(terrain.WaterKind).len]terrain.WaterKind{ .clear, .murkwater, .fungal_soup, .lava };
+    var deep: [kinds.len]Entry = undefined;
+    var shallow: [kinds.len]Entry = undefined;
+    for (kinds, 0..) |kind, i| {
+        deep[i] = .tool(.{ .water = kind });
+        shallow[i] = .tool(.{ .shallows = kind });
+    }
+    break :entries deep ++ shallow;
+};
+
 pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Foes", .pib) } ++ foe_entries ++ [_]Entry{
     .heading("Wildlife", .bird),
     .nested(.bird),
@@ -692,14 +704,7 @@ pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Fo
     .nested(.ramp),
     .tool(.eraser),
     .heading("Water", .floor),
-    .tool(.{ .water = .clear }),
-    .tool(.{ .water = .murkwater }),
-    .tool(.{ .water = .fungal_soup }),
-    .tool(.{ .water = .lava }),
-    .tool(.{ .shallows = .clear }),
-    .tool(.{ .shallows = .murkwater }),
-    .tool(.{ .shallows = .fungal_soup }),
-    .tool(.{ .shallows = .lava }),
+} ++ water_entries ++ [_]Entry{
     .heading("Map", .floor),
     .tool(.floor),
     .tool(.map_options),
@@ -2035,7 +2040,10 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
     }
     if (look.isolated) {
         if (pad) h.bind(b.back, "Back") else h.add(comptime editor_input.Key.isolate.hint() ++ " / " ++ esc ++ " Back");
-        if (look.previewActionOf()) |action| h.bind(b.confirm, if (action == .clip) "Next animation" else if (look.shoot_detail) "View tree" else "Inspect spray");
+        if (look.previewActionOf()) |action| h.bind(b.confirm, switch (action) {
+            .clip => "Next animation",
+            .leaf_spray => look.sprayLabel(),
+        });
         if (look.opponent() != null) h.bind(b.confirm, "Fight");
         h.bind(b.model, "Next model");
     }

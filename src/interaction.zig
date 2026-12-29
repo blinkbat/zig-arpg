@@ -90,9 +90,9 @@ fn nearbyCrystal(g: *const View, area: *arena.Arena) ?usize {
         if (distance > best or !levelWith(g.pos, c.at.y)) continue;
         const box = c.at.block();
         const l = box.local(g.pos.x, g.pos.z);
-        const edge = v(std.math.clamp(l.x, -box.w, box.w), 0, std.math.clamp(l.y, -box.d, box.d));
-        const out = calc.dirXZ(edge, v(l.x, 0, l.y));
-        const face = box.world(edge.x + out.x * arena.touch_eps, edge.z + out.z * arena.touch_eps);
+        const edge = box.clampLocal(l);
+        const out = calc.dirXZ(v(edge.x, 0, edge.y), v(l.x, 0, l.y));
+        const face = box.world(edge.x + out.x * arena.touch_eps, edge.y + out.z * arena.touch_eps);
         if (!clearTorso(g.pos, v(face.x, g.pos.y, face.y), area)) continue;
         nearest = i;
         best = distance;
@@ -147,7 +147,7 @@ pub fn landingOpen(foes: *const [foe_slots]Foe, at: V) bool {
 
 fn passageOpen(foes: *const [foe_slots]Foe, from: V, to: V) bool {
     for (foes) |*foe| {
-        if (foe.hp == 0 or !foe.contactsNear(from, to, arena.actor_radius)) continue;
+        if (!foe.occupiesSpace() or !foe.contactsNear(from, to, arena.actor_radius)) continue;
         var contacts = foe.contactsFor(.hard);
         while (contacts.next()) |body| {
             if (!sameLevel(to, body.pos) or !body.withinBodyAt(to.y)) continue;
@@ -223,8 +223,7 @@ fn nearbyPuzzle(pos: V, area: *arena.Arena) ?Reach {
     var best: f32 = touch_reach;
     for (area.ricochetStones()) |box| {
         if (!levelWith(pos, box.bottom)) continue;
-        const l = box.local(pos.x, pos.z);
-        const edge = box.world(std.math.clamp(l.x, -box.w, box.w), std.math.clamp(l.y, -box.d, box.d));
+        const edge = box.closestXZ(pos.x, pos.z);
         const face = v(edge.x, pos.y, edge.y);
         const gap = distXZ(pos, face);
         if (gap > best or !clearTorso(pos, face.add(calc.dirXZ(face, pos).scale(arena.touch_eps)), area)) continue;

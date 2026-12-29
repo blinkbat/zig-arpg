@@ -150,6 +150,7 @@ pub const Slap = struct {
     end: f32,
 
     pub const duration = 0.135;
+    pub const radius = 0.235;
     pub const beats = [_]Slap{
         .{ .side = -1, .end = 0.44 },
         .{ .side = 1, .end = 0.72 },

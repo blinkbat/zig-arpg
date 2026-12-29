@@ -436,6 +436,13 @@ pub const Look = struct {
         return if (l.generating and l.model.leafy()) .leaf_spray else null;
     }
 
+    const whole_plant = "View whole plant";
+    const leaf_spray = "Inspect leaf spray";
+
+    pub fn sprayLabel(l: *const Look) [:0]const u8 {
+        return if (l.shoot_detail) whole_plant else leaf_spray;
+    }
+
     fn toggleTuning(l: *Look, input: MenuInput) void {
         if (!input.tune) return;
         l.tuning = !l.tuning;
@@ -730,13 +737,11 @@ pub const Look = struct {
         l.drawFooter(font, view, if (l.opponent() != null) "Back to map" else "Back to the map", hover);
         if (l.previewActionOf()) |action| {
             if (action == .clip) hover.offer(previewAction(view), "Cycle through the hero’s animations in this preview.");
-            const whole_plant = "View whole plant";
-            const leaf_spray = "Inspect leaf spray";
             const action_text = text_format.Format("{s}  >", .{@max(text_format.longest(Clip, Clip.name), whole_plant.len, leaf_spray.len)});
             var buf: action_text.Buffer = undefined;
             const name = switch (action) {
                 .clip => l.clip.name(),
-                .leaf_spray => if (l.shoot_detail) whole_plant else leaf_spray,
+                .leaf_spray => l.sprayLabel(),
             };
             const label = action_text.print(&buf, .{name});
             button(font, previewAction(view), label, ui.tileColors(true), Size.button);

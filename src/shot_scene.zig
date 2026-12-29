@@ -32,6 +32,11 @@ pub const storm: @import("weather.zig").Weather = .{ .phase = .storm, .age = 30,
 pub fn rainCloseUp(target: V) rl.Camera3D {
     return lookFrom(target.add(v(2.8, 3.2, 4.8)), target, 4.5);
 }
+
+pub fn scavengerCloseUp(pos: V) rl.Camera3D {
+    return lookFrom(pos.add(v(5.6, 2.2, 2.4)), pos.add(v(0, 1.45, 0.3)), 3.4);
+}
+
 pub const harness_ticks = sim_time.ticksOf(5);
 
 pub fn waitFor(g: *sim.Game, area: *arena.Arena, context: anytype, comptime done: anytype, comptime timeout: anytype) @TypeOf(timeout)!void {
@@ -150,6 +155,24 @@ pub fn imageHash(frame: rl.Image) u64 {
 
 pub fn fixtureSpawn(kind: arena.FoeKind, area: *arena.Arena) !usize {
     return area.firstSpawn(kind) orelse error.FixtureMissingFoe;
+}
+
+pub fn placeSoloFoe(g: *sim.Game, kind: arena.FoeKind, area: *arena.Arena) !*foe_model.Foe {
+    const slot = try fixtureSpawn(kind, area);
+    g.placeFoes(area.spawns()[slot..][0..1], area);
+    return &g.foes[0];
+}
+
+test "solo captures isolate the requested foe from a mixed fixture" {
+    var map = try @import("map_format.zig").parse("version: 9\nat: pib 3 0 0\nat: split_morel 0 0 0\n");
+    defer map.deinit();
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    var g = freshScene(area, false);
+    defer g.deinit();
+    const foe = try placeSoloFoe(&g, .split_morel, area);
+    try std.testing.expect(foe == &g.foes[0] and foe.kind == .split_morel and g.foes[1].hp == 0);
+    try std.testing.expectError(error.FixtureMissingFoe, placeSoloFoe(&g, .corruptor, area));
 }
 
 pub fn prepareCentipede(g: *sim.Game, area: *arena.Arena) !*foe_model.Foe {

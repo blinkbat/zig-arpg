@@ -167,9 +167,10 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
     const body_frame = frameOf(f);
     const scale = body_frame.scale;
     const before = f.attackProgress();
-    const old = Pose.of(f, 0).fists();
-    f.timer -= tick;
-    const t = f.attackProgress();
+    const next = f.timer - tick;
+    const t = f.attackProgressAt(next);
+    const previous = if (move != .pound and t >= move.commit()) Pose.of(f, 0).fists() else null;
+    f.timer = next;
     if (before < move.commit()) f.turnTo(prey.pos, if (move.heavy()) 2.6 else 4.2);
     const drive = calc.ease(t, 0.35, 0.95) - calc.ease(before, 0.35, 0.95);
     const room = @max(0, calc.distXZ(f.pos, prey.pos) - body_frame.girth() - prey.radius);
@@ -186,7 +187,7 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
             .hit = if (caught) f.hitOf(attack, calc.faceToward(f.pos, prey.pos, f.face)) else null,
         };
     }
-    if (t < move.commit()) return .{};
+    const old = previous orelse return .{};
     const arm = move.side().?;
     const now = Pose.of(f, 0).fists()[arm];
     defer @import("game_props.zig").sweep(effects, area, f.pos, old[arm], now, body_frame.fist());

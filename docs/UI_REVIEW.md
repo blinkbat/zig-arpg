@@ -50,7 +50,7 @@
 | [Change gear during a charge](../src/character_view.zig), test "a drawn bow locks equipment through release" | The Tome allows inspection and refuses equipment changes during the shot. |
 | [Edit one weapon](../src/equipment_view.zig), test "choosing a slot edits that weapon without switching hands" | Editing the second right-hand slot leaves both held weapons alone. |
 | [Wear armor](../src/equipment_view.zig), test "found armor goes on and comes off through its own slot, and the preview matches the result" | Each slot offers only its own pieces and the previewed total is the one you get. |
-| [Wear rings](../src/equipment_view.zig), test "found rings go in any ring slot, move instead of doubling, and the preview matches the hero" | Any ring fits any ring slot, is worn once, and the previewed attributes are the ones you get. |
+| [Wear rings](../src/equipment_view.zig), test "found rings move between open slots without doubling and the preview matches the hero" | Any ring fits any ring slot, is worn once, and the previewed attributes are the ones you get. |
 | [Preview damage](../src/equipment_view.zig), test "equipment previews use the same damage as each attack" | Check both attacks against the combat calculation before rounding for display. |
 | [Change the left hand](../src/equipment_view.zig), test "off-hand damage comparisons reflect the heavy attack available on each loadout" | Compare only attacks available with the selected gear. |
 | [Inspect the grid](../src/equipment_view.zig), test "hand pairs have a wider gap and headings clear the previous row" | Hand pairs, row headings and ring numerals stay legible. |

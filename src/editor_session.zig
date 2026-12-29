@@ -101,12 +101,6 @@ test "saving only looks preserves the on-disk map, and discard restores the last
     try session.discard(saved);
     try std.testing.expectEqualStrings(map_bundle.fixtureName("saved"), session.editor.name.constSlice());
     try std.testing.expectEqual(@as(f32, 28), session.editor.map.floor_w);
-    var backdrop = world.World{ .floor_w = 48 };
-    defer backdrop.deinit();
-    try session.refreshSaved(&backdrop, map_bundle.fixtureName("other"));
-    try std.testing.expectEqual(@as(f32, 48), backdrop.floor_w);
-    try session.refreshSaved(&backdrop, map_bundle.fixtureName("saved"));
-    try std.testing.expectEqual(@as(f32, 28), backdrop.floor_w);
 }
 
 test "a map saved by another session before the first save prompts for a new name" {
@@ -287,6 +281,22 @@ test "editor fight can start with every placeable enemy including bosses" {
     }
 }
 
+test "leaving an isolated Look follows the same selected placement again" {
+    var s = Session.init(null);
+    defer s.deinit();
+    const id = try s.editor.place(.{ .kind = .pib, .x = 4, .z = 0 });
+    s.editor.select(id, false);
+    s.syncSelection();
+    s.look.setIsolated(true);
+    s.look.selectModel(.fire_imp);
+    s.syncSelection();
+    try std.testing.expectEqual(.fire_imp, s.look.model);
+    s.look.setIsolated(false);
+    s.syncSelection();
+    try std.testing.expectEqual(.pib, s.look.model);
+    try std.testing.expect(s.look.wearer(&s.editor) != null);
+}
+
 test "editor fight retries a lone foe and returns to the same preview, selection and undo" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -318,6 +328,17 @@ test "editor fight retries a lone foe and returns to the same preview, selection
         g.state = .dead;
         _ = try s.update(&renderer, undefined, undefined, undefined, size, 0, .{ .restart = true }, undefined, area);
         try std.testing.expect(g.foes[0].kind == kind and g.foes[0].hp > 0 and g.state != .dead);
+        const arrows = g.traveler.arrows;
+        g.traveler.arrows = 0;
+        g.state = .dead;
+        g.death_age = sim.fall_time + sim.death_hold;
+        _ = try s.update(&renderer, undefined, undefined, undefined, size, 0, .{}, undefined, area);
+        try std.testing.expect(s.travel.busy());
+        for (0..2) |_| _ = try s.update(&renderer, undefined, undefined, undefined, size, 1, .{}, undefined, area);
+        try std.testing.expect(s.travel.busy() and g.state == .playing and g.foes[0].state == .chase);
+        try std.testing.expectEqual(arrows, g.traveler.arrows);
+        _ = try s.update(&renderer, undefined, undefined, undefined, size, 1, .{}, undefined, area);
+        try std.testing.expect(!s.travel.busy());
         _ = try s.update(&renderer, undefined, undefined, undefined, size, 0, .{ .menu = .{ .pause = true } }, undefined, area);
         try std.testing.expect(s.fight == null and s.playtest == null and s.look.isolated == isolated);
         try std.testing.expectEqual(editor_scenery, renderer.grove.world.placements.items.ptr);
@@ -749,13 +770,6 @@ pub const Session = struct {
         s.saved_name = s.editor.name;
     }
 
-    pub fn refreshSaved(s: *const Session, map: *world.World, name: []const u8) !void {
-        if (!map_files.sameName(s.saved_name.constSlice(), name)) return;
-        const next = try s.saved_map.clone();
-        map.deinit();
-        map.* = next;
-    }
-
     fn discard(s: *Session, saved: Looks) !void {
         s.editor.reset(try s.saved_map.clone(), s.saved_name.constSlice());
         s.draft = saved;
@@ -912,6 +926,12 @@ pub const Session = struct {
         try capture_image.saveScreen(name);
     }
 
+    fn syncSelection(s: *Session) void {
+        if (s.look.isolated) {
+            s.followed = null;
+        } else if (s.editor.lead() != s.followed) s.followSelection();
+    }
+
     pub fn followSelection(s: *Session) void {
         s.followed = s.editor.lead();
         const first = s.followed orelse return;
@@ -926,6 +946,11 @@ pub const Session = struct {
         if (s.playtest != null and s.panel.prompt == null) {
             const g = &s.playtest.?;
             const root = s.playtestRoot();
+            if (s.fight != null and s.travel.busy()) {
+                if (s.travel.curtain.step(dt)) s.resetFight(renderer, area);
+                s.driver.pause(g);
+                return false;
+            }
             if (s.travel.step(g, dt, s.playtest_phase, root, s.editor.name.constSlice(), s.editor.store, renderer, area) or
                 play_view.advanceModal(g, s.travel.map(root), &s.shelf.library, frame, size, dt, .{ .overlays = s.character == null }, area))
             {
@@ -1038,7 +1063,7 @@ pub const Session = struct {
                 .session => |r| if (try s.handle(r, context, area)) return true,
             }
         }
-        if (s.editor.lead() != s.followed) s.followSelection();
+        s.syncSelection();
         s.look_idle = if (look_changed) 0 else s.look_idle + dt;
         if (!s.look.dragging() and !s.panel.adjustingLiquid() and s.look_idle > editor.settle_seconds) try s.editor.bankLooks();
         if (s.playtest == null) try s.view.frame(&s.editor, renderer, s.draft, dt, area);

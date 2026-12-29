@@ -141,17 +141,19 @@ test "an enemy swing breaks a crate without hitting the traveler" {
     var map = world.World{};
     defer map.deinit();
     _ = try map.add(.{ .kind = .crate, .x = 0, .z = -2 });
-    const area = try arena.Arena.loaded(&map);
-    defer area.destroy();
-    var g = fixture.loneFoe(.pib, 3, area);
-    defer g.deinit();
-    const f = &g.foes[0];
-    f.face = forward;
-    f.windUp(0);
-    f.timer = @import("sim_time.zig").tick;
-    const hp = g.traveler.hp;
-    @import("game_foes.zig").advanceFoe(&g, f, area);
-    try expect(area.fragile()[0].broken and g.traveler.hp == hp);
+    for ([_]@import("foe.zig").FoeKind{ .pib, .fungal_devourer }) |kind| {
+        const area = try arena.Arena.loaded(&map);
+        defer area.destroy();
+        var g = fixture.loneFoe(kind, 3, area);
+        defer g.deinit();
+        const f = &g.foes[0];
+        f.face = forward;
+        f.windUp(0);
+        f.timer = @import("sim_time.zig").tick;
+        const hp = g.traveler.hp;
+        @import("game_foes.zig").advanceFoe(&g, f, area);
+        try expect(area.fragile()[0].broken and g.traveler.hp == hp);
+    }
 }
 
 test "an arrow breaks the rack that stops its first step" {
@@ -203,6 +205,7 @@ test "a crushing blow stops at the rack it breaks" {
         .{ .kind = .fungal_oaf, .rack = 0.9, .hero = 1.9 },
         .{ .kind = .fungal_warden, .rack = 1.7, .hero = 2.7 },
         .{ .kind = .great_twinned_toad, .rack = 1.5, .hero = 2.05 },
+        .{ .kind = .fungal_devourer, .rack = 1.1, .hero = 1.7 },
     }) |case| for ([_]?Kind{ null, .weapon_rack, .wall }) |cover| {
         var map = world.World{};
         defer map.deinit();
@@ -219,6 +222,7 @@ test "a crushing blow stops at the rack it breaks" {
             .sporeling => f.windUpMove(sporeling.Move, .bonk),
             .fungal_oaf => f.windUpMove(brawler.Move, .pound),
             .fungal_warden => f.windUpMove(@import("fungal_warden.zig").Move, .slaps),
+            .fungal_devourer => f.windUpMove(@import("fungal_devourer.zig").Move, .inhale),
             else => f.windUpMove(toad.Move, .second_slam),
         }
         f.timer = @import("sim_time.zig").tick;

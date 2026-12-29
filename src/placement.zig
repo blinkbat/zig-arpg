@@ -102,7 +102,7 @@ pub const Kind = enum(u8) {
     floor_crystals,
     wall_crystals,
     corruptor,
-    brain_mushroom,
+    split_morel,
     fungal_warden,
     fungal_oaf,
     fungal_ravager,
@@ -129,6 +129,7 @@ pub const Kind = enum(u8) {
     huddled_skeleton,
     lying_skeleton,
     pointing_skeleton,
+    fungal_devourer,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 

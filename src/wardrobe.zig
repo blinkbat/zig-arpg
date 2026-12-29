@@ -165,7 +165,8 @@ pub const Model = enum {
     floor_crystals,
     wall_crystals,
     corruptor,
-    brain_mushroom,
+    split_morel,
+    fungal_devourer,
     fungal_warden,
     fungal_oaf,
     fungal_ravager,
@@ -219,7 +220,8 @@ pub const Model = enum {
             .mimic => "Mimic",
             .quayside_scavenger => "Quayside Scavenger",
             .corruptor => "Murkwater Corruptor",
-            .brain_mushroom => "Brain Mushroom",
+            .split_morel => "Split Morel",
+            .fungal_devourer => "Fungal Devourer",
             .fungal_warden => "Fungal Warden",
             .fungal_oaf => "Fungal Oaf",
             .fungal_ravager => "Fungal Ravager",
@@ -400,7 +402,8 @@ pub const Model = enum {
             .dragonfly => &.{ .dragonfly_body, .dragonfly_wings },
             .rat => &.{.fur},
             .corruptor => &.{ .corruptor_skin, .corruptor_bulbs },
-            .brain_mushroom => &.{ .brain_folds, .brain_skull, .brain_flesh, .brain_eyes, .brain_shrooms },
+            .fungal_devourer => &.{ .devourer_hood, .devourer_brain, .devourer_gills, .devourer_roots, .devourer_eyes },
+            .split_morel => &.{ .morel_folds, .morel_skull, .morel_flesh, .morel_eyes, .morel_shrooms },
             .fungal_warden => &.{ .neruj_cap, .neruj_spots, .neruj_gills, .neruj_flesh, .neruj_fringe, .neruj_crystal, .neruj_eyes, .neruj_spores },
             .fungal_oaf => &.{ .oaf_cap, .oaf_gills, .oaf_flesh },
             .fungal_ravager => &.{ .ravager_cap, .ravager_flesh },
@@ -670,11 +673,16 @@ pub const Part = enum {
     wall_shard,
     corruptor_skin,
     corruptor_bulbs,
-    brain_folds,
-    brain_skull,
-    brain_flesh,
-    brain_eyes,
-    brain_shrooms,
+    devourer_hood,
+    devourer_brain,
+    devourer_gills,
+    devourer_roots,
+    devourer_eyes,
+    morel_folds,
+    morel_skull,
+    morel_flesh,
+    morel_eyes,
+    morel_shrooms,
     neruj_cap,
     neruj_spots,
     neruj_gills,
@@ -960,11 +968,16 @@ pub const Part = enum {
             .lantern_claws => "Claws",
             .lantern_tail => "Tail",
             .corruptor_skin => "Skin",
-            .brain_folds => "Brain",
-            .brain_skull => "Skull",
-            .brain_flesh => "Flesh",
-            .brain_eyes => "Eyes",
-            .brain_shrooms => "Exploding mushrooms",
+            .devourer_hood => "Hood",
+            .devourer_brain => "Brain",
+            .devourer_gills => "Gills",
+            .devourer_roots => "Roots",
+            .devourer_eyes => "Eyes",
+            .morel_folds => "Brain",
+            .morel_skull => "Skull",
+            .morel_flesh => "Flesh",
+            .morel_eyes => "Eyes",
+            .morel_shrooms => "Exploding mushrooms",
             .neruj_cap => "Cap",
             .neruj_spots => "Bumps",
             .neruj_gills => "Gills",
@@ -1093,12 +1106,12 @@ pub const Part = enum {
     }
 
     pub fn staged(p: Part) bool {
-        return p.fogDoor() or p.stool() or p == .neruj_spores or p == .shambler_spores or p == .brain_shrooms or p == .ladder_iron;
+        return p.fogDoor() or p.stool() or p == .neruj_spores or p == .shambler_spores or p == .morel_shrooms or p == .ladder_iron;
     }
 
     pub fn colorOnly(p: Part) bool {
         return switch (p) {
-            .pickup_glow, .rest_crystal, .rest_glow, .bud_crystal, .bud_stem, .bud_motes, .lantern_eyes, .lantern_bulbs, .larva_eyes, .corruptor_bulbs, .brain_eyes, .brain_shrooms, .neruj_crystal, .neruj_eyes, .neruj_spores, .shambler_spores => true,
+            .pickup_glow, .rest_crystal, .rest_glow, .bud_crystal, .bud_stem, .bud_motes, .lantern_eyes, .lantern_bulbs, .larva_eyes, .corruptor_bulbs, .morel_eyes, .morel_shrooms, .neruj_crystal, .neruj_eyes, .neruj_spores, .shambler_spores => true,
             else => false,
         };
     }
@@ -1270,11 +1283,16 @@ pub const Part = enum {
             .shambler_shelf => 0x80593d,
             .shambler_spores => 0xff5f86,
             .corruptor_bulbs => 0xe9f58c,
-            .brain_folds => 0x703626,
-            .brain_skull => 0xd9cda9,
-            .brain_flesh => 0xc9b48c,
-            .brain_eyes => 0x7dffd8,
-            .brain_shrooms => Part.neruj_crystal.pigment(),
+            .devourer_hood => 0xe3c594,
+            .devourer_brain => 0xab688a,
+            .devourer_gills => 0x479c96,
+            .devourer_roots => 0xb58b61,
+            .devourer_eyes => 0xffb339,
+            .morel_folds => 0xd45b45,
+            .morel_skull => 0xe3bb87,
+            .morel_flesh => 0xc1996e,
+            .morel_eyes => 0x9cffce,
+            .morel_shrooms => Part.neruj_crystal.pigment(),
             .lantern_hole => 0x4b3c30,
             .larva_shell => 0x71838a,
             .larva_head => 0xb8b29a,
@@ -1404,7 +1422,7 @@ pub const Part = enum {
             .neruj_cap => 96,
             .oaf_cap, .ravager_cap, .shambler_cap => 72,
             .corruptor_skin => 148,
-            .brain_folds => 118,
+            .morel_folds => 118,
             .imp_horns => 56,
             .dragonfly_body => 140,
             .dragonfly_wings => 96,
@@ -1453,7 +1471,7 @@ pub const Part = enum {
             .hat => m.pattern = .ash,
             .coat => m.pattern = .peat,
             .cape => m.pattern = .moss,
-            .corruptor_skin, .brain_folds, .neruj_cap, .oaf_cap, .ravager_cap, .shambler_cap, .toad_skin, .toad_heads, .toad_warts => {
+            .corruptor_skin, .morel_folds, .neruj_cap, .oaf_cap, .ravager_cap, .shambler_cap, .toad_skin, .toad_heads, .toad_warts => {
                 m.pattern = .mottled;
                 m.variance = 43;
             },
@@ -1465,7 +1483,7 @@ pub const Part = enum {
                 m.pattern = .pebbles;
                 m.variance = 24;
             },
-            .snail_flesh, .snail_shell, .snail_spines, .centipede_shell, .centipede_legs, .centipede_pincers, .lantern_head, .lantern_antennae, .lantern_thorax, .lantern_body, .lantern_legs, .lantern_claws, .lantern_tail, .lantern_hole, .larva_shell, .larva_head, .larva_lip, .larva_teeth, .larva_legs, .neruj_gills, .neruj_flesh, .neruj_fringe, .brain_skull, .brain_flesh, .oaf_gills, .oaf_flesh, .ravager_flesh, .shambler_gills, .shambler_shelf => {
+            .snail_flesh, .snail_shell, .snail_spines, .centipede_shell, .centipede_legs, .centipede_pincers, .lantern_head, .lantern_antennae, .lantern_thorax, .lantern_body, .lantern_legs, .lantern_claws, .lantern_tail, .lantern_hole, .larva_shell, .larva_head, .larva_lip, .larva_teeth, .larva_legs, .neruj_gills, .neruj_flesh, .neruj_fringe, .morel_skull, .morel_flesh, .devourer_hood, .devourer_roots, .devourer_gills, .devourer_brain, .devourer_eyes, .oaf_gills, .oaf_flesh, .ravager_flesh, .shambler_gills, .shambler_shelf => {
                 m.pattern = .ash;
                 m.variance = 32;
             },
@@ -1667,24 +1685,27 @@ pub const cover_looks = std.EnumArray(terrain.Cover, CoverLook).init(.{
     .dark_fungal_dirt = .{ .edge_scale = .{ 6, 8 }, .pattern = .mottled, .variance = 94, .smoothness = 153, .size = 111 },
 });
 
-pub const part_models = blk: {
+pub const part_models = part_layout.owners;
+const part_layout = blk: {
     @setEvalBranchQuota(10_000);
     var owners = std.EnumArray(Part, Model).initUndefined();
+    var slots = std.EnumArray(Part, u8).initUndefined();
     var assigned = std.EnumSet(Part).initEmpty();
     for (std.enums.values(Model)) |model| {
         for (model.parts(), 0..) |part, slot| {
             if (assigned.contains(part)) {
                 if (model != .mimic) @compileError("editable part belongs to multiple models");
-                if (std.mem.indexOfScalar(Part, owners.get(part).parts(), part).? != slot)
+                if (slots.get(part) != slot)
                     @compileError("shared part must use its original fitting slot");
                 continue;
             }
             owners.set(part, model);
+            slots.set(part, @intCast(slot));
             assigned.insert(part);
         }
     }
     if (assigned.count() != std.meta.fields(Part).len) @compileError("editable part is missing its model");
-    break :blk owners;
+    break :blk .{ .owners = owners, .slots = slots };
 };
 
 pub const first_cloth_band: u8 = 1;
@@ -2291,7 +2312,7 @@ pub const max_tailored_parts = blk: {
 };
 
 fn partIndex(part: Part) usize {
-    return std.mem.indexOfScalar(Part, part_models.get(part).parts(), part).?;
+    return part_layout.slots.get(part);
 }
 
 // One Tailor per part in Model.parts order.
@@ -2339,7 +2360,7 @@ pub const Fitting = struct {
 
     // Fog occupies UVs, so alpha encodes the cut. Top values select model defaults.
     pub fn solidAlpha(f: Fitting, part: Part) u8 {
-        return f.cutOf(part) orelse uncutAlphaOf(part);
+        return f.cutOf(part) orelse solid_alphas.get(part).?;
     }
 };
 
@@ -2348,9 +2369,11 @@ pub const Cut = struct { part: Part, tailor: Tailor };
 pub const uncut_alpha: u8 = std.math.maxInt(u8);
 pub const solid_parts = [_]Part{ .stone, .rock, .boulder_rock, .calcite, .ledge_stone, .basalt, .column_basalt, .row_basalt, .trio_basalt, .stubs_basalt, .spar, .crown_spar, .cluster_spar, .ridge_spar, .wagon_timber, .wagon_paint, .wagon_wheels, .wagon_iron, .wagon_canvas, .wagon_cloth, .wagon_goods, .wagon_brass, .tent_canvas, .tent_hem, .tent_poles, .tent_rope, .tent_bedding, .pier_stone, .wall_stone, .gate_stone };
 
-fn uncutAlphaOf(part: Part) u8 {
-    return uncut_alpha - @as(u8, @intCast(std.mem.indexOfScalar(Part, &solid_parts, part).?));
-}
+const solid_alphas = blk: {
+    var alphas = std.EnumArray(Part, ?u8).initFill(null);
+    for (solid_parts, 0..) |part, i| alphas.set(part, uncut_alpha - @as(u8, @intCast(i)));
+    break :blk alphas;
+};
 pub const cut_band_start: Band = eye_glow_band + 1;
 pub const max_cuts = 199;
 

@@ -138,7 +138,7 @@ pub const Navigation = struct {
         var best = std.math.inf(f32);
         var candidates = layout.treesNear(from, target, actor_radius);
         while (candidates.next()) |i| {
-            if (arena_bits.isSet(&layout.buried_trunks.masks, i)) continue;
+            if (arena_bits.isSet(&layout.buried_trunks, i)) continue;
             const t = layout.trees.constSlice()[i];
             if (!crossesTrunk(from, target, t)) continue;
             const d = distSquaredXZ(from, v(t.x, 0, t.z));
@@ -295,7 +295,7 @@ fn clearWalk(c: *const Layout, a: V, b: V, stance: arena.Stance, radius: f32, ru
         }
 
         fn hit(check: @This(), i: usize) bool {
-            if (check.level_only and arena_bits.isSet(&check.layout.uneven_ruin_blocks.masks, i)) return false;
+            if (check.level_only and arena_bits.isSet(&check.layout.uneven_ruin_blocks, i)) return false;
             const box = check.layout.blocks.constSlice()[i];
             return crossesBox(check.from, check.to, box, check.radius) and check.stance.meets(box.top, box.x, box.z);
         }
@@ -417,7 +417,7 @@ fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V
     if (c.uneven_ruins.count() == 0) return null;
     var nearby_ruins = c.ruinsNear(a, b, radius);
     while (nearby_ruins.next()) |i| {
-        if (!arena_bits.isSet(&c.uneven_ruins.masks, i)) continue;
+        if (!arena_bits.isSet(&c.uneven_ruins, i)) continue;
         const ruin = &c.ruins.constSlice()[i];
         const box = ruin.bounds;
         var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;

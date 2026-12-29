@@ -33,7 +33,7 @@ const Curtain = struct {
     phase: enum { open, closing, opening } = .open,
     progress: f32 = 0,
 
-    fn step(c: *Curtain, dt: f32) bool {
+    pub fn step(c: *Curtain, dt: f32) bool {
         switch (c.phase) {
             .open => {},
             .closing => {
@@ -157,14 +157,12 @@ pub const Returns = struct {
         }
     }
 
-    pub fn renameMap(links: *Returns, before: []const u8, after: []const u8) bool {
-        var changed = false;
-        if (links.map_start) |*back| changed = map_files.follow(&back.map, before, after);
+    pub fn renameMap(links: *Returns, rename: *map_names.Rename) void {
+        if (links.map_start) |*back| _ = rename.follow(&back.map);
         for (&links.doors.items) |*entry| {
             const route = if (entry.*) |*route| route else break;
-            if (map_files.follow(&route.source.map, before, after)) changed = true;
+            _ = rename.follow(&route.source.map);
         }
-        return changed;
     }
 
     pub fn valid(links: *const Returns) bool {
@@ -216,16 +214,11 @@ pub const ReturnMap = struct {
     map: map_names.Name,
     links: Returns,
 
-    pub fn renameMap(entry: *ReturnMap, before: []const u8, after: []const u8) bool {
-        const named = map_files.follow(&entry.map, before, after);
-        return entry.links.renameMap(before, after) or named;
-    }
-
     pub fn valid(entry: *const ReturnMap) bool {
         return map_names.validName(entry.map) and entry.links.valid();
     }
 
-    fn find(entries: []const ReturnMap, name_: []const u8) ?*const Returns {
+    pub fn find(entries: []const ReturnMap, name_: []const u8) ?*const Returns {
         for (entries) |*entry| if (map_files.sameName(entry.map.constSlice(), name_)) return &entry.links;
         return null;
     }
@@ -241,6 +234,7 @@ pub const Travel = struct {
     route_cache: ?struct { owner: *Parked, routes: Routes } = null,
     root_returns: Returns = .{},
     pending_returns: []const ReturnMap = &.{},
+    pending_maps: @import("save_slots.zig").OtherMaps = .{},
     last_crystal: ?struct { visit: ?*Visit } = null,
     message_left: f32 = 0,
 
@@ -250,6 +244,7 @@ pub const Travel = struct {
         t.visits.deinit(allocator);
         if (t.root_game) |state| state.destroy();
         allocator.free(t.pending_returns);
+        t.pending_maps.deinit();
         t.* = .{};
     }
 
@@ -526,6 +521,8 @@ pub const Travel = struct {
         errdefer allocator.destroy(state);
         const next_state = next_slot.*;
         const next_map = mapOf(next, root);
+        const checkpoint = if (next_state == null and next != null) t.pending_maps.find(next.?.name.constSlice()) else null;
+        const restored = if (checkpoint) |saved| try saved.layoutProgress(next_map) else null;
         const cuts = area.cuts().*;
         const start = area.heroStart();
         const progress = area.layoutProgress();
@@ -539,7 +536,7 @@ pub const Travel = struct {
             .landing = if (arrival == .seat) arrival.seat else null,
             .retained = if (next_state) |saved| &saved.cuts else null,
             .door = if (arrival == .passage) arrival.passage else null,
-            .progress = if (next_state) |saved| &saved.progress else null,
+            .progress = if (next_state) |saved| &saved.progress else if (restored) |*layout| layout else null,
             .routes = .{ .returning = returning, .departing = &departing },
         }, area);
         state.* = .{ .game = g.*, .cuts = cuts, .start = start, .progress = progress };
@@ -553,6 +550,9 @@ pub const Travel = struct {
             g.* = saved.game;
             next_slot.* = null;
             allocator.destroy(saved);
+        } else if (checkpoint) |saved| {
+            saved.enter(g, next_map, area);
+            t.pending_maps.forget(saved);
         } else g.reset(area);
         g.takeTraveler(&state.game);
         state.game.traveler.bud = null;

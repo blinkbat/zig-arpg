@@ -167,6 +167,10 @@ pub fn clearTorso(from: V, to: V, area: *arena.Arena) bool {
     return area.clearStrike(torso(from), torso(to));
 }
 
+pub fn clearLevelTorso(from: V, to: V, area: *arena.Arena) bool {
+    return sameLevel(from, to) and clearTorso(from, to, area);
+}
+
 pub fn acrossMist(from: V, to: V, area: *const arena.Arena) bool {
     return area.crossesMist(torso(from), torso(to));
 }

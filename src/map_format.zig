@@ -593,7 +593,12 @@ fn parseRow(grid: anytype, tokens: *std.mem.TokenIterator(u8, .any), width: usiz
 fn parsePlacement(tokens: *std.mem.TokenIterator(u8, .any), file_version: u32) ParseError!Placement {
     const tag = tokens.next() orelse return error.MissingValue;
     const old_brawler = std.mem.eql(u8, tag, retired_brawler.tag);
-    const kind = if (old_brawler) try retired_brawler.kindOf(tokens.*) else lootTag(Kind, tag) orelse return error.UnknownKind;
+    const kind: Kind = if (old_brawler)
+        try retired_brawler.kindOf(tokens.*)
+    else if (std.mem.eql(u8, tag, retired_brawler.morel_tag))
+        .split_morel
+    else
+        lootTag(Kind, tag) orelse return error.UnknownKind;
     var p = Placement{
         .kind = kind,
         .x = try std.fmt.parseFloat(f32, try nextNumber(tokens)),

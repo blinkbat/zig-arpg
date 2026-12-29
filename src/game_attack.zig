@@ -28,6 +28,7 @@ const Charge = hero_action.Charge;
 const Contact = foe_model.Contact;
 const Foe = foe_model.Foe;
 const CurrentAction = game.CurrentAction;
+const Dust = @import("foe_ai.zig").Dust;
 const Feedback = combat.Feedback;
 const HitEffect = combat.HitEffect;
 const Input = hero_action.Input;
@@ -50,6 +51,16 @@ const trail_ticks = game.trail_ticks;
 const turnToward = calc.turnToward;
 const v = V.init;
 const zero = calc.zero;
+
+const RollScuff = struct { at: f32, dust: Dust };
+const roll_trail = Dust{ .count = 5, .splash = 0.6, .speed = 0.8, .size = 0.8, .haze = 3 };
+pub const roll_scuffs = [_]RollScuff{
+    .{ .at = 0, .dust = .{ .count = 12, .splash = 0.9, .speed = 1, .size = 0.9, .haze = 6 } },
+    .{ .at = 0.2, .dust = roll_trail },
+    .{ .at = 0.4, .dust = roll_trail },
+    .{ .at = 0.6, .dust = roll_trail },
+    .{ .at = hero_action.roll_landing, .dust = .{ .count = 8, .splash = 0.8, .speed = 0.9, .size = 0.9, .haze = 5 } },
+};
 
 pub fn cost(hero: *const Traveler, action: Action, item: Weapon) f32 {
     if (action.weight(item)) |w| return w.cost;
@@ -82,7 +93,6 @@ pub fn startWith(g: *Game, action: Action, item: Weapon, left: bool, charge: ?Ch
     if (action == .roll) {
         g.compact_body = true;
         g.current.roll_heading = g.face;
-        g.fx.burst(.dust, g.pos, offset(zero, g.face, -1), 8, 0.55);
     }
 }
 
@@ -128,6 +138,9 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
     const progress = g.actionProgress();
     switch (g.current.action) {
         .roll => {
+            if (g.fall == 0) for (roll_scuffs) |scuff| {
+                if (before <= scuff.at and progress > scuff.at) scuff.dust.kick(g.pos, g.current.roll_heading.negate(), 1, &g.fx, area);
+            };
             const exit = calc.ease(progress, 0.27, roll_exit_end);
             const stride = input.moveVelocity(.{
                 .guarding = g.canGuard() and input.guardActive(),
@@ -300,7 +313,7 @@ pub fn landWeaponHit(g: *Game, index: usize, effect: HitEffect, damage: f64, con
             spatter(&g.fx, f, contact, direction, weakness, spray, effect.spray_power);
             for (0..4) |_| g.fx.drip(contact.pos, 0.3, t.fluid);
         },
-        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .larva, .sporeling, .fire_imp, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => {
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .larva, .sporeling, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => {
             spatter(&g.fx, f, contact, direction, weakness, spray, effect.spray_power);
         },
     }
@@ -326,7 +339,7 @@ fn deflects(g: *Game, f: *Foe, direction: V, damage: f64, landed: Feedback, area
             }
             return true;
         },
-        .pib, .slime, .regal_slime, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .fire_imp, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => return false,
+        .pib, .slime, .regal_slime, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => return false,
     }
 }
 

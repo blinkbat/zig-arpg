@@ -165,6 +165,14 @@ pub const FogDoor = struct {
     const rows = 16;
     const layers = 3;
     const rise_speed = 0.45;
+    const lateral_drift = 0.05;
+
+    pub fn bounds(door: *const FogDoor) paper.Bounds {
+        const veil = door.at.fog.?;
+        const half = v(veil.half_width + lateral_drift, veil.height / 2, arena.Gate.Fog.half_depth);
+        const center = gateFixture(door.at).foot.add(v(0, half.y, 0));
+        return .ofBox(center.subtract(half), center.add(half));
+    }
 
     fn figure(door: FogDoor, mesh: *paper.Mesh) Figure {
         const at = door.at;
@@ -207,7 +215,7 @@ pub const FogDoor = struct {
                     const c = @sin(4.1 * x + 0.5 * lifted + 0.3 * clock + 1.9 * b + lag);
                     const swirl = 0.5 + 0.5 * (0.45 * a + 0.35 * b + 0.2 * c);
                     const wisp = swirl * swirl;
-                    const at = v(x + 0.05 * c, y, layer * depth * 0.7 + 0.08 * (1 - u * u) * b);
+                    const at = v(x + lateral_drift * c, y, layer * depth * 0.7 + 0.08 * (1 - u * u) * b);
                     const density = shown * edge(u, t, a, b) * (0.22 + 0.5 * wisp);
                     const light = 0.42 + 0.62 * wisp;
                     const color = paper.tint(wardrobe.hexColor(pigment, calc.toByte(density)), light);
@@ -370,7 +378,9 @@ test "fog door shows a moving veil on its own sight blocker and fades its shadow
             continue;
         }
         try std.testing.expect(!std.meta.eql(first, mesh.vertices.items[index].p));
+        const bounds = pose.bounds();
         for (mesh.vertices.items) |vertex| {
+            try std.testing.expect(bounds.contains(vertex.p));
             try std.testing.expectEqual(wardrobe.Part.fog_mist.band(), wardrobe.bandAt(vertex.uv.x));
             const density = vertex.anchor[2] - paper.shadow_anchor_offset;
             try std.testing.expect(density <= opacity + 0.00001);
@@ -584,7 +594,8 @@ pub const Actors = struct {
                 .sporeling => .{ .sporeling = @import("sporeling.zig").Pose.of(foe, g.time) },
                 .corruptor => .{ .corruptor = @import("corruptor.zig").Pose.of(foe, g.time, preview != null).onGround(ground) },
                 .fungal_shambler => .{ .fungal_shambler = @import("fungal_shambler.zig").Pose.of(foe, g.time) },
-                .brain_mushroom => .{ .brain_mushroom = @import("brain_mushroom.zig").Pose.of(foe, g.time) },
+                .fungal_devourer => .{ .fungal_devourer = @import("fungal_devourer.zig").Pose.of(foe, g.time) },
+                .split_morel => .{ .split_morel = @import("split_morel.zig").Pose.of(foe, g.time) },
                 .fungal_warden => .{ .fungal_warden = @import("fungal_warden.zig").Pose.of(foe, preview != null, g.time) },
                 inline .fungal_oaf, .fungal_ravager => |family| @unionInit(FoePose, @tagName(family), @import("fungal_brawler.zig").Pose.of(foe, g.time)),
                 .mimic => blk: {

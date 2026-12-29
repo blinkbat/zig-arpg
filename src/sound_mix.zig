@@ -44,6 +44,10 @@ pub fn readPcm(sample: i16) f32 {
     return float(sample) / pcm_peak;
 }
 
+pub fn quantize(v: f32) f32 {
+    return readPcm(pcmSample(v));
+}
+
 pub fn float(n: anytype) f32 {
     return @floatFromInt(n);
 }
@@ -61,12 +65,15 @@ pub fn amp(d: f32) f32 {
 }
 
 pub const Style = struct {
+    const low_pass_off = 20000;
+    const gate_off = -80;
+
     gain: f32 = 0,
     fade_in: f32 = 3,
     fade_out: f32 = 7,
     high_pass: f32 = 0,
-    low_pass: f32 = 20000,
-    gate: f32 = -80,
+    low_pass: f32 = low_pass_off,
+    gate: f32 = gate_off,
     compress: f32 = 0,
     drive: f32 = 0,
     echo: f32 = 0,
@@ -104,12 +111,21 @@ pub const Style = struct {
     const k = Knob.knob;
     pub const gain_knob = k(.gain, "Gain", -36, 36, 0.5, "dB");
     pub const knobs = [_]Knob{
-        gain_knob,                                   k(.fade_in, "Fade in", 0, 1000, 1, "ms"),       k(.fade_out, "Fade out", 0, 2000, 1, "ms"),
-        k(.high_pass, "Low cut", 0, 2000, 10, "Hz"), k(.low_pass, "High cut", 200, 20000, 50, "Hz"), k(.gate, "Noise gate", -80, -15, 1, "dB"),
-        k(.compress, "Compressor", 0, 100, 1, "%"),  k(.drive, "Drive", 0, 100, 1, "%"),             k(.echo, "Echo", 0, 85, 1, "%"),
-        k(.delay, "Delay", 20, 800, 1, "ms"),        k(.room, "Room", 0, 100, 1, "%"),               k(.tremolo, "Tremolo", 0, 100, 1, "%"),
+        gain_knob,                                   k(.fade_in, "Fade in", 0, 1000, 1, "ms"),              k(.fade_out, "Fade out", 0, 2000, 1, "ms"),
+        k(.high_pass, "Low cut", 0, 2000, 10, "Hz"), k(.low_pass, "High cut", 200, low_pass_off, 50, "Hz"), k(.gate, "Noise gate", gate_off, -15, 1, "dB"),
+        k(.compress, "Compressor", 0, 100, 1, "%"),  k(.drive, "Drive", 0, 100, 1, "%"),                    k(.echo, "Echo", 0, 85, 1, "%"),
+        k(.delay, "Delay", 20, 800, 1, "ms"),        k(.room, "Room", 0, 100, 1, "%"),                      k(.tremolo, "Tremolo", 0, 100, 1, "%"),
         k(.pulse, "Rate", 1, 25, 0.5, "Hz"),
     };
+
+    comptime {
+        var fields = std.EnumSet(Field).initOne(.bypass);
+        for (knobs) |knob| {
+            if (fields.contains(knob.key)) @compileError("Duplicate sound control " ++ @tagName(knob.key));
+            fields.insert(knob.key);
+        }
+        if (fields.count() != std.enums.values(Field).len) @compileError("Every sound effect needs a control and a validation range");
+    }
 
     pub fn valid(s: *const Style) bool {
         for (knobs) |knob| if (!(knob.get(s) >= knob.low and knob.get(s) <= knob.high)) return false;
@@ -186,30 +202,39 @@ pub const State = struct {
     }
 };
 
+pub const active_rms_db = -18;
+pub const peak_room_db = 1;
+
 pub const Level = struct {
     rms: f32 = 0,
     peak: f32 = 0,
     pub fn correction(l: Level) f32 {
         if (l.rms < 0.00001) return 0;
-        return @min(36, -18 - db(l.rms), -1 - db(l.peak));
+        return @min(Style.gain_knob.high, active_rms_db - db(l.rms), -peak_room_db - db(l.peak));
     }
 };
 
 pub fn measure(data: Samples) Level {
+    return measureAt(data, 0, data.len);
+}
+
+fn measureAt(data: Samples, at: usize, duration: usize) Level {
     var peak: f32 = 0;
     var energy: f64 = 0;
     var count: usize = 0;
     const window_size = rate / 20;
-    var windows = std.mem.window(f32, data, window_size, window_size);
     var powers: [std.math.divCeil(usize, limit, window_size) catch unreachable]f32 = undefined;
     var n: usize = 0;
-    while (windows.next()) |window| {
+    var start = at - at % window_size;
+    while (start < at + data.len) : (start += window_size) {
+        const end = @min(start + window_size, duration);
+        const window = data[start -| at..@min(data.len, end - at)];
         var sum: f32 = 0;
         for (window) |v| {
             peak = @max(peak, @abs(v));
             sum += v * v;
         }
-        const power = sum / float(window.len);
+        const power = sum / float(end - start);
         if (power > 0.0000001) {
             powers[n] = power;
             n += 1;
@@ -229,7 +254,8 @@ fn process(data: []f32, b: Block, source: Samples) void {
     const s = if (b.style.bypass) Style{ .fade_in = 0, .fade_out = 0 } else b.style;
     const gain = amp(s.gain);
     const low = 1 - @exp(-2 * math.pi * s.high_pass / rate);
-    const high = if (s.low_pass >= 20000) 1 else 1 - @exp(-2 * math.pi * s.low_pass / rate);
+    const high = if (s.low_pass >= Style.low_pass_off) 1 else 1 - @exp(-2 * math.pi * s.low_pass / rate);
+    const gate_enabled = s.gate > Style.gate_off;
     const threshold = amp(s.gate);
     var bass: f32 = 0;
     var filtered: f32 = 0;
@@ -240,10 +266,15 @@ fn process(data: []f32, b: Block, source: Samples) void {
         const x = b.sample(source, i);
         bass += low * (x - bass);
         filtered += high * (x - bass - filtered);
-        envelope = @max(@abs(filtered), envelope * 0.9994);
-        gate += if (s.gate <= -80 or envelope >= threshold) (1 - gate) * 0.08 else -gate * 0.002;
-        var out = filtered * (if (s.gate <= -80) 1 else gate);
-        if (s.compress > 0) out /= 1 + s.compress * 0.035 * @max(0, envelope - 0.12);
+        var out = filtered;
+        if (gate_enabled or s.compress > 0) {
+            envelope = @max(@abs(filtered), envelope * 0.9994);
+            if (gate_enabled) {
+                gate += if (envelope >= threshold) (1 - gate) * 0.08 else -gate * 0.002;
+                out *= gate;
+            }
+            if (s.compress > 0) out /= 1 + s.compress * 0.035 * @max(0, envelope - 0.12);
+        }
         if (s.drive > 0) out = math.tanh(out * drive);
         if (s.tremolo > 0) out *= 1 - s.tremolo * 0.005 * (1 - @cos(float(i) * (2 * math.pi / @as(f32, rate)) * s.pulse));
         const a = if (s.fade_in > 0) float(i) / (frames_per_ms * s.fade_in) else 1;
@@ -270,36 +301,64 @@ fn process(data: []f32, b: Block, source: Samples) void {
     };
 }
 
-fn included(state: *const State, i: usize, only: ?usize) bool {
-    if (only) |index| return index == i;
-    return state.audible(state.blocks.constSlice()[i].track);
-}
+const MixPlan = struct {
+    const Mode = enum { skip, direct, add };
 
-fn scratchFrames(state: *const State, only: ?usize) u32 {
-    var longest: u32 = 0;
-    for (state.blocks.constSlice(), 0..) |b, i| {
-        if (included(state, i, only)) longest = @max(longest, b.len + b.tail());
+    scratch: u32 = 0,
+    through: u32 = 0,
+    modes: [capacity]Mode = @splat(.skip),
+
+    fn init(state: *const State, only: ?usize) MixPlan {
+        var plan = MixPlan{};
+        const blocks = state.blocks.constSlice();
+        for (blocks, 0..) |b, i| {
+            const included = if (only) |index| index == i else state.audible(b.track);
+            if (!included) continue;
+            const length = b.len + b.tail();
+            const end = b.at + length;
+            const overlap = if (b.at >= plan.through) false else for (blocks[0..i], 0..) |earlier, j| {
+                if (plan.modes[j] != .skip and earlier.at < end and b.at < earlier.end() + earlier.tail()) break true;
+            } else false;
+            if (overlap) {
+                plan.modes[i] = .add;
+                plan.scratch = @max(plan.scratch, length);
+            } else plan.modes[i] = .direct;
+            plan.through = @max(plan.through, end);
+        }
+        return plan;
     }
-    return longest;
-}
+};
 
 pub fn render(state: *const State, sources: []const Samples, only: ?usize) ![]f32 {
     const duration = state.duration();
-    const out = try alloc.alloc(f32, duration);
+    const origin = if (only) |i| state.blocks.constSlice()[i].at else 0;
+    const plan = MixPlan.init(state, only);
+    const out = try alloc.alloc(f32, if (only != null) plan.through - origin else duration);
     errdefer alloc.free(out);
     @memset(out, 0);
-    const temp = try alloc.alloc(f32, scratchFrames(state, only));
+    const temp = try alloc.alloc(f32, plan.scratch);
     defer alloc.free(temp);
     for (state.blocks.constSlice(), 0..) |b, i| {
-        if (!included(state, i, only)) continue;
-        const data = temp[0 .. b.len + b.tail()];
+        const mode = plan.modes[i];
+        if (mode == .skip) continue;
+        const dest = out[b.at - origin ..][0 .. b.len + b.tail()];
+        const data = if (mode == .add) temp[0..dest.len] else dest;
         process(data, b, sources[b.source]);
         const gain = amp(state.lanes[b.track].gain);
-        for (out[b.at..][0..data.len], data) |*v, x| v.* += x * gain;
+        if (mode == .add) {
+            for (dest, data) |*v, x| v.* += x * gain;
+        } else {
+            for (dest) |*v| {
+                const scaled = v.* * gain;
+                v.* = if (scaled == 0) 0 else scaled;
+            }
+        }
     }
-    const correction = if (state.normalize) measure(out).correction() else 0;
+    const correction = if (state.normalize) measureAt(out, origin, duration).correction() else 0;
     const gain = amp(state.gain + correction);
-    for (out) |*v| v.* *= gain;
+    if (gain != 1) {
+        for (out) |*v| v.* *= gain;
+    }
     return out;
 }
 
@@ -316,25 +375,65 @@ test "PCM export keeps little-endian rounding and a partial final buffer" {
     }
 }
 
-test "mix scratch space covers only the longest included block and its tail" {
+test "mix scratch space is only needed for blocks that can overlap earlier audio" {
     var state = State{};
     try state.blocks.append(.{ .source = 0, .track = 0, .at = limit - rate, .len = rate });
     try state.blocks.append(.{ .source = 1, .track = 1, .at = 0, .len = rate, .style = .{ .room = 50 } });
-    state.lanes[1].mute = true;
     try std.testing.expectEqual(limit, state.duration());
-    try std.testing.expectEqual(rate, scratchFrames(&state, null));
-    try std.testing.expectEqual(rate + rate / 2, scratchFrames(&state, 1));
-    state.lanes[0].mute = true;
-    try std.testing.expectEqual(0, scratchFrames(&state, null));
+    try std.testing.expectEqual(0, MixPlan.init(&state, null).scratch);
+    state.blocks.slice()[0].at = rate + rate / 2;
+    try std.testing.expectEqual(0, MixPlan.init(&state, null).scratch);
+    state.blocks.slice()[0].at -= 1;
+    try std.testing.expectEqual(rate + rate / 2, MixPlan.init(&state, null).scratch);
+    state.lanes[1].mute = true;
+    try std.testing.expectEqual(0, MixPlan.init(&state, null).scratch);
+    try std.testing.expectEqual(0, MixPlan.init(&state, 1).scratch);
+    state.lanes[1].mute = false;
+    state.blocks.slice()[0].at = limit - rate;
+    std.mem.swap(Block, &state.blocks.slice()[0], &state.blocks.slice()[1]);
+    try std.testing.expectEqual(0, MixPlan.init(&state, null).scratch);
+    state.blocks.slice()[1].at = rate;
+    try std.testing.expectEqual(rate, MixPlan.init(&state, null).scratch);
+}
+
+test "direct mixing preserves positive zero at a faded negative sample" {
+    var state = State{};
+    try state.blocks.append(.{ .source = 0, .track = 0, .at = 0, .len = 2 });
+    const out = try render(&state, &.{&.{ -0.5, -0.25 }}, null);
+    defer alloc.free(out);
+    try std.testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(out[0])));
+}
+
+test "audition renders just the block and tail with the same timeline loudness windows" {
+    const source = [_]f32{0.02} ** 3127;
+    var state = State{ .gain = -3 };
+    const block = Block{ .source = 0, .track = 0, .at = 9 * rate + 725, .len = source.len, .style = .{ .echo = 40, .delay = 20 } };
+    try state.blocks.append(block);
+    try state.blocks.append(.{ .source = 0, .track = 1, .at = limit - 1, .len = 1 });
+    state.lanes[0].gain = -2;
+    state.lanes[1].mute = true;
+    for ([_]bool{ false, true }) |normalized| {
+        state.normalize = normalized;
+        for ([_]u32{ block.end() + block.tail(), limit }) |end| {
+            state.blocks.slice()[1].at = end - 1;
+            const full = try render(&state, &.{&source}, null);
+            defer alloc.free(full);
+            state.lanes[0].mute = true;
+            const clip = try render(&state, &.{&source}, 0);
+            defer alloc.free(clip);
+            state.lanes[0].mute = false;
+            try std.testing.expectEqualSlices(f32, full[block.at .. block.end() + block.tail()], clip);
+        }
+    }
 }
 
 test "normalize matches active sound across silence and protects transient peaks" {
     var data = [_]f32{0} ** 4800;
     @memset(data[2400..], 0.0125);
     const level = measure(&data);
-    try std.testing.expectApproxEqAbs(@as(f32, -18), db(level.rms) + level.correction(), 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, active_rms_db), db(level.rms) + level.correction(), 0.01);
     data[3000] = 1;
-    try std.testing.expect(measure(&data).correction() <= -1);
+    try std.testing.expect(measure(&data).correction() <= -peak_room_db);
     try std.testing.expectEqual(@as(f32, 0), measure(&.{}).correction());
 }
 

@@ -34,7 +34,7 @@ A field miniboss with two toads grown into one body. Place him from **Units** or
 
 ## Not decided
 
-He is on the [coast](../worlds/start.world), uses normal foe respawn rules, keeps wounds on return and awards Fragments without item drops. The owner still decides final placement, stagger, healing and persistence.
+He is on the [coast](../worlds/start.world), [stays dead once defeated](SYSTEMS.md#rest-death-and-saves), keeps wounds on return and awards Fragments without item drops. The owner still decides final placement, stagger and healing.
 
 ## Look (from David's sketch)
 

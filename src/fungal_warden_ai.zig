@@ -591,7 +591,7 @@ fn lashed(f: *Foe, past: [fungal.Pose.joints]V, side: usize, attack: foes.Blow, 
     const width = fungal.Whip.width * size(f);
     defer for (2..now.len) |i| @import("game_props.zig").sweep(effects, area, f.pos, now[i - 1], now[i], width);
     if (f.landed or !prey.vulnerable or !lashes(past, now, width, prey)) return null;
-    if (!combat.sameLevel(f.pos, prey.pos) or !combat.clearTorso(f.pos, prey.pos, area)) return null;
+    if (!combat.clearLevelTorso(f.pos, prey.pos, area)) return null;
     f.landed = true;
     const sweep = calc.leftXZ(calc.dirXZ(f.pos, prey.pos)).scale(fungal.sides[side]);
     return f.hitOf(attack, calc.dirXZ(calc.zero, calc.dirXZ(f.pos, prey.pos).add(sweep.scale(0.6))));

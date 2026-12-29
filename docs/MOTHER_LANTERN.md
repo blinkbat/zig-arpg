@@ -8,7 +8,7 @@ A giant glowworm and the first boss. Play both phases with `.\run.cmd -- --map w
 
 - Sections marked **Agreed** record the owner's decisions. Ask before changing them.
 - Leave final placement, arena design and drops to the owner. She currently appears on the [coast](../worlds/start.world).
-- She respawns like other foes until the owner requests [permanent kills](#permanent-kill-deferred).
+- Her [defeat is permanent](#permanent-defeat) for the rest of the run.
 - Build her arena with rocks only. The flash also treats ruins and trees as cover.
 - A rock shelters you from the flash that breaks it.
 - She cannot start a flash while the hero is trapped. Falling threads delay it too.
@@ -39,7 +39,7 @@ When the lantern swells, take cover behind a rock. After the burst, her tail fal
 
 **Phase 2** starts at half health. Flashes come faster, waves get bigger, threads begin, and the tail swings to a new side after each soft window. Each flash damages the [brittle boulders](MAP_EDITOR.md#rocks) it lights.
 
-**Outcomes.** Hero death restores her health and phase 1. Her death kills nearby larvae, counting summoned larvae by home and roaming ones by position. On death or retreat, her spit, puddles and silk fade. Other Mothers keep their hazards.
+**Outcomes.** If the hero dies while she lives, she returns to full health and phase 1. Her death kills nearby larvae, counting summoned larvae by home and roaming ones by position. On death or retreat, her spit, puddles and silk fade. Other Mothers keep their hazards.
 
 ## Look (Agreed)
 
@@ -100,6 +100,6 @@ Her coral eyes and pale gold bulbs stand out against slate armor and an ivory bo
 - Assert reach, damage, timers and cover. Leave balance to human play.
 - Inspect [`captureMotherLantern`](../src/shot_bosses.zig) for each mid-swing, swell, burst, soft tail, Blinded, both phases, death (`mother-lantern-death.png` and `mother-lantern-death-close.png`) and a half-faded frame in each direction.
 
-## Permanent kill (Deferred)
+## Permanent defeat
 
-Only implement on owner request. Track kills by map name and position like `crystalline_bud.Bud`. Add the list to `traveler_persists_death` and an optional `save_slots.Checkpoint` field for compatibility. Update `Checkpoint.renameMap`. Remove defeated bosses in `placeLiveFoes`, `Checkpoint.restore` and `cave_travel.swapMap`. In `swapMap`, wait until after `takeTraveler` because foes load first. Test rest, travel, reload and map rename.
+Like other bosses, a defeated Mother stays dead. The next crystal save records her defeat even on another map. Her linked doors clear before the game checks where the hero can stand on return. [World progress](SYSTEMS.md#rest-death-and-saves)

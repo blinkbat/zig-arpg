@@ -8,6 +8,7 @@ const fx = @import("fx.zig");
 const arena = @import("arena.zig");
 const foe_model = @import("foe.zig");
 const foe_ai = @import("foe_ai.zig");
+const game_attack = @import("game_attack.zig");
 const centipede_ai = @import("centipede_ai.zig");
 const projectiles = @import("projectile.zig");
 const combat = @import("combat.zig");
@@ -570,7 +571,7 @@ test "a boxed-in twinned centipede escapes to open ground after using both heali
     const c = &f.centipede_motion.?;
     c.enter(.surface);
     c.mends_left = 0;
-    c.burrow_wait = ticksOf(10);
+    c.burrow_wait = ticksOf(Centipede.burrow_cooldown);
     f.state = .chase;
     f.hp = 19;
     const trapped = f.pos;
@@ -2806,6 +2807,67 @@ test "roll launches on input and lands at the requested walking velocity" {
         g.update(.{ .move = exit }, area);
         try std.testing.expect(distXZ(rl.math.vector3Subtract(g.pos, landing), last) < 0.0001);
     }
+}
+
+test "a roll kicks up every scuff once behind the hero and splashes in shallows" {
+    var yard = World{ .start = .{ .x = 0, .z = 0 } };
+    defer yard.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    for ([_]bool{ false, true }) |wet| {
+        if (wet) {
+            var cells = terrain.Window.around(0, 0, 6, 6).cells();
+            while (cells.next()) |cell| yard.terrain.water[cell] = terrain.WaterKind.clear.storeShallow();
+        }
+        try area.load(&yard);
+        var g = Game.fresh(area);
+        defer g.deinit();
+        const start = g.pos;
+        var scuffs: usize = 0;
+        var drift: f32 = 0;
+        g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);
+        while (g.current.action == .roll) {
+            var kicked = false;
+            for (&g.fx.particles) |*particle| {
+                if (particle.life == 0) continue;
+                try std.testing.expectEqual(wet, particle.kind == .splash);
+                drift += particle.velocity.x;
+                kicked = true;
+            }
+            scuffs += @intFromBool(kicked);
+            g.fx = .{};
+            g.update(.{}, area);
+        }
+        try std.testing.expect(g.pos.x > start.x + 1);
+        if (wet) {
+            try std.testing.expect(scuffs >= game_attack.roll_scuffs.len);
+        } else {
+            try std.testing.expectEqual(game_attack.roll_scuffs.len, scuffs);
+            try std.testing.expect(drift < 0);
+        }
+    }
+}
+
+test "a roll off a ledge raises no dust until the hero lands" {
+    var yard = World{ .start = .{ .x = 0, .z = 0 } };
+    defer yard.deinit();
+    var low = terrain.Window.around(6, 0, 5, 4).cells();
+    while (low.next()) |cell| yard.terrain.levels[cell] = -4;
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&yard);
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);
+    var fell = false;
+    while (g.current.action == .roll) {
+        const airborne = g.fall != 0;
+        fell = fell or airborne;
+        g.fx = .{};
+        g.update(.{}, area);
+        if (airborne) for (&g.fx.particles) |*particle| try std.testing.expectEqual(0, particle.life);
+    }
+    try std.testing.expect(fell);
 }
 
 test "insufficient stamina pulses once per action press or exhausted sprint attempt" {

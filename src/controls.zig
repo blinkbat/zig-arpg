@@ -443,6 +443,13 @@ pub const DialogueInput = struct {
 
 const left_deadzone: f32 = 0.29;
 const right_deadzone: f32 = 0.40;
+pub const tree_stick = struct {
+    pub const release: f32 = 0.42;
+    pub const press: f32 = 0.72;
+    pub const same_heading: f32 = 0.766;
+    pub const repeat_delay: f32 = 0.42;
+    pub const repeat_interval: f32 = 0.20;
+};
 
 fn stick(x: f32, y: f32, deadzone: f32) V {
     const radius = @sqrt(x * x + y * y);
@@ -674,6 +681,7 @@ pub const Controls = struct {
     generic: ?i32 = null,
     guard_needs_release: bool = false,
     heavy_needs_release: bool = false,
+    tree_needs_release: bool = false,
     heavy_mouse: bool = false,
     guard_was_down: bool = false,
     using_pad: bool = false,
@@ -795,7 +803,7 @@ pub const Controls = struct {
         if (calc.lengthXZ(pad.input.aim) != 0) frame.input.aim = pad.input.aim;
         frame.right_stick_y = pad.input.aim.z;
         frame.right_stick_x = pad.input.aim.x;
-        frame.left_stick = .init(pad.input.move.x, pad.input.move.z);
+        if (!c.tree_needs_release) frame.left_stick = .init(pad.input.move.x, pad.input.move.z);
         frame.tree_zoom = pad.tree_zoom;
         inline for (action_bindings) |binding| {
             const field = @tagName(binding.field);
@@ -859,7 +867,9 @@ pub const Controls = struct {
             result = .{ .input = .{ .move = sampled.input.move, .aim = sampled.input.aim } };
             c.guard_needs_release = sampled.input.guard;
             c.heavy_needs_release = sampled.input.heavy_held;
+            c.tree_needs_release = calc.lengthXZ(sampled.input.move) >= tree_stick.press;
         }
+        if (c.tree_needs_release and calc.lengthXZ(sampled.input.move) < tree_stick.release) c.tree_needs_release = false;
         if (!sampled.input.guard) c.guard_needs_release = false;
         if (c.guard_needs_release) result.input.guard = false;
         if (!sampled.input.heavy_held) c.heavy_needs_release = false;
@@ -1201,6 +1211,22 @@ test "moving the stick across center releases the old menu direction" {
     try std.testing.expect(c.padFrame(left, false).menu.left);
     _ = c.padFrame(partly_left, true);
     try std.testing.expect(!c.padFrame(partly_left, false).menu.left_held);
+}
+
+test "controller handoff keeps walking but waits for a fresh tilt to navigate the skill tree" {
+    var c = Controls{};
+    const tilted = Frame{ .input = .{ .move = v(0.8, 0, -0.6) } };
+    for ([_]bool{ true, false }) |changed| {
+        const frame = c.combine(.{}, c.padFrame(tilted, changed));
+        try std.testing.expectEqual(tilted.input.move, frame.input.move);
+        try std.testing.expectEqual(rl.Vector2.init(0, 0), frame.left_stick);
+    }
+    const centered = Frame{ .input = .{ .move = v(0.1, 0, 0) } };
+    for ([_]bool{ false, true }) |changed| {
+        _ = c.padFrame(centered, changed);
+        const fresh = c.combine(.{}, c.padFrame(tilted, false));
+        try std.testing.expectEqual(rl.Vector2.init(0.8, -0.6), fresh.left_stick);
+    }
 }
 
 test "generic discovery and a handoff with held buttons" {

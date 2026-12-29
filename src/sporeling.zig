@@ -37,6 +37,7 @@ pub const land: f32 = 0.16;
 pub const recovery = land + 0.95;
 pub const bonk_tell: f32 = 0.42;
 pub const bonk_recovery: f32 = 0.55;
+const bonk_thrust = 0.26;
 pub const trip_fall: f32 = 0.24;
 const stand: f32 = 0.5;
 pub const trip_time = trip_fall + 1.15 + stand;
@@ -113,7 +114,7 @@ fn hop(f: *Foe, goal: V, area: *arena.Arena, effects: *fx.Effects) void {
         const distance = calc.distXZ(f.pos, goal);
         const chasing = f.state == .chase;
         f.face = calc.faceToward(f.pos, goal, f.face);
-        if (chasing and distance <= f.blowFor(Move, .leap).trigger and combat.sameLevel(f.pos, goal) and combat.clearTorso(f.pos, goal, area)) {
+        if (chasing and distance <= f.blowFor(Move, .leap).trigger and combat.clearLevelTorso(f.pos, goal, area)) {
             const close = distance <= f.blowFor(Move, .bonk).trigger;
             if (close and f.ready(Move, .bonk)) return f.windUpMove(Move, .bonk);
             if (f.ready(Move, .leap)) {
@@ -248,7 +249,7 @@ pub const Pose = struct {
         const recoil = calc.window(t, 0.17, 0.34, 0.35, bonk_recovery);
         p.squash = 1 - 0.28 * pull + 0.12 * drive - 0.12 * recoil;
         p.pitch = -0.44 * pull + 0.53 * drive - 0.17 * recoil;
-        p.thrust = 0.26 * drive;
+        p.thrust = bonk_thrust * drive;
         p.lag = -0.17 * pull + 0.38 * calc.window(t, -0.09, 0.025, 0.07, 0.3) - 0.23 * recoil;
         p.arms = 0.47 * pull + 0.91 * drive + 0.16 * recoil;
         p.calm = 1 - calc.window(t, -bonk_tell, -0.23, 0.32, bonk_recovery);
@@ -424,7 +425,7 @@ test "sporeling plants its feet and drives the cap forward through the bonk" {
         reach = tip;
     }
     f.finishWindup();
-    try std.testing.expectEqual(@as(f32, 0.26), Pose.of(&f, 0).thrust);
+    try std.testing.expectEqual(@as(f32, bonk_thrust), Pose.of(&f, 0).thrust);
 }
 
 test "sporeling mesh sits on its feet below a Pib and stays inside its bounds through flight, trip and death" {

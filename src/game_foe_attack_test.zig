@@ -202,6 +202,24 @@ test "a gas pulse splits a wounded slime once and both halves inherit its sword 
     }
 }
 
+test "gas splitting a neutral slime leaves both halves peaceful until provoked" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = loneSlime(.slime, area);
+    defer g.deinit();
+    g.foes[0].ai = .idle_neutral;
+    g.foes[0].hp = g.foes[0].max_hp / 2;
+    g.gas[0] = .{ .pos = g.foes[0].pos, .remaining = GasCloud.interval + 1 };
+    game_surroundings.advanceGas(&g, area, true);
+    for (g.foes[0..2]) |*child| {
+        try std.testing.expectEqual(.slime_half, child.kind);
+        for (0..ticksOf(2)) |_| game_foes.advanceFoe(&g, child, area);
+        try std.testing.expectEqual(.idle, child.state);
+        child.provoke();
+        try std.testing.expectEqual(.chase, child.state);
+    }
+}
+
 test "arrows and Firebolts preserve sword hit state when splitting a slime" {
     var map = world_file.World{};
     defer map.deinit();
@@ -320,7 +338,7 @@ test "wards stack only on the matching share of each foe attack" {
     try std.testing.expectEqual(.lightning, foe_model.Lantern.blows.get(.flash).damage_type);
     try std.testing.expectEqual(.chaos, foe_model.Lantern.blows.get(.spit).damage_type);
     try std.testing.expectEqual(.cold, foe_model.fungal_blows.get(.sprout).damage_type);
-    try std.testing.expectEqual(.cold, foe_model.brain_blows.get(.sprout).damage_type);
+    try std.testing.expectEqual(.cold, foe_model.morel_blows.get(.sprout).damage_type);
 }
 
 test "fire wards save fractions across breath ticks without changing burning buildup" {
@@ -976,6 +994,13 @@ test "a lethal mimic squeeze releases the hero on death or Last Stand" {
         try std.testing.expectEqual(survive, g.traveler.last_stand_spent);
         try std.testing.expectEqual(!survive, g.state == .dead);
         try std.testing.expectEqual(@as(u16, @intFromBool(survive)), g.traveler.hp);
+        const pose = mimic.Pose.of(f, g.time);
+        try std.testing.expect(!f.gripping() and pose.grab == 1 and pose.squeeze.pressure > 0.9);
+        try std.testing.expectEqual(pose.around(zero).victim, pose.victim);
+        f.windUpMove(mimic.Move, .grab);
+        f.finishWindup();
+        f.setRecoverProgress(mimic.crush_at);
+        try std.testing.expectEqual(0, mimic.Pose.of(f, g.time).grab);
     }
 }
 

@@ -17,7 +17,8 @@ const slime = @import("slime.zig");
 const golem = @import("golem.zig");
 const corruptor = @import("corruptor.zig");
 const shambler = @import("fungal_shambler.zig");
-const brain = @import("brain_mushroom.zig");
+const devourer = @import("fungal_devourer.zig");
+const morel = @import("split_morel.zig");
 const fungal = @import("fungal_warden.zig");
 const brawler = @import("fungal_brawler.zig");
 const spitter = @import("spine_spitter.zig");
@@ -505,11 +506,12 @@ pub const FoePose = union(foe_kind.Family) {
     mimic: mimic.Pose,
     quayside_scavenger: scavenger.Pose,
     corruptor: corruptor.Pose,
-    brain_mushroom: brain.Pose,
+    split_morel: morel.Pose,
     fungal_warden: fungal.Pose,
     fungal_oaf: brawler.Pose,
     fungal_ravager: brawler.Pose,
     fungal_shambler: shambler.Pose,
+    fungal_devourer: devourer.Pose,
 
     pub fn wear(foe: *FoePose, looks: *const wardrobe.Looks, cuts: *const wardrobe.Cuts) void {
         switch (foe.*) {
@@ -518,7 +520,7 @@ pub const FoePose = union(foe_kind.Family) {
             .fungal_oaf, .fungal_ravager => |*pose| pose.wear(looks),
             .corruptor => |*pose| pose.bulbs = cuts.dyed(pose.fitting, .corruptor_bulbs, looks),
             .fungal_shambler => |*pose| pose.glow = cuts.dyed(pose.fitting, .shambler_spores, looks),
-            .brain_mushroom => |*pose| pose.wear(cuts, looks),
+            .split_morel => |*pose| pose.wear(cuts, looks),
             .larva => |*pose| pose.eyes = cuts.dyed(pose.fitting, .larva_eyes, looks),
             else => {},
         }
@@ -533,7 +535,7 @@ pub const FoePose = union(foe_kind.Family) {
     pub fn meshLook(p: FoePose, look: paper.FoeLook) paper.FoeLook {
         return switch (p) {
             .bloat => .{},
-            .fire_imp, .skeleton_warrior, .sporeling, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
+            .fire_imp, .skeleton_warrior, .sporeling, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
             .pib, .golem, .slime, .twinned_centipede => look,
         };
     }
@@ -546,7 +548,8 @@ pub const FoePose = union(foe_kind.Family) {
             .sporeling => |pose| sporeling.dress(pose, look.flash, body),
             .corruptor => |pose| corruptor.dress(pose, look.flash, body),
             .fungal_shambler => |pose| shambler.dress(pose, look.flash, body),
-            .brain_mushroom => |pose| brain.dress(pose, look.flash, body),
+            .fungal_devourer => |pose| devourer.dress(pose, look.flash, body),
+            .split_morel => |pose| morel.dress(pose, look.flash, body),
             .fungal_warden => |pose| fungal.dress(pose, look.flash, body),
             .fungal_oaf, .fungal_ravager => |pose| brawler.dress(pose, look.flash, body),
             .mimic => |pose| mimic.dress(pose, look.flash, body),

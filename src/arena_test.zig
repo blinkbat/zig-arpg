@@ -1329,6 +1329,35 @@ test "flight clears a gate lintel and the remaining upper courses of a turned wa
     try std.testing.expectEqual(@as(f32, 0), scene.flightFloor(v(2, 0, 1.5)));
 }
 
+test "gate reach covers turned posts, lintels, lifted iron and wide fog" {
+    var w = world.World{};
+    defer w.deinit();
+    _ = try w.add(.{ .kind = .gate, .x = -12, .z = 0 });
+    _ = try w.add(.{ .kind = .iron_gate, .x = 0, .z = 0, .yaw = 87 });
+    _ = try w.add(.{ .kind = .fog_door, .x = 12, .z = 0, .yaw = 5, .shape = .{ .w = 4, .top = 5 } });
+    const scene = try Arena.loaded(&w);
+    defer scene.destroy();
+    scene.openGate(1);
+    scene.advanceGates(arena.Gate.lift_time);
+    try std.testing.expect(scene.clearStrike(v(0, 1, -0.1), v(0, 1, 0.1)));
+    const beside = v(0, 1, 1.5);
+    try std.testing.expect(scene.clearStrike(beside, beside));
+    try std.testing.expect(scene.flightFloor(beside) >= arena.Gate.iron_post_height);
+    for (scene.gates()) |gate| {
+        const reach = gate.collisionReach();
+        const far = v(gate.x, 1, gate.z + 8);
+        try std.testing.expect(!arena.segmentNear(far, far, gate.x, gate.z, reach, reach));
+        for (gate.solids().constSlice()) |box| {
+            for ([_]f32{ -1, 1 }) |side| {
+                const corner = box.world(side * (box.w - 0.001), box.d - 0.001);
+                const p = v(corner.x, (box.bottom + box.top) / 2, corner.y);
+                try std.testing.expect(!scene.clearStrike(p, p));
+                try std.testing.expect(scene.flightFloor(p) >= box.top - floor_y);
+            }
+        }
+    }
+}
+
 test "strikes can skim the gatepost face and cross over brazier rims" {
     const scene = try testArena();
     defer scene.destroy();

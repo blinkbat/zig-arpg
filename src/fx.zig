@@ -8,7 +8,7 @@ const V = rl.Vector3;
 const v = V.init;
 const zero = calc.zero;
 
-pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, soup_splash, soup_gas, violet_spore, volatile_spore, volatile_smoke, cinder, splinter, lava_splash, scorch, crystal_mote, crystal_chip, crystal_smoke, frost_mist, rime, fall_mist, board, hoop, cloth, blade, ware, leaf, bone, skull };
+pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, dust_haze, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, soup_splash, soup_gas, violet_spore, volatile_spore, volatile_smoke, cinder, splinter, lava_splash, scorch, crystal_mote, crystal_chip, crystal_smoke, frost_mist, rime, fall_mist, board, hoop, cloth, blade, ware, leaf, bone, skull };
 
 pub fn splashAt(effects: *Effects, at: V, area: *const arena.Arena, count: usize, power: f32) bool {
     const ground = area.groundMap();
@@ -77,6 +77,7 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .spark = .{ .size = .{ 0.035, 0.085 }, .gravity = 14, .bounce = .{ .up = 0.38, .keep = 0.58 } },
     .dust = .{ .life = .{ 0.14, 0.31 }, .height = .{ 0.04, 0.16 }, .gravity = 7 },
     .landing_dust = .{ .life = .{ 0.24, 0.48 }, .height = .{ 0.04, 0.12 }, .size = .{ 0.09, 0.19 }, .gravity = 4, .drag = air_drag },
+    .dust_haze = .{ .life = .{ 0.38, 0.72 }, .height = .{ 0.06, 0.16 }, .size = .{ 0.17, 0.32 }, .gravity = -0.3, .drag = air_drag, .rise_cap = 0.45 },
     .cave_smoke = .{ .life = .{ 1.25, 2.35 }, .height = .{ 0.08, 0.28 }, .size = .{ 0.36, 0.68 }, .gravity = -0.40, .drag = air_drag, .rise_cap = 0.9 },
     .stone_chip = .{ .life = .{ 0.48, 0.95 }, .height = .{ 0.06, 0.30 }, .size = .{ 0.06, 0.13 }, .gravity = 15, .bounce = .{ .up = 0.32, .keep = 0.55 } },
     .scorch = .{ .life = .{ 1.0, 2.1 }, .height = .{ 0.02, 0.14 }, .size = .{ 0.20, 0.40 }, .gravity = -0.7, .drag = 2.6, .rise_cap = 0.95 },
@@ -486,7 +487,7 @@ pub const Effects = struct {
 
     const plunge_mist: f32 = 0.2;
 
-    pub fn plunge(e: *Effects, foot: V, out: V, water: arena.terrain.WaterKind) void {
+    pub fn plunge(e: *Effects, foot: V, out: V, water: arena.terrain.WaterKind, source: V) void {
         const side = calc.leftXZ(out);
         if (water == .lava) return e.cinders(foot, out.scale(e.between(0.2, 0.9)), 1, 0.5);
         const rise = e.between(1.1, 2.9);
@@ -496,7 +497,7 @@ pub const Effects = struct {
             .velocity = out.scale(e.between(0.25, 1.5)).add(side.scale(e.between(-0.8, 0.8))).add(v(0, rise, 0)),
             .size = e.pick(splash_style.size) * e.between(0.7, 1.25),
             .life = 2 * rise / splash_style.gravity,
-            .source = foot,
+            .source = source,
         });
         if (e.random().float(f32) >= plunge_mist) return;
         const drift = out.scale(e.between(0.2, 0.7)).add(side.scale(e.between(-0.25, 0.25)));
@@ -514,7 +515,7 @@ pub const Effects = struct {
             .velocity = drift.add(v(0, e.between(0.2, 0.5), 0)),
             .size = e.pick(style.size),
             .life = life,
-            .source = foot,
+            .source = source,
         });
     }
 

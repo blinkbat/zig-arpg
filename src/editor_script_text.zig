@@ -28,14 +28,33 @@ pub const Edit = struct {
     }
 
     pub fn update(e: *Edit, ctrl: bool) bool {
-        if (e.field.kind == .prose and !ctrl) {
-            if (editor_input.typingKey(.enter)) e.text.insert("\n", true);
-        } else if (rl.isKeyPressed(.enter)) return true;
         const typed = editor_input.Input.sampleTyped();
-        e.text.press(.sample(typed.constSlice()));
+        const multiline = e.field.kind == .prose and !ctrl;
+        const enter = if (multiline) editor_input.typingKey(.enter) else rl.isKeyPressed(.enter);
+        return e.press(.sample(typed.constSlice()), if (!enter) .none else if (multiline) .newline else .confirm);
+    }
+
+    fn press(e: *Edit, keys: editor_input.TextKeys, enter: enum { none, newline, confirm }) bool {
+        e.text.press(keys);
+        switch (enter) {
+            .none => {},
+            .newline => e.text.insert("\n", true),
+            .confirm => return true,
+        }
         return false;
     }
 };
+
+test "editor fields finish typing before handling Enter in the same frame" {
+    var name = Edit.init(.{ .kind = .name }, "Caf");
+    try std.testing.expect(name.press(.{ .typed = "é" }, .confirm));
+    try std.testing.expectEqualStrings("Café", name.value());
+
+    var prose = Edit.init(.{ .kind = .prose }, "One");
+    try std.testing.expect(!prose.press(.{ .typed = "." }, .newline));
+    try std.testing.expect(prose.press(.{ .paste = "Two." }, .confirm));
+    try std.testing.expectEqualStrings("One.\nTwo.", prose.value());
+}
 
 pub const color_format = "#{X:0>6}";
 pub const color_text = text_format.Format(color_format, .{u24});

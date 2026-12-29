@@ -97,7 +97,7 @@ pub fn avoidProps(c: *const Layout, ground: *const terrain.Ground, point: V, fro
     // Requery after each push because the body's neighbors can change.
     var trees = c.treesNear(p, p, radius);
     while (trees.next()) |i| {
-        if (arena_bits.isSet(&c.buried_trunks.masks, i)) continue;
+        if (arena_bits.isSet(&c.buried_trunks, i)) continue;
         const contact = treeContact(p, c.trees.constSlice()[i], radius);
         if (p.x == contact.x and p.z == contact.z) continue;
         corrected = true;
@@ -112,7 +112,7 @@ pub fn avoidProps(c: *const Layout, ground: *const terrain.Ground, point: V, fro
     }
     var blocks = c.blocksNear(p, p, radius);
     while (blocks.next()) |i| {
-        if (arena_bits.isSet(&c.uneven_ruin_blocks.masks, i)) continue;
+        if (arena_bits.isSet(&c.uneven_ruin_blocks, i)) continue;
         const box = c.blocks.constSlice()[i];
         var clear = p;
         if (!pushFromBox(&clear, box, radius)) continue;
@@ -200,7 +200,7 @@ pub fn clearExceptPassage(c: *const Layout, ground: *const terrain.Ground, p: V,
     }
     var trees = c.treesNear(p, p, radius);
     while (trees.next()) |i| {
-        if (!arena_bits.isSet(&c.buried_trunks.masks, i) and distSquaredXZ(treeContact(p, c.trees.constSlice()[i], radius), p) > touch_eps * touch_eps) return false;
+        if (!arena_bits.isSet(&c.buried_trunks, i) and distSquaredXZ(treeContact(p, c.trees.constSlice()[i], radius), p) > touch_eps * touch_eps) return false;
     }
     return true;
 }

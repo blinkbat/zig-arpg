@@ -198,14 +198,46 @@ pub const Outlines = struct {
     }
 };
 
-// Short pieces let a line rise with the ground it crosses.
+// The shader lifts only the ends of a line onto the relief, so a long one is drawn in short pieces.
+const Pieces = struct {
+    a: V,
+    b: V,
+    steps: usize,
+    drawn: usize = 0,
+
+    fn of(a: V, b: V) Pieces {
+        return .{ .a = a, .b = b, .steps = @max(1, arena.terrain.halfCellSteps(b.x - a.x, b.z - a.z)) };
+    }
+
+    fn at(p: Pieces, i: usize) V {
+        if (i == p.steps) return p.b;
+        return p.a.lerp(p.b, @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(p.steps)));
+    }
+
+    fn next(p: *Pieces) ?[2]V {
+        if (p.drawn == p.steps) return null;
+        defer p.drawn += 1;
+        return .{ p.at(p.drawn), p.at(p.drawn + 1) };
+    }
+};
+
 fn worldLine(a: V, b: V, color: rl.Color) void {
-    const steps = @max(1, arena.terrain.halfCellSteps(b.x - a.x, b.z - a.z));
-    var from = a;
-    for (1..steps + 1) |i| {
-        const to = a.lerp(b, @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps)));
-        rl.drawLine3D(from, to, color);
-        from = to;
+    var pieces = Pieces.of(a, b);
+    while (pieces.next()) |piece| rl.drawLine3D(piece[0], piece[1], color);
+}
+
+test "a long outline is drawn in connected pieces short enough to follow the relief" {
+    const a = v(-7.3, 0.4, 2.1);
+    for ([_]V{ v(9.2, 1.6, -3.4), v(-7.2, 0.4, 2.1), a }) |b| {
+        var pieces = Pieces.of(a, b);
+        var from = a;
+        while (pieces.next()) |piece| {
+            try std.testing.expectEqual(from, piece[0]);
+            const across = piece[1].subtract(piece[0]);
+            try std.testing.expect(@max(@abs(across.x), @abs(across.z)) <= arena.terrain.cell / 2 + 1e-4);
+            from = piece[1];
+        }
+        try std.testing.expectEqual(b, from);
     }
 }
 

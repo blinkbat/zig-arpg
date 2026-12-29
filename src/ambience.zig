@@ -31,12 +31,14 @@ const Speck = struct { pos: V, size: f32, opacity: f32 };
 const max_mote_radius = 1.35;
 const max_mote_rise = 1.15;
 const mote_wander = 0.13;
+const mote_headroom = 0.7;
+const mote_margin = 0.35;
 const speck_stretch = 1.2;
 const max_spore_size = 0.04;
 
 fn speckBounds(h: *const Haunt) paper.Bounds {
-    const half = max_mote_rise * (h.height() + 0.7) / 2;
-    const extent = max_mote_radius * h.reach + 0.35;
+    const half = max_mote_rise * (h.height() + mote_headroom) / 2;
+    const extent = max_mote_radius * h.reach + mote_margin;
     const padding = @sqrt(3.0) * mote_wander + speck_stretch * max_spore_size;
     return .{ .center = h.foot.add(v(0, half, 0)), .radius = @sqrt(extent * extent + half * half) + padding };
 }
@@ -58,8 +60,8 @@ fn spore(h: *const Haunt, r: std.Random, time: f32) Speck {
 
 fn mote(h: *const Haunt, r: std.Random, time: f32) Speck {
     const angle = between(r, 0, std.math.tau);
-    const out = h.reach * between(r, 0.7, max_mote_radius) + 0.35;
-    const rise = between(r, 0.25, max_mote_rise) * (h.height() + 0.7);
+    const out = h.reach * between(r, 0.7, max_mote_radius) + mote_margin;
+    const rise = between(r, 0.25, max_mote_rise) * (h.height() + mote_headroom);
     const wander = v(@sin(between(r, 0.09, 0.2) * time + angle), @sin(between(r, 0.11, 0.24) * time + rise), @cos(between(r, 0.09, 0.2) * time + out));
     const pulse = 0.5 + 0.5 * @sin(between(r, 0.35, 0.8) * time + between(r, 0, std.math.tau));
     return .{

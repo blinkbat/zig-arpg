@@ -15,7 +15,7 @@ Read [Feeling and discovery](DISCOVERY.md) first. References: [Mother Lantern](M
 ### Tells
 
 - Make attacks distinguishable before the player must act. Change the whole outline for the biggest one.
-- Signal with the weapon itself, in three stages.
+- Show the preparation in the body. Compare the [Toad's double blink](#what-the-toad-teaches) and [Neruj's lifted knee](CREATURES.md#neruj-in-stride). For weapon attacks, signal with the weapon itself in three stages.
 
 | Stage | What the player sees |
 | --- | --- |
@@ -64,9 +64,9 @@ Read [Feeling and discovery](DISCOVERY.md) first. References: [Mother Lantern](M
 ## Build order
 
 1. [Register the foe](FOES.md#adding-a-foe) and [judge the model in the play view](CREATURES.md) before animating. The owner settles its Look in the editor. Never overwrite the saved values in `looks.json`.
-2. Pose every attack.
+2. Check [animation coverage](CREATURES.md#animation-coverage). Pose every attack and its recovery. Include the joins between combo hits, phase changes, interrupts, exhaustion and death where they occur.
 3. Add the solid body and hit zones, then close attacks, then the signature attack. Stop after each step the owner needs to play.
-4. Check each attack from the [play camera](VERIFY.md#game-captures-and-timing) in daylight and in the light where the player meets the boss, including any the boss produces.
+4. [Review each attack](CREATURES.md#review-a-change) from the [play camera](VERIFY.md#creature-shots) in daylight and in the light where the player meets the boss, including any the boss produces.
 
 ## What the Toad teaches
 

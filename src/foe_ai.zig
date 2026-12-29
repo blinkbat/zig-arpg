@@ -78,16 +78,19 @@ pub const Dust = struct {
     splash: f32,
     speed: f32,
     size: f32,
+    haze: usize = 0,
 
     pub fn kick(d: Dust, at: V, dir: V, strength: f32, effects: *fx.Effects, area: *arena.Arena) void {
-        if (!fx.splashAt(effects, at, area, d.count, d.splash * strength)) effects.burstScaled(.landing_dust, at, dir, d.count, d.speed * strength, d.size * strength);
+        if (fx.splashAt(effects, at, area, d.count, d.splash * strength)) return;
+        effects.burstScaled(.landing_dust, at, dir, d.count, d.speed * strength, d.size * strength);
+        effects.burstScaled(.dust_haze, at, dir, d.haze, d.speed * strength, d.size * strength);
     }
 
     pub fn ring(d: Dust, at: V, radius: f32, points: usize, strength: f32, effects: *fx.Effects, area: *arena.Arena) void {
         for (0..points) |i| {
             const dir = calc.heading(@as(f32, @floatFromInt(i)) * std.math.tau / @as(f32, @floatFromInt(points)), 0);
             const rim = area.walkingPoint(offset(at, dir, radius));
-            if (sameLevel(at, rim) and clearTorso(at, rim, area)) d.kick(rim, dir, strength, effects, area);
+            if (combat.clearLevelTorso(at, rim, area)) d.kick(rim, dir, strength, effects, area);
         }
     }
 };
@@ -290,7 +293,10 @@ pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena,
         f.state = .crouch;
         f.timer = dash.tell;
         f.dash_cooldown = dash.cooldown;
-        if (dash.finish == .follow_up) f.blow = dash.finish.follow_up;
+        switch (dash.finish) {
+            .charge => @import("sound_bank.zig").foe(f.kind, .attack, f.pos),
+            .follow_up => |blow| f.blow = blow,
+        }
     } else if (if (level and !lunge and (t.steer != .square_up or dot(f.face, facing) > 0.96)) chooseBlow(f, hero, distance, area, random) else null) |i| {
         if (t.steer == .square_up) f.face = turnToward(f.face, facing, t.steer.square_up * tick);
         f.windUp(i);
@@ -309,7 +315,7 @@ pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena,
             f.drip_distance = calc.between(effects.random(), 0.78, 1.43);
         }
         if (t.ladders and f.fall == 0) f.climb = area.ladderStart(f.pos, f.face);
-        f.stride += t.cadence * (if (t.gait == .pace) traveled / t.speed else tick);
+        f.stride += f.strideOver(traveled, 1);
     }
 }
 
@@ -391,7 +397,7 @@ fn blowAvailable(f: *const Foe, index: u8, distance: f32, area: *arena.Arena) bo
         .fungal_warden => fungal_ai.offered(f, foes.blowOf(fungal.Move, index)),
         .fire_imp => imp.available(f, foes.blowOf(imp.Move, index), distance, area),
         .quayside_scavenger => scavenger.available(f, foes.blowOf(scavenger.Move, index)),
-        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .mimic, .brain_mushroom, .corruptor, .fungal_oaf, .fungal_ravager, .fungal_shambler => true,
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .mimic, .split_morel, .fungal_devourer, .corruptor, .fungal_oaf, .fungal_ravager, .fungal_shambler => true,
     };
 }
 

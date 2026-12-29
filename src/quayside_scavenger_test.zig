@@ -11,6 +11,7 @@ const game_foes = @import("game_foes.zig");
 const hero = @import("hero_action.zig");
 const hero_model = @import("hero.zig");
 const map_format = @import("map_format.zig");
+const melee = @import("melee.zig");
 const paper = @import("paper.zig");
 const scavenger = @import("quayside_scavenger.zig");
 const terrain = @import("terrain.zig");
@@ -114,8 +115,9 @@ test "a scavenger's mesh keeps its faces, its bounds and the ground through ever
     for (0..21) |i| {
         const t = 0.05 * calc.number(i);
         var f = posed(.recover, .swallow, t);
-        f.landed = t < scavenger.hold.let_go;
         const held = f.pos.add(f.face.scale(scavenger.hold.at(t).distance.?));
+        f.gripAt(held);
+        if (t >= scavenger.hold.let_go) f.releaseGrip();
         try fits(&f, Pose.of(&f, 0).around(held), &faces, &mesh);
         f = Foe.spawn(.quayside_scavenger, v(1, 0, 2));
         f.hp = 0;
@@ -269,27 +271,90 @@ test "a swallowed hero takes each gulp, then is set down on the ground while the
     try std.testing.expectApproxEqAbs(y.area.walkingPoint(y.g.pos).y, y.g.pos.y, 0.01);
 }
 
-test "a tossed hero comes down into the bill and nothing of him shows until he is set down" {
+fn followMesh(mesh: *const paper.Mesh, previous: *std.ArrayList(V), max_step: f32) !void {
+    try expect(!mesh.out_of_memory and mesh.vertices.items.len > 0);
+    const first = previous.items.len == 0;
+    if (first) try previous.resize(mesh.vertices.items.len);
+    try expectEqual(previous.items.len, mesh.vertices.items.len);
+    for (mesh.vertices.items, previous.items) |vertex, *old| {
+        try expect(vertex.p.y > -0.03);
+        if (!first) try expect(old.distance(vertex.p) < max_step);
+        old.* = vertex.p;
+    }
+}
+
+test "scavenger swallow frame by frame through release" {
+    const Study = @import("mesh_study.zig").Study("swallow", 264);
+    var frames = try Study.open("WANDERER_SWALLOW_FRAMES", v(0, 2.99, -0.35));
+    defer if (frames) |*s| s.deinit();
+
     var y = try Yard.open();
     defer y.close();
-    var mesh = paper.Mesh{};
-    defer mesh.deinit();
+    var bird = paper.Mesh{};
+    defer bird.deinit();
+    var person = paper.Mesh{};
+    defer person.deinit();
+    var last_bird = std.ArrayList(V).init(std.testing.allocator);
+    defer last_bird.deinit();
+    var last_person = std.ArrayList(V).init(std.testing.allocator);
+    defer last_person.deinit();
     const f = y.bird();
-    _ = y.swing(.swallow);
-    var highest: f32 = 0;
+    f.windUpMove(Move, .swallow);
+    var scooped = false;
+    var aloft = false;
+    var diving = false;
+    var released = false;
     var hidden: usize = 0;
-    while (y.g.grabber() != null) : (y.g.update(.{}, y.area)) {
-        const t = f.recoverProgress();
-        highest = @max(highest, y.g.squeezed().lift);
-        if (t < scavenger.gone_by or t > scavenger.lowered_by) continue;
-        hidden += 1;
-        const pose = Pose.of(f, y.g.time).around(y.g.pos);
-        const gullet = pose.frame().nested(pose.rig().head).point(scavenger.gullet);
+    const end = ticksOf(f.attack().tell + f.attack().recover);
+    for (0..end + 1) |i| {
+        errdefer std.debug.print("Swallow failed at tick {d}\n", .{i});
+        if (i > 0) y.g.update(.{}, y.area);
+        const held = y.g.grabber() == f;
+        const pose = Pose.of(f, y.g.time);
+        const shown = if (held) pose.around(y.g.pos) else pose;
         const rig = figure_pose.heroRig(&y.g, y.area);
-        hero_model.dress(&rig, false, &mesh);
-        for (mesh.vertices.items) |vertex| try expect(vertex.p.distance(gullet) < 0.12);
+        scavenger.dress(shown, false, &bird);
+        hero_model.dress(&rig, false, &person);
+        if (frames) |*s| try s.add(&.{ &bird, &person }, i == end);
+        const first_free = !held and hidden > 0 and !released;
+        const max_step: f32 = if (first_free) 0.04 else 0.28;
+        try followMesh(&bird, &last_bird, max_step);
+        try followMesh(&person, &last_person, max_step);
+
+        if (!held) {
+            if (first_free) {
+                try expect(f.state == .recover and y.g.current.action == .idle);
+                try expect(rig.frame.y.y > 0.99);
+                released = true;
+            }
+            continue;
+        }
+        const jaws = shown.rig();
+        const head = shown.frame().nested(jaws.head);
+        const jaw = shown.frame().nested(jaws.jaw);
+        const pivot = rig.point(v(0, melee.pitch_pivot_y, 0));
+        const crown = rig.crown();
+        if (pose.recovery >= scavenger.scooped_by and pose.recovery <= scavenger.tossed_at) {
+            try expect(rig.frame.y.z > 0.9);
+            const support = pivot.subtract(jaw.origin).dotProduct(jaw.y.normalize());
+            try expect(support > 0.2 and support < 0.75);
+            try expect(pivot.subtract(head.origin).dotProduct(head.y) < 0);
+            scooped = true;
+        }
+        if (pivot.y > 4) aloft = true;
+        if (aloft and pivot.y < 4 and y.g.squeezed().size > 0.6 and hidden == 0) {
+            const entry = crown.subtract(jaw.origin);
+            try expect(rig.frame.y.y < -0.55 and crown.y < pivot.y);
+            try expect(entry.dotProduct(head.y) < 0 and entry.dotProduct(jaw.y) > 0);
+            diving = true;
+        }
+        if (pose.recovery >= scavenger.gone_by and pose.recovery <= scavenger.lowered_by) {
+            hidden += 1;
+            const gullet = head.point(scavenger.gullet);
+            for (person.vertices.items) |vertex| try expect(vertex.p.distance(gullet) < 0.12);
+        }
     }
-    try expect(highest > scavenger.marks.bar);
+    try expect(scooped and aloft and diving and released);
     try expect(hidden > ticksOf(1));
 }
 
@@ -301,7 +366,15 @@ test "a stagger, a kill or a lethal gulp ends the swallow, and a miss recovers s
         _ = y.swing(.swallow);
         try expect(y.g.grabber() == f);
         switch (ending) {
-            0 => f.staggerFromHit(f.max_hp),
+            0 => {
+                f.flash = 0.08;
+                try expect(Pose.of(f, y.g.time).recoil < f.flashLevel());
+                const victim = Pose.of(f, y.g.time).around(y.g.pos).victim;
+                f.staggerFromHit(f.max_hp);
+                const released = Pose.of(f, y.g.time);
+                try expectEqual(victim, released.victim);
+                try expectEqual(f.flashLevel(), released.recoil);
+            },
             1 => f.hp = 0,
             2 => y.g.traveler.hp = 1,
             else => unreachable,
@@ -311,6 +384,7 @@ test "a stagger, a kill or a lethal gulp ends the swallow, and a miss recovers s
         try expect(y.g.grabber() == null);
         try expectEqual(if (ending == 2) 0 else before, y.g.traveler.hp);
         try expectEqual(ending == 2, y.g.state == .dead);
+        if (ending == 2) try expect(!f.gripping() and Pose.of(f, y.g.time).caught);
         for (0..ticksOf(1.5)) |_| y.g.update(.{}, y.area);
         try std.testing.expectApproxEqAbs(y.area.walkingPoint(y.g.pos).y, y.g.pos.y, 0.01);
     }
@@ -319,6 +393,7 @@ test "a stagger, a kill or a lethal gulp ends the swallow, and a miss recovers s
     y.bird().pos.z = -4;
     _ = y.swing(.swallow);
     try expect(y.g.grabber() == null);
+    try expect(!Pose.of(y.bird(), y.g.time).caught);
     try std.testing.expectApproxEqAbs(scavenger.hold.missed, y.bird().timer, 2 * tick);
 }
 

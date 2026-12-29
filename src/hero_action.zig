@@ -443,6 +443,7 @@ test "luck increases an eligible foe's drop probability" {
 
 pub const roll_time: f32 = 0.46;
 pub const roll_recovery_start: f32 = 0.68;
+pub const roll_landing: f32 = 0.80;
 pub const starting_life_flasks = progression.starting_flasks;
 pub const starting_mana_flasks: u8 = 0;
 pub const drink_time: f32 = 1.5;

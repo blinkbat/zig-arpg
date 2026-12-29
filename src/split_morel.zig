@@ -27,7 +27,7 @@ const up = v(0, 1, 0);
 
 pub const Move = enum(u8) { screech, sprout };
 
-pub const marks = paper.Marks{ .bar = 2.4, .lock = 0.95 };
+pub const marks = paper.Marks{ .bar = 2.94, .lock = 1.19 };
 pub const girth: f32 = 0.74;
 pub const speed: f32 = 1.6;
 pub const aggro: f32 = 8;
@@ -164,7 +164,7 @@ pub fn sproutBed(f: *const Foe, hero: V) hazards.Bed {
     return .{
         .middle = calc.offsetXZ(f.pos, toward, @min(0.5 * reach, 0.5 * calc.distXZ(f.pos, hero))),
         .reach = reach,
-        .strain = .brain_mushroom,
+        .strain = .split_morel,
         .spared = .{ .at = f.pos, .radius = girth },
     };
 }
@@ -182,7 +182,7 @@ fn flee(f: *Foe, hero: V, area: *arena.Arena) void {
     f.face = calc.turnToward(f.face, way, turn_rate * tick);
     const before = f.pos;
     f.pos = area.moveAlong(f.pos, way, speed * calc.ease(calc.dotXZ(f.face, way), 0.2, 0.9) * tick);
-    f.stride += cadence * calc.distXZ(before, f.pos) / speed;
+    f.stride += f.strideOver(calc.distXZ(before, f.pos), 1);
 }
 
 fn escape(f: *const Foe, hero: V, distance: f32, area: *arena.Arena) ?V {
@@ -209,7 +209,7 @@ pub const Pose = struct {
     pos: V,
     face: V,
     fitting: wardrobe.Fitting = .{},
-    eyes: u24 = Part.brain_eyes.pigment(),
+    eyes: u24 = Part.morel_eyes.pigment(),
     clock: f32 = 0,
     stride: f32 = 0,
     pace: f32 = 0,
@@ -264,7 +264,7 @@ pub const Pose = struct {
     }
 
     pub fn wear(p: *Pose, cuts: *const wardrobe.Cuts, looks: *const wardrobe.Looks) void {
-        p.eyes = cuts.dyed(p.fitting, .brain_eyes, looks);
+        p.eyes = cuts.dyed(p.fitting, .morel_eyes, looks);
     }
 
     fn inhale(p: *Pose, t: f32) void {
@@ -286,7 +286,7 @@ pub const Pose = struct {
         p.thrust = 0.16 * loud - 0.13 * (1 - spent);
         p.gape = loud;
         p.shiver = @max(1 - spent, loud);
-        p.glow = lerp(p.glow, 2.2, loud);
+        p.glow = lerp(lerp(1.7, p.glow, spent), 2.2, loud);
     }
 
     fn strain(p: *Pose, t: f32) void {
@@ -333,10 +333,10 @@ pub const Pose = struct {
     }
 
     fn trunk(p: Pose) Frame {
-        const bob = 0.035 * p.pace * @abs(@sin(p.stride)) + 0.012 * p.breath(0);
+        const bob = 0.060 * p.pace * @abs(@sin(p.stride)) + 0.012 * p.breath(0);
         const quake = 0.018 * p.shiver;
         const at = v(quake * @sin(71 * p.clock), bob - (pivot - flat_height) * p.squat, quake * @cos(83 * p.clock));
-        return .turned(at.add(v(0, pivot, 0)), 0, -p.pitch, p.roll + 0.055 * p.pace * @sin(p.stride));
+        return .turned(at.add(v(0, pivot, 0)), 0, -p.pitch, p.roll + 0.098 * p.pace * @sin(p.stride - 0.42));
     }
 
     fn crown(p: Pose) Frame {
@@ -351,152 +351,183 @@ pub const Pose = struct {
     fn skull(p: Pose) Frame {
         const nod = skull_tilt + 0.05 * p.breath(1.3) + 0.12 * p.pace * @sin(p.stride);
         const droop = 0.5 * p.splay;
-        return p.trunk().nested(.turned(v(0, -0.09 + 0.10 * p.gape + 0.10 * p.splay, 1.10 + p.thrust), 0.13 * p.pace * @sin(0.5 * p.stride), 0.42 + 0.05 * p.gape - droop, nod));
+        return p.trunk().nested(.turned(v(0.018, 0.30 + 0.06 * p.gape, 0.575 + p.thrust), 0.13 * p.pace * @sin(0.5 * p.stride), 0.33 - 0.21 * p.gape - droop, nod));
     }
 
     pub fn eyeCenter(p: Pose) V {
-        return p.root().nested(p.skull()).point(eyes[0].at.scale(1.35));
+        return p.root().nested(p.skull()).point(eyes[0].at.add(v(0, 0, 0.07)));
     }
 
     pub fn power(p: Pose) f32 {
-        return 1.15 * p.glow * p.glow;
+        return 0.48 * p.glow * p.glow;
     }
 
     pub fn bounds(p: Pose) paper.Bounds {
-        return .{ .center = p.pos.add(v(0, 0.88, 0)).add(p.face.scale(0.12)), .radius = 1.86 };
+        return .{ .center = p.pos.add(v(0, 1.08, 0)).add(p.face.scale(0.035)), .radius = 2.19 };
     }
 };
 
-const pivot: f32 = 0.47;
+const pivot: f32 = 0.84;
 
 const flat_height: f32 = 0.2;
-const skull_tilt: f32 = -0.15;
+const skull_tilt: f32 = -0.138;
 
 const Leg = struct { hip: V, foot: V, phase: f32, girth: f32, knee: f32 };
 const legs = [_]Leg{
-    .{ .hip = v(0.40, -0.03, 0.46), .foot = v(0.72, 0, 0.80), .phase = 0, .girth = 0.94, .knee = 0.4 },
-    .{ .hip = v(-0.42, -0.05, 0.40), .foot = v(-0.80, 0, 0.62), .phase = 0.5, .girth = 1.22, .knee = -0.3 },
-    .{ .hip = v(0.42, -0.03, -0.42), .foot = v(0.86, 0, -0.56), .phase = 0.5, .girth = 1.08, .knee = -0.5 },
-    .{ .hip = v(-0.40, -0.05, -0.44), .foot = v(-0.70, 0, -0.78), .phase = 0, .girth = 0.80, .knee = 0.6 },
+    .{ .hip = v(0.33, -0.09, 0.32), .foot = v(0.863, 0, 0.847), .phase = 0, .girth = 0.94, .knee = 0.4 },
+    .{ .hip = v(-0.34, -0.10, 0.32), .foot = v(-0.731, 0, 0.752), .phase = 0.5, .girth = 1.04, .knee = -0.3 },
+    .{ .hip = v(0.33, -0.07, -0.29), .foot = v(0.84, 0, -0.684), .phase = 0.44, .girth = 1.08, .knee = -0.5 },
+    .{ .hip = v(-0.33, -0.08, -0.31), .foot = v(-0.968, 0, -0.65), .phase = 0.94, .girth = 0.89, .knee = 0.6 },
 };
 
 fn footing(p: Pose, leg: Leg) V {
     const t = @mod(p.stride / tau + leg.phase, 1);
-    const planted = t < 0.5;
-    const swing = 2 * t - 1;
-    const along = if (planted) lerp(step_length, -step_length, 2 * t) else lerp(-step_length, step_length, swing);
-    const lift = if (planted) 0 else 0.20 * calc.arch(swing);
+    const planted = t < 0.56;
+    const swing = calc.ramp(t, 0.56, 1);
+    const along = step_length * (if (planted) 1.12 - 4 * t else lerp(-1.12, 1.12, calc.ease(swing, 0.06, 0.94)));
+    const lift = if (planted) 0 else 0.205 * calc.arch(swing);
     const spread = 1 + 0.16 * p.splay + 0.06 * p.squat;
-    return v(leg.foot.x * spread, lift * p.pace, leg.foot.z * spread + along * p.pace);
+    return v(leg.foot.x * (spread + 0.52 * lift * p.pace), lift * p.pace, leg.foot.z * spread + along * p.pace);
 }
 
-fn stalk(base: Figure, p: Pose, index: usize) void {
-    const sides = 6;
+fn stalk(fig: Figure, p: Pose, index: usize) void {
     const leg = legs[index];
-    const flesh = Part.brain_flesh.pigment();
+    const flesh = Part.morel_flesh.pigment();
     const hip = p.trunk().point(leg.hip);
     const foot = footing(p, leg);
-    const out = v(leg.foot.x, 0, 0.5 * leg.foot.z).normalize();
-    const ankle = foot.add(v(0, 0.16, 0));
-    const bent = paper.twoBone(hip, ankle, 0.33, 0.33, up.scale(0.9).add(out).add(calc.rightXZ(out).scale(leg.knee)));
-    const knee = bent.middle;
-    const wide = calc.rightXZ(out);
-    const rows = [_]struct { at: V, axis: V, size: f32, shade: f32 }{
-        .{ .at = hip, .axis = knee.subtract(hip), .size = 0.215, .shade = 0.7 },
-        .{ .at = hip.lerp(knee, 0.62), .axis = knee.subtract(hip), .size = 0.175, .shade = 0.92 },
-        .{ .at = knee, .axis = ankle.subtract(hip), .size = 0.175, .shade = 1.08 },
-        .{ .at = knee.lerp(ankle, 0.55), .axis = ankle.subtract(knee), .size = 0.140, .shade = 0.98 },
-        .{ .at = foot.add(v(0, 0.10, 0)).add(out.scale(0.02)), .axis = up.scale(-1), .size = 0.155, .shade = 0.86 },
-        .{ .at = foot.add(out.scale(0.05)), .axis = up.scale(-1), .size = 0.205, .shade = 0.68 },
-    };
-    var above: [sides]V = undefined;
-    for (rows, 0..) |row, j| {
-        const axes = paper.basis(row.axis.normalize(), wide, null);
-        const ring = paper.section(sides, row.at, axes.x, axes.y, leg.girth * row.size, leg.girth * row.size * base.map.worn(380 + 11 * index + j, 0.3));
-        if (j > 0) for (0..sides) |i| {
-            const k = (i + 1) % sides;
-            base.quad(above[i], above[k], ring[k], ring[i], tone(flesh, row.shade * base.map.worn(400 + 31 * index + 7 * j + i, 0.22)));
-        };
-        above = ring;
+    const front = leg.foot.z > 0;
+    const side = std.math.sign(leg.foot.x);
+    const out = v(side, 0, if (front) 0.53 else -0.43).normalize();
+    const forward = v(side * 0.46, 0, if (front) 1 else -1).normalize();
+    const wide = calc.rightXZ(forward);
+    const heel = foot.add(v(0, 0.167, 0)).subtract(forward.scale(0.044));
+    const ankle = heel.add(v(-side * 0.117, 0.135, if (front) -0.14 else 0.095));
+    const arch = if (front) 0.237 - 0.05 * side else 0.114 + 0.04 * side;
+    const bow = out.scale(0.138 + 0.078 * leg.knee).add(v(0, arch, 0.11 * leg.knee));
+    const elbow = hip.lerp(ankle, 0.56).add(bow.scale(1 - 0.53 * p.squat));
+    const bend = elbow.lerp(ankle, 0.31).add(out.scale(0.043));
+    const g = leg.girth;
+    model.limb(fig, &.{
+        .{ .at = hip.subtract(out.scale(0.12)), .w = 0.17 * g, .h = 0.15 * g, .shade = 0.58 },
+        .{ .at = hip.lerp(elbow, 0.58).add(v(0, 0.022, 0)), .w = 0.149 * g, .h = 0.163 * g, .shade = 0.96 },
+        .{ .at = elbow, .w = 0.142 * g, .h = 0.132 * g, .shade = 1.07 },
+        .{ .at = bend, .w = 0.101 * g, .h = 0.112 * g },
+        .{ .at = ankle, .w = 0.094 * g, .h = 0.106 * g },
+        .{ .at = heel, .w = 0.132 * g, .h = 0.121 * g, .shade = 0.89 },
+        .{ .at = foot.add(v(0, 0.062, 0)), .w = 0.146 * g, .h = 0.097 * g, .shade = 0.72 },
+    }, wide, 5, flesh, 73 + index * 131, 0.138);
+    for ([_]f32{ -1, 0, 1 }) |digit| {
+        const spread = wide.scale(g * digit);
+        const center = foot.add(spread.scale(0.102));
+        const tip = center.add(forward.scale(if (digit == 0) 0.202 else 0.131)).add(spread.scale(0.014));
+        const high = heel.add(spread.scale(0.075)).add(forward.scale(0.058)).add(v(0, if (digit == 0) 0.035 else -0.012, 0));
+        const base = center.subtract(forward.scale(0.085));
+        const a = base.add(wide.scale(0.083 * g));
+        const b = base.subtract(wide.scale(0.083 * g));
+        const c = tip.subtract(wide.scale(0.057 * g));
+        const d = tip.add(wide.scale(0.057 * g));
+        fig.tri(a, b, high, 0x512336);
+        fig.tri(b, c, high, 0x592236);
+        fig.tri(c, d, high, 0x662837);
+        fig.tri(d, a, high, 0x592339);
     }
 }
 
-const Bead = struct { at: V, size: f32 };
-const Roll = struct { age: f32, beads: []const Bead };
-const rolls = [_]Roll{
-    .{ .age = 0.05, .beads = &.{ .{ .at = v(0.10, 0.60, 0.30), .size = 0.18 }, .{ .at = v(-0.14, 0.84, 0.12), .size = 0.25 }, .{ .at = v(0.02, 1.06, -0.16), .size = 0.30 }, .{ .at = v(0.34, 1.12, -0.34), .size = 0.32 }, .{ .at = v(0.60, 0.92, -0.22), .size = 0.27 }, .{ .at = v(0.54, 0.70, 0.06), .size = 0.22 }, .{ .at = v(0.32, 0.74, 0.12), .size = 0.13 } } },
-    .{ .age = 0.30, .beads = &.{ .{ .at = v(-0.80, 0.20, 0.42), .size = 0.13 }, .{ .at = v(-0.58, 0.42, 0.60), .size = 0.24 }, .{ .at = v(-0.22, 0.50, 0.72), .size = 0.28 }, .{ .at = v(0.12, 0.36, 0.80), .size = 0.22 }, .{ .at = v(0.30, 0.18, 0.84), .size = 0.12 } } },
-    .{ .age = 0.00, .beads = &.{ .{ .at = v(0.46, 0.64, 0.46), .size = 0.15 }, .{ .at = v(0.76, 0.44, 0.34), .size = 0.26 }, .{ .at = v(0.98, 0.14, 0.10), .size = 0.32 }, .{ .at = v(0.94, -0.08, -0.22), .size = 0.27 }, .{ .at = v(0.82, -0.04, -0.52), .size = 0.14 } } },
-    .{ .age = 0.45, .beads = &.{ .{ .at = v(-0.28, 0.74, 0.38), .size = 0.14 }, .{ .at = v(-0.62, 0.62, 0.20), .size = 0.25 }, .{ .at = v(-0.86, 0.42, -0.06), .size = 0.29 }, .{ .at = v(-0.78, 0.18, -0.36), .size = 0.23 }, .{ .at = v(-0.88, 0.06, -0.62), .size = 0.12 } } },
-    .{ .age = 0.15, .beads = &.{ .{ .at = v(0.18, 0.84, -0.66), .size = 0.15 }, .{ .at = v(-0.16, 0.72, -0.72), .size = 0.27 }, .{ .at = v(-0.46, 0.46, -0.80), .size = 0.31 }, .{ .at = v(-0.52, 0.18, -0.98), .size = 0.17 } } },
-    .{ .age = 0.60, .beads = &.{ .{ .at = v(0.68, 0.62, -0.50), .size = 0.17 }, .{ .at = v(0.56, 0.42, -0.80), .size = 0.27 }, .{ .at = v(0.22, 0.24, -0.98), .size = 0.26 }, .{ .at = v(-0.10, 0.12, -1.06), .size = 0.14 } } },
-    .{ .age = 0.85, .beads = &.{ .{ .at = v(-0.42, 0.70, -0.30), .size = 0.24 }, .{ .at = v(-0.54, 0.98, -0.26), .size = 0.21 }, .{ .at = v(-0.46, 1.24, -0.10), .size = 0.17 }, .{ .at = v(-0.24, 1.28, 0.06), .size = 0.10 } } },
-    .{ .age = 0.40, .beads = &.{ .{ .at = v(0.34, 0.54, 0.54), .size = 0.16 }, .{ .at = v(0.62, 0.26, 0.64), .size = 0.23 }, .{ .at = v(0.68, 0.04, 0.42), .size = 0.15 } } },
-    .{ .age = 0.70, .beads = &.{ .{ .at = v(-0.64, 0.12, 0.64), .size = 0.11 }, .{ .at = v(-0.90, 0.10, 0.36), .size = 0.19 }, .{ .at = v(-1.00, 0.04, 0.04), .size = 0.17 }, .{ .at = v(-0.92, 0.00, -0.26), .size = 0.10 } } },
-    .{ .age = 0.20, .beads = &.{ .{ .at = v(-0.10, 0.80, -0.28), .size = 0.17 }, .{ .at = v(-0.20, 0.92, -0.46), .size = 0.24 }, .{ .at = v(0.08, 0.96, -0.62), .size = 0.21 }, .{ .at = v(0.32, 0.84, -0.64), .size = 0.13 } } },
-};
-const core = v(0, 0.36, -0.08);
-const core_radii = v(0.74, 0.42, 0.80);
+const cap_seat = v(0, 0.66, -0.067);
+const cap_tilt: f32 = 0.16;
 
 const Shelf = struct { at: V, yaw: f32, wide: f32, long: f32, droop: f32 };
 const shelves = [_]Shelf{
-    .{ .at = v(0.70, 0.40, -0.62), .yaw = 2.35, .wide = 0.44, .long = 0.56, .droop = -0.10 },
-    .{ .at = v(-0.84, 0.30, 0.24), .yaw = -1.45, .wide = 0.36, .long = 0.46, .droop = -0.45 },
+    .{ .at = v(0.37, 0.218, 0.10), .yaw = 1.31, .wide = 0.19, .long = 0.45, .droop = -0.01 },
+    .{ .at = v(-0.39, 0.219, 0.17), .yaw = -1.38, .wide = 0.19, .long = 0.45, .droop = -0.03 },
 };
 
-const weathered: u24 = 0x8f6a50;
-const liver: u24 = 0x3f1530;
+const across = 10;
+const length = 16;
+const Brim = [2 * across + length + 1]V;
 
-fn cortex(fig: Figure, p: Pose) void {
-    const skin = tone(Part.brain_folds.pigment(), 1 - 0.28 * p.wilt);
-    model.blob(fig, .{ .center = core, .radii = core_radii, .salt = 900, .rough = 0.1 }, liver);
-    for (rolls, 0..) |lobe, i| {
-        const beat = 0.035 * p.breath(1.7 * number(i)) + 0.13 * p.throb * @sin(15 * p.clock + 2.1 * number(i));
-        const plump = (1 + beat) * (1 + 0.13 * p.swell) * (1 - 0.06 * p.wilt);
-        curl(fig, lobe.beads, plump, 960 + 80 * i, wardrobe.blendHex(skin, weathered, 0.7 * lobe.age));
+fn cortex(fig: Figure, p: Pose, side: f32) Brim {
+    const skin = tone(Part.morel_folds.pigment(), 1 - 0.28 * p.wilt);
+    const wine = wardrobe.blendHex(skin, 0x481029, 0.86);
+    const profile = [_]f32{ 0.24, 0.60, 0.84, 0.96, 1, 0.96, 0.88, 0.73, 0.55, 0.32, 0 };
+    const widths = [_]f32{ 0, 0.048, 0.117, 0.22, 0.355, 0.50, 0.64, 0.76, 0.87, 0.96, 1 };
+    const relief = if (side > 0)
+        [_]f32{ 0.32, 1, 0.65, 0.05, 0.12, 0.93, 0.93, 0.09, 0.04, 0.92, 1, 0.16, 0.01, 0.94, 1, 0.22, 0.50 }
+    else
+        [_]f32{ 0.38, 1, 0.79, 0.02, 0.06, 0.83, 1, 0.73, 0.04, 0.006, 0.66, 1, 0.70, 0.02, 0.23, 1, 0.66 };
+    const sweep = [_]f32{ 0, 0.028, 0.114, 0.137, 0.065, -0.104, -0.185, -0.086, -0.145, -0.29, -0.34 };
+    const hook = [_]f32{ 0, 0.10, 0.21, 0.17, -0.07, -0.15, -0.087, 0.17, 0.16, 0.052, -0.06 };
+    const curl = [_]f32{ 0, -0.05, -0.071, -0.116, 0.05, 0.23, 0.195, -0.10, -0.23, -0.054, -0.028 };
+    const edge = [_]f32{ 0, 0.051, 0.106, 0.149, 0.155, 0.115, 0.001, -0.086, -0.09, -0.14, -0.17 };
+    var brim: Brim = undefined;
+    var previous: [across + 1]V = undefined;
+    for (relief, 0..) |ridge, j| {
+        const t = number(j) / length;
+        var row: [across + 1]V = undefined;
+        for (&row, widths, profile, 0..) |*at, x, h, i| {
+            const round = @max(0, @sin(std.math.pi * t));
+            const front = 1 - calc.ease(t, 0.34, 0.77);
+            const path = if (side > 0) lerp(sweep[i], hook[i], calc.ease(t, 0.13, 0.46)) else curl[i];
+            const wave = lerp(0.15 * @sin(9 * x - 6 * t + side), path, front);
+            const turn = if (side > 0) calc.window(t, 0.02, 0.28, 0.34, 0.55) else calc.window(t, 0.21, 0.36, 0.41, 0.6);
+            const bend = turn * @sin(10 * x - 1.7 * side) * calc.arch(x);
+            const a = std.math.pi * t + 0.174 * bend + wave * calc.ease(t, 0, 0.16) * calc.ease(x, 0, 0.15);
+            const fold = if (i == 0) 0 else ridge;
+            const pulse = 0.018 * p.breath(a + side) + 0.055 * p.throb * @sin(15 * p.clock + 3 * a + side);
+            const depth = (fold - 0.43) * (0.187 + pulse * calc.ease(x, 0, 0.12));
+            const seam = 0.215 * @sin(5.3 * t - 0.76) * round + 0.026;
+            const reach = (1.16 - 0.088 * side) * (0.75 + 0.25 * round) + 0.089 * fold;
+            const meander = (0.080 * @sin(t * 10 + side) + 0.066 * @sin(14 * t + 7 * x)) * calc.arch(x) * round;
+            const hump = if (i == 0) 0.90 else 0.917 + depth + side * 0.132;
+            const y = h * @sin(a) * hump + edge[i] * (1 - round) - x * round * (0.15 + 0.04 * side);
+            const z = @cos(a) * (0.72 + 0.184 * @sin(3.42 * x) + depth * h) - x * (0.13 + 0.20 * side) - 0.074 * side * round * calc.arch(x);
+            at.* = v(seam * (1 - x) + side * (x * reach + meander + 0.054 * turn * calc.arch(x)), y, z);
+            if (j == 0) brim[i] = at.*;
+            if (j == length) brim[brim.len - 1 - i] = at.*;
+            if (i == across) brim[across + j] = at.*;
+        }
+        if (j != 0) for (0..across) |i| {
+            const summit = 0.5 * (ridge + relief[j - 1]);
+            const pigment = wardrobe.blendHex(wine, skin, if (i == 0) 0.10 else summit);
+            const color = tone(pigment, (0.83 + 0.38 * summit) * fig.map.worn(40 * j + i, 0.10));
+            const k = i + 1;
+            if (side > 0) fig.quad(previous[i], previous[k], row[k], row[i], color) else fig.quad(previous[k], previous[i], row[i], row[k], color);
+        };
+        previous = row;
     }
-    for (shelves, 0..) |s, i| shelf(fig, s, wardrobe.blendHex(skin, weathered, 0.3 + 0.3 * number(i)), 1900 + 40 * i);
+    return brim;
 }
 
-fn beadAt(beads: []const Bead, t: f32) Bead {
-    const i: usize = @min(@as(usize, @intFromFloat(t)), beads.len - 2);
-    const u = t - number(i);
-    const a = beads[i -| 1];
-    const b = beads[i];
-    const c = beads[i + 1];
-    const d = beads[@min(i + 2, beads.len - 1)];
-    return .{ .at = rl.math.vector3CubicHermite(b.at, c.at.subtract(a.at).scale(0.5), c.at, d.at.subtract(b.at).scale(0.5), u), .size = lerp(b.size, c.size, calc.ease(u, 0, 1)) };
-}
-
-fn curl(fig: Figure, beads: []const Bead, plump: f32, salt: usize, skin: u24) void {
-    const sides = 6;
-    const steps = 2 * (beads.len - 1);
-    var below: [sides]V = undefined;
-    for (0..steps + 1) |j| {
-        const t = 0.5 * number(j);
-        const bead = beadAt(beads, t);
-        const along = beadAt(beads, @min(t + 0.2, number(beads.len - 1))).at.subtract(beadAt(beads, @max(t - 0.2, 0)).at).normalize();
-        const outward = bead.at.subtract(core).normalize();
-        const axes = paper.basis(along, outward, null);
-        const size = bead.size * plump * fig.map.worn(salt + j, 0.24);
-        var ring = paper.section(sides, bead.at, axes.x, axes.y, size, size);
-        for (&ring, 0..) |*at, i| at.* = bead.at.lerp(at.*, fig.map.worn(salt + 13 + 6 * j + i, 0.2));
-        if (j == 0) {
-            const tip = bead.at.subtract(along.scale(0.7 * size));
-            for (0..sides) |i| fig.tri(tip, ring[(i + 1) % sides], ring[i], tone(skin, 0.8));
-        } else for (0..sides) |i| {
-            const k = (i + 1) % sides;
-            const middle = below[i].add(ring[k]).scale(0.5);
-            const facing = calc.ramp(middle.subtract(bead.at).normalize().dotProduct(outward), -0.35, 0.75);
-            if (facing == 0) continue;
-            const shade = tone(skin, lerp(0.55, 1.12, facing) * fig.map.worn(salt + 40 + 6 * j + i, 0.18));
-            fig.quad(below[i], below[k], ring[k], ring[i], wardrobe.blendHex(liver, shade, lerp(0.35, 1, facing)));
+fn funnel(fig: Figure, p: Pose, side: f32, brim: Brim) void {
+    const flesh = Part.morel_flesh.pigment();
+    const heave = 1 + 0.035 * p.breath(2) + 0.10 * p.swell;
+    const crown = p.crown();
+    const trunk = p.trunk();
+    const count = brim.len - 1;
+    var prev: V = undefined;
+    var shoulder: V = undefined;
+    var hip: V = undefined;
+    for (0..count + 1) |i| {
+        const point = crown.point(brim[if (side > 0) i else count - i]);
+        const a = std.math.pi * (number(i) / count + @as(f32, if (side > 0) 0 else 1));
+        const ray = v(@sin(a), 0, @cos(a));
+        const radius: f32 = if (i % 2 == 0) 0.475 else 0.384;
+        const neck = trunk.point(ray.scale(radius * heave).add(v(0, 0.102 + 0.17 * ray.z, 0)));
+        if (i > 0) {
+            const shade: f32 = if (i % 2 == 0) 0.61 else 0.87;
+            fig.quad(shoulder, neck, point, prev, tone(flesh, shade));
+            fig.tri(hip, neck, shoulder, tone(flesh, 0.88 * shade));
         }
-        if (j == steps) {
-            const tip = bead.at.add(along.scale(0.7 * size));
-            for (0..sides) |i| fig.tri(tip, ring[i], ring[(i + 1) % sides], tone(skin, 0.9));
+        if (i % 2 == 0) {
+            const next = trunk.point(ray.scale(0.417 * heave).add(v(0, -0.29, 0)));
+            if (i > 0) {
+                fig.tri(hip, next, neck, tone(flesh, 0.84));
+                fig.tri(trunk.point(v(0, -0.41, 0)), next, hip, tone(flesh, 0.68));
+            }
+            hip = next;
         }
-        below = ring;
+        prev = point;
+        shoulder = neck;
     }
 }
 
@@ -505,8 +536,8 @@ pub fn shedSpores(f: *const Foe, clock: f32, effects: *fx.Effects) void {
     if (f.hp == 0 or random.float(f32) >= 4 * tick) return;
     const p = Pose.of(f, clock);
     const s = shelves[random.uintLessThan(usize, shelves.len)];
-    const rim = p.root().nested(p.crown()).nested(.turned(s.at, s.yaw, s.droop, 0));
-    const at = rim.point(v(calc.between(random, -0.6, 0.6) * s.wide, 0, 0.9 * s.long));
+    const rim = p.root().nested(p.trunk()).nested(.turned(s.at, s.yaw, s.droop, 0));
+    const at = rim.point(v(calc.between(random, -0.44, 0.44) * s.wide, 0, 0.98 * s.long));
     effects.burstAt(.volatile_spore, at, rim.z, 1, 0.18);
 }
 
@@ -519,12 +550,12 @@ fn shelf(fig: Figure, s: Shelf, skin: u24, salt: usize) void {
         const t = number(i) / (count - 1);
         const x = lerp(-1, 1, t);
         const reach = s.long * @sqrt(@sin(std.math.pi * lerp(0.10, 0.90, t))) * part.map.worn(salt + i, 0.22);
-        const wave = 0.07 * @sin(4.1 * x + number(salt % 7));
+        const wave = 0.022 * @sin(4.1 * x + number(salt % 7));
         high.* = v(x * s.wide, wave + 0.04, reach);
-        under.* = v(0.92 * x * s.wide, wave - 0.06, 0.93 * reach);
+        under.* = v(0.92 * x * s.wide, wave - 0.036, 0.93 * reach);
     }
-    const root_high = v(0, 0.12, -0.10);
-    const root_low = v(0, -0.14, -0.10);
+    const root_high = v(0, 0.135, -0.10);
+    const root_low = v(0, -0.051, -0.10);
     for (top[0 .. count - 1], top[1..], low[0 .. count - 1], low[1..], 0..) |a, b, c, d, i| {
         part.tri(root_high, a, b, tone(skin, part.map.worn(salt + 10 + i, 0.2)));
         part.quad(c, d, b, a, tone(skin, 1.2));
@@ -532,159 +563,84 @@ fn shelf(fig: Figure, s: Shelf, skin: u24, salt: usize) void {
     }
 }
 
-const cap_seat = v(0, 0.24, -0.03);
-const cap_tilt: f32 = 0.15;
-
-fn funnel(fig: Figure, p: Pose) void {
-    const sides = 16;
-    const Ring = struct { y: f32, wide: f32, pleat: f32, shade: f32 };
-    const rings = [_]Ring{
-        .{ .y = -0.24, .wide = 0.26, .pleat = 0, .shade = 0.60 },
-        .{ .y = -0.10, .wide = 0.50, .pleat = 0.02, .shade = 0.80 },
-        .{ .y = 0.04, .wide = 0.46, .pleat = 0.05, .shade = 0.94 },
-        .{ .y = 0.17, .wide = 0.45, .pleat = 0.09, .shade = 1.02 },
-        .{ .y = 0.33, .wide = 0.64, .pleat = 0.11, .shade = 1.06 },
-        .{ .y = 0.45, .wide = 0.86, .pleat = 0.07, .shade = 0.92 },
-    };
-    const flesh = Part.brain_flesh.pigment();
-    const heave = 0.04 * p.breath(2) + 0.08 * p.swell;
-    var below: [sides]V = undefined;
-    for (rings, 0..) |ring, j| {
-        const flare = calc.ramp(ring.y, rings[3].y, rings[rings.len - 1].y);
-        const wide = ring.wide * (1 + heave * (1 - flare));
-        var row: [sides]V = undefined;
-        for (&row, 0..) |*at, i| {
-            const a = tau * number(i) / sides;
-            const fold_in: f32 = if (i % 2 == 0) ring.pleat else -ring.pleat;
-            const radius = wide * (1 + fold_in + 0.05 * @sin(2 * a + 0.8)) * fig.map.worn(500 + sides * j + i, 0.10);
-            const lifted = ring.y + flare * (cap_tilt * wide * @sin(a) + 0.07 * @sin(3 * a + 0.5));
-            at.* = v(radius * @cos(a), lifted, 1.10 * radius * @sin(a) - 0.04);
-        }
-        if (j == 0) {
-            const base = v(0, ring.y - 0.03, -0.04);
-            for (0..sides) |i| fig.tri(base, row[i], row[(i + 1) % sides], tone(flesh, 0.55));
-        } else for (0..sides) |i| {
-            const k = (i + 1) % sides;
-            const crease: f32 = if (i % 2 == 0) 1 else 0.80;
-            fig.quad(row[i], row[k], below[k], below[i], tone(flesh, ring.shade * crease * fig.map.worn(600 + sides * j + i, 0.12)));
-        }
-        below = row;
-    }
-}
-
 const Eye = struct { at: V, size: f32 };
 const eyes = [_]Eye{
-    .{ .at = v(0.012, 0.13, 0.225), .size = 0.102 },
-    .{ .at = v(0.152, 0.012, 0.212), .size = 0.056 },
-    .{ .at = v(-0.146, -0.012, 0.212), .size = 0.074 },
+    .{ .at = v(-0.012, 0.196, 0.239), .size = 0.090 },
+    .{ .at = v(0.179, 0.085, 0.153), .size = 0.053 },
+    .{ .at = v(-0.195, 0.060, 0.163), .size = 0.058 },
 };
-const socket_plum: u24 = 0x4c2140;
+const socket_plum: u24 = 0x482039;
 
 fn head(base: Figure, p: Pose) void {
-    const bone = Part.brain_skull.pigment();
-    const flesh = base.painted(.brain_flesh);
-    const fig = model.framed(base.painted(.brain_skull), p.skull());
-    const neck = p.trunk().point(v(0, -0.14, 0.50));
-    const nape = p.skull().point(v(0, 0, -0.16));
-    model.loft(flesh, &.{
-        .{ .at = neck, .w = 0.20, .h = 0.17, .shade = 0.62 },
-        .{ .at = neck.lerp(nape, 0.55), .w = 0.15, .h = 0.13, .shade = 0.74 },
-        .{ .at = nape, .w = 0.16, .h = 0.14, .shade = 0.84 },
-    }, up, 6, Part.brain_flesh.pigment(), 610, 0.1);
-    const sides = 10;
-    const rows = [_]struct { z: f32, y: f32, w: f32, h: f32, shade: f32 }{
-        .{ .z = -0.20, .y = 0.03, .w = 0.17, .h = 0.14, .shade = 0.7 },
-        .{ .z = -0.07, .y = 0.05, .w = 0.285, .h = 0.235, .shade = 0.92 },
-        .{ .z = 0.09, .y = 0.045, .w = 0.30, .h = 0.235, .shade = 1.0 },
-        .{ .z = 0.205, .y = 0.03, .w = 0.225, .h = 0.185, .shade = 1.08 },
-    };
-    var back: [sides]V = undefined;
-    for (rows, 0..) |row, j| {
-        var ring = paper.section(sides, v(0, row.y, row.z), v(1, 0, 0), up, row.w, row.h);
-        for (&ring, 0..) |*at, i| at.* = v(0, row.y, row.z).lerp(at.*, fig.map.worn(700 + 13 * j + i, 0.16));
-        if (j > 0) for (0..sides) |i| {
-            const k = (i + 1) % sides;
-            fig.quad(back[i], back[k], ring[k], ring[i], tone(bone, row.shade * fig.map.worn(740 + 13 * j + i, 0.14)));
-        };
-        back = ring;
+    const bone = Part.morel_skull.pigment();
+    const fig = model.framed(base.painted(.morel_skull), p.skull());
+    const sides = 14;
+    var skull: [sides]V = undefined;
+    var lip: [sides]V = undefined;
+    var throat: [sides]V = undefined;
+    const open = lerp(0.415 + 0.116 * p.breath(1), 1, p.gape);
+    const cheek_x = [_]f32{ -0.03, 0.148, 0.295, 0.324, 0.247, 0.208, 0.139, 0.012, -0.162, -0.222, -0.271, -0.335, -0.30, -0.164 };
+    const cheek_y = [_]f32{ 0.45, 0.36, 0.26, 0.052, -0.09, -0.229, -0.373, -0.469, -0.37, -0.224, -0.096, 0.038, 0.237, 0.32 };
+    const rim_x = [_]f32{ -0.08, 0.43, 0.79, 0.91, 0.96, 0.81, 0.5, 0.065, -0.53, -0.87, -0.96, -0.88, -0.69, -0.49 };
+    const rim_y = [_]f32{ 0.014, 0.041, 0.139, 0.28, 0.50, 0.77, 0.92, 1, 0.91, 0.75, 0.56, 0.31, 0.18, 0.062 };
+    const hollow = v(0.026, -0.235 - 0.214 * open, 0.085);
+    for (0..sides) |i| {
+        const fall = rim_y[i] * open;
+        const corner = @abs(rim_x[i]);
+        skull[i] = v(cheek_x[i], cheek_y[i] - 0.376 * fall, 0.151 - 0.17 * corner + 0.21 * fall + 0.063 * rim_y[i]);
+        lip[i] = v((0.104 + 0.105 * open) * rim_x[i], 0.043 - 0.371 * rim_y[i] - 0.398 * fall, 0.265 - 0.11 * corner + 0.15 * fall + 0.023 * rim_y[i]);
+        throat[i] = lip[i].lerp(hollow, 0.51);
     }
-    fig.fan(v(0, 0.035, 0.235), &back, tone(bone, 1.1));
+    const back = paper.section(sides, v(0, 0.12, -0.415), v(0, 1, 0), v(1, 0, 0), 0.409, 0.371);
+    const dark = fig.plain();
+    for (0..sides) |i| {
+        const j = (i + 1) % sides;
+        fig.quad(back[j], back[i], skull[i], skull[j], tone(bone, 0.855));
+        fig.quad(skull[j], skull[i], lip[i], lip[j], tone(bone, fig.map.worn(730 + i, 0.13)));
+        dark.quad(lip[j], lip[i], throat[i], throat[j], tone(socket_plum, 0.63 + 0.22 * rim_y[i]));
+        const depth = calc.ease(rim_y[i], 0.27, 0.82);
+        dark.tri(throat[j], throat[i], hollow, wardrobe.blendHex(0x231329, p.eyes, 0.42 * depth * calc.ramp(p.glow, 0, 1)));
+    }
     for (eyes) |eye| socket(fig, p, eye);
-    for (crack[0 .. crack.len - 1], crack[1..], 0..) |a, b, i| {
-        const side = v(0.016 - 0.004 * number(i), 0, 0.006);
-        const lift = v(0.005, 0.014, 0);
-        fig.plain().quad(a.add(lift).subtract(side), a.add(lift).add(side), b.add(lift).add(side), b.add(lift).subtract(side), tone(socket_plum, 1.1));
+    for ([_]usize{ 0, 2, 5, 6, 8, 11, 13 }, [_]f32{ 0.074, 0.143, 0.106, 0.084, 0.138, 0.098, 0.118 }) |i, size| {
+        const a = lip[i];
+        const b = lip[(i + 1) % sides];
+        const upper = i < 3 or i > 9;
+        const sign: f32 = if (upper) -1 else 1;
+        const mid = a.lerp(b, 0.5);
+        const root = mid.add(v(0, -sign * 0.025, 0.027));
+        const tip = mid.add(v(-0.23 * mid.x, sign * size * (0.75 + 0.37 * open), if (upper) 0.028 else -0.022));
+        fig.tri(b, a, tip, tone(bone, 0.83));
+        fig.tri(root, b, tip, tone(bone, 1.15));
+        fig.tri(a, root, tip, tone(bone, 0.98));
     }
-    maw(fig, p, bone);
 }
 
 fn socket(fig: Figure, p: Pose, eye: Eye) void {
     const sides = 7;
-    const out = v(eye.at.x * 1.5, eye.at.y * 1.1, eye.at.z).normalize();
+    const out = v(eye.at.x * 1.57, eye.at.y * 1.46, 1).normalize();
     const axes = paper.basis(out, up, 0.98);
-    const size = eye.size * lerp(1, 1.1, calc.ramp(p.glow, 1, 2.2));
+    const size = eye.size * lerp(0.96, 1.04, calc.ramp(p.glow, 1, 2.2));
     const lit = if (p.glow > 0.02) fig.banded(wardrobe.eye_glow_band) else fig.plain();
     const shine = calc.ramp(p.glow, 0, 1);
-    const color = wardrobe.blendHex(wardrobe.blendHex(socket_plum, p.eyes, lerp(0.12, 1, shine)), 0xf2fff8, 0.55 * calc.ramp(p.glow, 1, 2.2));
-    const rim = paper.section(sides, eye.at.subtract(out.scale(0.05)), axes.x, axes.y, 1.42 * size, 1.42 * size);
-    const lip = paper.section(sides, eye.at.add(out.scale(0.022)), axes.x, axes.y, 1.26 * size, 1.26 * size);
-    const ball = paper.section(sides, eye.at.add(out.scale(0.030)), axes.x, axes.y, 0.90 * size, 0.90 * size);
-    fig.plain().join(&rim, &lip, socket_plum);
-    fig.plain().join(&lip, &ball, tone(socket_plum, 0.82));
-    lit.fan(eye.at.add(out.scale(0.030 + 0.55 * size)), &ball, color);
-}
-
-const fangs = [_]struct { x: f32, long: f32 }{
-    .{ .x = -0.220, .long = 0.10 }, .{ .x = -0.135, .long = 0.19 }, .{ .x = -0.045, .long = 0.13 },
-    .{ .x = 0.040, .long = 0.045 }, .{ .x = 0.130, .long = 0.15 },  .{ .x = 0.210, .long = 0.075 },
-};
-const crack = [_]V{ v(0.075, 0.262, 0.115), v(0.125, 0.238, 0.075), v(0.105, 0.262, 0.02), v(0.165, 0.232, -0.03) };
-
-fn gum(x: f32) V {
-    return v(x, -0.10 - 0.02 * @cos(9 * x), 0.215 - 1.9 * x * x);
-}
-
-fn maw(fig: Figure, p: Pose, bone: u24) void {
-    const half: f32 = 0.047;
-    for (fangs, 0..) |fang, i| {
-        const a = gum(fang.x - half);
-        const b = gum(fang.x + half);
-        const out = v(fang.x * 2.2, 0, 1).normalize();
-        const ridge = a.lerp(b, 0.5).add(out.scale(0.035)).add(v(0, -0.02, 0));
-        const top = a.lerp(b, 0.5).add(out.scale(0.018)).add(v(0, 0.075, 0));
-        const tip = ridge.add(v(0, -fang.long, 0)).subtract(out.scale(0.05));
-        const shade = fig.map.worn(820 + i, 0.18);
-        fig.tri(a, ridge, top, tone(bone, 0.96 * shade));
-        fig.tri(ridge, b, top, tone(bone, 0.88 * shade));
-        fig.tri(a, tip, ridge, tone(bone, 0.92 * shade));
-        fig.tri(ridge, tip, b, tone(bone, 0.78 * shade));
-        fig.tri(b, tip, a, tone(bone, 0.6 * shade));
-    }
-    const jaw = model.framed(fig, .turned(v(0.012, -0.09, -0.04), 0, -0.72 * p.gape, 0.09));
-    const throat = jaw.plain();
-    const count = 6;
-    var lip: [count]V = undefined;
-    var chin: [count]V = undefined;
-    for (&lip, &chin, 0..) |*high, *low, i| {
-        const a = std.math.pi * number(i) / (count - 1);
-        high.* = v(-0.175 * @cos(a), -0.045, 0.02 + 0.20 * @sin(a));
-        low.* = v(-0.12 * @cos(a), -0.115, 0.13 * @sin(a));
-    }
-    const wet = tone(socket_plum, lerp(0.95, 1.3, p.gape));
-    for (lip[0 .. count - 1], lip[1..], chin[0 .. count - 1], chin[1..], 0..) |a, b, c, d, i| {
-        jaw.quad(c, d, b, a, tone(bone, 0.82 * fig.map.worn(860 + i, 0.16)));
-        jaw.tri(a, b, a.lerp(b, 0.5).add(v(0, 0.075, 0)), tone(bone, 0.9));
-        throat.tri(v(0, -0.055, 0), a, b, wet);
-    }
-    const roof = [_]V{ gum(-0.2), gum(-0.1), gum(0), gum(0.1), gum(0.2) };
-    for (roof[0 .. roof.len - 1], roof[1..]) |a, b| fig.plain().tri(v(0, -0.06, -0.06), b, a, wet);
+    const color = wardrobe.blendHex(wardrobe.blendHex(socket_plum, p.eyes, lerp(0.12, 1, shine)), 0xf2fff8, 0.21 * calc.ramp(p.glow, 1, 2.2));
+    const root = paper.section(sides, eye.at.subtract(out.scale(0.11)), axes.x, axes.y, 1.97 * size, 1.95 * size);
+    const rim = paper.section(sides, eye.at.add(out.scale(0.020)), axes.x, axes.y, 1.45 * size, 1.37 * size);
+    const ball = paper.section(sides, eye.at.add(out.scale(0.009)), axes.x, axes.y, 0.89 * size, 0.89 * size);
+    fig.join(&root, &rim, tone(Part.morel_skull.pigment(), 0.95));
+    fig.plain().join(&rim, &ball, socket_plum);
+    const center = eye.at.add(out.scale(0.012 + 0.62 * size));
+    for (0..sides) |i| lit.tri(center, ball[i], ball[(i + 1) % sides], tone(color, 0.76 + 0.22 * fig.map.worn(120 + i, 0.54)));
 }
 
 pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
     const base = Figure{ .mesh = mesh.start(), .map = .{ .frame = p.root(), .seed = 3, .facet_contrast = 0.7 }, .flash = flash, .fitting = p.fitting };
-    for (0..legs.len) |i| stalk(base.painted(.brain_flesh), p, i);
-    cortex(model.framed(base.painted(.brain_folds), p.crown()), p);
-    funnel(model.framed(base.painted(.brain_flesh), p.trunk()), p);
+    for (0..legs.len) |i| stalk(base.painted(.morel_flesh), p, i);
+    const cap = model.framed(base.painted(.morel_folds), p.crown());
+    for ([_]f32{ -1, 1 }) |side| funnel(base.painted(.morel_flesh), p, side, cortex(cap, p, side));
+    const stem = model.framed(base.painted(.morel_folds), p.trunk());
+    for (shelves, 0..) |s, i| shelf(stem, s, 0xd66739, 1900 + 40 * i);
+    shelf(stem, .{ .at = v(0.45, 0.103, 0.02), .yaw = 1.64, .wide = 0.16, .long = 0.42, .droop = -0.06 }, 0xc35630, 2010);
     head(base, p);
     for (mesh.vertices.items) |*vertex| vertex.p.y = @max(vertex.p.y, p.pos.y);
 }
@@ -694,7 +650,7 @@ const fixture = @import("game_fixture.zig");
 const expect = std.testing.expect;
 
 fn screeching(distance: f32, area: *arena.Arena) sim.Game {
-    var g = fixture.loneFoe(.brain_mushroom, distance, area);
+    var g = fixture.loneFoe(.split_morel, distance, area);
     g.traveler.tips.skipPausing();
     g.foes[0].face = v(0, 0, 1);
     g.foes[0].windUpMove(Move, .screech);
@@ -702,10 +658,34 @@ fn screeching(distance: f32, area: *arena.Arena) sim.Game {
     return g;
 }
 
-test "brain mushroom stays grounded and inside its bounds, and its eyes go dark on death" {
+test "split morel plants diagonal pairs through a scuttle and clears each foot" {
+    const f = Foe.spawn(.split_morel, calc.zero);
+    var p = Pose.of(&f, 0);
+    p.pace = 1;
+    var last: [legs.len]V = undefined;
+    var raised = [_]bool{false} ** legs.len;
+    for (0..101) |i| {
+        p.stride = tau * number(i) / 100;
+        const travel = speed * p.stride / cadence;
+        var down: usize = 0;
+        for (legs, 0..) |leg, k| {
+            const foot = footing(p, leg).add(v(0, 0, travel));
+            if (foot.y == 0) {
+                down += 1;
+                if (i > 0 and last[k].y == 0) try expect(calc.distXZ(foot, last[k]) < 0.0001);
+            }
+            if (foot.y > 0.19) raised[k] = true;
+            last[k] = foot;
+        }
+        try expect(down >= 2);
+    }
+    for (raised) |lifted| try expect(lifted);
+}
+
+test "split morel stays grounded and inside its bounds, and its eyes go dark on death" {
     var mesh = paper.Mesh{};
     defer mesh.deinit();
-    var f = Foe.spawn(.brain_mushroom, v(1, -0.15, 3));
+    var f = Foe.spawn(.split_morel, v(1, -0.15, 3));
     f.face = v(0.6, 0, 0.8);
     var rest: f32 = 0;
     const moves = std.enums.values(Move);
@@ -753,10 +733,10 @@ test "brain mushroom stays grounded and inside its bounds, and its eyes go dark 
     }
 }
 
-test "brain mushroom backs away from the hero and stays within its leash" {
+test "split morel backs away from the hero and stays within its leash" {
     const area = try arena.testArena();
     defer area.destroy();
-    var g = fixture.loneFoe(.brain_mushroom, 3, area);
+    var g = fixture.loneFoe(.split_morel, 3, area);
     defer g.deinit();
     g.traveler.tips.skipPausing();
     const f = &g.foes[0];
@@ -774,8 +754,8 @@ test "brain mushroom backs away from the hero and stays within its leash" {
     try expect(speed < @import("hero_motion.zig").walk_speed);
 }
 
-test "the living brain sheds fine motes from both shelf fungi" {
-    var f = Foe.spawn(.brain_mushroom, v(3, 0, -1));
+test "the living morel sheds fine motes from both shelf fungi" {
+    var f = Foe.spawn(.split_morel, v(3, 0, -1));
     f.face = v(0.6, 0, 0.8);
     var effects = fx.Effects{};
     for (0..sim_time.ticksOf(6)) |i| shedSpores(&f, number(i) * tick, &effects);
@@ -878,7 +858,7 @@ test "killing or stunning a screecher ends the harm and fades the ring" {
 test "its mushrooms are smaller and weaker than the Fungal Warden's and spare its own body" {
     const area = try arena.testArena();
     defer area.destroy();
-    var g = fixture.loneFoe(.brain_mushroom, 4, area);
+    var g = fixture.loneFoe(.split_morel, 4, area);
     defer g.deinit();
     g.traveler.tips.skipPausing();
     const f = &g.foes[0];
@@ -888,10 +868,10 @@ test "its mushrooms are smaller and weaker than the Fungal Warden's and spare it
     const shrooms = g.fungi.shrooms.constSlice();
     try expect(shrooms.len > 0 and shrooms.len <= crop);
     for (shrooms) |s| {
-        try expect(s.strain == .brain_mushroom);
-        try expect(s.size <= hazards.Strain.brain_mushroom.sizes()[1]);
+        try expect(s.strain == .split_morel);
+        try expect(s.size <= hazards.Strain.split_morel.sizes()[1]);
         try expect(calc.distXZ(s.pos, f.pos) >= girth);
     }
-    try expect(hazards.Strain.brain_mushroom.sizes()[1] < hazards.Strain.neruj.sizes()[1]);
-    try expect(hazards.Strain.brain_mushroom.blow().damage < hazards.Strain.neruj.blow().damage);
+    try expect(hazards.Strain.split_morel.sizes()[1] < hazards.Strain.neruj.sizes()[1]);
+    try expect(hazards.Strain.split_morel.blow().damage < hazards.Strain.neruj.blow().damage);
 }

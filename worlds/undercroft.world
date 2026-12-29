@@ -179,5 +179,4 @@ at: stalagmite 9.463697 -3.2386742 327 1.1149242 lean=1.0598263 leanDir=40 seed=
 at: stalagmite 7.802295 -4.8939114 113 0.66999996 lean=0.9848865 leanDir=82 seed=2443994578 calcite.brightness=97
 at: stalagmite -2.8808877 3.1151733 113 0.66999996 lean=0.9848865 leanDir=82 seed=2443994578 calcite.brightness=97
 dialog_line: {"id":2,"dialog":0,"name":"sees bedroll","speaker":"Wanderer","portrait":"hero","saved_speaker":{"id":1,"portrait":"speaker"},"text":"Looks like someone left in a hurry...","next":0,"choices":[]}
-trigger: {"id":1,"name":"New conversation","event":"interact","location":"bedroll","enabled":true,"repeat":false,"priority":0,"hold_for_boulders":false,"conditions":[],"actions":[{"kind":"open_dialog","target":0,"seconds":1,"text":"","location":""}]}
 trigger: {"id":2,"name":"sees bedroll","event":"enter_location","location":"bedroll","enabled":true,"repeat":false,"priority":0,"hold_for_boulders":false,"conditions":[],"actions":[{"kind":"open_dialog","target":2,"seconds":1,"text":"","location":""}]}

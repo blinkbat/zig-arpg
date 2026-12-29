@@ -282,6 +282,12 @@ fn captureRelief(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
         session.editor.brush.radius = 2;
         session.tool.cursor = v(2, 0, 3);
         try session.shootFixture(renderer, viewer, font, area, folder ++ "/relief-brush.png");
+        session.tool.cursor = null;
+        var location = placement.Placement{ .kind = .location, .x = 0, .z = 0 };
+        if (!location.setOutline(&.{ .{ -7, 2 }, .{ 7, 2 }, .{ 7, 7 }, .{ -7, 7 } })) return error.InvalidLocation;
+        session.editor.select(try session.editor.place(location), false);
+        session.editor.orbit.dist = 18;
+        try session.shootFixture(renderer, viewer, font, area, folder ++ "/relief-outline.png");
     }
 
     try step(captureCliffRims, .{ renderer, looks, area, folder });

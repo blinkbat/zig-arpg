@@ -1,8 +1,26 @@
 # Creature models and animation
 
-Give the player something distinctive to follow. The [Great Twinned Toad](GREAT_TWINNED_TOAD.md) is the benchmark: feet show his weight, eyes tell you when the heads agree, breathing gives away exhaustion.
+Use the same standard for a common foe and a boss. At play zoom the player should recognize the creature at rest, tell its attacks apart before they have to react and see when the danger has passed. Follow [Amphis's hands](#toad-studies), [Neruj's feet](#neruj-in-stride) and [the Centipede's two heads](#bite-or-charge).
 
 [Bosses](BOSSES.md#what-the-toad-teaches) · [Register a foe](FOES.md#adding-a-foe) · [Humanoids](HUMANOIDS.md) · [Toad rig and mesh](../src/great_twinned_toad.zig)
+
+## Animation coverage
+
+Before building, list the moves and state changes the player can see. For each one, name what the player can follow, what moves first and what settles last. Cover every applicable row for a new foe. On a revision, recheck the changed motion and every way into and out of it.
+
+| Part of the encounter | What must be animated |
+| --- | --- |
+| At rest | Give the creature a resting rhythm and a characteristic break in it. Amphis breathes while each head blinks and gulps in its own time. Let a disguise or a buried ambush stay still. Show how it breaks cover. |
+| Taking notice | Show the change of attention and how the body gets ready to move. Blend out idle motion. Follow the return to calm, including sleep and waking where present. |
+| Getting around | Start, turn both ways, travel at each pace, stop and settle. Show what changes under load. Amphis turns in diagonal pairs, bounds on both feet and pushes farther for a dive. Check special travel such as digging, flight or retreat separately. |
+| Each attack | Give each move a distinct preparation, commitment, strike or release, follow-through and recovery. Trace every hit in a combo. Show how a miss finishes and when a sustained threat ends. |
+| Taking a hit | Distinguish a blow the foe works through from an interruption, a stun and getting back up. Preserve the aim of a continuing attack. When a swing is canceled, stop dealing damage and let the existing trail fade. |
+| Changing state | Follow both sides of a reveal, grab, emergence, broken guard or phase change. Include the joins between moves. Neruj alternates five slaps, gathers both arms for the slam and can finish winded. |
+| Dying | Carry the current pose into a loss of support, a final movement specific to that creature and a settled end or dispersal. Follow loose parts, light and shadow through the fade. |
+
+**Count distinct actions the player can recognize.** A faster replay, a mirrored limb or a different particle color alone adds no new action. Reuse a gait when the weight transfer is the same. Keep the agreed moveset.
+
+For example, a list that ends at *bite, charge* misses most of the [Centipede](FOES.md#twinned-centipede). Watch it erupt folded and unfold. Follow the wave of legs [through a bend and a reversal](../src/game_test.zig). Check a bite from either end, the charge, digging down and surfacing again. Kill it mid-dive and follow [both halves](../src/game_foe_test.zig) until they curl up and sink.
 
 ## Rules
 
@@ -10,9 +28,9 @@ Give the player something distinctive to follow. The [Great Twinned Toad](GREAT_
 
 - Judge at play zoom first. The outline must tell the order of a movement even with the face covered and a joint hidden.
 - Tilt tall enemies back. From the steep play camera a head carried too far forward hides the chest and hands. Set the rib cage back over the hips, lift the face and leave a gap between the head and the weapon. Keep a hunch in the upper spine and neck. Check front, profile and back before changing the attack.
-- Draw rest, full reach and the catch from both sides. Scale detail to screen space.
+- Compare the [lineup beside the hero](../concept-art/tall-bosses.png). Neruj leaves daylight between three legs, Mother Lantern frames her face with claws and Amphis spreads a low fan of toes. Draw rest, full reach and the catch from both sides. Preserve those gaps when the body turns.
 - Join the masses. Place cross sections where form changes direction, thickness or material. Open a mouth by moving the lower rings and recessing the throat.
-- Spend contrast where we look: warm eyes in cool skin, deep plum lips and pupils, quiet belly. An eye must still read when its reflection moves away.
+- Spend contrast where we look. Amphis has copper eyes in cool skin, plum pupils and a quiet belly. Give the eye a rim, a lid or a socket that reads when the reflection moves away. Keep color even in the deepest folds. Never use black. Let the material catch the light as the view turns. No painted or modeled glints.
 - Group small irregularities near a fold or joint, vary them with a stable seed and leave stretches of skin bare.
 - Give every small detail a moving parent. Check roots at the widest gape and lowest crouch.
 - Cut scars and cracks into the surrounding facets. Nearly coplanar overlays flicker.
@@ -20,11 +38,12 @@ Give the player something distinctive to follow. The [Great Twinned Toad](GREAT_
 
 ### Motion
 
-- Trace one movement through [`Foe.toadPose`](../src/foe.zig), `Action` and `Pose`, then `dress`, and decide which parts inherit it.
+- Trace one movement through [`Foe.toadPose`](../src/foe.zig), [`Action`, `Pose` and `dress`](../src/great_twinned_toad.zig). Decide which parts inherit it.
 - Mark the first support to lift, where the weight goes and what catches it. Exaggerate what the play camera can see.
 - **Place the body first.** `Pose.rootFrame` sets position, facing and scale. `Action.spine` squashes, widens, pitches and twists. Heads inherit that frame.
 - **Hold the supports.** Shoulders and hips follow the spine while hands and feet stay planted from the root frame. Check pad direction as well as joint position.
-- **Overlap the effort.** Vary timing and travel together, or a faster hop keeps a slam's reach and recoil.
+- **Overlap the effort.** Let the supporting limb take the load before the free limb swings. In a whip, lead with the trunk, let the tip catch up and give soft parts time to settle. Vary timing and travel together, or a faster hop keeps a slam's reach and recoil.
+- **Check the rhythm.** Compare equal time steps. Look for a gathering of weight, a faster release and a catch that gives under the load. Watch two cycles across the loop seam. Stagger repeated parts along a body and vary idle phase between neighbors. Save simultaneous motion for a reason, like the Toad's warning blink.
 - **Finish the action.** Choose what keeps moving afterward and whether it can still hurt.
 - Layer reactions selectively. A hit must never drag a strike off its path, so the lash windup skips the squash and nod.
 - Fit `Pose.onGround` to the surface and `fitPoint` to banks. Check walking footprint, hit zones and drawing separately, and fitted effects against the mesh.
@@ -35,12 +54,12 @@ Give the player something distinctive to follow. The [Great Twinned Toad](GREAT_
 - Keep foes of similar size at [comparable triangle counts](#triangle-counts-by-size), counting equipment and membranes. Keep extra triangles only where the difference shows.
 - If a model costs much more than its peers, simplify hidden ends, repeated small parts and subdivisions inside flat faces first.
 - Set a model's limit before building it.
-- Keep the same faces, order and materials in every posture of a live model. Hide a face by moving it.
+- Keep the same faces, order and materials as a live mesh deforms. Hide a face by moving it. When parts appear or separate, track their attachment points across the change.
 - Give metal its own part and list it in `polished` in [wardrobe.zig](../src/wardrobe.zig). High **Metalness** and **Shininess** mirror the sky. Bevel broad metal so its facets catch the light one at a time.
 
 ## Spend detail where it moves
 
-- Keep gameplay motion in the rig and idle motion in the [shader](../src/toad_motion.glsl). [`Figures.Built.update`](../src/art.zig) reuses a mesh whose pose and flags are unchanged. A clock in the pose forces a rebuild and upload on every tick.
+- Keep contact, weight and attachments in the rig. Neruj's [head spring](../src/fungal_warden.zig) responds to footfalls and blows. Use the [Toad shader](../src/toad_motion.glsl) for small repeating surface motion. [`Figures.Built.update`](../src/art.zig) reuses a mesh whose pose and flags are unchanged. A clock in the pose forces a rebuild and upload on every tick.
 - When extending [motion tags](GREAT_TWINNED_TOAD.md#code), check shader ranges, parity, preview scale and rotation, `travel` for bounds and `downward` for clearance. The shadow uses the shape before these offsets.
 - Count vertices around each `head` call to isolate their cost. The resting Toad's heads take 6,356 of his 10,562 triangles.
 - In [Frame watch](VERIFY.md#frame-watch), compare a settled idle with a lash in the [one-foe clearing](../worlds/test/test_great_twinned_toad.world) at midday, because the sleep pose changes around dawn and dusk. `foe_meshes` counts rebuilt slots and is omitted at zero.
@@ -48,10 +67,22 @@ Give the player something distinctive to follow. The [Great Twinned Toad](GREAT_
 
 ## Review a change
 
+Start with the [reference shots and fixtures](VERIFY.md#creature-shots). Watch at game speed first. Then step through the same action with the camera fixed. If the first recognizable difference between two attacks is the hit effect, change the preparation. If the body slides, freezes or snaps to rest between good poses, fix the transition.
+
 1. **Can you read the action from the worst angle?** Put the hero on all four sides at play zoom. Compare rest, load, commitment, contact and recovery by day and night, then the profile and close-up. If the weapon disappears, move the pose before adding light.
 2. **Where does the weight go?** Name a support and a moving landmark and assert their order on both sides, as in the [Toad](../src/great_twinned_toad.zig) and [Golem](../src/golem.zig). Check both extremes of the Look, a slope, a bank and shallows. Include idle travel in floor clearance.
 3. **What happens between the chosen frames?** [Toad studies](../src/shot_bosses.zig) set progress directly. Use actual ticks for timing, as in `captureCentipedeAttacks`. Compare the last windup and first recovery vertices for a fixed mesh like the [Spitter](../src/spine_spitter.zig). When parts come and go, follow named joints like [Mother Lantern](../src/mother_lantern_test.zig). Interrupt a move and check where the [collapse begins](../src/larva.zig).
 4. **Does the evidence hold up?** Test contact and a near miss, including the space crossed between ticks. Check [both heads on a slope](../src/twinned_centipede.zig), [ground and sight bounds through a full move](../src/toad_test.zig), and [color and shadow together](../src/bird.zig) partway through each fade.
+5. **Does the finish survive motion?** Follow a lip, seam or growth through the deepest fold and full stretch. Reject detached roots, flicker and [material changes at full reach](BOSSES.md#code). Check the [trail](FOES.md#shape-and-combat) against the striking edge and the first dust, splash or light against the point of contact or release.
+
+Record the moves checked, the hardest angle, the shot or frame pair that shows the result and the test that protects it. List missing coverage explicitly. A CPU pose check can establish clearance and timing. Leave lighting, materials and readability in play open until checked in the game captures.
+
+### When two bodies move together
+
+1. **Start before contact and keep both actors running.** Use one fixture and advance `Game.update` a tick at a time. Include the first free frame and the rest of recovery. Setting timers and placing the hero at each intended grip skips turning, collision, movement limits and the switch out of the hold.
+2. **Follow the moving support.** Mark the hinge, jaw, palm or saddle and the rider’s pivot in world space after posing. During contact, place the rider from the support’s frame. For a throw, take the launch point from the last supported pose and aim for the opening at the catch. Finish turning before entry. Check which end enters first.
+3. **Look for the first bad tick.** Read [consecutive CPU previews](VERIFY.md#frame-by-frame-grab-review) at play zoom and in profile. Compare the last good frame with its neighbors. A gradual separation points to different paths or a speed limit. A jump on one tick often means a state changed. Trace who clears the state and which pose runs next.
+4. **Test the handoff.** Check the rendered crown, boots and equipment as well as the pivot. For a fixed mesh, compare corresponding vertices on every tick. For a changing mesh, compare named landmarks. Assert contact, clearance and continuity separately. Repeat with a miss and an interruption.
 
 ## Which code to reuse
 
@@ -68,13 +99,15 @@ Compare the [lineups](../src/shot_foes.zig) at the same zoom, with the hero for 
 
 | Enemy | What should stay visible |
 | --- | --- |
+| Split Morel | The cleft curves between a tall fold and a lower fan. The jaw clears the gills and each planted foot stays put until the claws lift. |
+| Fungal Devourer | The eyes stay above the flared rim. The arms fold back as the gills open and the feet stay under the hood. |
 | Fungal Shambler | The three bells branch away from the exposed eye. The chest sits back over the hips and the neck still hooks forward. The claw clears the club foot. |
 | Skeleton Warrior | The skull droops on the limp, with the sockets still visible above the shield. |
 | Fungal Oaf and Ravager | The caps tip back to leave both fists visible in guard. |
 | Quayside Scavenger | The bill hangs slightly to one side, clear of the breast. It comes around for a peck. |
 | Fungal Warden | The neck shows below the cap. The eyes and crystal move together as the head lists. |
 
-The Mud Golem's eye, the Corruptor's sacs, the Brain Mushroom's face, Mother Lantern's feelers and the Toad's eyes already read from above. Use them for comparison. Check a deliberate slump, a raised arm and a release separately. Keep foot plants, the strike and the projectile origin tied to the same rig.
+The Mud Golem's eye, the Corruptor's sacs, the Split Morel's face, Mother Lantern's feelers and the Toad's eyes already read from above. Use them for comparison. Check a deliberate slump, a raised arm and a release separately. Keep foot plants, the strike and the projectile origin tied to the same rig.
 
 ## Triangle counts by size
 
@@ -96,8 +129,9 @@ Compare bodies at play zoom from several directions and pick the closest matches
 | [Skeleton Warrior](../src/skeleton_warrior.zig) | 2.67 | 1,023 |
 | Fungal Ravager | 2.28 | 1,056 |
 | Twinned Centipede, surfaced | 0.54 | 1,328 |
-| Brain Mushroom | 2.11 | 1,469 |
-| Fungal Shambler | 3.74 | 1,488 |
+| Fungal Devourer | 3.16 | 1,484 |
+| Fungal Shambler | 3.74 | 1,495 |
+| Split Morel | 2.55 | 1,540 |
 | Caustic Bloat | 1.49 | 1,638 |
 | Murkwater Corruptor | 3.44 | 2,033 |
 | Fungal Warden | 9.65 | 3,704 |
@@ -133,8 +167,32 @@ Luido, Wunda and the wolf are live models in [camper.zig](../src/camper.zig). Th
 
 ![A bound at play zoom, read across each row. The broad pale feet narrow and sweep behind the hips, then the hands reach out and take the weight.](../concept-art/great-twinned-toad-bound.png)
 
-Frame one shows two fans of toes between thinner hands. In three the knees trail and the fans almost disappear. In five the hands reach nearest the hero. In [profile](TOAD_MOTION.md#one-leap-in-six-frames), the heels are still high when the hands land. He keeps his legs bent at full push to give his belly weight.
+Frame one shows two fans of toes between thinner hands. In three the knees trail and the fans almost disappear. In five the hands reach nearest the hero. In [profile](TOAD_MOTION.md#one-leap-in-six-frames), the heels are still high when the hands land. The [hop and dive test](../src/great_twinned_toad.zig) checks that both palms get close to the floor while the webbing stays high. A test for the height of the belly alone would miss a feet-first landing.
 
 ![Uneven lids over copper irises, a slack plum mouth on each head and small clusters of warts against broad planes of teal and cream.](../concept-art/great-twinned-toad-face.png)
 
-Uneven lids, bruised folds and sagging lips make him look ill even when still. Each head gulps and blinks in its own time, so the synchronized double blink warns of a lash. Other creatures get by on less: the [Centipede](../src/twinned_centipede.zig) draws both ends in and arches before a charge, and a [Larva](../src/larva.zig) needs only a seam opening between its wing cases.
+Uneven lids, bruised folds and sagging lips make him look ill even when still. Each head gulps and blinks in its own time, so the [synchronized double blink](../src/toad_test.zig) warns of a lash. At a smaller scale a [Larva](../src/larva.zig) gets a clear warning from a single bright seam opening between its wing cases.
+
+Follow the same asymmetry through the [death sheet](../concept-art/toad-death.png). In frames 3–4 one head is down while the other braces. In 5–8 the higher head turns toward its twin and sinks before the tongue slips out. The [rig test](../src/great_twinned_toad.zig) checks the little arm's last twitch. Give the last movement to a part the player already knows.
+
+## Neruj in stride
+
+![Six play-camera frames of Neruj walking past the hero. Two successive footfalls kick up chips and leave dents.](../concept-art/neruj-strides.png)
+
+Read across each row. These are crops from the recorded [strides clip](VERIFY.md#clips) at 3.0–4.0 seconds, a fifth of a second apart. Use this take for motion. The [lineup](../concept-art/tall-bosses.png) shows a different Look.
+
+1. Follow the bent knee in frame 1 down to the burst of chips in 3. The other feet stay over their dents as the camera follows the hero. Measure a plant against the ground in world space.
+2. In 4–6 the next foot sweeps past the supports and takes the load. Trace the crystal against the hips. The cap rolls while the trunk leans away from the lifted leg. A rigid tilt of the whole model loses that difference.
+3. Check [Neruj's rig tests](../src/fungal_warden_test.zig) for lean on each leg, head travel, limb clearance and settling after a stop. Check the [stomp](FUNGAL_WARDEN.md#combat) separately. It has to read differently from a dangerous ordinary step before the foot falls.
+
+**Watch the [slap combo at game speed](../concept-art/neruj-slaps.mp4).** From about 1.6 to 3.2 seconds the arms trade places faster with each swing. Watch the returning arm prepare its next strike while the other is still moving. Around 3.5 seconds both arms rise together. They hit the ground just after 4 seconds and the cap pitches forward. Keep the change of rhythm that separates the finisher from the five quick hits. The [slap test](../src/fungal_warden_test.zig) counts each contact against a stationary hero and checks that a fleeing hero escapes the slam.
+
+## Bite or charge
+
+![The Twinned Centipede bites in the top row and charges in the bottom row. Both start in the same pose beside the hero.](../concept-art/twinned-centipede-attacks.png)
+
+Cover columns 3–6. In column 2 the bite draws back one head and spreads its pincers. The charge draws **both** heads together and tucks the orange legs. The far head alone gives away which move is coming. Give even a small foe this much difference before release.
+
+Open the [matching detail sheet](../concept-art/twinned-centipede-attacks-detail.png). The lower row shows the middle rise, flatten and stretch out before the jaws shut. The upper row keeps the rear quiet as the front snaps and recoils. [The fixture](../src/shot_foes.zig) advances live ticks at unequal intervals. Compare poses across columns and measure speed in ticks.
+
+The [rig tests](../src/twinned_centipede.zig) compare head separation and arch height, pincer spread and reach at either end, continuity into recovery and the return to rest. The [trail test](../src/art.zig) follows both tips through the strike and checks that the trails fade with the body. Test the feature the player can see, even when it is only a few pixels wide.

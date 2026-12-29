@@ -611,8 +611,8 @@ pub const PlacedLights = struct {
                 if (p.power() * opacity > 0) lights.glows.appendAssumeCapacity(.of(.{ .at = p.center(), .power = p.power(), .reach = 4.7, .color = p.bulbs, .halo = 0 }, opacity));
                 continue;
             }
-            if (foe == .brain_mushroom) {
-                const p = foe.brain_mushroom;
+            if (foe == .split_morel) {
+                const p = foe.split_morel;
                 if (p.power() * opacity > 0) lights.glows.appendAssumeCapacity(.of(.{ .at = p.eyeCenter(), .power = p.power(), .reach = 3.2, .color = p.eyes, .halo = 0 }, opacity));
                 continue;
             }

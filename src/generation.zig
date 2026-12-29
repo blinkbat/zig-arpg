@@ -310,6 +310,18 @@ pub const Style = union(enum) {
 
     pub const Model = std.meta.Tag(Style);
 
+    comptime {
+        @setEvalBranchQuota(10_000);
+        for (std.enums.values(Kind)) |kind| {
+            const name = @tagName(kind);
+            switch (kind) {
+                .grass, .mother_lantern => if (@hasField(Style, name)) @compileError("Shared-only recipe has a placement style: " ++ name),
+                else => if (!@hasField(Style, name) or @FieldType(Style, name) != Override(@FieldType(Recipes, name)))
+                    @compileError("Missing or mismatched placement style for " ++ name),
+            }
+        }
+    }
+
     pub fn rows(model: Model) []const [:0]const u8 {
         return switch (model) {
             inline else => |m| std.meta.fieldNames(Rows(m)),

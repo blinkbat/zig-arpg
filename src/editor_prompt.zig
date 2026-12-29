@@ -277,6 +277,12 @@ pub const LootTarget = struct {
     x: f32,
     z: f32,
 
+    const Location = text_format.Format("{s}  ({d:.1}, {d:.1})   {s}", .{ editor.kind_label_max, f32, f32, map_names.name_capacity });
+
+    fn location(target: *const LootTarget, buf: *Location.Buffer) [:0]const u8 {
+        return Location.print(buf, .{ editor.kindLabel(target.kind), target.x, target.z, if (target.map.len == 0) "This map" else target.map.constSlice() });
+    }
+
     pub fn open(target: LootTarget, e: *editor.Editor, area: *arena.Arena) !void {
         try e.openChecked(target.map.constSlice(), area, target);
     }
@@ -456,19 +462,23 @@ pub const ItemPick = struct {
             return;
         };
         const targets = pick.matches(item);
-        var buf: [192]u8 = undefined;
+        const item_width = comptime text_format.longest(map_items.Item, map_items.Item.name);
+        const partial = "No matches in checked maps";
+        const empty = "No other placements";
+        const Missing = text_format.Format("{s}   {s}", .{ item_width, @max(partial.len, empty.len) });
+        const Heading = text_format.Format("{s}   {d} of {d}", .{ item_width, usize, usize });
+        var buf: text_format.Shared(.{ Missing, Heading }) = undefined;
         if (targets.len == 0) {
-            const label = std.fmt.bufPrintZ(&buf, "{s}   {s}", .{ item.name(), if (pick.partial) "No matches in checked maps" else "No other placements" }) catch unreachable;
+            const label = Missing.print(&buf, .{ item.name(), if (pick.partial) partial else empty });
             text(c.font, label, x, ui.middleY(go, Size.body), Size.body, pen);
             return;
         }
         const target = targets[pick.index];
-        const heading = std.fmt.bufPrintZ(&buf, "{s}   {d} of {d}", .{ item.name(), pick.index + 1, targets.len }) catch unreachable;
+        const heading = Heading.print(&buf, .{ item.name(), pick.index + 1, targets.len });
         text(c.font, heading, x, go.y - 6, Size.button, pen);
-        const location = std.fmt.bufPrintZ(&buf, "{s}  ({d:.1}, {d:.1})   {s}", .{
-            if (target.kind == .chest) "Chest" else "Pickup", target.x, target.z, if (target.map.len == 0) "This map" else target.map.constSlice(),
-        }) catch unreachable;
-        var clipped: [192]u8 = undefined;
+        var address: LootTarget.Location.Buffer = undefined;
+        const location = target.location(&address);
+        var clipped: [LootTarget.Location.max + hud.fit_room]u8 = undefined;
         text(c.font, fitName(c.font, &clipped, location, placementStep(c.box, false).x - x - 8, Size.small), x, go.y + 20, Size.small, moss_ink);
         if (targets.len > 1) {
             button(c.font, placementStep(c.box, false), "<", ui.secondary, Size.button);
@@ -477,6 +487,16 @@ pub const ItemPick = struct {
         button(c.font, go, if (pick.loot.eql(pick.initial)) "Go to placement" else "Apply and go to placement", if (pick.ready()) ui.secondary else ui.quiet, Size.button);
     }
 };
+
+test "loot locations retain the full destination before fitting to the panel" {
+    const name = "w" ** map_names.name_capacity;
+    var target = LootTarget{ .id = 1, .kind = .cracked_fragment, .item = .arrows, .x = -12.5, .z = 2, .map = map_names.boundedName(name) };
+    var buf: LootTarget.Location.Buffer = undefined;
+    try std.testing.expectEqualStrings("Pickup  (-12.5, 2.0)   " ++ name, target.location(&buf));
+    target.kind = .chest;
+    target.map = map_names.no_name;
+    try std.testing.expectEqualStrings("Chest  (-12.5, 2.0)   This map", target.location(&buf));
+}
 
 pub const UnsavedPrompt = struct {
     pub fn update(destination: Destination, p: *Panel, c: *const PromptInput) Request {

@@ -186,7 +186,7 @@ pub fn setCrystalSeat(g: *Game, seat: V, area: *arena.Arena) void {
 }
 
 pub fn resetEncounterObstacles(area: *arena.Arena) void {
-    area.resetFogDoors();
+    area.resetFogDoors(false);
     area.resetFires();
     _ = area.mendBoulders(null);
     area.resetProps();
@@ -252,7 +252,7 @@ pub fn rise(g: *Game, area: *arena.Arena) void {
     const spot = (if (g.respawn) |saved| saved.clear(area) else null) orelse
         initial.clear(area) orelse Respawn{ .pos = area.nearestGround(initial.pos) orelse initial.pos, .face = initial.face };
     const loadout = g.configuredLoadout();
-    @import("sound_bank.zig").emit(.revive);
+    if (g.state == .dead) @import("sound_bank.zig").emit(.revive);
     resetFields(g, persists_death);
     resetFields(&g.traveler, traveler_persists_death);
     g.standAt(spot.pos, spot.face, !area.fitsAt(spot.pos, arena.actor_radius));
@@ -278,7 +278,7 @@ pub fn seatBud(g: *Game, area: *const arena.Arena) void {
     if (spot) |pos| bud.pos = pos;
 }
 
-pub const persists_death = [_]FieldOf(Game){ .traveler, .items, .chests, .crystals, .caves, .respawn, .map_name, .fading_bud, .drop_luck, .birds, .rats, .campers, .schools, .pending_birds, .pending_rats, .pending_schools, .luck, .vision, .time, .weather, .local_weather, .fx, .script };
+pub const persists_death = [_]FieldOf(Game){ .traveler, .items, .chests, .crystals, .caves, .respawn, .map_name, .defeated_bosses, .fading_bud, .drop_luck, .birds, .rats, .campers, .schools, .pending_birds, .pending_rats, .pending_schools, .luck, .vision, .time, .weather, .local_weather, .fx, .script };
 
 pub const traveler_persists_death = character_fields.values ++ [_]FieldOf(Traveler){ .bud, .loot_notices, .tips, .arrows, .lantern, .stats, .last_stand_spent };
 

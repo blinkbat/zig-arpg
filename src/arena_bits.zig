@@ -8,9 +8,20 @@ pub fn set(masks: []u64, i: usize) void {
     masks[i / word_bits] |= @as(u64, 1) << @intCast(i % word_bits);
 }
 
-pub fn isSet(masks: anytype, i: usize) bool {
+pub fn isSet(bit_set: anytype, i: usize) bool {
+    if (!@hasField(@TypeOf(bit_set.*), "masks")) return bit_set.isSet(i);
+    const masks = &bit_set.masks;
     const bits = @bitSizeOf(@TypeOf(masks[0]));
     return masks[i / bits] >> @intCast(i % bits) & 1 != 0;
+}
+
+test "bit lookup agrees with static bit sets across word boundaries" {
+    const std = @import("std");
+    inline for (.{ 7, @bitSizeOf(usize), @bitSizeOf(usize) + 1, 131 }) |size| {
+        var flags = std.StaticBitSet(size).initEmpty();
+        for (0..size) |i| flags.setValue(i, i % 3 == 0 or i == size - 1);
+        for (0..size) |i| try std.testing.expectEqual(flags.isSet(i), isSet(&flags, i));
+    }
 }
 
 fn MaskIterator(comptime intersect: bool) type {

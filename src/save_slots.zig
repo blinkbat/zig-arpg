@@ -99,12 +99,13 @@ fn displayArea(map: ?*const world.World, name: []const u8, pos: V) map_names.Nam
     }
     return area;
 }
-const version = 5;
+const version = 6;
+const version_before_world = 5;
 const version_before_side_paths = 4;
 const version_before_ring_slots = 3;
 const version_before_flasks = 2;
 const version_before_hookshot = 1;
-const byte_limit = 4 * 1024 * 1024 + preview.encoded_size + 32;
+const byte_limit = 32 * 1024 * 1024 + preview.encoded_size + 32;
 const bridge_capacity = arena.PlacementCap.bridges.limit();
 const legacy_pickup_item: map_items.Item = .cracked_fragment;
 
@@ -319,8 +320,17 @@ const Bridge = struct {
     }
 };
 
-pub const Checkpoint = struct {
-    const SeenItems = enum_fields.Flags(map_items.Item);
+const Boss = struct {
+    kind: arena.FoeKind,
+    x: f32,
+    z: f32,
+
+    fn matches(saved: Boss, p: *const map_placement.Placement) bool {
+        return p.kind.spawnKind() == saved.kind and p.x == saved.x and p.z == saved.z;
+    }
+};
+
+pub const MapProgress = struct {
     const ScriptState = @import("script.zig").Runtime.Checkpoint;
 
     comptime {
@@ -335,23 +345,6 @@ pub const Checkpoint = struct {
         }
     }
 
-    version: u16 = version_before_flasks,
-    map: map_names.Name,
-    display_area: ?map_names.Name = null,
-    snapshot: []const u8 = "",
-    play_seconds: ?u64 = null,
-    spawn: rest_model.Respawn,
-    phase: f32,
-    character: progression.Character,
-    crystalline_bud: ?SavedBud = null,
-    arrows: u8,
-    lantern: bool,
-    sword_equip_tip_pending: ?bool = null,
-    dodge_tip_seen: ?bool = null,
-    damage_tip_seen: ?bool = null,
-    seen_items: ?SeenItems = null,
-    links: travel.Returns = .{},
-    return_maps: []travel.ReturnMap = &.{},
     chests: Slots(?Chest, sim.chest_capacity, null) = .{},
     pickups: Slots(?[2]f32, arena.max_items, null) = .{},
     pickup_items: ?Slots(map_items.Item, arena.max_items, legacy_pickup_item) = null,
@@ -363,36 +356,17 @@ pub const Checkpoint = struct {
     gates: Slots(?Gate, arena.max_gates, null) = .{},
     ladders: Slots(?Ladder, arena.terrain.max_ladders, null) = .{},
     script: ScriptState = .{},
+    bosses: Slots(?Boss, arena.max_spawns, null) = .{},
+    exploration: @import("vision.zig").Exploration = .{},
 
-    pub fn capture(g: *const sim.Game, map: *const world.World, root_name: []const u8, phase: f32, routes: *const travel.Travel, area: *const arena.Arena) !Checkpoint {
-        const name = routes.name(root_name);
-        if (!map_names.validDestination(name)) return error.UnnamedCheckpointMap;
-        const spawn = g.respawn orelse return error.NoCheckpoint;
-        var state = Checkpoint{
-            .version = version,
-            .map = map_names.boundedName(name),
-            .display_area = displayArea(map, name, spawn.pos),
-            .spawn = spawn,
-            .phase = phase,
-            .character = g.character(),
-            .crystalline_bud = if (g.traveler.bud) |bud| SavedBud.capture(bud, root_name) else null,
-            .arrows = g.traveler.arrows,
-            .lantern = g.traveler.lantern,
-            .sword_equip_tip_pending = if (g.traveler.tips.sword.waiting_for_equip) true else null,
-            .dodge_tip_seen = if (g.traveler.tips.dodge.seen) true else null,
-            .damage_tip_seen = if (g.traveler.tips.damage.seen) true else null,
-            .links = try routes.checkpointLinks(g.caves.constSlice()),
-            .script = .capture(&g.script, &map.script, g.chests.constSlice()),
-        };
-        var seen_items: SeenItems = .{};
-        for (std.enums.values(map_items.Item)) |item| enum_fields.at(&seen_items, item).* = g.traveler.loot_notices.seen.contains(item);
-        state.seen_items = seen_items;
+    fn capture(state: *MapProgress, g: *const sim.Game, map: *const world.World, progress: *const arena.LayoutProgress) !void {
+        state.script = .capture(&g.script, &map.script, g.chests.constSlice());
         for (g.chests.constSlice(), 0..) |*c, i| {
             if (c.opened == null) continue;
             state.chests.items[i] = .of(c.checkpointAnchor(g.chests.constSlice()), c.collected != null);
         }
         var n: usize = 0;
-        var pickup_items: @typeInfo(@FieldType(Checkpoint, "pickup_items")).optional.child = .{};
+        var pickup_items: @typeInfo(@FieldType(MapProgress, "pickup_items")).optional.child = .{};
         for (g.items.constSlice()) |*item| {
             if (item.dropped or item.collected == null) continue;
             state.pickups.items[n] = .{ item.pos.x, item.pos.z };
@@ -409,56 +383,71 @@ pub const Checkpoint = struct {
             const source = map.at(c.at.id) orelse continue;
             state.vine_sites.items[i] = .of(&source);
         }
-        captureSites(&state.boulders.items, area.dropBoulders(), "age", map);
-        captureSites(&state.bridges.items, area.bridges(), "fall", map);
-        captureSites(&state.gates.items, area.gates(), "lift", map);
-        captureSites(&state.ladders.items, area.groundMap().ladders.constSlice(), "drop", map);
-        state.return_maps = try routes.checkpointReturnMaps(root_name, &state.links);
-        return state;
-    }
-
-    pub fn deinit(state: *const Checkpoint) void {
-        std.heap.page_allocator.free(state.snapshot);
-        travel.allocator.free(state.return_maps);
-    }
-
-    fn renameMap(state: *Checkpoint, before: []const u8, after: []const u8) bool {
-        var changed = state.links.renameMap(before, after);
-        for (state.return_maps) |*entry| if (entry.renameMap(before, after)) {
-            changed = true;
-        };
-        if (state.crystalline_bud) |*bud| if (map_names.validName(bud.map) and map_files.follow(&bud.map, before, after)) {
-            changed = true;
-        };
-        const untitled = displayArea(null, state.map.constSlice(), state.spawn.pos);
-        if (map_files.follow(&state.map, before, after)) {
-            changed = true;
-            if (state.display_area) |*area| if (std.mem.eql(u8, area.constSlice(), untitled.constSlice())) {
-                area.* = displayArea(null, after, state.spawn.pos);
-            };
+        var bridge: usize = 0;
+        var gate: usize = 0;
+        var spawn: usize = 0;
+        var killed: usize = 0;
+        for (map.placements.items) |*p| {
+            switch (arena.PlacementCap.of(p.kind) orelse continue) {
+                .bridges => {
+                    if (progress.bridges.constSlice()[bridge]) |fall| state.bridges.items[bridge] = .of(p, fall);
+                    bridge += 1;
+                },
+                .gates => {
+                    if (progress.gates.constSlice()[gate]) |lift| state.gates.items[gate] = .of(p, lift);
+                    gate += 1;
+                },
+                .spawns => {
+                    if (g.defeated_bosses.isSet(spawn)) {
+                        state.bosses.items[killed] = .{ .kind = p.kind.spawnKind().?, .x = p.x, .z = p.z };
+                        killed += 1;
+                    }
+                    spawn += 1;
+                },
+                else => {},
+            }
         }
-        return changed;
+        for (progress.boulders.constSlice(), 0..) |b, i| {
+            const age = b.age orelse continue;
+            const p = map.at(b.id) orelse continue;
+            state.boulders.items[i] = .of(&p, age);
+        }
+        for (progress.ladders.constSlice(), 0..) |ladder, i| {
+            const p = map.at(ladder.id) orelse continue;
+            state.ladders.items[i] = .of(&p, ladder.drop);
+        }
+        state.exploration = try .capture(&g.vision, travel.allocator);
     }
 
-    pub fn summary(state: *const Checkpoint, maps: ?*const world_store.Store) Summary {
-        const name = state.map.constSlice();
-        const area = state.display_area orelse area: {
-            const store = maps orelse break :area displayArea(null, name, state.spawn.pos);
-            var map = store.load(name) catch break :area displayArea(null, name, state.spawn.pos);
-            defer map.deinit();
-            break :area displayArea(&map, name, state.spawn.pos);
+    fn validate(state: *const MapProgress) !void {
+        for (&state.boulders.items) |entry| if (entry) |boulder| {
+            if (!finiteIn(boulder.age, 0, std.math.floatMax(f32)) or !map_names.nameFits(boulder.group)) return error.InvalidCheckpointBoulder;
         };
-        return .{ .area = area, .crystal_name = state.spawn.crystal_name, .play_seconds = state.play_seconds };
+        if (!fractionsIn(&state.bridges.items, "progress")) return error.InvalidCheckpointBridge;
+        if (!fractionsIn(&state.gates.items, "lift")) return error.InvalidCheckpointGate;
+        if (!fractionsIn(&state.ladders.items, "drop")) return error.InvalidCheckpointLadder;
+        for (state.bosses.held()) |entry| if (entry) |boss| {
+            if (!@import("foe.zig").tuning(boss.kind).boss or !terrain_grid.largest_floor.contains(boss.x, boss.z)) return error.InvalidCheckpointBoss;
+        };
     }
 
-    pub fn menuSummary(state: *const Checkpoint, maps: ?*const world_store.Store) Summary {
-        var result = state.summary(maps);
-        result.thumbnail = preview.texture(state.snapshot);
-        return result;
+    fn defeatedSlots(state: *const MapProgress, map: *const world.World) arena.DefeatedBosses {
+        var defeated = arena.DefeatedBosses.initEmpty();
+        if (state.bosses.held().len == 0) return defeated;
+        var bosses = claims(&state.bosses.items);
+        var slot: usize = 0;
+        for (map.placements.items) |*p| {
+            if (!p.kind.foe()) continue;
+            if (slot == arena.max_spawns) break;
+            if (bosses.take(p) != null) defeated.set(slot);
+            slot += 1;
+        }
+        return defeated;
     }
 
-    pub fn layoutProgress(state: *const Checkpoint, map: *const world.World) !arena.LayoutProgress {
+    pub fn layoutProgress(state: *const MapProgress, map: *const world.World) !arena.LayoutProgress {
         var progress = arena.LayoutProgress{};
+        const defeated = state.defeatedSlots(map);
         var bridges = claims(&state.bridges.items);
         var gates = claims(&state.gates.items);
         var boulders = claims(&state.boulders.items);
@@ -469,6 +458,12 @@ pub const Checkpoint = struct {
                 .gates => {
                     const saved = if (p.kind == .iron_gate) gates.take(p) else null;
                     try progress.gates.append(if (saved) |gate| gate.lift else null);
+                    if (p.kind == .fog_door) {
+                        const target = map.bossTarget(p.boss) orelse continue;
+                        if (target.slot < arena.max_spawns and defeated.isSet(target.slot)) {
+                            progress.fog_doors[progress.gates.len - 1] = .{ .boss = target.slot, .cleared = true, .opacity = 0 };
+                        }
+                    }
                 },
                 .props => if (p.isDropBoulder()) {
                     if (boulders.take(p)) |boulder| try progress.boulders.append(.{ .id = p.id, .age = boulder.age });
@@ -482,38 +477,14 @@ pub const Checkpoint = struct {
         return progress;
     }
 
-    fn pickupContents(state: *const Checkpoint, i: usize) map_items.Loot {
+    fn pickupContents(state: *const MapProgress, i: usize) map_items.Loot {
         if (state.pickup_loot) |*loot| if (loot.items[i]) |contents| return contents;
         return .one(if (state.pickup_items) |*items| items.items[i] else legacy_pickup_item);
     }
 
-    pub fn restore(state: *Checkpoint, g: *sim.Game, map: *const world.World, routes: *travel.Travel, area: *arena.Arena) void {
-        g.enterLoadedMap(area);
-        g.restoreCharacter(state.character);
-        g.traveler.bud = if (state.crystalline_bud) |saved| saved.restore(state.map, g.time) else null;
-        g.seatBud(area);
-        g.face = state.spawn.face;
-        g.respawn = .{ .pos = g.pos, .face = g.face, .crystal_name = state.spawn.crystal_name };
-        routes.rememberCrystal();
-        g.traveler.arrows = state.arrows;
-        g.traveler.lantern = state.lantern or state.character.gear_access != .all;
-        g.traveler.tips.sword = .{ .waiting_for_equip = state.sword_equip_tip_pending orelse false };
-        g.traveler.tips.dodge = .{ .seen = state.dodge_tip_seen orelse false };
-        g.traveler.tips.damage = .{ .seen = state.damage_tip_seen orelse false };
-        if (state.seen_items) |items| {
-            for (std.enums.values(map_items.Item)) |item| {
-                if (enum_fields.at(&items, item).*) g.traveler.loot_notices.seen.insert(item);
-            }
-        } else {
-            if (state.character.gear_access != .all and state.character.gear_access.allows(.sword)) g.traveler.loot_notices.seen.insert(.sword);
-            for (&state.chests.items) |entry| {
-                const chest = entry orelse continue;
-                if (chest.collected) g.traveler.loot_notices.see(chest.anchor().contents());
-            }
-            for (&state.pickups.items, 0..) |entry, i| {
-                if (entry != null) g.traveler.loot_notices.see(state.pickupContents(i));
-            }
-        }
+    pub fn enter(state: *const MapProgress, g: *sim.Game, map: *const world.World, area: *arena.Arena) void {
+        g.enterSavedMap(area, state.defeatedSlots(map));
+        state.exploration.restore(&g.vision) catch |err| std.log.warn("Cannot restore exploration ({s})", .{@errorName(err)});
         const past = g.time - @max(@import("chest.zig").open_time, loot_model.collect_fade);
         var chests = claims(&state.chests.items);
         for (g.chests.slice()) |*c| {
@@ -540,22 +511,236 @@ pub const Checkpoint = struct {
             if (vines.take(&placement) != null) c.hp = 0;
         }
         state.script.restore(&g.script, &map.script, g.chests.constSlice());
+    }
+};
+
+pub const OtherMaps = struct {
+    const Entry = struct {
+        map: map_names.Name,
+        progress: MapProgress = .{},
+
+        fn destroy(entry: *Entry) void {
+            travel.allocator.free(entry.progress.exploration.data);
+            travel.allocator.destroy(entry);
+        }
+    };
+    entries: std.BoundedArray(*Entry, 256) = .{},
+
+    pub fn jsonStringify(maps: OtherMaps, jw: anytype) !void {
+        try jw.write(maps.entries.constSlice());
+    }
+
+    pub fn jsonParse(gpa: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !OtherMaps {
+        var maps = OtherMaps{};
+        maps.entries.len = @intCast(try @import("saved_slots.zig").readArray(*Entry, &maps.entries.buffer, gpa, source, options));
+        return maps;
+    }
+
+    pub fn deinit(maps: *const OtherMaps) void {
+        for (maps.entries.constSlice()) |entry| entry.destroy();
+    }
+
+    pub fn forget(maps: *OtherMaps, restored: *const MapProgress) void {
+        for (maps.entries.constSlice(), 0..) |entry, i| {
+            if (&entry.progress == restored) {
+                maps.entries.swapRemove(i).destroy();
+                return;
+            }
+        }
+        unreachable;
+    }
+
+    pub fn find(maps: *const OtherMaps, name: []const u8) ?*const MapProgress {
+        for (maps.entries.constSlice()) |entry| {
+            if (map_files.sameName(entry.map.constSlice(), name)) return &entry.progress;
+        }
+        return null;
+    }
+
+    fn add(maps: *OtherMaps, name: map_names.Name) !*MapProgress {
+        const entry = try travel.allocator.create(Entry);
+        errdefer travel.allocator.destroy(entry);
+        entry.* = .{ .map = name };
+        try maps.entries.append(entry);
+        return &entry.progress;
+    }
+
+    fn copy(maps: *OtherMaps, entry: *const Entry) !void {
+        const progress = try maps.add(entry.map);
+        const data = try travel.allocator.dupe(u8, entry.progress.exploration.data);
+        progress.* = entry.progress;
+        progress.exploration.data = data;
+    }
+
+    fn cloneValidated(maps: *const OtherMaps, current: []const u8) !OtherMaps {
+        var result = OtherMaps{};
+        errdefer result.deinit();
+        for (maps.entries.constSlice()) |entry| {
+            if (!map_names.validName(entry.map)) return error.InvalidCheckpointMap;
+            const name = entry.map.constSlice();
+            if (map_files.sameName(name, current) or result.find(name) != null) return error.DuplicateCheckpointMap;
+            try entry.progress.validate();
+            try result.copy(entry);
+        }
+        return result;
+    }
+
+    fn capture(maps: *OtherMaps, routes: *const travel.Travel, root: *const world.World, root_name: []const u8) !void {
+        if (routes.root_game) |parked| {
+            if (map_names.validDestination(root_name)) {
+                const progress = try maps.add(map_names.boundedName(root_name));
+                try progress.capture(&parked.game, root, &parked.progress);
+            }
+        }
+        for (routes.visits.items) |visit| {
+            const parked = visit.parked orelse continue;
+            const progress = try maps.add(visit.name);
+            try progress.capture(&parked.game, visit.map, &parked.progress);
+        }
+        for (routes.pending_maps.entries.constSlice()) |entry| try maps.copy(entry);
+    }
+};
+
+pub const Checkpoint = struct {
+    const SeenItems = enum_fields.Flags(map_items.Item);
+    version: u16 = version_before_flasks,
+    map: map_names.Name,
+    display_area: ?map_names.Name = null,
+    snapshot: []const u8 = "",
+    play_seconds: ?u64 = null,
+    spawn: rest_model.Respawn,
+    phase: f32,
+    character: progression.Character,
+    crystalline_bud: ?SavedBud = null,
+    arrows: u8,
+    lantern: bool,
+    sword_equip_tip_pending: ?bool = null,
+    dodge_tip_seen: ?bool = null,
+    damage_tip_seen: ?bool = null,
+    seen_items: ?SeenItems = null,
+    links: travel.Returns = .{},
+    return_maps: []travel.ReturnMap = &.{},
+    local: MapProgress = .{},
+    other_maps: OtherMaps = .{},
+
+    pub fn capture(g: *const sim.Game, root: *const world.World, root_name: []const u8, phase: f32, routes: *const travel.Travel, area: *const arena.Arena) !Checkpoint {
+        const name = routes.name(root_name);
+        const map = routes.map(root);
+        if (!map_names.validDestination(name)) return error.UnnamedCheckpointMap;
+        const spawn = g.respawn orelse return error.NoCheckpoint;
+        var state = Checkpoint{
+            .version = version,
+            .map = map_names.boundedName(name),
+            .display_area = displayArea(map, name, spawn.pos),
+            .spawn = spawn,
+            .phase = phase,
+            .character = g.character(),
+            .crystalline_bud = if (g.traveler.bud) |bud| SavedBud.capture(bud, root_name) else null,
+            .arrows = g.traveler.arrows,
+            .lantern = g.traveler.lantern,
+            .sword_equip_tip_pending = if (g.traveler.tips.sword.waiting_for_equip) true else null,
+            .dodge_tip_seen = if (g.traveler.tips.dodge.seen) true else null,
+            .damage_tip_seen = if (g.traveler.tips.damage.seen) true else null,
+            .links = try routes.checkpointLinks(g.caves.constSlice()),
+        };
+        var seen_items: SeenItems = .{};
+        for (std.enums.values(map_items.Item)) |item| enum_fields.at(&seen_items, item).* = g.traveler.loot_notices.seen.contains(item);
+        state.seen_items = seen_items;
+        errdefer state.deinit();
+        state.return_maps = try routes.checkpointReturnMaps(root_name, &state.links);
+        const progress = area.layoutProgress();
+        try state.local.capture(g, map, &progress);
+        try state.other_maps.capture(routes, root, root_name);
+        return state;
+    }
+
+    pub fn deinit(state: *const Checkpoint) void {
+        std.heap.page_allocator.free(state.snapshot);
+        travel.allocator.free(state.return_maps);
+        travel.allocator.free(state.local.exploration.data);
+        state.other_maps.deinit();
+    }
+
+    fn renameMap(state: *Checkpoint, before: []const u8, after: []const u8) !bool {
+        var rename = map_names.Rename{ .before = before, .after = after };
+        const untitled = displayArea(null, state.map.constSlice(), state.spawn.pos);
+        if (rename.follow(&state.map)) {
+            if (state.display_area) |*area| if (std.mem.eql(u8, area.constSlice(), untitled.constSlice())) {
+                area.* = displayArea(null, after, state.spawn.pos);
+            };
+        }
+        for (state.other_maps.entries.constSlice()) |entry| _ = rename.follow(&entry.map);
+        state.links.renameMap(&rename);
+        for (state.return_maps) |*entry| {
+            _ = rename.follow(&entry.map);
+            entry.links.renameMap(&rename);
+        }
+        if (state.crystalline_bud) |*bud| {
+            if (map_names.validName(bud.map)) _ = rename.follow(&bud.map);
+        }
+        if (rename.changed and rename.occupied) return error.MapNameInUse;
+        return rename.changed;
+    }
+
+    pub fn summary(state: *const Checkpoint, maps: ?*const world_store.Store) Summary {
+        const name = state.map.constSlice();
+        const area = state.display_area orelse area: {
+            const store = maps orelse break :area displayArea(null, name, state.spawn.pos);
+            var map = store.load(name) catch break :area displayArea(null, name, state.spawn.pos);
+            defer map.deinit();
+            break :area displayArea(&map, name, state.spawn.pos);
+        };
+        return .{ .area = area, .crystal_name = state.spawn.crystal_name, .play_seconds = state.play_seconds };
+    }
+
+    pub fn menuSummary(state: *const Checkpoint, maps: ?*const world_store.Store) Summary {
+        var result = state.summary(maps);
+        result.thumbnail = preview.texture(state.snapshot);
+        return result;
+    }
+
+    pub fn layoutProgress(state: *const Checkpoint, map: *const world.World) !arena.LayoutProgress {
+        return state.local.layoutProgress(map);
+    }
+
+    pub fn restore(state: *Checkpoint, g: *sim.Game, map: *const world.World, routes: *travel.Travel, area: *arena.Arena) void {
+        state.local.enter(g, map, area);
+        g.restoreCharacter(state.character);
+        g.traveler.bud = if (state.crystalline_bud) |saved| saved.restore(state.map, g.time) else null;
+        g.seatBud(area);
+        g.face = state.spawn.face;
+        g.respawn = .{ .pos = g.pos, .face = g.face, .crystal_name = state.spawn.crystal_name };
+        routes.rememberCrystal();
+        g.traveler.arrows = state.arrows;
+        g.traveler.lantern = state.lantern or state.character.gear_access != .all;
+        g.traveler.tips.sword = .{ .waiting_for_equip = state.sword_equip_tip_pending orelse false };
+        g.traveler.tips.dodge = .{ .seen = state.dodge_tip_seen orelse false };
+        g.traveler.tips.damage = .{ .seen = state.damage_tip_seen orelse false };
+        if (state.seen_items) |items| {
+            for (std.enums.values(map_items.Item)) |item| {
+                if (enum_fields.at(&items, item).*) g.traveler.loot_notices.seen.insert(item);
+            }
+        } else {
+            if (state.character.gear_access != .all and state.character.gear_access.allows(.sword)) g.traveler.loot_notices.seen.insert(.sword);
+            for (&state.local.chests.items) |entry| {
+                const chest = entry orelse continue;
+                if (chest.collected) g.traveler.loot_notices.see(chest.anchor().contents());
+            }
+            for (&state.local.pickups.items, 0..) |entry, i| {
+                if (entry != null) g.traveler.loot_notices.see(state.local.pickupContents(i));
+            }
+        }
         routes.restoreReturns(g, &state.links, map);
         routes.restoreReturnMaps(&state.return_maps);
+        routes.pending_maps.deinit();
+        routes.pending_maps = state.other_maps;
+        state.other_maps = .{};
         driver.prime(g, state.phase, area);
     }
 };
 
 fn finiteIn(x: f32, lo: f32, hi: f32) bool {
     return std.math.isFinite(x) and x >= lo and x <= hi;
-}
-
-fn captureSites(slots: anytype, sites: anytype, comptime moved: []const u8, map: *const world.World) void {
-    for (sites, 0..) |*site, i| {
-        const value = @field(site, moved) orelse continue;
-        const p = map.at(site.id) orelse continue;
-        slots[i] = .of(&p, value);
-    }
 }
 
 fn fractionsIn(entries: anytype, comptime field: []const u8) bool {
@@ -574,6 +759,13 @@ fn parseCheckpoint(bytes: []const u8) !std.json.Parsed(Checkpoint) {
             var older = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
             defer older.deinit();
             try updateNames(&older.value, false);
+            if (older.value == .object and !older.value.object.contains("local")) {
+                var local = std.json.ObjectMap.init(older.arena.allocator());
+                inline for (std.meta.fieldNames(MapProgress)) |key| {
+                    if (older.value.object.fetchOrderedRemove(key)) |entry| try local.put(key, entry.value);
+                }
+                try older.value.object.put("local", .{ .object = local });
+            }
             const updated = try std.json.stringifyAlloc(gpa, older.value, .{});
             defer gpa.free(updated);
             return std.json.parseFromSlice(Checkpoint, gpa, updated, .{ .allocate = .alloc_always });
@@ -600,7 +792,7 @@ fn updateNames(value: *std.json.Value, loot: bool) !void {
                     fieldName(Checkpoint, .crystalline_bud)
                 else
                     map_items.migratedLootTag(key.*) orelse key.*;
-                try updateNames(field, std.mem.eql(u8, key.*, fieldName(Chest, .item)) or std.mem.eql(u8, key.*, fieldName(Checkpoint, .pickup_items)));
+                try updateNames(field, std.mem.eql(u8, key.*, fieldName(Chest, .item)) or std.mem.eql(u8, key.*, fieldName(MapProgress, .pickup_items)));
             }
             try fields.reIndex();
         },
@@ -636,8 +828,9 @@ fn decode(bytes: []const u8) !Checkpoint {
     }
     if (state.version == version_before_side_paths) {
         try state.character.tree.migrateSidePaths();
-        state.version = version;
+        state.version = version_before_world;
     }
+    if (state.version == version_before_world) state.version = version;
     if (state.version != version) return error.UnsupportedSaveVersion;
     if (!state.character.tree.valid()) return error.InvalidPassiveTree;
     if (!state.character.belt.valid(state.character.pouch)) return error.InvalidBelt;
@@ -661,13 +854,12 @@ fn decode(bytes: []const u8) !Checkpoint {
     const face = state.spawn.face;
     if (!terrain_grid.largest_floor.contains(pos.x, pos.z) or !std.math.isFinite(pos.y) or
         face.y != 0 or !std.math.approxEqAbs(f32, calc.lengthXZ(face), 1, 0.001)) return error.InvalidCheckpointPosition;
-    for (&state.boulders.items) |entry| if (entry) |boulder| {
-        if (!finiteIn(boulder.age, 0, std.math.floatMax(f32)) or !map_names.nameFits(boulder.group)) return error.InvalidCheckpointBoulder;
-    };
-    if (!fractionsIn(&state.bridges.items, "progress")) return error.InvalidCheckpointBridge;
-    if (!fractionsIn(&state.gates.items, "lift")) return error.InvalidCheckpointGate;
-    if (!fractionsIn(&state.ladders.items, "drop")) return error.InvalidCheckpointLadder;
+    try state.local.validate();
     var checkpoint = state.*;
+    checkpoint.other_maps = try state.other_maps.cloneValidated(state.map.constSlice());
+    errdefer checkpoint.other_maps.deinit();
+    checkpoint.local.exploration.data = try travel.allocator.dupe(u8, state.local.exploration.data);
+    errdefer travel.allocator.free(checkpoint.local.exploration.data);
     checkpoint.return_maps = try travel.allocator.dupe(travel.ReturnMap, state.return_maps);
     errdefer travel.allocator.free(checkpoint.return_maps);
     checkpoint.snapshot = if (state.snapshot.len == preview.encoded_size) try std.heap.page_allocator.dupe(u8, state.snapshot) else "";
@@ -716,7 +908,7 @@ pub const MapRename = struct {
                 },
             };
             defer state.deinit();
-            if (state.renameMap(before, after)) {
+            if (try state.renameMap(before, after)) {
                 rename.updates.appendAssumeCapacity(try world_store.FileUpdate.json(dir, slot.path(), bytes, &state, byte_limit));
             }
         }
@@ -776,11 +968,11 @@ test "legacy checkpoints retain Fragments, Crystalline Buds and collected loot" 
     defer saved.deinit();
     try std.testing.expectEqual(@as(u16, 73), saved.character.fragments);
     try std.testing.expectEqualStrings("cracked_soul", saved.links.map_start.?.anchor.?.name.items());
-    try std.testing.expectEqual(map_items.Item.cracked_fragment, saved.chests.items[0].?.item);
+    try std.testing.expectEqual(map_items.Item.cracked_fragment, saved.local.chests.items[0].?.item);
     try std.testing.expectEqual(@as(u16, 51), saved.crystalline_bud.?.fragments);
     try std.testing.expect(saved.seen_items.?.cracked_fragment);
-    try std.testing.expectEqual(map_items.Item.cracked_fragment, saved.pickup_items.?.items[0]);
-    try std.testing.expectEqual(@as(u8, 2), saved.pickupContents(0).count(.cracked_fragment));
+    try std.testing.expectEqual(map_items.Item.cracked_fragment, saved.local.pickup_items.?.items[0]);
+    try std.testing.expectEqual(@as(u8, 2), saved.local.pickupContents(0).count(.cracked_fragment));
     try write(tmp.dir, .one, &saved, .replace);
     const current = try tmp.dir.readFileAlloc(std.heap.page_allocator, Slot.one.path(), byte_limit);
     defer std.heap.page_allocator.free(current);
@@ -845,9 +1037,9 @@ test "a save holding the retired Arc spell loses only that spell" {
     try std.testing.expectEqual(@as(u16, 73), saved.character.fragments);
     try std.testing.expectEqual(@as(u8, 6), saved.arrows);
     try std.testing.expectEqual(Checkpoint.SeenItems{ .sword = true }, saved.seen_items.?);
-    try std.testing.expectEqual(legacy_pickup_item, saved.chests.items[0].?.item);
-    try std.testing.expectEqual(@as(u8, 2), saved.pickupContents(0).count(.murkberry));
-    try std.testing.expectEqual(@as(u16, 2), saved.pickupContents(0).total());
+    try std.testing.expectEqual(legacy_pickup_item, saved.local.chests.items[0].?.item);
+    try std.testing.expectEqual(@as(u8, 2), saved.local.pickupContents(0).count(.murkberry));
+    try std.testing.expectEqual(@as(u16, 2), saved.local.pickupContents(0).total());
 }
 
 test "checkpoint equipment respects unique weapons and full access" {
@@ -1075,10 +1267,12 @@ test "the crystal name stays with the area through seated changes, leaving and l
     while (!g.atCrystal()) g.update(.{}, area);
     try std.testing.expect(g.allotFlasks(1));
     const seated = try Checkpoint.capture(&g, &map, map_bundle.fixture_map, 0.4, &routes, area);
+    defer seated.deinit();
     try std.testing.expectEqualStrings("High Tide", seated.summary(null).crystal_name.constSlice());
     g.leaveCrystal();
     while (g.resting != null) g.update(.{}, area);
     const state = try Checkpoint.capture(&g, &map, map_bundle.fixture_map, 0.4, &routes, area);
+    defer state.deinit();
     try write(tmp.dir, .one, &state, .replace);
     var saved = try read(tmp.dir, .one);
     defer saved.deinit();
@@ -1125,13 +1319,17 @@ test "crystal checkpoints round trip independently and restore collected chests 
     var routes = travel.Travel{};
     defer routes.deinit();
     var state = try Checkpoint.capture(&g, &map, map_bundle.fixture_map, 0.4, &routes, area);
+    defer state.deinit();
     state.play_seconds = 3925;
     try write(tmp.dir, .one, &state, .replace);
     state.character.fragments = 77;
     try write(tmp.dir, .three, &state, .replace);
     try std.testing.expectError(error.FileNotFound, read(tmp.dir, .two));
-    try std.testing.expectEqual(@as(u16, 77), (try read(tmp.dir, .three)).character.fragments);
+    const third = try read(tmp.dir, .three);
+    defer third.deinit();
+    try std.testing.expectEqual(@as(u16, 77), third.character.fragments);
     var saved = try read(tmp.dir, .one);
+    defer saved.deinit();
     try std.testing.expectEqual(Checkpoint.SeenItems{ .sword = true, .cracked_fragment = true }, saved.seen_items.?);
     const summary = saved.summary(&.{ .root = null });
     var duration: Summary.PlayTimeBuffer = undefined;
@@ -1223,9 +1421,11 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     var routes = travel.Travel{};
     defer routes.deinit();
     const state = try Checkpoint.capture(&g, &map, map_bundle.fixture_map, 0.4, &routes, area);
+    defer state.deinit();
     try std.testing.expectEqual(@as(u16, 0xc0), @intFromEnum(state.character.gear_access));
     try write(tmp.dir, .one, &state, .replace);
     var saved = try read(tmp.dir, .one);
+    defer saved.deinit();
     saved.restore(&g, &map, &routes, area);
     try std.testing.expect(g.traveler.gear_access.allows(.buckler) and g.traveler.gear_access.allows(.spear));
     try std.testing.expect(g.items.constSlice()[0].collected != null);
@@ -1302,6 +1502,7 @@ test "a legacy map label with invalid UTF-8 does not make the checkpoint unreada
     state.display_area = map.name;
     try write(tmp.dir, .one, &state, .replace);
     const saved = try read(tmp.dir, .one);
+    defer saved.deinit();
     const summary = saved.summary(&.{ .root = tmp.dir });
     try std.testing.expectEqualStrings("Test Coast", summary.area.constSlice());
     try std.testing.expectEqualStrings("Test Coast", displayArea(&map, state.map.constSlice(), state.spawn.pos).constSlice());
@@ -1325,6 +1526,7 @@ test "a checkpoint restores landed boulder collision before seating the hero" {
     var routes = travel.Travel{};
     defer routes.deinit();
     var state = try Checkpoint.capture(&g, &map, map_bundle.fixture_map, 0.4, &routes, area);
+    defer state.deinit();
     area.resetBoulders();
 
     const progress = try state.layoutProgress(&map);
@@ -1350,6 +1552,7 @@ test "a checkpoint clears only one matching vine site per record" {
     defer routes.deinit();
     g.caves.slice()[try fixture.caveIndex(&g, first)].hp = 0;
     var state = try Checkpoint.capture(&g, &map, map_bundle.cave_fixture, 0.4, &routes, area);
+    defer state.deinit();
     g.reset(area);
     state.restore(&g, &map, &routes, area);
     try std.testing.expectEqual(0, g.caves.constSlice()[try fixture.caveIndex(&g, first)].hp);
@@ -1369,7 +1572,8 @@ test "broken rocks come back whole from a checkpoint" {
     try std.testing.expectEqual(.broke, area.crackBoulder(0));
     try std.testing.expectEqual(@as(usize, 0), area.landedBoulderBlocks().len);
     const state = try Checkpoint.capture(&g, &map, map_bundle.fixture_map, 0.4, &.{}, area);
-    for (state.boulders.items) |saved| try std.testing.expectEqual(null, saved);
+    defer state.deinit();
+    for (state.local.boulders.items) |saved| try std.testing.expectEqual(null, saved);
     const progress = try state.layoutProgress(&map);
     try std.testing.expectEqual(@as(usize, 0), progress.boulders.len);
     try area.loadPlayable(&map, null);
@@ -1400,8 +1604,10 @@ test "checkpoint boulders with a shared origin keep distinct fall ages after reo
     const landings = area.advanceBoulders(v(3, 0, 0), 2);
     try std.testing.expect(!landings.isSet(0) and landings.isSet(1));
     const state = try Checkpoint.capture(&g, &map, map_bundle.fixture_map, 0.4, &.{}, area);
+    defer state.deinit();
     try write(tmp.dir, .one, &state, .replace);
     var saved = try read(tmp.dir, .one);
+    defer saved.deinit();
 
     std.mem.swap(map_placement.Placement, &map.placements.items[1], &map.placements.items[2]);
     const revised_name = map_bundle.fixtureName("checkpoint_boulders");
@@ -1414,14 +1620,50 @@ test "checkpoint boulders with a shared origin keep distinct fall ages after reo
     try std.testing.expect(area.dropBoulders()[0].landed());
     try std.testing.expect(!area.dropBoulders()[1].landed());
 
-    saved.boulders.items[0].?.shape = null;
-    saved.boulders.items[1].?.shape = null;
+    saved.local.boulders.items[0].?.shape = null;
+    saved.local.boulders.items[1].?.shape = null;
     const legacy = (try saved.layoutProgress(&revised)).boulders;
-    try std.testing.expectEqual(saved.boulders.items[0].?.age, legacy.constSlice()[0].age);
-    try std.testing.expectEqual(saved.boulders.items[1].?.age, legacy.constSlice()[1].age);
+    try std.testing.expectEqual(saved.local.boulders.items[0].?.age, legacy.constSlice()[0].age);
+    try std.testing.expectEqual(saved.local.boulders.items[1].?.age, legacy.constSlice()[1].age);
 }
 
-test "a nested cave checkpoint preserves return routes through maps loaded after Continue" {
+test "a boss defeat follows its site through reordering and opens fog before checkpoint seating" {
+    var map = try map_format.parse(
+        \\version: 8
+        \\start: -4 0 90
+        \\at: fog_door 0 0 90 w=1.7 top=2.4 boss=8
+        \\at: mother_lantern 8 0 boss=8
+        \\at: mother_lantern -12 12 boss=4
+    );
+    defer map.deinit();
+    const area = try arena.Arena.playable(&map, null);
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    var routes = travel.Travel{};
+    defer routes.deinit();
+    @import("game_foes.zig").defeat(&g, &g.foes[0], area);
+    g.respawn = .{ .pos = calc.zero, .face = g.face };
+    const captured = try Checkpoint.capture(&g, &map, map_bundle.fixture_map, 0.4, &routes, area);
+    defer captured.deinit();
+    const bytes = try std.json.stringifyAlloc(std.testing.allocator, &captured, .{});
+    defer std.testing.allocator.free(bytes);
+    var saved = try decode(bytes);
+    defer saved.deinit();
+    std.mem.swap(map_placement.Placement, &map.placements.items[1], &map.placements.items[2]);
+    const layout = try saved.layoutProgress(&map);
+    _ = try @import("lighting.zig").Renderer.loadPlayableMap(null, &map, .{ .target = saved.spawn.pos, .progress = &layout }, area);
+    saved.restore(&g, &map, &routes, area);
+    try std.testing.expectEqual(calc.zero, g.pos);
+    try std.testing.expect(g.foes[0].hp > 0 and g.foes[1].hp == 0);
+    try std.testing.expect(area.gates()[0].fog.?.mist.cleared);
+    try std.testing.expectEqual(0, area.gates()[0].fog.?.mist.opacity);
+    map.placements.items[2].x += 1;
+    try std.testing.expect(saved.local.defeatedSlots(&map).count() == 0);
+    try std.testing.expect((try saved.layoutProgress(&map)).fog_doors[0] == null);
+}
+
+test "a nested cave checkpoint preserves routes and progress when saved again before revisiting either map" {
     const root_name = map_bundle.cave_fixture;
     const middle_name = map_bundle.fixtureName("checkpoint_middle_cave");
     const end_name = map_bundle.fixtureName("checkpoint_end_cave");
@@ -1429,6 +1671,12 @@ test "a nested cave checkpoint preserves return routes through maps loaded after
     defer maps.deinit();
     const root = &maps.root;
     const end = &maps.end;
+    _ = try root.add(.{ .kind = .great_twinned_toad, .x = 7, .z = 6 });
+    _ = try root.add(.{ .kind = .pib, .x = -6, .z = 6 });
+    _ = try root.add(.{ .kind = .iron_gate, .x = 3, .z = 6 });
+    _ = try root.add(.{ .kind = .chest, .x = -3, .z = 6 });
+    _ = try maps.middle.add(.{ .kind = .cracked_fragment, .x = 3, .z = 6 });
+    _ = try maps.middle.script.addFlag();
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1445,11 +1693,26 @@ test "a nested cave checkpoint preserves return routes through maps loaded after
     var routes = travel.Travel{};
     defer routes.deinit();
 
+    const defeat = @import("game_foes.zig").defeat;
+    defeat(&g, &g.foes[0], area);
+    defeat(&g, &g.foes[1], area);
+    const fragments = g.traveler.fragments;
+    g.chests.slice()[0].opened = 0;
+    g.chests.slice()[0].collected = 0;
+    g.caves.slice()[try fixture.caveIndex(&g, maps.other_door)].hp = 0;
+    area.openGate(0);
+    area.advanceGates(arena.Gate.lift_time);
+    const distant = v(12, 0, 9);
+    g.vision.reveal(distant, area);
+    const seen = g.vision.pixelAt(distant).r;
+    try std.testing.expect(seen > 0);
     fixture.crossCave(&routes, &g, root_entry, 0.4, root, root_name, store, area);
+    g.items.slice()[0].collected = 0;
+    g.script.flags.set(0);
     fixture.crossCave(&routes, &g, try fixture.caveIndex(&g, maps.other_door), 0.4, root, root_name, store, area);
     try std.testing.expectEqualStrings(end_name, routes.name(root_name));
     g.respawn = .{ .pos = g.pos, .face = g.face };
-    const captured = try Checkpoint.capture(&g, routes.map(root), root_name, 0.4, &routes, area);
+    const captured = try Checkpoint.capture(&g, root, root_name, 0.4, &routes, area);
     defer captured.deinit();
     try write(tmp.dir, .one, &captured, .replace);
     routes.deinit();
@@ -1461,13 +1724,28 @@ test "a nested cave checkpoint preserves return routes through maps loaded after
     const resaved = try Checkpoint.capture(&g, end, end_name, 0.4, &routes, area);
     defer resaved.deinit();
     try std.testing.expectEqual(captured.return_maps.len, resaved.return_maps.len);
+    try std.testing.expectEqual(2, resaved.other_maps.entries.len);
+    try write(tmp.dir, .one, &resaved, .replace);
+    routes.deinit();
+    var again = try read(tmp.dir, .one);
+    defer again.deinit();
+    again.restore(&g, end, &routes, area);
     fixture.crossCave(&routes, &g, try fixture.caveIndex(&g, maps.entry_door), 0.4, end, end_name, store, area);
     try std.testing.expectEqualStrings(middle_name, routes.name(end_name));
+    try std.testing.expect(g.items.constSlice()[0].collected != null);
+    try std.testing.expect(g.script.flags.isSet(0));
     const middle_entry = try fixture.caveIndex(&g, maps.entry_door);
     try std.testing.expect(g.caves.constSlice()[middle_entry].returnable);
     fixture.crossCave(&routes, &g, middle_entry, 0.4, end, end_name, store, area);
     try std.testing.expectEqualStrings(root_name, routes.name(end_name));
     try std.testing.expectEqual(root_landing, g.pos);
+    try std.testing.expect(g.foes[0].hp == 0 and g.foes[1].hp > 0);
+    try std.testing.expectEqual(fragments, g.traveler.fragments);
+    try std.testing.expectEqual(@as(?f32, 1), area.gates()[0].lift);
+    try std.testing.expect(g.chests.constSlice()[0].collected != null);
+    try std.testing.expectEqual(0, g.caves.constSlice()[try fixture.caveIndex(&g, maps.other_door)].hp);
+    try std.testing.expectEqual(seen, g.vision.pixelAt(distant).r);
+    try std.testing.expectEqual(0, g.vision.pixelAt(distant).g);
 }
 
 test "renaming a map updates every save that names it and leaves the others byte for byte" {
@@ -1493,6 +1771,9 @@ test "renaming a map updates every save that names it and leaves the others byte
     elsewhere.crystalline_bud = .{ .map = map_names.boundedName(before), .pos = calc.zero, .fragments = 9 };
     elsewhere.links = links;
     elsewhere.return_maps = &returns;
+    const away = try elsewhere.other_maps.add(map_names.boundedName(before));
+    defer elsewhere.other_maps.deinit();
+    away.bosses.items[0] = .{ .kind = .fungal_warden, .x = 2, .z = 3 };
     try write(tmp.dir, .one, &on_map, .replace);
     try write(tmp.dir, .two, &elsewhere, .replace);
     try tmp.dir.writeFile(.{ .sub_path = Slot.three.path(), .data = "damaged" });
@@ -1515,6 +1796,8 @@ test "renaming a map updates every save that names it and leaves the others byte
     try std.testing.expectEqualStrings(other, second.map.constSlice());
     try std.testing.expectEqualStrings("Quarry", second.display_area.?.constSlice());
     try std.testing.expectEqualStrings(after, second.crystalline_bud.?.map.constSlice());
+    try std.testing.expect(second.other_maps.find(before) == null);
+    try std.testing.expectEqualDeep(away.bosses, second.other_maps.find(after).?.bosses);
     try std.testing.expectEqualStrings(after, second.return_maps[0].map.constSlice());
     try std.testing.expectEqualStrings(other, second.return_maps[0].links.map_start.?.map.constSlice());
     for ([_]*const travel.Returns{ &second.links, &second.return_maps[1].links }) |saved| {
@@ -1533,6 +1816,68 @@ test "renaming a map updates every save that names it and leaves the others byte
     try std.testing.expectEqualStrings(untouched, kept);
     var damaged: [16]u8 = undefined;
     try std.testing.expectEqualStrings("damaged", try tmp.dir.readFile(Slot.three.path(), &damaged));
+}
+
+test "a map rename cannot merge two maps remembered by a checkpoint" {
+    const before = comptime map_bundle.fixtureName("slot_before");
+    const after = comptime map_bundle.fixtureName("slot_after");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const store = world_store.Store{ .root = tmp.dir };
+    var old = blankCheckpoint(before);
+    old.version = version_before_world;
+    var returns = [_]travel.ReturnMap{.{
+        .map = map_names.boundedName(after),
+        .links = .{ .map_start = .{ .map = old.map, .door = 1 } },
+    }};
+    old.return_maps = &returns;
+    try write(tmp.dir, .one, &old, .replace);
+    try std.testing.expectError(error.MapNameInUse, MapRename.prepare(&store, before, after));
+
+    var state = blankCheckpoint(before);
+    defer state.deinit();
+    _ = try state.other_maps.add(map_names.boundedName(after));
+    try write(tmp.dir, .one, &state, .replace);
+    try std.testing.expectError(error.MapNameInUse, MapRename.prepare(&store, before, after));
+    try std.testing.expectError(error.MapNameInUse, MapRename.prepare(&store, after, before));
+    state.map = map_names.boundedName(map_bundle.fixture_map);
+    _ = try state.other_maps.add(map_names.boundedName(before));
+    try write(tmp.dir, .one, &state, .replace);
+    try std.testing.expectError(error.MapNameInUse, MapRename.prepare(&store, before, after));
+    const kept = try read(tmp.dir, .one);
+    defer kept.deinit();
+    try std.testing.expect(kept.other_maps.find(before) != null and kept.other_maps.find(after) != null);
+}
+
+test "map renames protect names held only by a return door or Crystalline Bud" {
+    const before = comptime map_bundle.fixtureName("slot_before");
+    const after = comptime map_bundle.fixtureName("slot_after");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const store = world_store.Store{ .root = tmp.dir };
+    var old = blankCheckpoint(before);
+    old.version = version_before_world;
+    old.links.map_start = .{ .map = map_names.boundedName(after), .door = 4 };
+    const back = old.links.map_start.?;
+    try write(tmp.dir, .one, &old, .replace);
+    try std.testing.expectError(error.MapNameInUse, MapRename.prepare(&store, before, after));
+    try std.testing.expectError(error.MapNameInUse, MapRename.prepare(&store, after, before));
+
+    var returns = [_]travel.ReturnMap{.{ .map = map_names.boundedName(map_bundle.fixture_map), .links = .{} }};
+    returns[0].links.doors.items[0] = .{ .arrival = 2, .source = back };
+    old.links = .{};
+    old.return_maps = &returns;
+    try write(tmp.dir, .one, &old, .replace);
+    try std.testing.expectError(error.MapNameInUse, MapRename.prepare(&store, before, after));
+
+    old.return_maps = &.{};
+    old.crystalline_bud = .{ .map = back.map, .pos = calc.zero, .fragments = 3 };
+    try write(tmp.dir, .one, &old, .replace);
+    try std.testing.expectError(error.MapNameInUse, MapRename.prepare(&store, before, after));
+    const kept = try read(tmp.dir, .one);
+    defer kept.deinit();
+    try std.testing.expectEqualStrings(before, kept.map.constSlice());
+    try std.testing.expectEqualStrings(after, kept.crystalline_bud.?.map.constSlice());
 }
 
 test "a blocked save read stops a map rename and leaves the draft ready to retry" {
@@ -1652,11 +1997,13 @@ test "a cave checkpoint requires a named source for its automatic return" {
         try std.testing.expectEqual(@as(usize, 1), g.caves.len);
         try std.testing.expect(area.underground() and g.caves.constSlice()[0].returnable);
         g.respawn = .{ .pos = g.pos, .face = g.face };
-        const saved = Checkpoint.capture(&g, routes.map(&root), root_name, 0.4, &routes, area);
+        const saved = Checkpoint.capture(&g, &root, root_name, 0.4, &routes, area);
         if (root_name.len == 0) {
             try std.testing.expectError(error.UnnamedCheckpointReturnMap, saved);
         } else {
-            try std.testing.expectEqualStrings(travel.automatic_return_fixture, (try saved).map.constSlice());
+            const captured = try saved;
+            defer captured.deinit();
+            try std.testing.expectEqualStrings(travel.automatic_return_fixture, captured.map.constSlice());
         }
         fixture.crossCave(&routes, &g, 0, 0.4, &root, root_name, store, area);
         try std.testing.expect(!area.underground());
@@ -1679,8 +2026,10 @@ test "an open iron gate is restored before checkpoint spawn validation" {
     var routes = travel.Travel{};
     defer routes.deinit();
     const state = try Checkpoint.capture(&g, &map, "test_iron_gate", 0.4, &routes, area);
+    defer state.deinit();
     try write(tmp.dir, .one, &state, .replace);
     const saved = try read(tmp.dir, .one);
+    defer saved.deinit();
 
     var revised = try map_format.parse("version: 5\nat: iron_gate 0 0 90 1 seed=41\nat: gate -6 0\n");
     defer revised.deinit();
@@ -1698,7 +2047,7 @@ test "checkpoints reject ladder progress outside the slide" {
     defer tmp.cleanup();
     var state = blankCheckpoint(map_bundle.fixture_map);
     for ([_]f32{ -0.01, 1.01 }) |drop| {
-        state.ladders.items[0] = .{ .x = 0, .z = 0, .yaw = 0, .drop = drop };
+        state.local.ladders.items[0] = .{ .x = 0, .z = 0, .yaw = 0, .drop = drop };
         try write(tmp.dir, .one, &state, .replace);
         try std.testing.expectError(error.InvalidCheckpointLadder, read(tmp.dir, .one));
     }
@@ -1724,8 +2073,10 @@ test "a checkpoint keeps a dropped ladder down and leaves a moved one raised" {
     var routes = travel.Travel{};
     defer routes.deinit();
     const state = try Checkpoint.capture(&g, &map, "test_ladder_drop", 0.4, &routes, area);
+    defer state.deinit();
     try write(tmp.dir, .one, &state, .replace);
     const saved = try read(tmp.dir, .one);
+    defer saved.deinit();
 
     map.placements.items[1].z = 2.75;
     const progress = try saved.layoutProgress(&map);
@@ -1760,8 +2111,10 @@ test "a checkpoint restores the fallen bridge before seating the hero on its dec
     var routes = travel.Travel{};
     defer routes.deinit();
     const state = try Checkpoint.capture(&g, &map, map_bundle.bridge_fixture, 0.4, &routes, area);
+    defer state.deinit();
     try write(tmp.dir, .one, &state, .replace);
     var saved = try read(tmp.dir, .one);
+    defer saved.deinit();
     const progress = try saved.layoutProgress(&map);
     _ = try lighting.Renderer.loadPlayableMap(null, &map, .{ .target = saved.spawn.pos, .progress = &progress }, area);
     saved.restore(&g, &map, &routes, area);
@@ -1774,11 +2127,12 @@ test "a full group of triggered boulders fits in a save slot" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var state = blankCheckpoint("capacity");
-    for (&state.boulders.items, 0..) |*entry, i| {
+    for (&state.local.boulders.items, 0..) |*entry, i| {
         const boulder = map_placement.Placement{ .kind = .boulder, .x = @floatFromInt(i % 16), .z = @floatFromInt(i / 16), .seed = i, .roll_to = .{ -3, 5 } };
         entry.* = .{ .x = boulder.x, .z = boulder.z, .seed = boulder.seed, .group = map_names.boundedName("a"), .age = 1, .shape = .of(&boulder) };
     }
     try write(tmp.dir, .one, &state, .replace);
     const saved = try read(tmp.dir, .one);
-    try std.testing.expectEqualDeep(state.boulders, saved.boulders);
+    defer saved.deinit();
+    try std.testing.expectEqualDeep(state.local.boulders, saved.local.boulders);
 }

@@ -29,7 +29,8 @@ const Stage = struct {
 
     fn scene(s: Stage) !sim.Game {
         var g = try shot_scene.sceneOn(s.renderer, s.map, s.area, true);
-        g.placeFoes(s.area.spawns(), s.area);
+        errdefer g.deinit();
+        _ = try shot_scene.placeSoloFoe(&g, .fungal_shambler, s.area);
         g.pos = v(9, 0, 9);
         g.time = 1.1;
         return g;

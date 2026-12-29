@@ -53,6 +53,15 @@ pub const Block = struct {
         return p(b.x + o.x, b.z + o.y);
     }
 
+    pub fn clampLocal(b: Block, point: P) P {
+        return p(std.math.clamp(point.x, -b.w, b.w), std.math.clamp(point.y, -b.d, b.d));
+    }
+
+    pub fn closestXZ(b: Block, x: f32, z: f32) P {
+        const edge = b.clampLocal(b.local(x, z));
+        return b.world(edge.x, edge.y);
+    }
+
     pub fn contains(b: Block, x: f32, z: f32) bool {
         const l = b.local(x, z);
         return @abs(l.x) <= b.w and @abs(l.y) <= b.d;

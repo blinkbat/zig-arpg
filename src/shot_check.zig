@@ -254,14 +254,14 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             } else if (comptime kind.foeKind() != null) area.heroStart() else @compileError("missing material fixture for " ++ @tagName(kind)),
         };
         const solo: ?V = if (model.foeKind()) |kind| switch (kind) {
-            .slime, .pib, .bloat, .great_twinned_toad => null,
-            .corruptor, .golem, .brain_mushroom => v(2, 0, -1),
+            .slime, .pib, .bloat => null,
+            .corruptor, .golem, .split_morel, .fungal_devourer => v(2, 0, -1),
             .fungal_warden => v(2.4, 0, -1.6),
             .twinned_centipede => v(2.3, 0, -1.2),
             .mother_lantern => v(3.2, 0, -2),
             .larva => v(1.4, 0, -0.8),
-            .skeleton_warrior, .regal_slime, .spine_spitter, .sporeling, .fire_imp, .mimic, .fungal_oaf, .quayside_scavenger, .fungal_ravager, .fungal_shambler => v(1.75, 0, -1),
-            .slime_half, .slime_quarter => unreachable,
+            .skeleton_warrior, .regal_slime, .spine_spitter, .sporeling, .fire_imp, .mimic, .fungal_oaf, .fungal_ravager, .fungal_shambler => v(1.75, 0, -1),
+            .slime_half, .slime_quarter, .great_twinned_toad, .quayside_scavenger => unreachable,
         } else null;
         if (solo) |offset| {
             g.clearFoes();
@@ -284,6 +284,22 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             b.pos = v(g.pos.x + 2.2, 0, g.pos.z + 1);
             b.face = v(0, 0, 1);
             b.state = .chase;
+        }
+        if (model == .split_morel) {
+            const hazards = @import("fungal_hazards.zig");
+            g.fungi.shrooms.appendAssumeCapacity(.{
+                .pos = g.pos.add(v(-1.5, 0, -1)),
+                .strain = .split_morel,
+                .size = hazards.Strain.split_morel.sizes()[1],
+                .seed = 0.6,
+                .age = hazards.Shroom.pop,
+                .fuse = hazards.Shroom.fuses[0],
+            });
+        }
+        if (model == .fungal_devourer) {
+            g.foes[0].face = v(0, 0, 1);
+            g.foes[0].windUpMove(@import("fungal_devourer.zig").Move, .inhale);
+            g.foes[0].setWindupProgress(0.6);
         }
         if (model == .fungal_warden) {
             g.fungi.balls.appendAssumeCapacity(.hanging(@import("combat.zig").torso(g.pos.add(v(-1.5, 0, 0)))));
@@ -349,6 +365,7 @@ const ScenerySource = union(enum) {
 fn scenerySource(model: wardrobe.Model) ?ScenerySource {
     return switch (model) {
         .great_twinned_toad => .toad,
+        .quayside_scavenger => .{ .synthetic = .quayside_scavenger },
         inline .bush, .arch, .pier, .wall, .gate, .standing_torch, .frost_bowl, .huddled_corpse, .lying_corpse, .pointing_corpse, .huddled_skeleton, .lying_skeleton, .pointing_skeleton => |m| .{ .synthetic = @field(placement.Kind, @tagName(m)) },
         .stalagmite, .rock_shelf, .crystal_growth, .floor_crystals, .wall_crystals => .{ .fixture = map_bundle.lava_fixture },
         .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge => .{ .fixture = map_bundle.formation_fixture },
@@ -396,16 +413,24 @@ fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wa
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
+    if (model.foeKind() != null) g.placeFoes(area.spawns(), area);
     if (model == .great_twinned_toad) {
-        g.placeFoes(area.spawns(), area);
         g.foes[0].windUp(@import("foe.zig").toadIndex(.lash));
         g.foes[0].setWindupProgress(1);
     }
     if (model == .luido) g.campers.slice()[0].life.luido.fetched = @import("luido.zig").Stool.clears;
     var scene = SceneProbe{ .area = area, .renderer = renderer, .g = &g };
+    if (model == .quayside_scavenger) {
+        g.time = 0.6;
+        scene.camera = shot_scene.scavengerCloseUp(g.foes[0].pos);
+    }
     if (model == .wunda) {
         const focus = v(0, 1.2, 0);
         scene.camera = lookFrom(focus.add(v(-0.6, 2.4, 8)), focus, 2.8);
+    }
+    if (model == .wolf) {
+        const focus = v(0, 0.85, 0);
+        scene.camera = lookFrom(focus.add(v(6, 2, 4)), focus, 2.9);
     }
     try scene.checkParts(model);
 }

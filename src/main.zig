@@ -79,6 +79,28 @@ test "an explicit adventure can start again after its editor file is renamed" {
     try std.testing.expectError(error.FileNotFound, world_store.readFile(std.fs.cwd(), path));
 }
 
+fn loadRoot(maps: world_store.Store, adventure: Adventure, name: []const u8) !world.World {
+    return if (map_files.sameName(name, adventure.name.constSlice())) adventure.load(maps) else maps.load(name);
+}
+
+test "the title map is the last saved one after the editor moves on to another map" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = map_bundle.fixtureName("title_root");
+    const other = map_bundle.fixtureName("title_other");
+    var e = editor.Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap(root, 28, 30);
+    try e.save();
+    e.newMap(other, 40, 40);
+    try e.save();
+    for ([_]Adventure{ .{ .name = map_names.boundedName(root) }, .{ .name = map_names.boundedName(other) } }) |adventure| {
+        var shown = try loadRoot(e.store, adventure, root);
+        defer shown.deinit();
+        try std.testing.expectEqual(@as(f32, 28), shown.floor_w);
+    }
+}
+
 fn loadRun(maps: world_store.Store, adventure: Adventure, checkpoint: ?*const save_slots.Checkpoint, renderer: ?*lighting.Renderer, area: *arena.Arena, looks: @import("wardrobe.zig").Looks) !world.World {
     var next = if (checkpoint) |saved| try maps.load(saved.map.constSlice()) else try adventure.load(maps);
     errdefer next.deinit();
@@ -356,10 +378,10 @@ const App = struct {
                 app.adventure.rename(rename.before, rename.after);
                 for (&app.ui.slots) |*status| status.deinit();
                 app.ui.slots = save_slots.scan(&app.maps);
-                if (map_files.follow(&app.active_name, rename.before.constSlice(), rename.after.constSlice())) try app.session.refreshSaved(app.map, app.rootName());
+                if (map_files.follow(&app.active_name, rename.before.constSlice(), rename.after.constSlice())) app.reloadRoot();
             }
             if (leave) {
-                try app.session.refreshSaved(app.map, app.rootName());
+                app.reloadRoot();
                 try app.returnToTitle();
                 frame.menu = .{};
             }
@@ -547,6 +569,15 @@ const App = struct {
         app.pad.rumble(g.feel.motor_low, g.feel.motor_high);
     }
 
+    fn reloadRoot(app: *App) void {
+        const next = loadRoot(app.maps, app.adventure, app.rootName()) catch |err| {
+            std.log.warn("Cannot reload the title map ({s})", .{@errorName(err)});
+            return;
+        };
+        app.map.deinit();
+        app.map.* = next;
+    }
+
     fn returnToTitle(app: *App) !void {
         app.renderer.scene = null;
         try app.renderer.loadMapWithRecipes(app.map, app.ui.looks.generators, app.area);
@@ -565,7 +596,7 @@ const App = struct {
             stale.deinit();
             app.pending_save = null;
         }
-        app.pending_save = save_slots.Checkpoint.capture(&app.g, app.activeMap(), app.rootName(), app.phase, &app.travel, app.area) catch |err| return app.saveFailed(err);
+        app.pending_save = save_slots.Checkpoint.capture(&app.g, app.map, app.rootName(), app.phase, &app.travel, app.area) catch |err| return app.saveFailed(err);
         app.pending_save.?.play_seconds = app.play_time_ns / std.time.ns_per_s;
     }
 
@@ -763,6 +794,7 @@ test {
     _ = @import("saved_slots.zig");
     _ = @import("save_preview.zig");
     _ = @import("character_view.zig");
+    _ = @import("dialog_view.zig");
     _ = @import("command_row.zig");
     _ = @import("equipment_view.zig");
     _ = @import("item_grid.zig");
@@ -806,11 +838,14 @@ test {
     _ = @import("golem.zig");
     _ = @import("spine_spitter.zig");
     _ = @import("corruptor.zig");
+    _ = @import("fungal_shambler.zig");
     _ = @import("fungal_shambler_test.zig");
-    _ = @import("brain_mushroom.zig");
+    _ = @import("split_morel.zig");
+    _ = @import("fungal_devourer.zig");
     _ = @import("fungal_warden_test.zig");
     _ = @import("fungal_brawler_test.zig");
     _ = @import("fungal_hazards.zig");
+    _ = @import("fungal_hazard_art.zig");
     _ = @import("laser_barrage.zig");
     _ = @import("twinned_centipede.zig");
     _ = @import("great_twinned_toad.zig");
@@ -837,6 +872,7 @@ test {
     _ = @import("haunts.zig");
     _ = @import("weather_fog.zig");
     _ = @import("arena.zig");
+    _ = @import("arena_bits.zig");
     _ = @import("arena_test.zig");
     _ = @import("arena_navigation.zig");
     _ = @import("arena_sight.zig");
@@ -895,6 +931,7 @@ test {
     _ = shot;
     _ = @import("capture.zig");
     _ = @import("shot_scene.zig");
+    _ = @import("shot_foes.zig");
     _ = @import("shot_hookshot.zig");
     _ = @import("shot_ui.zig");
     _ = @import("shot_check.zig");

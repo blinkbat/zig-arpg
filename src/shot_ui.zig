@@ -62,7 +62,8 @@ const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(
     .mimic = "mimic-editor.png",
     .quayside_scavenger = "quayside-scavenger-editor.png",
     .corruptor = "corruptor-editor.png",
-    .brain_mushroom = "brain-mushroom-editor.png",
+    .fungal_devourer = "fungal-devourer-editor.png",
+    .split_morel = "split-morel-editor.png",
     .fungal_warden = "fungal-warden-editor.png",
     .fungal_oaf = "fungal-oaf-editor.png",
     .fungal_ravager = "fungal-ravager-editor.png",
@@ -811,7 +812,7 @@ pub fn captureItems(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, a
     ui.character.items = .{};
     try capture(renderer, font, &g, vision.morning, ui, "items-empty.png", area);
     ui.character.page = .equipment;
-    ui.character.gear = .{ .slot = 0, .pick = 2 };
+    ui.character.gear = .{ .pick = @import("equipment_view.zig").itemIndex(g.traveler.gear_access, .mace) orelse return error.ProgressionFixture };
     try capture(renderer, font, &g, vision.morning, ui, "equipment-grid.png", area);
     ui.character.gear.motion.crossing = 0.5;
     try capture(renderer, font, &g, vision.morning, ui, "equipment-grid-crossing.png", area);

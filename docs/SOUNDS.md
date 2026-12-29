@@ -52,9 +52,9 @@ Use the category buttons, search and **Unassigned** to find gaps. Each event acc
 | Crystal | Sit, leave, learn or refund a passive, memorize a spell |
 | World | Enter cave, open gate, cross fog, climb or drop ladder, cut vines, inspect, boulder impact, keg and spore explosions, break bones, wood or goods |
 | Loot | Open chest, take chest loot, pickup, reclaim bud |
-| Foes | Attack, hurt and death for Pib, Slime and both split sizes, Bloat, Golem, Spine Spitter, Regal Slime, Larva, Sporeling, Skeleton Warrior, Fire Imp, Mimic, Quayside Scavenger, Corruptor, Brain Mushroom, Fungal Oaf, Fungal Ravager and Fungal Shambler |
+| Foes | Attack, hurt and death for Pib, Slime and both split sizes, Bloat, Golem, Spine Spitter, Regal Slime, Larva, Sporeling, Skeleton Warrior, Fire Imp, Mimic, Quayside Scavenger, Corruptor, Split Morel, Fungal Devourer, Fungal Oaf, Fungal Ravager and Fungal Shambler |
 | Bosses | Attack, hurt and death for Twinned Centipede, Mother Lantern, Great Twinned Toad and Fungal Warden |
-| Voices | One event per Script line on the named map. The line ID and map filename identify the recording. Windows ignores filename case when matching voices. Reassign after renaming a map. Advancing dialogue stops the previous voice. |
+| Voices | One event per Script line on the named map. The line ID and map filename identify the recording. Windows ignores filename case when matching voices. Reassign after renaming a map. Advancing dialogue stops the previous voice. A response that repeats the same line plays its next variation. |
 
 Attack plays as a foe winds up. Hurt requires health loss on a surviving foe. Distant foes get quieter. Empty events are silent. Assignments take effect immediately, including in editor playtests. Events play the same 16-bit mix before and after reopening the bank. Saving an assigned project refreshes all its links.
 
@@ -62,5 +62,6 @@ Attack plays as a foe winds up. Hurt requires health loss on a surviving foe. Di
 
 - Editable sessions and exports stay under `sounds/` at the checkout root or in Wanderer’s per-user data directory outside a checkout. Keep a backup of that folder. **Delete** removes the session and its assignments after confirmation. Independent copies and exports survive.
 - The game embeds `src/assets/sounds.bank`. Only assigned, rendered mixes and their routing information go into the bank. The project saves original takes separately, including material outside trimmed edges. A new build picks up the current bank. A standalone copy uses its embedded bank until a local override is saved.
-- Saving sound work is independent of saving the map. Assignments use the saved mix. Unreadable sessions stay on disk, and an unreadable bank blocks replacement.
+- Saving sound work is independent of saving the map. If a session saves but its assignments fail to update, the game keeps playing the previous mix. Reopening the session shows an asterisk when its name or rendered audio differs from the assigned version. Save again to retry.
+- Unreadable sessions stay on disk, and an unreadable bank blocks replacement. Delete moves a linked session aside before removing its assignments. If the bank update fails, the editor restores the session or logs the backup name if another file took its place.
 

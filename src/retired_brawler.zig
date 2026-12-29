@@ -4,6 +4,7 @@ const Breed = @import("fungal_brawler.zig").Breed;
 const Part = @import("wardrobe.zig").Part;
 
 pub const tag = "fungal_brawler";
+pub const morel_tag = "brain_mushroom";
 pub const head_key = "head";
 
 const Head = enum {
@@ -28,7 +29,15 @@ const Retired = struct {
     }
 };
 
-const materials = [_]Retired{
+const morel_materials = [_]Retired{
+    .of("brain_folds", .morel_folds),
+    .of("brain_flesh", .morel_flesh),
+    .of("brain_eyes", .morel_eyes),
+    .of("brain_skull", .morel_skull),
+    .of("brain_shrooms", .morel_shrooms),
+};
+
+const brawler_materials = [_]Retired{
     .of("brawler_oyster", .oaf_cap),
     .of("brawler_gills", .oaf_gills),
     .of("brawler_flesh", .oaf_flesh),
@@ -46,9 +55,12 @@ pub fn kindOf(fields: std.mem.TokenIterator(u8, .any)) error{UnknownOption}!plac
 }
 
 pub fn partOf(key: []const u8, parts: []const Part) union(enum) { unknown, dropped, part: Part } {
+    for (morel_materials) |m| {
+        if (std.mem.eql(u8, m.key, key) and std.mem.indexOfScalar(Part, parts, m.part) != null) return .{ .part = m.part };
+    }
     var known = false;
     var brawler = false;
-    for (materials) |m| {
+    for (brawler_materials) |m| {
         const own = std.mem.indexOfScalar(Part, parts, m.part) != null;
         brawler = brawler or own;
         if (!std.mem.eql(u8, m.key, key)) continue;
@@ -60,7 +72,7 @@ pub fn partOf(key: []const u8, parts: []const Part) union(enum) { unknown, dropp
 
 pub fn splitLooks(saved: *std.json.Value) !void {
     if (saved.* != .object) return;
-    for (materials) |m| try inherit(&saved.object, m.look, @tagName(m.part));
+    for (brawler_materials ++ morel_materials) |m| try inherit(&saved.object, m.look, @tagName(m.part));
     const generators = saved.object.getPtr("generators") orelse return;
     if (generators.* != .object) return;
     for (std.enums.values(Breed)) |breed| try inherit(&generators.object, tag, @tagName(breed));

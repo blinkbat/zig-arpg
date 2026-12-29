@@ -143,7 +143,7 @@ pub fn pursue(f: *Foe, goal: V, area: *arena.Arena, random: std.Random, effects:
 }
 
 fn lashes(previous: toad.Pose, current: toad.Pose, prey: ai.Prey, area: *arena.Arena) bool {
-    if (!combat.sameLevel(current.pos, prey.pos) or !combat.clearTorso(current.pos, prey.pos, area)) return false;
+    if (!combat.clearLevelTorso(current.pos, prey.pos, area)) return false;
     for (toad.head_order) |paired| {
         const past = previous.tongue(paired);
         const now = current.tongue(paired);
@@ -195,7 +195,7 @@ pub fn thrash(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
         const outward = calc.rightXZ(f.face).scale(beat.side);
         if (t >= beat.end()) {
             const foot = area.walkingPoint(side[side.len - 1]);
-            if (combat.sameLevel(f.pos, foot) and combat.clearTorso(f.pos, foot, area))
+            if (combat.clearLevelTorso(f.pos, foot, area))
                 clods.kick(foot, outward, 0.55, effects, area);
         }
         if (f.landed or !prey.vulnerable or !combat.sameLevel(f.pos, prey.pos)) return null;
@@ -254,7 +254,7 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
                 const props = @import("game_props.zig");
                 if (!props.blockedSlam(effects, area, f.pos, palm)) {
                     if (combat.sameLevel(f.pos, palm)) clods.kick(palm, calc.leftXZ(f.face).scale(-beat.side), 0.62, effects, area);
-                    props.blast(effects, area, palm, 0.235 * f.toad_build.size);
+                    props.blast(effects, area, palm, toad.Slap.radius * f.toad_build.size);
                 }
             };
             if (f.landed or !prey.vulnerable or !combat.sameLevel(f.pos, prey.pos)) return .{};
@@ -263,7 +263,7 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             past.action = .attack(.slaps, before, 0);
             const a = past.slapEdge(beat.side);
             const b = pose.slapEdge(beat.side);
-            const radius = 0.235 * f.toad_build.size;
+            const radius = toad.Slap.radius * f.toad_build.size;
             if (!prey.touchedBy(a[0], b[0], radius) and !prey.touchedBy(b[0], b[1], radius) and !prey.touchedBy(a[1], b[1], radius)) return .{};
             if (!combat.clearTorso(f.pos, prey.pos, area)) return .{};
             f.landed = true;
@@ -286,7 +286,7 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             hit.delivery = .swarm;
             hit.damage = toad.Swarm.damage(t, along, blow.damage);
             if (hit.damage == 0) return .{};
-            if (!combat.sameLevel(f.pos, prey.pos) or !combat.clearTorso(f.pos, prey.pos, area)) return .{};
+            if (!combat.clearLevelTorso(f.pos, prey.pos, area)) return .{};
             return .{ .hit = hit };
         },
         .topple, .slam, .second_slam => {

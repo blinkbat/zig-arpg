@@ -3,7 +3,9 @@ const mix = @import("sound_mix.zig");
 const io = @import("sound_io.zig");
 const store = @import("world_store.zig");
 const script = @import("map_script.zig");
+const text_format = @import("text_format.zig");
 const Kind = @import("foe_kind.zig").Kind;
+const retired_brawler = @import("retired_brawler.zig");
 const a = mix.alloc;
 const Name = mix.Name;
 
@@ -64,6 +66,13 @@ pub const Cue = enum {
 pub const Action = enum { attack, hurt, death };
 pub const Key = script.List(u8, 96);
 const line_prefix = "line/";
+const FoeKey = text_format.Format("{s}/{s}", .{ text_format.longestTag(Kind), text_format.longestTag(Action) });
+const LineKey = text_format.Format(line_prefix ++ "{s}/{d}", .{ @import("map_names.zig").name_capacity, script.Id });
+const LineLabel = text_format.Format("#{d}  {s}  {s}", .{ script.Id, script.Label.max, script.Prose.max });
+
+comptime {
+    if (@max(FoeKey.max, LineKey.max, text_format.longestTag(Cue)) > Key.max) @compileError("Sound event key exceeds bank capacity");
+}
 
 const EventContext = struct {
     pub fn hash(_: EventContext, key: []const u8) u64 {
@@ -86,19 +95,15 @@ fn sameEvent(left: []const u8, right: []const u8) bool {
 }
 
 pub fn foeKey(kind: Kind, action: Action) Key {
-    var buf: [Key.max]u8 = undefined;
-    return Key.fromSlice(std.fmt.bufPrint(&buf, "{s}/{s}", .{ @tagName(kind), @tagName(action) }) catch unreachable) catch unreachable;
+    var buf: FoeKey.Buffer = undefined;
+    return Key.fromSlice(FoeKey.print(&buf, .{ @tagName(kind), @tagName(action) })) catch unreachable;
 }
-pub fn lineKey(map: []const u8, id: u32) Key {
-    var buf: [Key.max]u8 = undefined;
-    const name = @import("map_names.zig").boundedName(map);
-    return Key.fromSlice(std.fmt.bufPrint(&buf, line_prefix ++ "{s}/{d}", .{ name.constSlice(), id }) catch unreachable) catch unreachable;
+pub fn lineKey(map: []const u8, id: script.Id) Key {
+    var buf: LineKey.Buffer = undefined;
+    return Key.fromSlice(LineKey.print(&buf, .{ map, id })) catch unreachable;
 }
 pub fn foeGroup(kind: Kind) Group {
-    return switch (kind) {
-        .great_twinned_toad, .twinned_centipede, .mother_lantern, .fungal_warden => .bosses,
-        else => .foes,
-    };
+    return if (kind == .twinned_centipede or @import("foe.zig").tuning(kind).boss) .bosses else .foes;
 }
 pub const Event = struct { key: Key, group: Group, label: Key };
 pub const Catalog = std.BoundedArray(Event, std.enums.values(Cue).len + std.enums.values(Kind).len * std.enums.values(Action).len + script.max_lines);
@@ -116,9 +121,9 @@ pub fn catalog(map: []const u8, lines: []const script.Line) Catalog {
         }
     };
     if (map.len != 0) for (lines) |*line| {
-        var buf: [2048]u8 = undefined;
-        const words = std.fmt.bufPrint(&buf, "#{d}  {s}  {s}", .{ line.id, if (line.name.items().len != 0) line.name.items() else line.speaker.items(), line.text.items() }) catch line.name.items();
-        var label = Key.fromSlice(@import("text_format.zig").clip(words, Key.max)) catch unreachable;
+        var buf: LineLabel.Buffer = undefined;
+        const words = LineLabel.print(&buf, .{ line.id, if (line.name.items().len != 0) line.name.items() else line.speaker.items(), line.text.items() });
+        var label = Key.fromSlice(text_format.clip(words, Key.max)) catch unreachable;
         std.mem.replaceScalar(u8, label.values.slice(), '\n', ' ');
         list.appendAssumeCapacity(.{ .key = lineKey(map, line.id), .group = .voices, .label = label });
     };
@@ -139,6 +144,7 @@ fn pretty(key: Key, title: bool) Key {
     return name;
 }
 const file = "sounds.bank";
+pub const checkout_path = @import("looks_store.zig").asset_dir ++ "/" ++ file;
 const magic = "WANDER1\n";
 const max_bytes = 256 * 1024 * 1024;
 const Entry = struct {
@@ -199,6 +205,7 @@ pub const Bank = struct {
     entries: std.ArrayListUnmanaged(Entry) = .{},
     index: Index = .{},
     speech: Key = .{},
+    speech_serial: u32 = 0,
     x: f32 = 0,
     z: f32 = 0,
     blocked: bool = false,
@@ -229,9 +236,10 @@ pub const Bank = struct {
         bank.z = g.pos.z;
         if (!g.script.active or g.script.shown == 0) return bank.endLine();
         const key = lineKey(map, g.script.shown);
-        if (sameEvent(key.items(), bank.speech.items())) return;
+        if (bank.speech_serial == g.script.line_serial and sameEvent(key.items(), bank.speech.items())) return;
         bank.endLine();
         bank.speech = key;
+        bank.speech_serial = g.script.line_serial;
         bank.trigger(key.items(), 1, true);
     }
     pub fn leavePlay(bank: *Bank) void {
@@ -286,7 +294,12 @@ pub const Bank = struct {
             if (n == 0) return error.BadBank;
             const keys = try a.alloc(Key, n);
             errdefer a.free(keys);
-            for (keys) |*k| k.* = try readName(Key, r);
+            for (keys) |*k| {
+                k.* = try readName(Key, r);
+                inline for (comptime std.enums.values(Action)) |action| {
+                    if (std.mem.eql(u8, k.items(), retired_brawler.morel_tag ++ "/" ++ @tagName(action))) k.* = foeKey(.split_morel, action);
+                }
+            }
             const frames = try r.readInt(u32, .little);
             if (frames == 0 or frames > mix.limit or frames * 2 > data.len - stream.pos) return error.BadBank;
             const samples = try a.alloc(f32, frames);
@@ -340,7 +353,7 @@ pub const Bank = struct {
         errdefer a.free(fresh.keys);
         const pcm = try a.alloc(f32, if (fresh.keys.len > 0) samples.len else 0);
         errdefer a.free(pcm);
-        for (pcm, 0..) |*v, i| v.* = mix.readPcm(mix.pcmSample(samples[i]));
+        for (pcm, 0..) |*v, i| v.* = mix.quantize(samples[i]);
         var replacement = fresh;
         replacement.data = pcm;
         var entries: std.ArrayListUnmanaged(Entry) = .{};
@@ -387,6 +400,32 @@ test "assigned sounds rotate independently and unassignment removes unused audio
     try std.testing.expectEqual(@as(u64, 2), other.next(key.items()).?.id);
 }
 
+test "returning to the same dialogue line plays the next voice once" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const map = "test_dialogue";
+    const key = lineKey(map, 1);
+    const name = try Name.fromSlice("test_voice");
+    try bank.change(1, name, &.{0.2}, key);
+    try bank.change(2, name, &.{0.4}, key);
+    var w = try @import("map_format.zig").parse(
+        \\version: 9
+        \\dialog_line: {"id":1,"choices":[{"text":"Repeat","next":1}]}
+    );
+    defer w.deinit();
+    var g = @import("game.zig").Game{};
+    defer g.deinit();
+    g.script.open(1);
+    bank.listen(&g, map);
+    bank.listen(&g, map);
+    try std.testing.expectEqual(@as(?usize, 1), bank.index.events.get(key.items()).?.turn);
+    g.script.choose(&w.script, 0);
+    bank.listen(&g, map);
+    try std.testing.expectEqual(@as(?usize, 0), bank.index.events.get(key.items()).?.turn);
+}
+
 test "voices follow map filename matching without changing saved spelling" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -419,9 +458,8 @@ test "a failed bank publication preserves the variations and next turn" {
     try bank.change(2, name, &.{0.4}, key);
     const original = bank.find(2).?.data[0];
     try std.testing.expectEqual(@as(u64, 1), bank.next(key.items()).?.id);
-    const path = @import("looks_store.zig").asset_dir ++ "/" ++ file;
-    try tmp.dir.deleteFile(path);
-    try tmp.dir.makeDir(path);
+    try tmp.dir.deleteFile(checkout_path);
+    try tmp.dir.makeDir(checkout_path);
     if (bank.change(2, name, &.{0.3}, key)) |_| return error.UnexpectedPublication else |_| {}
     try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, bank.variations(key.items()));
     try std.testing.expectEqual(@as(u64, 2), bank.next(key.items()).?.id);
@@ -454,7 +492,71 @@ test "sound events follow a Pib winding up and losing health and the hero sittin
     try std.testing.expect(bank.index.events.get("sit_at_crystal").?.turn != null);
 }
 
+test "one revive variation plays per death even when returning to another map" {
+    const fixture = @import("game_fixture.zig");
+    const maps = @import("map_bundle.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const key = try Key.fromSlice("revive");
+    try bank.change(1, try Name.fromSlice("first"), &.{0.1}, key);
+    try bank.change(2, try Name.fromSlice("second"), &.{0.2}, key);
+    live = &bank;
+    var root = try maps.loadBundled(maps.cave_fixture);
+    defer root.deinit();
+    const area = try fixture.loadedArena(&root);
+    defer area.destroy();
+    var game = @import("driver.zig").freshGame(0, area);
+    defer game.deinit();
+    var travel = @import("cave_travel.zig").Travel{};
+    defer travel.deinit();
+    travel.rememberCrystal();
+    const door = try fixture.caveIndex(&game, try fixture.doorOf(&root, .cave));
+    fixture.crossCave(&travel, &game, door, 0, &root, maps.cave_fixture, .{ .root = tmp.dir }, area);
+    try std.testing.expect(travel.current != null);
+    for ([_]usize{ 1, 0 }) |turn| {
+        game.traveler.hp = 0;
+        game.state = .dead;
+        travel.rise(&game, 0, &root, null, area);
+        try std.testing.expect(travel.current == null and game.state == .playing);
+        try std.testing.expectEqual(@as(?usize, turn), bank.index.events.get("revive").?.turn);
+    }
+}
+
+test "a damaging charge sounds at crouch and a dash into a punch sounds at punch windup" {
+    const fixture = @import("game_fixture.zig");
+    const ai = @import("foe_ai.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    const area = try fixture.loadedArena(&.{});
+    defer area.destroy();
+    live = &bank;
+    for ([_]Kind{ .pib, .golem }) |kind| {
+        const key = foeKey(kind, .attack);
+        try bank.change(1, try Name.fromSlice("first"), &.{0.1}, key);
+        try bank.change(2, try Name.fromSlice("second"), &.{0.2}, key);
+        var game = fixture.loneFoe(kind, 3, area);
+        defer game.deinit();
+        const f = &game.foes[0];
+        const dash = f.tune().dash.?;
+        ai.groundChase(f, game.pos, game.pos, 3, area, game.luck.random(), &game.fx, game.time);
+        try std.testing.expect(f.state == .crouch);
+        const event = bank.index.events.getPtr(key.items()).?;
+        try std.testing.expectEqual(@as(?usize, if (kind == .pib) 1 else null), event.turn);
+        while (f.state == .crouch) ai.advanceCrouch(f, game.pos, dash);
+        while (f.state == .dash) _ = ai.advanceDash(f, dash, game.pos, true, area, game.luck.random(), &game.fx);
+        try std.testing.expect(if (kind == .pib) f.state == .recover else f.state == .windup);
+        try std.testing.expectEqual(@as(?usize, 1), event.turn);
+    }
+}
+
 test "sound catalogue keeps every trigger unique and voice lines specific to the map" {
+    try std.testing.expectEqual(Group.bosses, foeGroup(.twinned_centipede));
+    try std.testing.expectEqual(Group.bosses, foeGroup(.mother_lantern));
+    try std.testing.expectEqual(Group.foes, foeGroup(.corruptor));
     const list = catalog("test_first", &.{.{ .id = 42 }});
     for (list.constSlice(), 0..) |*event, i| {
         for (list.constSlice()[0..i]) |*earlier| try std.testing.expect(!std.mem.eql(u8, earlier.key.items(), event.key.items()));
@@ -470,4 +572,16 @@ test "sound bank refuses a truncated mix and protects unreadable files" {
     try std.testing.expectError(error.EndOfStream, bank.parse(magic ++ "abc"));
     bank.blocked = true;
     try std.testing.expectError(error.UnreadableBank, bank.change(1, try Name.fromSlice("test_no_overwrite"), &.{0.25}, foeKey(.pib, .hurt)));
+}
+
+test "Split Morel inherits its former sound keys" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bank = Bank{ .root = tmp.dir };
+    defer bank.deinit();
+    try bank.change(1, try Name.fromSlice("screech"), &.{0.1}, try Key.fromSlice("brain_mushroom/attack"));
+    var other = Bank{ .root = tmp.dir };
+    defer other.deinit();
+    try other.read();
+    try std.testing.expect(other.assigned(1, foeKey(.split_morel, .attack).items()));
 }

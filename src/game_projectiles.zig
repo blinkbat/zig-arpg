@@ -105,8 +105,13 @@ pub fn advanceFungi(g: *Game, area: *arena.Arena, can_hit: bool) void {
     game_harm.receiveHit(g, null, struck.blow.hit(struck.away), area);
 }
 
+fn hazardFoes(g: *const Game, can_hit: bool, count: usize) []const Foe {
+    if (!can_hit or count == 0) return &.{};
+    return if (count == 1) &g.foes else g.foes[0..Foe.liveEnd(&g.foes)];
+}
+
 pub fn advancePods(g: *Game, area: *arena.Arena, can_hit: bool) void {
-    const foes: []const Foe = if (can_hit) &g.foes else &.{};
+    const foes = hazardFoes(g, can_hit, g.pods.pods.len);
     const volley = foe_model.shambler_blows.get(.volley);
     const out = g.pods.step(hazardTarget(g, can_hit), foes, area, &g.fx);
     for (out.splashes.constSlice()) |splash| {
@@ -119,7 +124,7 @@ pub fn advancePods(g: *Game, area: *arena.Arena, can_hit: bool) void {
 }
 
 pub fn advanceHazards(g: *Game, area: *arena.Arena, can_hit: bool) void {
-    const foes: []const Foe = if (can_hit) &g.foes else &.{};
+    const foes = hazardFoes(g, can_hit, g.hazards.gobs.len);
     const spit = foe_model.Lantern.blows.get(.spit);
     const out = g.hazards.step(hazardTarget(g, can_hit), foes, area, &g.fx);
     if (can_hit) {
@@ -200,7 +205,7 @@ pub fn advanceArrows(g: *Game, area: *arena.Arena, can_hit: bool) void {
     }
 }
 
-const launch_radius = 0.06;
+const shot_radius = 0.06;
 
 pub fn clearLaunch(effects: *fx.Effects, bore: V, tip: V, back: V, sparks: Sparks, area: *arena.Arena) bool {
     const end = Flight.blockedTip(bore, tip, area) orelse return true;
@@ -212,7 +217,7 @@ fn launch(effects: *fx.Effects, bore: V, tip: V, back: V, shot: std.meta.Tag(are
     const blocked = Flight.blockedTip(bore, tip, area);
     const end = blocked orelse tip;
     if (shot == .firebolt) area.kindleKegs(bore, end, arena.Keg.brush);
-    props.shot(effects, area, bore, end, launch_radius);
+    props.shot(effects, area, bore, end, shot_radius);
     if (blocked != null) sparksAt(effects, end, back, if (shot == .firebolt) bolt_sparks else arrow_sparks);
     return .{ .clear = blocked == null, .end = end };
 }
@@ -244,7 +249,7 @@ pub fn advanceFirebolts(g: *Game, area: *arena.Arena, can_hit: bool) void {
         const result = bolt.advance(foes, area);
         const passage = passFires(g, from, bolt.flight.tip, .firebolt, area);
         area.kindleKegs(from, bolt.flight.tip, arena.Keg.brush);
-        props.shot(&g.fx, area, from, bolt.flight.tip, 0.06);
+        props.shot(&g.fx, area, from, bolt.flight.tip, shot_radius);
         if (result == .clear) {
             if (passage.switches) bolt.steer(foes, area);
             continue;
@@ -267,7 +272,7 @@ pub fn fireSpine(g: *Game, f: *const Foe, area: *arena.Arena) void {
     const dir = v(f.face.x * @cos(f.spine_pitch), @sin(f.spine_pitch), f.face.z * @cos(f.spine_pitch));
     const bore = v(f.pos.x, tip.y, f.pos.z);
     if (Flight.blockedTip(bore, tip, area)) |end| {
-        props.shot(&g.fx, area, bore, end, launch_radius);
+        props.shot(&g.fx, area, bore, end, shot_radius);
         return;
     }
     g.spines.appendAssumeCapacity(.{ .flight = .{ .tip = tip, .dir = dir } });

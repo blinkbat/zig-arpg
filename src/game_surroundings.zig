@@ -253,13 +253,15 @@ fn stirFalls(effects: *fx.Effects, rng: std.Random, hero: V, ground: *const terr
         const lower = &ground.cells[c];
         if (!lower.wet) continue;
         for (terrain.grid_steps) |d| {
-            const upper = &ground.cells[terrain.neighbor(c, d[0], d[1]) orelse continue];
+            const above = terrain.neighbor(c, d[0], d[1]) orelse continue;
+            const upper = &ground.cells[above];
             if (!upper.pours(lower.*) or rng.float(f32) >= plunge_rate * tick) continue;
             const out = v(@floatFromInt(-d[0]), 0, @floatFromInt(-d[1]));
             const x, const z = terrain.center(c);
             const along = calc.leftXZ(out).scale(terrain.cell * (rng.float(f32) - 0.5));
             const foot = v(x, arena.floor_y + lower.water, z).add(out.scale(waterfall.reach - terrain.cell / 2)).add(along);
-            effects.plunge(foot, out, upper.water_kind);
+            const sx, const sz = terrain.center(above);
+            effects.plunge(foot, out, upper.water_kind, v(sx, arena.floor_y + upper.water, sz));
         }
     }
 }
@@ -271,9 +273,9 @@ test "waterfall bounds preserve spray and random order as separate ponds drain" 
     const lows = [_]usize{ terrain.cellAt(-3.25, -1.25).?, terrain.cellAt(3.25, 1.25).? };
     for (lows) |low| {
         map.terrain.levels[low] = -1;
-        map.terrain.water[low] = 0;
+        map.terrain.water[low] = if (low == lows[0]) 0 else terrain.WaterKind.clear.storeShallow();
         map.terrain.levels[low + 1] = 0;
-        map.terrain.water[low + 1] = 1;
+        map.terrain.water[low + 1] = terrain.WaterKind.murkwater.store(1);
     }
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
@@ -288,6 +290,10 @@ test "waterfall bounds preserve spray and random order as separate ponds drain" 
         ground.falls = ground.floorWindow();
         for (0..120) |_| stirFalls(&reference, b.random(), calc.zero, ground);
         try std.testing.expect(reference.next_particle > 0);
+        for (clipped.particles[0..clipped.next_particle]) |p| {
+            const source = ground.cells[terrain.cellAt(p.source.x, p.source.z).?];
+            try std.testing.expect(source.flooded() and source.water_kind == .murkwater);
+        }
         try std.testing.expectEqualDeep(a, b);
         try std.testing.expectEqualDeep(reference.particles[0..reference.next_particle], clipped.particles[0..clipped.next_particle]);
         map.terrain.water[low] = terrain.dry;

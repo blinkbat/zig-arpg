@@ -93,18 +93,26 @@ const CritterView = struct {
                 if (!view.sees(pose.pos, 3 * pose.scale)) entry.* = null;
             }
         }
-        for (&actors.foes, &actors.visibility) |*entry, *opacity| {
+        for (&actors.fog_doors) |*entry| {
+            const door = if (entry.*) |*d| d else continue;
+            const bounds = door.bounds();
+            if (!view.sees(bounds.center, bounds.radius)) entry.* = null;
+        }
+        foes: for (&actors.foes, &actors.visibility) |*entry, *opacity| {
             const actor = if (entry.*) |*a| a else continue;
+            if (view.sees(actor.bounds.center, actor.bounds.radius)) continue;
             switch (actor.pose) {
-                .skeleton_warrior, .bloat, .sporeling, .mimic, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .spine_spitter, .pib, .golem, .fungal_shambler => {},
-                .brain_mushroom => |brain| if (brain.wail) |wail| if (view.sees(brain.pos, wail.radius())) continue,
+                .skeleton_warrior, .bloat, .sporeling, .mimic, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .spine_spitter, .pib, .golem, .fungal_shambler, .fungal_devourer => {},
+                .larva => |larva| for (larva.glows()) |glow| {
+                    if (glow.power > 0 and view.onScreen(glow.at, glow.halo)) continue :foes;
+                },
+                .split_morel => |morel| if (morel.wail) |wail| if (view.sees(morel.pos, wail.radius())) continue,
                 .slime => |slime| {
                     if (slime.heal_motes != 0) continue;
                     if (slime.crownHalo()) |halo| if (view.sees(halo.center, halo.height)) continue;
                 },
-                else => continue,
+                .twinned_centipede, .mother_lantern, .great_twinned_toad, .fire_imp => continue,
             }
-            if (view.sees(actor.bounds.center, actor.bounds.radius)) continue;
             entry.* = null;
             opacity.* = 0;
         }
@@ -130,6 +138,7 @@ test "editor critters can reach the mirror, sunlight or lantern outside the main
     actors.rats = @splat(null);
     actors.campers = @splat(null);
     actors.chests = @splat(null);
+    actors.fog_doors = @splat(null);
     actors.foes = @splat(null);
     actors.visibility = @splat(0);
     const face = v(0, 0, 1);
@@ -157,9 +166,18 @@ test "editor critters can reach the mirror, sunlight or lantern outside the main
     actors.foes[9] = .at(.{ .slime = .{ .pos = far, .face = face, .heal_motes = 1 } });
     actors.foes[10] = .at(.{ .slime = .{ .pos = v(10, 0, 40), .face = face, .regal = true, .crown_glow = 1 } });
     actors.foes[10].?.bounds.center = far;
-    const kept = [_]bool{ false, false, true, true, true, false, false, false, false, true, true };
+    actors.foes[11] = .at(.{ .fungal_devourer = .{ .pos = far, .face = face } });
+    actors.foes[12] = .at(.{ .fungal_devourer = .{ .pos = v(60, 0, 69), .face = face } });
+    actors.foes[13] = .at(.{ .larva = .{ .pos = far, .face = face } });
+    actors.foes[14] = .at(.{ .larva = .{ .pos = v(10, 0, 40), .face = face } });
+    actors.foes[14].?.bounds.center = far;
+    actors.fog_doors[0] = .{ .at = .{ .x = far.x, .z = far.z, .fog = .{ .half_width = 2, .height = 3 } }, .time = 0, .opacity = 1 };
+    actors.fog_doors[1] = actors.fog_doors[0];
+    actors.fog_doors[1].?.at.x = 12;
+    const kept = [_]bool{ false, false, true, true, true, false, false, false, false, true, true, false, true, false, true };
     @memset(actors.visibility[0..kept.len], 0.5);
     view.trim(&actors);
+    try std.testing.expect(actors.fog_doors[0] == null and actors.fog_doors[1] != null);
     for (actors.foes[0..kept.len], actors.visibility[0..kept.len], kept) |*actor, opacity, keep| {
         try std.testing.expectEqual(keep, actor.* != null);
         try std.testing.expectEqual(@as(f32, if (keep) 0.5 else 0), opacity);

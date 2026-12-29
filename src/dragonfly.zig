@@ -22,6 +22,7 @@ pub const Swarm = [capacity]?Pose;
 const presence: f32 = 0.62;
 const legs = 5;
 const dart_share: f32 = 0.34;
+const rest_share = [2]f32{ 0.34, 0.52 };
 const roam = [2]f32{ 0.7, 2.6 };
 const climb = [2]f32{ -0.15, 0.85 };
 const take_off: f32 = 0.22;
@@ -51,7 +52,7 @@ const Flight = struct {
             .perch = h.perch,
             .home_yaw = between(r, -std.math.pi, std.math.pi),
             .period = period,
-            .rest = period * between(r, 0.34, 0.52),
+            .rest = period * between(r, rest_share[0], rest_share[1]),
             .offset = between(r, 0, period),
             .seed = r.int(u64),
         };
@@ -145,7 +146,7 @@ pub fn gather(swarm: *Swarm, watcher: Watcher, time: f32, hour: f32, rain: f32, 
             .airborne = moment.airborne,
             .beat = @mod(time * wing_rate + flight.offset, std.math.tau),
             .shade = 0.84 + 0.3 * flight.offset / flight.period,
-            .warmth = 2 * (flight.rest / flight.period - 0.34) / 0.18 - 1,
+            .warmth = 2 * (flight.rest / flight.period - rest_share[0]) / (rest_share[1] - rest_share[0]) - 1,
             .sway = foliage.standingArm(v(0, haunt.height(), 0), 1) * (1 - moment.airborne),
             .opacity = contained,
         };

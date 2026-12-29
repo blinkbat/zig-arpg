@@ -86,8 +86,8 @@ pub const Warp = struct {
                 const reached = area.move(hero, target);
                 if (calc.distXZ(reached, target) > arena.touch_eps) continue;
                 const at = area.walkingPoint(reached);
-                if (calc.distXZ(at, f.home) > ai.leash_radius or !combat.sameLevel(hero, at)) continue;
-                if (!combat.clearTorso(hero, at, area) or combat.acrossMist(hero, at, area) or !peers.clearAt(f, at)) continue;
+                if (calc.distXZ(at, f.home) > ai.leash_radius or !combat.clearLevelTorso(hero, at, area)) continue;
+                if (combat.acrossMist(hero, at, area) or !peers.clearAt(f, at)) continue;
                 return at;
             }
         }
@@ -221,7 +221,7 @@ pub const Regal = struct {
     }
 
     fn evade(f: *Foe, hero: V, hero_face: V, distance: f32, peers: *ai.Peers, area: *arena.Arena, random: std.Random) bool {
-        if (distance >= spacing or !combat.sameLevel(f.pos, hero) or !combat.clearTorso(f.pos, hero, area)) return false;
+        if (distance >= spacing or !combat.clearLevelTorso(f.pos, hero, area)) return false;
         f.face = calc.faceToward(f.pos, hero, f.face);
         if (Warp.begin(f, hero, hero_face, peers, area)) return true;
         const away = f.face.negate();

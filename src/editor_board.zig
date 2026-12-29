@@ -14,6 +14,7 @@ const R = rl.Rectangle.init;
 const Size = ui.Size;
 
 pub const frame_margin = 26;
+pub const max_width = 1280;
 pub const inset = 22;
 pub const row_height = 34;
 pub const gutter = 8;
@@ -35,7 +36,7 @@ pub const Layout = struct {
     sidebar: rl.Rectangle,
 
     pub fn init(view: hud.View) Layout {
-        const width = @min(1280, view.w - frame_margin * 2);
+        const width = @min(max_width, view.w - frame_margin * 2);
         const panel = R((view.w - width) / 2, frame_margin, width, view.h - frame_margin * 2);
         const left = R(panel.x + inset, panel.y + 112, @min(250, panel.width * 0.27), panel.height - 170);
         return .{

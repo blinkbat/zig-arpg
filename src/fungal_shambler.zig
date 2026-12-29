@@ -127,14 +127,17 @@ fn volley(f: *Foe, prey: ai.Prey, clock: f32, area: *arena.Arena, random: std.Ra
     f.turnTo(prey.pos, if (before < Volley.aim) 3.4 else 1.1);
     f.timer -= tick;
     const elapsed = f.attackElapsed();
-    const muzzle = Pose.of(f, clock).muzzle();
     if (elapsed < Volley.aim) {
-        if (effects.random().float(f32) < 30 * tick * f.attackProgress()) effects.burstAt(.volatile_spore, muzzle.at, muzzle.dir.scale(0.3), 1, 0.3);
+        if (effects.random().float(f32) < 30 * tick * f.attackProgress()) {
+            const muzzle = Pose.of(f, clock).muzzle();
+            effects.burstAt(.volatile_spore, muzzle.at, muzzle.dir.scale(0.3), 1, 0.3);
+        }
         return .{};
     }
     const i: usize = for (0..Volley.count) |i| {
         if (before < Volley.shot(i) and elapsed >= Volley.shot(i)) break i;
     } else return .{};
+    const muzzle = Pose.of(f, clock).muzzle();
     effects.burstAt(.volatile_spore, muzzle.at, muzzle.dir, 9, 1.4);
     effects.burstScaled(.volatile_smoke, muzzle.at.subtract(up.scale(0.4)), muzzle.dir.scale(0.6), 3, 0.7, 0.5);
     if (!area.clearStrike(combat.torso(f.pos), muzzle.at)) return .{};
@@ -662,7 +665,7 @@ const Coral = struct {
     }
 };
 
-const bell_columns = 12;
+const bell_columns = 10;
 const BellRing = [bell_columns]V;
 
 fn bellRing(z: f32, r: f32, frill: f32) BellRing {
@@ -680,8 +683,8 @@ fn trumpet(s: Skin) void {
     const gorged = 1 + 0.24 * s.charge - 0.20 * s.kick + s.swell;
     const flare = 1 + 0.10 * s.charge + 0.16 * s.kick + 0.8 * s.swell;
     const outside = [_]Row{
-        .{ .z = -40, .r = 4.6, .shade = 0.62 },
-        .{ .z = -20, .r = 7 * gorged, .shade = 0.84 },
+        .{ .z = -Rig.lower, .r = 3.6, .shade = 0.74 },
+        .{ .z = -32, .r = 7.6 * gorged, .shade = 0.88 },
         .{ .z = 0, .r = 9.8 * gorged, .shade = 1.0 },
         .{ .z = 13, .r = 15.5 * flare, .shade = 1.05 },
         .{ .z = 21, .r = 25 * flare, .shade = 1.12 },
@@ -689,7 +692,12 @@ fn trumpet(s: Skin) void {
     var below: BellRing = undefined;
     for (outside, 0..) |row, j| {
         const last = j + 1 == outside.len;
-        const ring = bellRing(row.z, row.r, if (last) 1 else 0.25);
+        var ring = bellRing(row.z, row.r, if (last) 1 else 0.25);
+        if (j == 1) for (&ring, 0..) |*at, i| {
+            at.x += 2.8;
+            at.y -= 1.5;
+            at.z += 9 * @sin(number(i) * 2.4);
+        };
         if (j > 0) for (0..bell_columns) |i| {
             const k = (i + 1) % bell_columns;
             const ridge = @as(f32, if (i % 2 == 0) 1.08 else 0.84);
@@ -714,11 +722,10 @@ fn trumpet(s: Skin) void {
 const Shelf = struct { at: Frame, wide: f32, deep: f32, salt: usize };
 
 fn shelf(skin: Skin, b: Shelf) void {
-    const segments = 6;
+    const segments = 5;
     const s = skin.within(b.at);
     const grown = 1 + s.swell;
     const thick = 0.25 * b.deep;
-    var mid: [segments + 1]V = undefined;
     var rim: [segments + 1]V = undefined;
     var lip: [segments + 1]V = undefined;
     for (0..segments + 1) |i| {
@@ -726,7 +733,6 @@ fn shelf(skin: Skin, b: Shelf) void {
         const ragged = 1 + 0.16 * (calc.scatter(b.salt + i) - 0.5) + 0.05 * @sin(3 * a + number(b.salt));
         const out = v(b.wide * @sin(a) * ragged, 0, b.deep * @cos(a) * ragged).scale(grown);
         const wave = 0.10 * b.deep * @sin(2.6 * a + number(b.salt));
-        mid[i] = v(0.62 * out.x, thick + 0.4 * wave, 0.62 * out.z);
         rim[i] = v(out.x, 0.12 * thick + wave, out.z);
         lip[i] = v(0.90 * out.x, wave - thick * (1 + 0.4 * s.swell), 0.90 * out.z);
     }
@@ -735,8 +741,8 @@ fn shelf(skin: Skin, b: Shelf) void {
     for (0..segments) |i| {
         const grain = s.shelf.map.worn(b.salt * 3 + i, 0.22);
         const pale = blend(Skin.shelf_tone, Skin.gill_tone, 0.85);
-        s.shelf.tri(crown, mid[i], mid[i + 1], s.warmed(tone(Skin.shelf_tone, 0.66 * grain)));
-        s.quad(s.shelf, mid[i], rim[i], rim[i + 1], mid[i + 1], tone(Skin.shelf_tone, 1.06 * grain), b.salt + i);
+        const top, const color = s.coat(s.shelf, tone(Skin.shelf_tone, grain), b.salt + i, Skin.facing(crown, rim[i], rim[i + 1]));
+        top.tri(crown, rim[i], rim[i + 1], color);
         s.quad(s.gill, rim[i], lip[i], lip[i + 1], rim[i + 1], tone(pale, 1.06 * grain), b.salt + 2 * i);
         const below = tone(Skin.gill_tone, 0.66 * grain);
         if (s.heat > 0.02) s.lit.tri(under, lip[i + 1], lip[i], blend(tone(below, 0.6), s.ember(1), s.heat)) else s.gill.tri(under, lip[i + 1], lip[i], below);
@@ -751,6 +757,14 @@ fn skullHead(s: Skin, rig: Rig) void {
     const stare = s.ember(0.82 + 0.2 * s.heat);
     eye.quad(socket.add(v(-3.4, 0, 0)), socket.add(v(0, -2.6, 0)), socket.add(v(3.4, 0.6, -1)), socket.add(v(0, 2.4, 0)), stare);
     const cap = s.within(rig.cap);
+    model.limb(cap.cap, &.{
+        .{ .at = v(-2, -11, -4), .w = 4, .h = 4 },
+        .{ .at = v(-7, 3, -2), .w = 11, .h = 10, .shade = 0.85 },
+        .{ .at = v(-5, 16, -9), .w = 13, .h = 11, .shade = 1.12 },
+        .{ .at = v(6, 19, -18), .w = 4, .h = 5, .shade = 0.76 },
+    }, v(1, 0, 0), 5, s.warmed(Skin.cap_tone), 450, 0.25);
+    thorn(cap.bone, v(-6, 11, -7), v(-3, 25, -1), 11, skeleton.ivory);
+    thorn(cap.bone, v(-8, 6, -10), v(-16, 13, -14), 9, skeleton.bone);
     Coral.crown.draw(cap, 12);
     Coral.spur.draw(cap, 8);
     Coral.bud.draw(cap, 6);
@@ -760,6 +774,15 @@ fn torso(s: Skin, rig: Rig) void {
     const p = s.bone;
     const spine = [_]V{ rig.pelvis.point(v(0, 2, -4)), rig.pelvis.origin.lerp(rig.ribs.origin, 0.6).add(rig.pelvis.vector(v(0, 0, -7 - 5 * rig.gait.curl))), rig.ribs.point(v(0, 6, -9)), rig.head.point(v(0, -4, -4)) };
     skeleton.arch(p, &spine, v(0, 0, 1), 4.6, 5, skeleton.joint);
+    model.limb(s.cap, &.{
+        .{ .at = rig.pelvis.point(v(-9, 0, 0)), .w = 4, .h = 5 },
+        .{ .at = rig.pelvis.point(v(-4, 17, 3)), .w = 10, .h = 9, .shade = 0.83 },
+        .{ .at = spine[1].add(rig.pelvis.vector(v(5, -3, 2))), .w = 11, .h = 12, .shade = 0.71 },
+        .{ .at = rig.ribs.point(v(-4, -8, 3)), .w = 12, .h = 13, .shade = 0.98 },
+        .{ .at = rig.ribs.point(v(-9, 11, -1)), .w = 8, .h = 10, .shade = 0.8 },
+        .{ .at = rig.head.point(v(-9, -5, -2)), .w = 4, .h = 5, .shade = 1.08 },
+    }, rig.pelvis.z, 5, s.warmed(Skin.cap_tone), 520, 0.22);
+    skeleton.arch(model.framed(s.cap, rig.ribs), &.{ v(-11, 11, 0), v(-12, 1, 15), v(3, -12, 9) }, up, 3.6, 4, s.warmed(tone(Skin.cap_tone, 1.14)));
     const hip = model.framed(p, rig.pelvis);
     skeleton.arch(hip, &.{ v(-14, 8, -3), v(-9, -2, 1), v(9, -2, 1), v(14, 8, -3) }, v(0, 0, 1), 4.8, 5.6, skeleton.bone);
     const chest = model.framed(p, rig.ribs);
@@ -803,9 +826,20 @@ fn leg(s: Skin, rig: Rig, i: usize) void {
         return;
     }
     const thigh = limbFrame(hip.lerp(knee, 0.34), hip, v(-0.35, 0, 0.94));
+    const roots = model.framed(s.cap, thigh);
+    thorn(roots, v(-2, 0, 1), v(0, 20, 0), 15, s.warmed(tone(Skin.cap_tone, 0.85)));
+    thorn(roots, v(-2, 0, 1), v(-3, -28, 2), 13, s.warmed(Skin.cap_tone));
     shelf(s, .{ .at = thigh.nested(turned(v(-2, 0, -3), -0.35, 0.05, -0.08)), .wide = 18, .deep = 19, .salt = 97 });
     skeleton.knob(s.cap, knee.add(v(-1, 1, 3)), v(8, 9, 8), s.warmed(tone(Skin.cap_tone, 0.9)));
     const shin = limbFrame(knee.lerp(heel, 0.56), knee, v(-0.5, 0, 0.86));
+    const calf = s.within(shin.at(heel));
+    model.limb(calf.cap, &.{
+        .{ .at = v(0, 4, 0), .w = 12, .h = 12 },
+        .{ .at = v(-4, 22, 2), .w = 9, .h = 10, .shade = 1.06 },
+        .{ .at = v(-4, 37, -4), .w = 7, .h = 8, .shade = 0.72 },
+        .{ .at = v(1, shin_length, 0), .w = 3, .h = 4, .shade = 0.94 },
+    }, v(0, 0, 1), 5, s.warmed(Skin.cap_tone), 600, 0.28);
+    thorn(calf.cap, v(-6, 17, 5), v(3, 37, 1), 12, s.warmed(tone(Skin.cap_tone, 1.18)));
     shelf(s, .{ .at = shin.nested(turned(v(-2, 9, -1), -1.2, 0.08, 0.05)), .wide = 13, .deep = 18, .salt = 109 });
     shelf(s, .{ .at = shin.nested(turned(v(1, 24, -1), 0.9, 0.06, -0.05)), .wide = 10, .deep = 14, .salt = 127 });
     clubFoot(s.within(foot));
@@ -864,8 +898,12 @@ fn hornArm(s: Skin, rig: Rig) void {
     skeleton.knob(s.bone, a.shoulder, v(5.8, 5.6, 5.6), skeleton.bone);
     skeleton.longBone(s.bone, a.shoulder, a.elbow, 3.1);
     skeleton.knob(s.cap, a.elbow, v(6.6, 6.4, 6.6), s.warmed(tone(Skin.cap_tone, 0.84)));
-    skeleton.shaft(s.bone, a.elbow, a.elbow.lerp(a.hand, 0.5), 2.9, 3.6, skeleton.bone);
-    trumpet(s.within(rig.bell));
+    thorn(s.cap, a.elbow, a.elbow.lerp(a.shoulder, 0.49).add(rig.ribs.x.scale(3)), 13, s.warmed(Skin.cap_tone));
+    thorn(s.cap, a.elbow, a.elbow.lerp(a.shoulder, 0.27).add(rig.ribs.z.scale(4)), 9, s.warmed(tone(Skin.cap_tone, 1.14)));
+    const forearm = s.within(rig.bell);
+    skeleton.shaft(forearm.bone, v(0, 0, -Rig.lower), v(-4, 2, -26), 3.8, 2.6, blend(skeleton.bone, Skin.cap_tone, 0.32));
+    thorn(forearm.cap, v(4, -2, -34), v(-5, 1, -55), 13, s.warmed(tone(Skin.cap_tone, 1.16)));
+    trumpet(forearm);
 }
 
 const Thread = struct { at: V, fall: f32, wide: f32 };
@@ -914,6 +952,32 @@ fn fling(mesh: *paper.Mesh, start: usize, t: f32, seed: usize) void {
     const at = pivot.add(out.scale(t)).add(v(0, rise * t - 520 * t * t, 0));
     const landed = v(at.x, @max(9, at.y), at.z);
     for (piece) |*vertex| vertex.p = landed.add(rotation.vector(vertex.p.subtract(pivot)));
+}
+
+test "the shambler's growth follows the skull, broken ribs, forearm and dragging leg" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    var pose = Pose{ .pos = calc.zero, .face = v(0, 0, 1), .pace = 1 };
+    for (0..16) |i| {
+        pose.stride = number(i) * tau / 16;
+        pose.stance = Stance.reach(pose.stride);
+        pose.stance.rage(Flail.tell * number(i) / 16);
+        dress(pose, false, &mesh);
+        const rig = Rig.of(pose);
+        const arm = rig.arms[horn];
+        const sites = [_]V{
+            rig.head.point(v(-11, 16, -4)),
+            rig.ribs.point(v(-12, 0, 12)),
+            arm.elbow.lerp(arm.hand, 0.24),
+            rig.gait.foot(rotten).at.add(up.scale(24)),
+        };
+        for (sites) |site| {
+            const at = pose.world().point(site);
+            for (mesh.vertices.items) |vertex| {
+                if (wardrobe.partAt(vertex.uv.x) == .shambler_cap and vertex.p.distance(at) < 12 * scale) break;
+            } else return error.MissingGrowth;
+        }
+    }
 }
 
 test "the shambler carries its crown forward and swings opposite the leading foot" {

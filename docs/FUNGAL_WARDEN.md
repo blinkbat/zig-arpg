@@ -7,7 +7,7 @@ A towering mushroom on three long legs. Place him from **Units** or load [the pr
 ## Rules
 
 - Sections marked **Agreed** record the owner's decisions. Ask before changing them.
-- Leave his home in the world, drops, lore and permanent death to the owner. He respawns like other foes for now.
+- Leave his home in the world, drops and lore to the owner. Like other bosses, Neruj stays dead through rest, death and travel. [Rest at a crystal](SYSTEMS.md#rest-death-and-saves) to save the victory before quitting.
 - He has no lasers. That attack is [kept for another boss](LASER_BARRAGE.md).
 - Between steps all three feet are solid, with room to run between any two.
 - A raised foot commits to its landing point when it lifts, so stepping aside is enough. The stomp instead follows the hero until it starts down.
@@ -78,4 +78,4 @@ Cap, bumps, gills, flesh, fringe, crystal, eyes and spores have separate Looks. 
 - [Movement and attacks](../src/fungal_warden_ai.zig) plan each footfall and sweep the posed arm between ticks.
 - [Shrooms and balls](../src/fungal_hazards.zig) live in `Game.fungi` and end with him. [Drawing](../src/fungal_hazard_art.zig)
 - [Fight and rig tests](../src/fungal_warden_test.zig) set up each attack directly and check clearance, jumps during turns and folds along the arms.
-- [Captures and clips](../src/shot_fungal.zig) run with [`--film`](VERIFY.md#clips).
+- [Study a stride in six frames](CREATURES.md#neruj-in-stride) and compare the [attack stills](VERIFY.md#creature-shots) with the [clips](VERIFY.md#clips).

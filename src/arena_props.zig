@@ -127,6 +127,7 @@ pub const Gate = struct {
     pub const stone_count = pillar_count + 1;
     pub const lift_time: f32 = 0.9;
     pub const iron_width: f32 = 1.1;
+    const iron_half_depth: f32 = 0.075;
     pub const iron_post_half: f32 = 0.09;
     pub const iron_half_span = iron_width + 2 * iron_post_half;
     pub const opening_side: f32 = -1;
@@ -173,7 +174,7 @@ pub const Gate = struct {
     pub fn overhead(g: Gate) ?Block {
         if (g.iron) {
             const bottom = floor_y + g.y + iron_height * ease(g.lift orelse 0, 0, 1);
-            return .{ .x = g.x, .z = g.z, .w = iron_width, .d = 0.075, .top = bottom + iron_height, .bottom = bottom, .turn = g.turn };
+            return .{ .x = g.x, .z = g.z, .w = iron_width, .d = iron_half_depth, .top = bottom + iron_height, .bottom = bottom, .turn = g.turn };
         }
         return if (g.fog != null) g.panel() else g.lintel();
     }
@@ -185,6 +186,12 @@ pub const Gate = struct {
 
     pub fn frame(g: Gate) Solids {
         return g.withPillars(g.lintel());
+    }
+
+    pub fn collisionReach(g: Gate) f32 {
+        if (g.fog) |door| return door.half_width + Fog.half_depth;
+        if (g.iron) return @max(iron_half_span + iron_post_half, iron_width + iron_half_depth);
+        return @max(pillar_x + (pillar_width + pillar_depth) / 2, (lintel_size.x + lintel_size.z) / 2);
     }
 
     pub fn solids(g: Gate) Solids {
@@ -846,7 +853,7 @@ pub fn spawnOf(p: placement.Placement) Spawn {
             .lean = p.lean,
             .direction = p.lean_dir,
         },
-        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_shambler => {},
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_shambler => {},
         .fungal_oaf, .fungal_ravager => spawn.brawler = .{ .seed = p.seed, .style = p.style },
         .fungal_warden => spawn.fungal = .{ .size = p.scale, .seed = p.seed, .style = p.style },
     }

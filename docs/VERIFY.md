@@ -61,11 +61,12 @@ Gameplay and rendering share [placement transforms](../src/placing.zig), [camera
 | --- | --- |
 | `amphis-hud.png`, `ljosa-hud.png` | Boss names |
 | `amphis-impact.png`, `ljosa-last-spit.png` | Effects at play zoom |
+| `dodge-launch.png`, `dodge-tumble.png`, `dodge-landing.png` | Dust trailing the roll at play zoom, with older puffs fading first |
 | `warrior-walk.png`, `warrior-walk-play.png` | One stride of patrol and pursuit: dragged foot, hanging skull, limp at play zoom |
 | `warrior-slam.png` | Crouch, leap, chop and landing at play zoom and from the side: dust ring, chips and the dent under the axe |
 | `mimic-play.png`, `mimic-close.png` | Disguise, reveal, slap and bite from left to right, and where tentacles meet the chest |
 | `scavenger-play.png`, `scavenger-close.png`, `scavenger-head.png` | Quayside Scavenger from four sides at play zoom, then body and head close up |
-| `scavenger-moves.png` | Glances, peck, sweep, the whole swallow, walk, flight and fall. Nothing of the hero shows while the bill is shut. |
+| `scavenger-moves.png` | Glances, peck, sweep, missed grab, live swallow, walk, flight and fall. Check [every tick](#frame-by-frame-grab-review) for contact and release. |
 | `regal-slime-teleport.png`, `regal-slime-teleport-close.png` | Twist, drain, crystal motes and crown-first return behind the hero, at play zoom and close up |
 | `tall-front.png`, `tall-turn.png`, `tall-back.png`, `tall-stride.png` | [Tall enemies](CREATURES.md#tall-enemies-at-play-zoom) and comparison foes from the play camera. Check faces, chest, hands and feet in guard and mid-step. |
 | `tall-bosses.png`, `tall-bosses-side.png` | Warden, Mother Lantern and Toad at the same zoom. Check eyes, necks and arms against the body. |
@@ -73,7 +74,11 @@ Gameplay and rendering share [placement transforms](../src/placing.zig), [camera
 | `shambler-walk.png`, `shambler-flail.png`, `shambler-aim.png`, `shambler-volley.png` | Its gait, swings, trumpet tell and pods in flight and landing |
 | `shambler-curled.png`, `shambler-curled-night.png`, `shambler-demise.png` | Curl, spreading glow and blast |
 | `corruptor-play.png`, `corruptor-pulse.png`, `corruptor-ring.png`, `corruptor-spent.png`, `corruptor-night.png` | Tell, moving hazard, defeated pose and glow |
-| `brain-mushroom-turns.png`, `brain-mushroom-play.png`, `brain-mushroom-screech.png`, `brain-mushroom-shrooms.png`, `brain-mushroom-dead.png` | Uneven outline from four sides, moving ring, mushroom size and defeated pose |
+| `split-morel-play.png`, `split-morel-night.png`, `split-morel-turns.png`, `split-morel-close.png` | Cleft in the cap, three eyes and shelf fungi at play zoom, in darkness and from all sides |
+| `split-morel-inhale.png`, `split-morel-screech.png`, `split-morel-screech-close.png`, `split-morel-shrooms.png`, `split-morel-dead.png` | Crouch, open jaw, moving ring, mushroom size and defeated pose |
+| `fungal-devourer-play.png`, `fungal-devourer-night.png`, `fungal-devourer-turns.png`, `fungal-devourer-close.png` | Hood, exposed brain, eyes and root feet at play zoom, in darkness and from all sides |
+| `fungal-devourer-inhale-play.png`, `fungal-devourer-inhale.png`, `fungal-devourer-swallow.png` | Gills visible during the pull and clear of the limbs as the bell lunges |
+| `split-morel-stride.png`, `fungal-devourer-stride.png` | Eight views through a stride with the camera fixed. Check foot contact, weight transfer and the outline of each limb. |
 | `swamp-clear.png`, `swamp-sunbeams.png`, `swamp-murk.png`, `swamp-murk-night.png` | Bed visible through the shallows. Beams, green fog and the dimmer night murk |
 | `lava-cave.png`, `lava-cave-close.png` | Crust, shallows and spill against [cave formations](MAP_EDITOR.md#cave-formations) |
 | `ambience-dragonflies.png`, `ambience-dragonfly-close.png` | Dragonflies at play zoom and perched on a seed head |
@@ -84,9 +89,50 @@ Gameplay and rendering share [placement transforms](../src/placing.zig), [camera
 
 [Creature review](CREATURES.md#review-a-change) · [HUD checks](LANTERN_HUD_PLAN.md) · [Toad motion](TOAD_MOTION.md#checking-a-change)
 
+### Creature shots
+
+Use the linked studies as references for [animation coverage](CREATURES.md#animation-coverage). They preserve earlier takes. For a change, compare the same seed, Look, camera, light and action before and after. Read play views at native size with the hero for scale. Use the matching detail view to find the cause of a problem.
+
+The filenames below are relative to `shots/` after [the full capture run](#game-captures-and-timing). On David's desktop keep to CPU tests and existing captures unless he requests GPU use.
+
+| Reference and fixture | What to open and compare |
+| --- | --- |
+| [Scale beside the hero](../concept-art/tall-bosses.png) · [Foe lineup](../src/shot_foes.zig) | Start with `tall-bosses.png` and `tall-bosses-side.png`. Use `foe-idles.png` for four samples per placeable kind. Its framing varies by foe and some rows include waking or revealing. |
+| [Amphis](CREATURES.md#toad-studies) · [Toad poses](../src/shot_bosses.zig) | In `great-twinned-toad/`, compare `hop-motion.png` with `slam-motion.png`, then `slam-profile.png` for the catch. Follow the eyes in `lash-tell.png`, the reach in `lash-motion.png` and an interruption in `flies-cut.png`. These poses are staged. Use the [live tests](../src/toad_test.zig) for timing. |
+| [Neruj](CREATURES.md#neruj-in-stride) · [Warden staging](../src/shot_fungal.zig) | Compare `fungal-warden-play.png` with `fungal-0-stomp.png`, `fungal-1-stomp.png` and `fungal-14-stomp.png` for lift, landing and recovery. Compare the coil and sweep in `fungal-2-whip.png` and `fungal-3-whip.png`. Follow the whole chain in the [slaps clip](../concept-art/neruj-slaps.mp4). |
+| [Twinned Centipede](CREATURES.md#bite-or-charge) · [Live attacks](../src/shot_foes.zig) | Compare the two rows of `twinned-centipede-attacks.png` with the same columns in `twinned-centipede-attacks-detail.png`. Use `twinned-centipede.png` for emergence, burrowing and the split. |
+| [Death and visibility](FOES.md#death-and-visibility) | Compare [`toad-death.png`](../concept-art/toad-death.png) with `toad-death-close.png`. Check the final twitch and the half fade separately. `foe-deaths.png` samples the Pib and Mud Golem only. |
+
+For a new sequence, capture rest, anticipation, commitment, contact, follow-through and return. Include the last tick before a state change and the first tick after it. Add frames at each hit or change of support. For speed and continuity use consecutive ticks from one run, as in the [grab review](#frame-by-frame-grab-review).
+
+### Frame-by-frame grab review
+
+Run the [Scavenger test](../src/quayside_scavenger_test.zig) with frame output enabled. This uses the CPU and opens no window.
+
+```powershell
+$env:WANDERER_SWALLOW_FRAMES = '1'
+try {
+    .\test.cmd "-Dtest-filter=scavenger swallow frame by frame" --summary all
+} finally {
+    Remove-Item Env:WANDERER_SWALLOW_FRAMES
+}
+```
+
+In `shots/swallow/`, start with `play-*.png` at the play camera’s elevation and 720p scale. Then compare the matching `side-*.png` in profile. Each filename gives the first and last simulation ticks, starting at windup tick zero. Read six frames across, then down. Each frame advances one tick at 120 Hz. These are static previews of the posed triangles with depth testing and simple shading. They omit scene lighting, effects and the HUD.
+
+Watch the lower bill pass under the boots. The upper bill must clear the hero before the toss. Follow the hat down between the jaws, check the pouch for exposed gear through all three gulps, then follow the feet out. Compare the last held tick with the first free one. Keep the camera fixed so it cannot hide a jump.
+
+For example, the original lower bill tip jumped 1.15 world units from tick 514 to 515. At that boundary `Game.endAction` cleared `landed` and `Pose.acted` changed paths. The [test](../src/quayside_scavenger_test.zig) reports the failing tick and checks every vertex more tightly on the first free frame. Use the state transition to find that frame if the timing changes.
+
+For the [Fungal Devourer](../src/fungal_devourer.zig), use `WANDERER_DEVOURER_FRAMES` and the filter `devourer swallow frame by frame`. Compare the hood and mouth across the release in `shots/devourer/`. The bell finishes spitting after the hero is free.
+
+For another move, use [the same review procedure](CREATURES.md#when-two-bodies-move-together). Choose the folder and frame width with [`Study`](../src/mesh_study.zig). Pass both dressed meshes to `Study.add` once per tick to record both views. Keep geometry assertions active with frame output off.
+
 ### Clips
 
 `--film` saves the [Fungal Warden](FUNGAL_WARDEN.md) stills. Add `--clip <name>` to save one staged move as numbered 30 fps frames in `shots/`, named `clip-<name>-0000.qoi`. [Clip names and staging](../src/shot_fungal.zig)
+
+Use `strides` for weight transfer, `stomp` for commitment, `whip` for the arm and trail, and `slaps` for the accelerating chain and two-arm finish. Check releases in `shrooms` and `spores`, arrival in `summon`, the transition between phases in `fight` and the cap's separate landing in `death`. Each recorded frame spans four simulation ticks. Test fast contacts at tick resolution.
 
 ```
 ffmpeg -framerate 30 -i shots/clip-whip-%04d.qoi -c:v libx264 -crf 18 -pix_fmt yuv420p shots/whip.mp4

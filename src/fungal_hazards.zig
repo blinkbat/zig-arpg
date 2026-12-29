@@ -20,33 +20,33 @@ pub const Ball = hazards.Gob;
 
 pub const Strain = enum {
     neruj,
-    brain_mushroom,
+    split_morel,
 
     pub fn sizes(s: Strain) [2]f32 {
         return switch (s) {
             .neruj => .{ 0.4, 1.2 },
-            .brain_mushroom => .{ 0.4, 0.62 },
+            .split_morel => .{ 0.4, 0.62 },
         };
     }
 
     pub fn crystal(s: Strain) Part {
         return switch (s) {
             .neruj => .neruj_crystal,
-            .brain_mushroom => .brain_shrooms,
+            .split_morel => .morel_shrooms,
         };
     }
 
     pub fn flesh(s: Strain) Part {
         return switch (s) {
             .neruj => .neruj_flesh,
-            .brain_mushroom => .brain_flesh,
+            .split_morel => .morel_flesh,
         };
     }
 
     pub fn blow(s: Strain) Blow {
         return switch (s) {
             .neruj => foes.fungal_blows.get(.sprout),
-            .brain_mushroom => foes.brain_blows.get(.sprout),
+            .split_morel => foes.morel_blows.get(.sprout),
         };
     }
 };
@@ -240,18 +240,10 @@ pub const Fungi = struct {
 
     fn stepBalls(h: *Fungi, hero: ?Target, area: *arena.Arena, effects: *fx.Effects, out: *Outcome) void {
         var i = h.balls.len;
-        while (i > 0) {
-            i -= 1;
-            switch (h.balls.slice()[i].advance(hero, &.{}, area)) {
-                .flying => continue,
-                .gone => {},
-                .landed => |landing| {
-                    if (landing.struck) |away| out.strike(foes.fungal_blows.get(.spores), away);
-                    effects.burstScaled(.spore, landing.foot, calc.zero, 18, 1.3, 1.6);
-                    if (area.floorClearance(landing.foot) > 0) out.gas.appendAssumeCapacity(landing.foot);
-                },
-            }
-            _ = h.balls.orderedRemove(i);
+        while (Ball.nextLanding(&h.balls, &i, hero, &.{}, area)) |landing| {
+            if (landing.struck) |away| out.strike(foes.fungal_blows.get(.spores), away);
+            effects.burstScaled(.spore, landing.foot, calc.zero, 18, 1.3, 1.6);
+            if (area.floorClearance(landing.foot) > 0) out.gas.appendAssumeCapacity(landing.foot);
         }
     }
 };

@@ -98,17 +98,17 @@ pub fn available(f: *const Foe, move: Move) bool {
     };
 }
 
-const scooped_by: f32 = 0.12;
-const tossed_at: f32 = 0.17;
-const caught_at: f32 = 0.40;
+pub const scooped_by: f32 = 0.12;
+const dipped_at: f32 = 0.145;
+pub const tossed_at: f32 = 0.19;
+const caught_at: f32 = 0.38;
 pub const gone_by: f32 = 0.45;
 const gulps = [_]f32{ 0.50, 0.59, 0.68 };
 const lower_from: f32 = 0.72;
 pub const lowered_by: f32 = 0.80;
+const clear_at: f32 = 0.84;
 const let_go: f32 = 0.87;
-const held_at: f32 = 0.96;
-const scoop_lift: f32 = 0.50;
-const toss_height: f32 = 2.6;
+const toss_height: f32 = 2.12;
 const gone: f32 = 0.02;
 
 pub const hold = grab.Hold{
@@ -141,41 +141,56 @@ const Held = struct {
         return model.blendRig(a, b, t);
     }
 
-    const seized = Held{ .lift = 0, .distance = held_at, .pitch = 0 };
-    const scooped = Held{ .lift = scoop_lift, .distance = held_at, .pitch = 0.42 * pi };
-    const dive = 2.5 * pi + Stance.receiving.look - 0.5 * Stance.receiving.gape;
+    fn cradle(s: Stance) Held {
+        const jaw = s.jaw();
+        return within(s, jaw.point(v(0, 0.31, 0.78)), s.look - s.gape - 0.5 * pi + 0.32, 1);
+    }
+
+    fn betweenJaws(s: Stance, along: f32) Held {
+        return within(s, s.mouth(along), 0.5 * pi + s.look - 0.5 * s.gape, 1);
+    }
 
     fn at(t: f32) Held {
-        if (t < tossed_at) return seized.toward(scooped, ease(t, 0.03, scooped_by));
-        const mouth = within(.receiving, Stance.receiving.mouth(0.62), dive, 1);
+        if (t < tossed_at) {
+            const seized = Held{ .lift = 0, .distance = 1.28, .pitch = 0 };
+            if (t >= scooped_by) return cradle(Stance.gulping(t));
+            var rising = seized.toward(cradle(.scooping), ease(t, 0.02, scooped_by));
+            rising.lift += 0.24 * calc.window(t, 0.02, 0.065, 0.07, scooped_by);
+            return rising;
+        }
+        const mouth = betweenJaws(.receiving, 1.10);
         if (t < caught_at) {
             const u = calc.ramp(t, tossed_at, caught_at);
-            var flung = scooped.toward(mouth, u);
-            flung.lift += 4 * toss_height * u * (1 - u);
+            const launched = cradle(.launching);
+            var flung = launched.toward(mouth, u);
+            flung.pitch = lerp(launched.pitch, mouth.pitch, ease(u, 0.08, 0.85));
+            flung.distance = lerp(launched.distance, mouth.distance, ease(u, 0.20, 0.90));
+            flung.lift += toss_height * calc.parabola(u);
             return flung;
         }
-        const inside = within(Stance.gulping(t, .engulfing), gullet, dive, gone);
+        const inside = within(Stance.gulping(t), gullet, mouth.pitch, gone);
         if (t < lowered_by) return mouth.toward(inside, calc.ramp(t, caught_at, gone_by));
-        const lips = within(.lowered, Stance.lowered.mouth(0.72), 0.5 * pi, 0.9);
+        const lips = betweenJaws(.lowered, 0.76);
         const stood = Held{ .lift = 0, .distance = lips.distance, .pitch = 0 };
-        const slid = within(.lowered, gullet, 0.5 * pi, gone).toward(lips, calc.ramp(t, lowered_by, lerp(lowered_by, let_go, 0.6)));
-        return slid.toward(stood, ease(t, lerp(lowered_by, let_go, 0.45), let_go));
+        var slid = inside.toward(lips, ease(t, lowered_by, clear_at));
+        slid.pitch = lips.pitch;
+        return slid.toward(stood, ease(t, clear_at, let_go));
     }
 };
 
 fn swallowed(t: f32) grab.Grip {
     const spot = Held.at(t);
     const pressure = gulped(t);
-    const held = calc.window(t, 0, 0.05, lowered_by, let_go);
+    const held = calc.window(t, 0, 0.05, clear_at, let_go);
     return .{
         .hold = held,
         .lift = spot.lift,
         .pressure = pressure,
         .struggle = held * @sin(80 * t),
-        .pitch = spot.pitch,
+        .pitch = spot.pitch + 0.13 * held,
         .distance = spot.distance,
         .size = spot.size,
-        .tuck = held * (1 - calc.window(t, tossed_at, tossed_at + 0.05, caught_at - 0.08, caught_at - 0.02)),
+        .tuck = calc.window(t, caught_at - 0.08, caught_at - 0.03, lowered_by, clear_at),
     };
 }
 
@@ -284,7 +299,7 @@ pub const Flight = struct {
         for (turns) |turn| {
             const spot = calc.offsetXZ(goal, calc.heading(near + turn, 0), standoff);
             const at_rest = area.walkingPoint(v(spot.x, goal.y, spot.z));
-            if (!combat.sameLevel(at_rest, goal) or !combat.clearTorso(at_rest, goal, area)) continue;
+            if (!combat.clearLevelTorso(at_rest, goal, area)) continue;
             if (between(f.pos, at_rest, f.girth(), area)) |flight| return flight;
         }
         return null;
@@ -402,7 +417,7 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
     const edge = now.edge();
     defer @import("game_props.zig").sweep(effects, area, f.pos, edge[0], edge[1], bill_radius);
     if (f.landed or !prey.vulnerable) return null;
-    if (!combat.sameLevel(f.pos, prey.pos) or !combat.clearTorso(f.pos, prey.pos, area)) return null;
+    if (!combat.clearLevelTorso(f.pos, prey.pos, area)) return null;
     if (!swept(old, now, prey)) return null;
     f.landed = true;
     return f.hitOf(f.attack(), calc.faceToward(f.pos, prey.pos, f.face));
@@ -441,25 +456,27 @@ const Stance = struct {
     const cocked = Stance{ .body = v(0, 0.99, -0.17), .pitch = 0.88, .head = v(0, 2.13, -0.02), .look = -0.42, .tilt = 0.24, .gape = 0.03, .ruff = 1 };
     const jabbed = Stance{ .body = v(0, 0.92, 0.12), .pitch = 0.30, .head = v(0, 1.42, 1.09), .look = -0.36, .gape = 0.02, .open = 0.10, .beat = 0.4 };
     const gaping = Stance{ .body = v(0, 0.90, -0.22), .pitch = 0.96, .head = v(0, 1.95, -0.10), .look = 0.16, .gape = 0.98, .sag = 0.85, .bow = 0.7, .open = 0.42, .beat = 0.62, .ruff = 1 };
-    const engulfing = Stance{ .body = v(0, 0.96, 0.16), .pitch = 0.38, .head = v(0, 1.60, 0.86), .look = -0.18, .gape = 1.02, .sag = 0.7, .bow = 1, .open = 0.30, .beat = -0.2, .ruff = 1 };
-    const scooping = Stance{ .body = v(0, 0.88, 0.02), .pitch = 0.40, .head = v(0, 1.18, 0.16), .look = -0.02, .gape = 0.46, .sag = 1.0, .bow = 1.25, .open = 0.30, .beat = 0.4, .ruff = 1 };
-    const dipping = Stance{ .body = v(0, 0.80, 0.04), .pitch = 0.30, .head = v(0, 1.06, 0.20), .look = -0.16, .gape = 0.42, .sag = 1.0, .bow = 1.25, .open = 0.45, .beat = 0.9, .ruff = 1 };
-    const receiving = Stance{ .body = v(0, 1.0, -0.14), .pitch = 1.05, .head = v(0, 1.92, 0.04), .look = 1.46, .gape = 0.98, .sag = 0.5, .bow = 1.25, .open = 0.75, .beat = 0.35, .ruff = 1 };
+    const engulfing = Stance{ .body = v(0, 0.92, -0.10), .pitch = 0.38, .head = v(0, 1.35, 0.25), .look = 0.42, .gape = 1.52, .sag = 0.7, .bow = 1, .open = 0.30, .beat = -0.2, .ruff = 1 };
+    const scooping = Stance{ .body = v(0, 0.85, -0.18), .pitch = 0.40, .head = v(0, 1.24, 0.25), .look = 0.73, .gape = 1.23, .sag = 1.0, .bow = 1.25, .open = 0.30, .beat = 0.4, .ruff = 1 };
+    const dipping = Stance{ .body = v(0, 0.78, -0.20), .pitch = 0.30, .head = v(0, 1.10, 0.30), .look = 0.64, .gape = 1.14, .sag = 1.0, .bow = 1.25, .open = 0.45, .beat = 0.9, .ruff = 1 };
+    const launching = Stance{ .body = v(0, 0.89, -0.14), .pitch = 0.57, .head = v(0, 1.30, 0.23), .look = 1.55, .gape = 1.68, .sag = 0.9, .bow = 1.25, .open = 0.63, .beat = 0.74, .ruff = 1 };
+    const receiving = Stance{ .body = v(0, 1.0, -0.14), .pitch = 1.05, .head = v(0, 1.92, 0.18), .look = 2.10, .gape = 1.22, .sag = 0.5, .bow = 1.25, .open = 0.75, .beat = 0.35, .ruff = 1 };
     const gorged = Stance{ .body = v(0, 1.02, -0.16), .pitch = 1.0, .head = v(0, 2.06, 0.10), .look = 0.72, .gape = 0.07, .sag = 1.75, .bow = 1.3, .open = 0.26, .beat = 0.5, .ruff = 1 };
-    const lowered = Stance{ .body = v(0, 0.92, 0.02), .pitch = 0.40, .head = v(0, 1.52, 0.62), .look = -0.36, .gape = 0.85, .sag = 1.5, .bow = 1.25, .open = 0.34, .beat = 0.4, .ruff = 1 };
+    const lowered = Stance{ .body = v(0, 0.81, -0.26), .pitch = 0.40, .head = v(0, 1.42, 0.42), .look = 0.29, .gape = 1.40, .sag = 0.8, .bow = 1.25, .open = 0.34, .beat = 0.4, .ruff = 1 };
     const crouching = Stance{ .body = v(0, 0.78, -0.10), .pitch = 0.42, .head = v(0, 1.60, 0.52), .look = -0.34, .open = 0.72, .beat = 1 };
     const flying = Stance{ .body = v(0, 1.05, -0.05), .pitch = 0.13, .head = v(0, 1.45, 0.62), .look = -0.16, .gape = 0.06, .open = 1, .trail = 1 };
     const hopping = Stance{ .body = v(0, 1.05, -0.08), .pitch = 0.46, .head = v(0, 1.86, 0.52), .look = -0.52, .open = 0.62, .tuck = 1 };
     const alighting = Stance{ .body = v(0, 0.80, -0.12), .pitch = 0.60, .head = v(0, 1.73, 0.40), .look = -0.70, .open = 0.38, .beat = 0.5 };
     const collapsed = Stance{ .body = v(0, 0.47, -0.08), .pitch = 0.02, .roll = 0.16, .yaw = 0.15, .head = v(0.38, 0.23, 0.92), .look = -0.06, .turn = 0.62, .tilt = 0.52, .gape = 0.30, .open = 0.46, .beat = 0.12, .splay = 1 };
 
-    fn gulping(t: f32, from: Stance) Stance {
+    fn gulping(t: f32) Stance {
         const inside = calc.window(t, caught_at, gone_by, lowered_by, let_go);
         const writhing = inside * @sin(80 * t);
         const pressure = gulped(t);
         var catching = receiving;
         catching.beat += 0.35 * @cos(60 * t);
-        catching.gape *= 1 - 0.93 * ease(t, caught_at, gone_by);
+        catching.gape *= 1 - 0.93 * ease(t, caught_at + 0.035, gone_by);
+        catching.look -= 0.5 * (receiving.gape - catching.gape);
         catching.sag += 1.2 * inside;
         var full = gorged;
         full.look -= 0.20 * pressure;
@@ -469,12 +486,14 @@ const Stance = struct {
         full.tilt += 0.05 * writhing;
         full.open += 0.20 * pressure;
         var setting = lowered;
-        setting.gape *= ease(t, lowered_by - 0.02, lerp(lowered_by, let_go, 0.35));
-        setting.sag -= 0.9 * ease(t, lowered_by, let_go);
-        return from
-            .toward(scooping, ease(t, 0, 0.6 * scooped_by))
-            .toward(dipping, ease(t, scooped_by - 0.02, tossed_at - 0.01))
-            .toward(catching, ease(t, tossed_at - 0.01, tossed_at + 0.045))
+        setting.gape *= ease(t, lowered_by - 0.012, lowered_by + 0.024);
+        setting.sag -= 0.45 * ease(t, lowered_by, let_go);
+        setting.head = setting.head.lerp(v(0, 1.72, -0.14), ease(t, lowered_by + 0.015, clear_at + 0.01));
+        return engulfing
+            .toward(scooping, ease(t, 0.05, scooped_by))
+            .toward(dipping, ease(t, scooped_by, dipped_at))
+            .toward(launching, ease(t, dipped_at, tossed_at))
+            .toward(catching, ease(t, tossed_at, tossed_at + 0.06))
             .toward(full, ease(t, gone_by, gone_by + 0.05))
             .toward(setting, ease(t, lower_from, lowered_by));
     }
@@ -549,7 +568,7 @@ pub const Pose = struct {
             .pace = ease(f.pace, 0, 1),
             .idle = ease(f.idleBlend(), 0, 1),
             .flight = f.flight,
-            .recoil = f.flashLevel(),
+            .recoil = f.flashLevel() * @as(f32, if (f.gripping()) 0.2 else 1),
             .death = ease(f.slain orelse 0, 0, collapse_time),
         };
         if (f.state.disrupted()) {
@@ -560,7 +579,8 @@ pub const Pose = struct {
         p.move = f.currentMove(Move);
         p.progress = f.attackProgress();
         p.recovery = if (f.state == .recover) f.recoverProgress() else 0;
-        p.caught = f.gripping();
+        p.caught = f.grabLanded();
+        if (p.caught and !f.gripping()) p = p.around(f.grab_anchor.?);
         return p;
     }
 
@@ -629,21 +649,22 @@ pub const Pose = struct {
             },
             .swallow => engulf: {
                 const struck = base.toward(.gaping, gathered).toward(.engulfing, ease(t, move.commit(), 1));
-                if (p.caught) break :engulf p.holding(struck).toward(base, ease(p.recovery, 0.87, 1));
+                if (p.caught) break :engulf p.holding().toward(base, ease(p.recovery, clear_at, let_go));
                 var shut = struck;
                 shut.gape *= 1 - ease(p.recovery, 0, 0.07);
                 shut.bow *= 1 - ease(p.recovery, 0, 0.12);
-                break :engulf shut.toward(base, ease(p.recovery, 0.30, 0.95));
+                break :engulf shut.toward(base, ease(p.recovery, 0.30, let_go));
             },
         };
     }
 
-    fn holding(p: Pose, from: Stance) Stance {
-        var s = Stance.gulping(p.recovery, from);
-        const grip = swallowed(p.recovery);
+    fn holding(p: Pose) Stance {
+        var s = Stance.gulping(p.recovery);
         const victim = p.victim orelse return s;
+        const grip = swallowed(p.recovery);
         const offset = v(victim.x, 0, victim.z - grip.distance.? / scale);
-        s.head = s.head.add(offset.scale(calc.ramp(grip.size, gone, 1) * @min(1, 0.4 / @max(0.4, offset.length()))));
+        const tracking = grip.hold * calc.ramp(grip.size, gone, 1);
+        s.head = s.head.add(offset.scale(tracking * 0.4 / @max(0.4, offset.length())));
         return s;
     }
 
@@ -653,7 +674,7 @@ pub const Pose = struct {
         s.head.x += 0.30 * p.sway;
         s.tilt += 0.45 * p.sway;
         s.roll += 0.12 * p.sway;
-        const jolt = p.recoil * (1 - p.death) * @as(f32, if (p.caught) 0.2 else 1);
+        const jolt = p.recoil * (1 - p.death);
         s.head = s.head.add(v(0, 0.02, -0.10).scale(jolt));
         s.look += 0.16 * jolt;
         s.gape += 0.14 * jolt;
@@ -867,14 +888,17 @@ const lower_fangs = [_]Fang{
     .{ .x = 0.073, .y = -0.010, .z = 0.78, .long = 0.085 },
 };
 
+fn jawBow(s: Stance, z: f32) f32 {
+    return 1 + 0.95 * s.bow * calc.arch(0.12 + 0.76 * z / lower[lower.len - 1].z);
+}
+
 fn lowerBill(jaw: Figure, s: Stance) [7]V {
     const horny = jaw.painted(.scavenger_bill);
     const raw = jaw.painted(.scavenger_pouch);
     var first: [7]V = undefined;
     var last: [7]V = undefined;
     for (lower, 0..) |at, i| {
-        const along = at.z / lower[lower.len - 1].z;
-        const w = at.w * (1 + 0.95 * s.bow * calc.arch(0.12 + 0.76 * along));
+        const w = at.w * jawBow(s, at.z);
         const deep = at.bottom(s.sag);
         const fold = lerp(at.edge, deep, 0.74);
         const ring = [7]V{
@@ -893,8 +917,7 @@ fn lowerBill(jaw: Figure, s: Stance) [7]V {
     }
     horny.fan(jaw_tip, &last, tint(bill, 0.50));
     for (sides) |side| for (lower_fangs, 0..) |tooth, i| {
-        const along = tooth.z / lower[lower.len - 1].z;
-        const w = tooth.x * (1 + 0.95 * s.bow * calc.arch(0.12 + 0.76 * along));
+        const w = tooth.x * jawBow(s, tooth.z);
         const root = v(side * w, tooth.y, tooth.z - 0.016 * side);
         const long = tooth.long * jaw.map.worn(i + if (side > 0) @as(usize, 21) else 34, 0.5);
         spike(jaw.painted(.scavenger_fangs), root, root.add(v(0.010 * side, long, 0.018)), 0.025, 0.023, tint(fang, jaw.map.worn(40 + i, 0.28)));

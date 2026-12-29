@@ -1,8 +1,8 @@
 version: 9
-name: Brain Mushroom
+name: Split Morel
 floor: 26 26
 start: 0 5.3 180
-at: brain_mushroom 0 0 0
+at: split_morel 0 0 0
 at: pier -3 0.8 12 w=0.48 d=0.52 top=2.1
 at: rock 4.7 -2.6 44 1.2 seed=6423
 at: snag -5.1 -2.3 52 1.1 seed=362

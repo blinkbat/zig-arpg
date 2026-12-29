@@ -157,10 +157,11 @@ pub fn jumpHeight(t: f32) f32 {
 pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) ai.Strike {
     const move = Move.of(f);
     const before = f.attackProgress();
-    const old = Pose.of(f, 0, area);
     const b = f.attack();
-    f.timer -= tick;
-    const t = f.attackProgress();
+    const next = f.timer - tick;
+    const t = f.attackProgressAt(next);
+    const previous = if (t >= move.commit() and (move != .smash or t >= 0.91)) Pose.of(f, 0, area) else null;
+    f.timer = next;
     if (before < move.commit()) {
         const airborne = move == .smash and before >= takeoff;
         f.turnTo(prey.pos, if (airborne) 2.6 else 5.5);
@@ -176,7 +177,7 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
     } else @min(@max(0, calc.distXZ(f.pos, prey.pos) - 0.79 * size), (ease(t, 0.1, 0.82) - ease(before, 0.1, 0.82)) * (if (move == .backhand) @as(f32, 0.72) else 0.24) * size);
     if (step > 0) f.pos = area.moveAlong(f.pos, f.face, step);
     var outcome = ai.Strike{};
-    if (t >= move.commit() and (move != .smash or t >= 0.91)) {
+    if (previous) |old| {
         const props = @import("game_props.zig");
         const now = Pose.of(f, 0, area);
         const contact = !f.landed and prey.vulnerable and combat.torsoStrike(f.pos, f.face, prey.pos, b.reach, b.zone.arc, area) and switch (move) {

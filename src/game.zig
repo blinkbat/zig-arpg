@@ -346,6 +346,7 @@ pub const Game = struct {
     velocity: V = zero,
     foes: [foe_slots]Foe = @splat(empty_slot),
     pending_foes: std.StaticBitSet(foe_slots) = .initEmpty(),
+    defeated_bosses: arena.DefeatedBosses = .initEmpty(),
     pending_birds: std.StaticBitSet(arena.max_birds) = .initEmpty(),
     pending_rats: std.StaticBitSet(arena.max_rats) = .initEmpty(),
     pending_schools: std.StaticBitSet(arena.max_schools) = .initEmpty(),
@@ -659,9 +660,7 @@ pub const Game = struct {
 
     pub fn endAction(g: *Game) void {
         g.current.action = .idle;
-        if (g.current.grabbed_by) |slot| if (g.foes[slot].gripping()) {
-            g.foes[slot].landed = false;
-        };
+        if (g.current.grabbed_by) |slot| g.foes[slot].releaseGrip();
         g.current.grabbed_by = null;
         g.pos.y += g.current.held_lift;
         g.current.held_lift = 0;
@@ -708,7 +707,7 @@ pub const Game = struct {
     pub fn reset(g: *Game, area: *arena.Arena) void {
         area.restoreBridgeFalls(&.{});
         area.resetGates();
-        area.resetFogDoors();
+        area.resetFogDoors(true);
         area.resetLadders();
         area.resetBoulders();
         area.resetProps();
@@ -717,9 +716,14 @@ pub const Game = struct {
     }
 
     pub fn enterLoadedMap(g: *Game, area: *arena.Arena) void {
+        g.enterSavedMap(area, .initEmpty());
+    }
+
+    pub fn enterSavedMap(g: *Game, area: *arena.Arena, defeated: arena.DefeatedBosses) void {
         const spot = Respawn.start(area);
         g.deinit();
         g.* = .{ .pos = spot.pos, .face = spot.face, .vision = .{ .bounds = .forGround(area.groundMap()) } };
+        g.defeated_bosses = defeated;
         if (!area.underground()) g.weather = .forArea(area, std.crypto.random.int(u32));
         g.drop_luck = std.Random.DefaultPrng.init(std.crypto.random.int(u64));
         for (area.items()) |pickup| g.items.appendAssumeCapacity(.fromPlacement(pickup, g.time));
@@ -756,6 +760,7 @@ pub const Game = struct {
     pub fn placeLiveFoes(g: *Game, area: *const arena.Arena) void {
         g.resetEncounter();
         for (area.spawns(), 0..) |spawn, i| {
+            if (g.defeated_bosses.isSet(i)) continue;
             if (spawn.time == .always) {
                 g.placeLiveFoe(i, spawn, area);
             } else {

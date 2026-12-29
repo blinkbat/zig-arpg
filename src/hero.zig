@@ -85,7 +85,7 @@ const RollFlip = struct {
     const tuck_degrees: f32 = 85;
     const spin_degrees: f32 = 158;
     const land_degrees: f32 = 360 - tuck_degrees - spin_degrees;
-    const end: f32 = 0.80;
+    const end = hero_action.roll_landing;
 };
 
 pub const Draught = struct {

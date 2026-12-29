@@ -25,7 +25,7 @@ pub const CellSet = struct {
     pub const empty: CellSet = .{ .bits = .initEmpty() };
 
     pub fn isSet(s: *const CellSet, c: usize) bool {
-        return @import("arena_bits.zig").isSet(&s.bits.masks, c);
+        return @import("arena_bits.zig").isSet(&s.bits, c);
     }
 
     pub fn set(s: *CellSet, c: usize) void {

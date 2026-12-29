@@ -591,7 +591,7 @@ test "twinned centipede waits buried, erupts under a close hero and surfaces int
     }
     try std.testing.expect(between and !f.buried() and f.marksShown() == 1);
     try std.testing.expectEqual(targeting.Target{ .foe = 0 }, g.sight().nearestTarget(area).?);
-    try std.testing.expectEqual(ticksOf(10), c.burrow_wait);
+    try std.testing.expectEqual(ticksOf(Centipede.burrow_cooldown), c.burrow_wait);
     try std.testing.expectEqual(Centipede.mend_limit, c.mends_left);
     f.hp = 1;
     advance(&g, 1, .{}, area);
@@ -674,7 +674,7 @@ test "twinned centipede stays underground before breaching and can mend only twi
     try std.testing.expectEqual(centipede.Burrow.breaching, c.burrow);
     for (0..ticksOf(Centipede.breach_tell) + ticksOf(centipede.rise_time)) |_| game_foes.advanceFoe(&g, f, area);
     try std.testing.expectEqual(centipede.Burrow.surface, c.burrow);
-    const cooldown = ticksOf(10);
+    const cooldown = ticksOf(Centipede.burrow_cooldown);
     try std.testing.expectEqual(cooldown, c.burrow_wait);
     try std.testing.expectEqual(healed_hp, f.hp);
 
@@ -1046,6 +1046,23 @@ test "bloat gas settles on the bridge when the burst is above the deck" {
         game_foes.defeat(&g, &foe, area);
         try std.testing.expect(g.gas[i].covers(pos, area));
         try std.testing.expect(!g.gas[i].covers(if (i == 0) below else deck, area));
+    }
+}
+
+test "body classification follows initialized motion for every foe kind" {
+    var map = world_file.World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    for (std.enums.values(FoeKind)) |kind| {
+        var f = Foe.spawn(kind, zero);
+        try std.testing.expect(f.single() and !f.towering());
+        f.initMotion(area);
+        const tower = f.lantern_motion != null or f.fungal_motion != null;
+        const single = !tower and f.centipede_motion == null;
+        try std.testing.expectEqual(tower, f.towering());
+        try std.testing.expectEqual(single, f.single());
+        try std.testing.expectEqual(!single or f.tune().gait == .anchored, game_foes.jointedBody(&f));
     }
 }
 

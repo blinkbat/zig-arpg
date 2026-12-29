@@ -41,18 +41,8 @@ pub const Pods = struct {
         var out = Outcome{};
         fungal.ageFlares(&h.flares);
         var i = h.pods.len;
-        while (i > 0) {
-            i -= 1;
-            const pod = &h.pods.slice()[i];
-            const landing = switch (pod.advance(hero, foes, area)) {
-                .flying => continue,
-                .gone => {
-                    _ = h.pods.orderedRemove(i);
-                    continue;
-                },
-                .landed => |landing| landing,
-            };
-            const spent = h.pods.orderedRemove(i);
+        while (Pod.nextLanding(&h.pods, &i, hero, foes, area)) |landing| {
+            const spent = landing.gob;
             h.flash(landing.foot.add(v(0, 0.3, 0)), flash_size, spent.source, area);
             effects.burstScaled(.volatile_smoke, landing.foot, calc.zero, 6, 1.5, 0.8);
             effects.burstScaled(.volatile_spore, landing.foot, calc.zero, 12, 2, 1.1);

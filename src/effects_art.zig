@@ -25,7 +25,7 @@ const art = @import("art.zig");
 const ailment_model = @import("ailments.zig");
 const imp = @import("fire_imp.zig");
 const mimic = @import("mimic.zig");
-const brain = @import("brain_mushroom.zig");
+const morel = @import("split_morel.zig");
 const foe_kind = @import("foe_kind.zig");
 const foe_model = @import("foe.zig");
 const projectiles = @import("projectile.zig");
@@ -263,6 +263,7 @@ const particle_art = std.EnumArray(fx.Kind, ParticleArt).init(.{
     .ware = .{ .drop = .{ .pigment = 0xd59c53, .fade = .brief } },
     .cloth = .{ .drop = .{ .pigment = 0xc09f69, .fade = .brief } },
     .leaf = .{ .drop = .{ .pigment = 0x77a33e, .fade = .brief } },
+    .dust_haze = .{ .vapor = .{ .peak = 0.4, .rise = 0.08, .shades = .{ dust_pigment, 0x8c7c69, 0xa08e79 } } },
     .cave_smoke = .{ .vapor = .{ .peak = 0.42, .rise = 0.14, .shades = .{ 0xa89a89, 0x786f65, 0x978271 } } },
     .murk_gas = .{ .vapor = .{ .peak = 0.34, .rise = 0.09, .fade_fraction = 0.37, .shades = .{ 0xc6cc87, 0x9da765, 0xb1bd73 } } },
     .soup_gas = .{ .vapor = .{ .peak = 0.52, .rise = 0.09, .fade_fraction = 0.37, .shades = .{ 0xcab089, 0xa98a63, 0xbb9e76 } } },
@@ -1293,10 +1294,7 @@ pub const Fly = struct {
 
 fn toadPose(actors: *const Actors, slot: usize) ?*const toad.Pose {
     const actor = if (actors.foes[slot]) |*shown| shown else return null;
-    return switch (actor.pose) {
-        .great_twinned_toad => |*pose| pose,
-        .pib, .slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .brain_mushroom, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => null,
-    };
+    return if (actor.pose == .great_twinned_toad) &actor.pose.great_twinned_toad else null;
 }
 
 fn drawFlies(effects: *const EffectLayers, g: *const game.Game, actors: *const Actors, slots: []const usize, area: *arena.Arena, forward: V, region: ?*const Region) void {
@@ -1429,7 +1427,7 @@ fn drawCorruptors(g: *const game.Game, actors: *const Actors, visible: []const u
 fn drawWails(g: *const game.Game, actors: *const Actors, visible: []const usize, area: *arena.Arena, region: ?*const Region) void {
     for (visible) |slot| {
         const pose = switch (if (actors.foes[slot]) |*a| a.pose else continue) {
-            .brain_mushroom => |p| p,
+            .split_morel => |p| p,
             else => continue,
         };
         const wail = pose.wail orelse continue;
@@ -1437,7 +1435,7 @@ fn drawWails(g: *const game.Game, actors: *const Actors, visible: []const usize,
         if (opacity == 0 or !reachesRegion(region, .{ .center = pose.pos, .radius = wail.radius() + 0.5 })) continue;
         canvas.texCoord(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow);
         defer canvas.texCoord(0, 0);
-        const Wail = brain.Wail;
+        const Wail = morel.Wail;
         for (Wail.echoes) |echo| {
             var shown: [Wail.corners + 1]f32 = undefined;
             var points: [Wail.corners + 1]V = undefined;
@@ -1446,7 +1444,7 @@ fn drawWails(g: *const game.Game, actors: *const Actors, visible: []const usize,
                 const corner = wail.corner(pose.pos, echo, i);
                 at.* = corner.at;
                 side.* = corner.out;
-                shown[i] = corner.strength * actors.shownAt(actors.visibility[slot], g, corner.at, area);
+                shown[i] = if (corner.strength == 0) 0 else corner.strength * actors.shownAt(actors.visibility[slot], g, corner.at, area);
             }
             const front = echo.lag == 0;
             if (front) fungal_art.softRibbon(&points, &sides, 0.24, fungal_art.ink(pose.eyes, 0.46 * opacity), &shown);

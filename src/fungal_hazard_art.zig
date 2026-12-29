@@ -262,27 +262,43 @@ pub fn groundHalo(at: V, ground: f32, size: f32, color: rl.Color, plane: paper.B
     effect_layer.paintHalo(near, plane.x.scale(size), plane.y.scale(size), color, forward, null);
 }
 
+fn ribbonEnds(alpha: u8, a: f32, b: f32) ?[2]u8 {
+    const near = calc.fadeByte(alpha, a);
+    const far = calc.fadeByte(alpha, b);
+    return if (near == 0 and far == 0) null else .{ near, far };
+}
+
+test "ribbons cull fully transparent spans and retain both fade directions" {
+    try std.testing.expect(ribbonEnds(100, 0, 0.004) == null);
+    try std.testing.expectEqual([2]u8{ 0, 50 }, ribbonEnds(100, 0, 0.5).?);
+    try std.testing.expectEqual([2]u8{ 50, 0 }, ribbonEnds(100, 0.5, 0).?);
+}
+
 pub fn softRibbon(points: []const V, sides: []const V, width: f32, core: rl.Color, heads: []const f32) void {
+    if (core.a == 0) return;
     const gl = rl.gl;
     gl.rlBegin(gl.rl_triangles);
     defer gl.rlEnd();
-    for (1..points.len) |i| for ([_]f32{ -1, 1 }) |side| {
+    var clear = core;
+    clear.a = 0;
+    for (1..points.len) |i| {
+        const ends = ribbonEnds(core.a, heads[i - 1], heads[i]) orelse continue;
         const a = points[i - 1];
         const b = points[i];
-        const c = b.add(sides[i].scale(side * width));
-        const d = a.add(sides[i - 1].scale(side * width));
         var near = core;
-        near.a = calc.toByte(calc.fromByte(core.a) * heads[i - 1]);
+        near.a = ends[0];
         var far = core;
-        far.a = calc.toByte(calc.fromByte(core.a) * heads[i]);
-        var clear = core;
-        clear.a = 0;
-        const corners = [_]struct { V, rl.Color }{ .{ a, near }, .{ b, far }, .{ c, clear }, .{ a, near }, .{ c, clear }, .{ d, clear } };
-        for (0..corners.len) |k| {
-            const at = corners[if (side < 0) corners.len - 1 - k else k];
-            paper.colorVertex(at[0], at[1]);
+        far.a = ends[1];
+        for ([_]f32{ -1, 1 }) |side| {
+            const c = b.add(sides[i].scale(side * width));
+            const d = a.add(sides[i - 1].scale(side * width));
+            const corners = [_]struct { V, rl.Color }{ .{ a, near }, .{ b, far }, .{ c, clear }, .{ a, near }, .{ c, clear }, .{ d, clear } };
+            for (0..corners.len) |k| {
+                const at = corners[if (side < 0) corners.len - 1 - k else k];
+                paper.colorVertex(at[0], at[1]);
+            }
         }
-    };
+    }
 }
 
 const ring_lift: f32 = 0.9;
