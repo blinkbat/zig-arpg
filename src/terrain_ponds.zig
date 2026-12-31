@@ -1,4 +1,5 @@
 const std = @import("std");
+const gpa = std.heap.page_allocator;
 const terrain = @import("terrain.zig");
 const grid_data = @import("terrain_grid.zig");
 
@@ -11,10 +12,19 @@ const Grid = grid_data.Grid;
 
 pub const Spread = struct {
     seen: CellSet = .empty,
-    cells: [grid_data.count]CellId = undefined,
-    len: usize = 0,
+    cells: std.ArrayListUnmanaged(CellId) = .{},
     leaked: bool = false,
     falls: grid_data.Window = .empty,
+
+    const Side = union(enum) { closed, leaks, falls: usize, open: usize };
+
+    fn beyond(g: *const Ground, floor: grid_data.Window, c: usize, from: Cell, d: [2]isize, surface: f32) Side {
+        const m = grid_data.neighbor(c, d[0], d[1]);
+        if (m == null or !floor.containsCell(m.?)) return if (reachesRim(from, c, g, d, surface)) .leaks else .closed;
+        const k = g.cells.at(m.?);
+        if (!joins(from, k, d, surface)) return .closed;
+        return if (k.catches(from)) .{ .falls = m.? } else .{ .open = m.? };
+    }
 
     fn joins(a: Cell, b: Cell, d: [2]isize, surface: f32) bool {
         if (!a.sloped() and !b.sloped()) return (if (b.shallow) b.water else b.y) < surface;
@@ -34,62 +44,90 @@ pub const Spread = struct {
         return @min(a, b) < surface;
     }
 
+    pub fn deinit(s: *Spread) void {
+        s.seen.deinit();
+        s.cells.deinit(gpa);
+    }
+
+    fn take(s: *Spread, c: usize) void {
+        s.seen.set(c);
+        s.cells.append(gpa, @intCast(c)) catch @panic("Out of memory for ponds");
+    }
+
     pub fn run(s: *Spread, g: *const Ground, from: usize, surface: f32, comptime only_body: bool) void {
-        if (!only_body) s.seen = .empty;
-        s.seen.set(from);
-        s.cells[0] = @intCast(from);
-        s.len = 1;
+        if (!only_body or s.seen.extent.isEmpty()) s.seen.reset(g.extent());
+        s.cells.clearRetainingCapacity();
+        s.take(from);
         s.leaked = false;
         s.falls = .empty;
         const floor = g.floorWindow();
         var head: usize = 0;
-        while (head < s.len) : (head += 1) {
-            const c = s.cells[head];
-            const from_cell = g.cells[c];
+        while (head < s.cells.items.len) : (head += 1) {
+            const c = s.cells.items[head];
+            const from_cell = g.cells.at(c);
             if (!floor.containsCell(c)) {
                 s.leaked = true;
                 if (!only_body) return;
                 continue;
             }
-            var adjacent: [grid_data.grid_steps.len]?usize = undefined;
-            for (grid_data.grid_steps, &adjacent) |d, *next| {
-                next.* = grid_data.neighbor(c, d[0], d[1]);
-                if (next.*) |m| if (floor.containsCell(m)) continue;
-                next.* = null;
-                if (reachesRim(from_cell, c, g, d, surface)) s.leaked = true;
-            }
-            if (!only_body and s.leaked) return;
-            for (grid_data.grid_steps, adjacent) |d, next| {
-                const m = next orelse continue;
-                const k = g.cells[m];
-                if (!joins(from_cell, k, d, surface)) continue;
-                if (k.catches(from_cell)) {
-                    const i, const j = grid_data.coords(m);
-                    s.falls.include(i, j);
-                    continue;
-                }
+            for (grid_data.grid_steps) |d| {
+                const m = switch (beyond(g, floor, c, from_cell, d, surface)) {
+                    .closed => continue,
+                    .leaks => {
+                        s.leaked = true;
+                        if (!only_body) return;
+                        continue;
+                    },
+                    .falls => |m| {
+                        const i, const j = grid_data.coords(m);
+                        s.falls.include(i, j);
+                        continue;
+                    },
+                    .open => |m| m,
+                };
+                const k = g.cells.at(m);
                 if (!only_body and k.shallow) {
                     s.leaked = true;
                     return;
                 }
                 if (!only_body or (k.flooded() and k.water == surface)) {
                     if (s.seen.isSet(m)) continue;
-                    s.seen.set(m);
-                    s.cells[s.len] = @intCast(m);
-                    s.len += 1;
+                    s.take(m);
                 } else s.leaked = true;
             }
         }
     }
 
     fn body(s: *const Spread) []const CellId {
-        return s.cells[0..s.len];
+        return s.cells.items;
     }
 };
+
+pub fn holds(g: *const Ground, floor: grid_data.Window, c: usize, falls: *grid_data.Window) bool {
+    if (!floor.containsCell(c)) return false;
+    const from = g.cells.at(c);
+    for (grid_data.grid_steps) |d| switch (Spread.beyond(g, floor, c, from, d, from.water)) {
+        .closed => {},
+        .leaks => return false,
+        .falls => |m| {
+            const i, const j = grid_data.coords(m);
+            falls.include(i, j);
+        },
+        .open => |m| {
+            const k = g.cells.ref(m);
+            if (!k.flooded() or k.water != from.water) return false;
+        },
+    };
+    return true;
+}
 
 pub const Seeds = struct {
     cells: CellSet = .empty,
     levels: std.StaticBitSet(grid_data.level_count) = .initEmpty(),
+
+    pub fn deinit(s: *Seeds) void {
+        s.cells.deinit();
+    }
 
     pub fn add(s: *Seeds, c: usize, level: i8) void {
         s.cells.set(c);
@@ -103,12 +141,13 @@ pub fn settle(g: *Ground, seeds: *const Seeds) void {
     g.falls = .empty;
     if (seeds.levels.count() == 0) return;
     var s = Spread{};
+    defer s.deinit();
     var levels = seeds.levels.iterator(.{});
     while (levels.next()) |slot| {
         const surface = grid_data.waterRise(grid_data.levelOfIndex(slot));
-        var cells = seeds.cells.bits.iterator(.{});
+        var cells = seeds.cells.iterator();
         while (cells.next()) |c| {
-            const k = &g.cells[c];
+            const k = g.cells.ref(c);
             if (!k.wet) {
                 g.stranded_water = true;
                 continue;
@@ -121,38 +160,61 @@ pub fn settle(g: *Ground, seeds: *const Seeds) void {
             }
             g.stranded_water = true;
             for (s.body()) |b| {
-                g.cells[b].wet = false;
-                g.cells[b].water = -std.math.inf(f32);
+                g.cells.ptr(b).wet = false;
+                g.cells.ptr(b).water = -std.math.inf(f32);
             }
         }
     }
 }
 
+pub const Pour = struct {
+    spread: Spread = .{},
+    value: i8 = grid_data.dry,
+
+    pub fn cells(p: *const Pour) []const CellId {
+        return p.spread.body();
+    }
+
+    pub fn deinit(p: *Pour) void {
+        p.spread.deinit();
+    }
+
+    fn put(pour: ?Pour, grid: *Grid) bool {
+        var p = pour orelse return false;
+        defer p.deinit();
+        for (p.cells()) |c| grid.water.put(c, p.value);
+        return true;
+    }
+};
+
 pub fn fill(g: *const Ground, grid: *Grid, at: usize) bool {
-    return fillAbove(g, grid, at, g.cells[at].y, .clear, .brim);
+    return Pour.put(fillAbove(g, grid, at, g.cells.at(at).y, .clear, .brim), grid);
 }
 
 pub fn fillAt(g: *const Ground, grid: *Grid, x: f32, z: f32, kind: WaterKind) bool {
-    const c = g.surfaceCell(x, z) orelse return false;
-    const water = WaterKind.decode(grid.water[c]);
-    if (water == .shallow) return false;
-    const k = g.cells[c];
+    return Pour.put(basinAt(g, grid, x, z, kind), grid);
+}
+
+pub fn basinAt(g: *const Ground, grid: *const Grid, x: f32, z: f32, kind: WaterKind) ?Pour {
+    const c = g.surfaceCell(x, z) orelse return null;
+    const water = WaterKind.decode(grid.water.at(c));
+    if (water == .shallow) return null;
+    const k = g.cells.at(c);
     const height = k.at(c, x, z);
     const surface = Ground.Sample{ .k = k, .y = height };
     if (water == .pond and surface.submerged()) {
-        if (k.water_kind == kind) return true;
-        var s = Spread{};
-        s.run(g, c, k.water, true);
-        const value = kind.store(water.pond.level);
-        for (s.body()) |b| grid.water[b] = value;
-        return true;
+        if (k.water_kind == kind) return .{};
+        var pour = Pour{ .value = kind.store(water.pond.level) };
+        pour.spread.run(g, c, k.water, true);
+        return pour;
     }
     return fillAbove(g, grid, c, height, kind, .lowest);
 }
 
-fn fillAbove(g: *const Ground, grid: *Grid, at: usize, height: f32, kind: WaterKind, comptime limit: enum { lowest, brim }) bool {
-    if (WaterKind.isShallow(grid.water[at])) return false;
-    var s = Spread{};
+fn fillAbove(g: *const Ground, grid: *const Grid, at: usize, height: f32, kind: WaterKind, comptime limit: enum { lowest, brim }) ?Pour {
+    if (WaterKind.isShallow(grid.water.at(at))) return null;
+    var pour = Pour{};
+    const s = &pour.spread;
     var best: ?i8 = null;
     var level = grid_data.min_level;
     while (level <= grid_data.max_level) : (level += 1) {
@@ -163,17 +225,23 @@ fn fillAbove(g: *const Ground, grid: *Grid, at: usize, height: f32, kind: WaterK
         best = level;
         if (limit == .lowest) break;
     }
-    const chosen = best orelse return false;
+    const chosen = best orelse {
+        pour.deinit();
+        return null;
+    };
     if (limit == .brim) s.run(g, at, grid_data.waterRise(chosen), false);
-    for (s.body()) |c| grid.water[c] = kind.store(chosen);
-    return true;
+    pour.value = kind.store(chosen);
+    return pour;
 }
 
 pub fn drain(g: *const Ground, grid: *Grid, at: usize) bool {
-    const k = g.cells[at];
-    if (!k.flooded()) return false;
-    var s = Spread{};
-    s.run(g, at, k.water, true);
-    for (s.body()) |c| grid.water[c] = grid_data.dry;
-    return true;
+    return Pour.put(pondAt(g, at), grid);
+}
+
+pub fn pondAt(g: *const Ground, at: usize) ?Pour {
+    const k = g.cells.at(at);
+    if (!k.flooded()) return null;
+    var pour = Pour{};
+    pour.spread.run(g, at, k.water, true);
+    return pour;
 }

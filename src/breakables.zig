@@ -1,4 +1,3 @@
-const std = @import("std");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
 const masonry = @import("masonry.zig");
@@ -56,16 +55,7 @@ pub const Target = struct {
                 .puffballs => .{ .half = 0.36, .height = 0.32 },
                 else => unreachable,
             };
-            const bottom = masonry.floor_y + p.lift;
-            break :blk scenery.leaned(p, .{
-                .x = p.x,
-                .z = p.z,
-                .w = size.half * p.scale,
-                .d = (size.depth orelse size.half) * p.scale,
-                .turn = .of(p.yaw),
-                .bottom = bottom,
-                .top = bottom + size.height * p.scale,
-            }).box;
+            break :blk scenery.leaned(p, scenery.boxOf(p, size)).box;
         };
         return .{ .id = p.id, .kind = p.kind, .box = box, .solid = shape != null and !arena_props.belowGround(box, ground) };
     }

@@ -144,10 +144,9 @@ fn capturePoles(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) 
 }
 
 fn captureEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, map: *world.World, looks: Looks, area: *arena.Arena) !void {
-    try renderer.loadMap(map, area);
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(map, map_bundle.hookshot_fixture, renderer, looks, area, false);
+    try session.enterFixture(map, map_bundle.hookshot_fixture, renderer, looks, area);
     try session.focusFixture(.hook_pole, 7, error.MissingHookPole);
     session.panel.tab = .look;
     session.look.setIsolated(true);

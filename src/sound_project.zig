@@ -36,7 +36,7 @@ pub const Library = struct {
             if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, extension)) continue;
             const id = std.fmt.parseInt(u64, entry.name[0 .. entry.name.len - extension.len], 16) catch continue;
             if (id == 0) continue;
-            var buf: [32]u8 = undefined;
+            var buf: Filename = undefined;
             if (!std.mem.eql(u8, entry.name, path(&buf, id))) continue;
             var file = dir.openFile(entry.name, .{}) catch {
                 bad = true;
@@ -60,8 +60,10 @@ fn directory(root: ?std.fs.Dir) !std.fs.Dir {
     try base.makePath("sounds");
     return base.openDir("sounds", .{ .iterate = true });
 }
-fn path(buf: *[32]u8, id: u64) []const u8 {
-    return std.fmt.bufPrint(buf, "{x}" ++ extension, .{id}) catch unreachable;
+const filename_format = "{x}" ++ extension;
+const Filename = [std.fmt.count(filename_format, .{std.math.maxInt(u64)})]u8;
+fn path(buf: *Filename, id: u64) []const u8 {
+    return std.fmt.bufPrint(buf, filename_format, .{id}) catch unreachable;
 }
 fn readHeader(reader: anytype) !std.json.Parsed(Info) {
     var sig: [magic.len]u8 = undefined;
@@ -87,7 +89,7 @@ pub fn remove(bank: *Bank, id: u64) !void {
     if (bank.blocked) return error.UnreadableBank;
     var dir = try directory(bank.root);
     defer dir.close();
-    var buf: [32]u8 = undefined;
+    var buf: Filename = undefined;
     const file = path(&buf, id);
     const entry = bank.find(id) orelse return dir.deleteFile(file);
     var old = try store.stageRemoval(dir, file);
@@ -98,7 +100,10 @@ pub fn remove(bank: *Bank, id: u64) !void {
     };
 }
 pub const Project = struct {
+    pub const history_limit = 64;
+
     id: u64 = 0,
+    revision: u64 = 0,
     state: mix.State = .{},
     saved: mix.State = .{},
     sources: std.ArrayListUnmanaged(mix.Samples) = .{},
@@ -117,7 +122,8 @@ pub const Project = struct {
     }
     pub fn change(p: *Project, before: *const mix.State) void {
         if (before.same(&p.state)) return;
-        if (p.undo.items.len == 64) _ = p.undo.orderedRemove(0);
+        p.revision +%= 1;
+        if (p.undo.items.len == history_limit) _ = p.undo.orderedRemove(0);
         p.undo.append(a, before.*) catch {};
         p.redo.clearRetainingCapacity();
     }
@@ -127,6 +133,7 @@ pub const Project = struct {
         if (from.items.len == 0) return;
         try to.append(a, p.state);
         p.state = from.pop().?;
+        p.revision +%= 1;
     }
     pub fn available(p: *const Project) usize {
         var space: usize = (max_size - max_header) / @sizeOf(f32);
@@ -160,7 +167,7 @@ pub const Project = struct {
         if (!@import("map_names.zig").validTitle(p.state.name.items())) return error.NameRequired;
         var dir = try directory(root);
         defer dir.close();
-        var buf: [32]u8 = undefined;
+        var buf: Filename = undefined;
         const create = p.id == 0 or as_copy;
         const id = if (create) std.crypto.random.int(u64) | 1 else p.id;
         try store.publishFile(dir, path(&buf, id), p, write, max_size, if (create) .create else .replace);
@@ -192,7 +199,7 @@ pub const Project = struct {
     pub fn load(root: ?std.fs.Dir, id: u64) !Project {
         var dir = try directory(root);
         defer dir.close();
-        var buf: [32]u8 = undefined;
+        var buf: Filename = undefined;
         var file = try dir.openFile(path(&buf, id), .{});
         defer file.close();
         const parsed = try readHeader(file.reader());

@@ -115,8 +115,9 @@ const BackLink = struct {
 pub const Returns = struct {
     const Route = struct { arrival: u32, source: BackLink, anchor: ?DoorAnchor = null };
     const Passage = union(enum) { door: Route, map_start: BackLink };
+    const max_doors = arena.PlacementCap.limit(.caves);
 
-    doors: Slots(?Route, sim.cave_capacity, null) = .{},
+    doors: Slots(?Route, max_doors, null) = .{},
     map_start: ?BackLink = null,
 
     fn routeAt(links: *const Returns, id: u32) ?Route {
@@ -331,12 +332,14 @@ pub const Travel = struct {
         t.last_crystal = .{ .visit = t.current };
     }
 
-    pub fn run(t: *Travel, d: *driver.Driver, g: *sim.Game, phase: *f32, dt: f32, input: hero_action.Input, advance_clock: bool, root: *const world.World, area: *arena.Arena) void {
+    pub fn run(t: *Travel, d: *driver.Driver, g: *sim.Game, phase: *f32, dt: f32, input: hero_action.Input, advance_clock: bool, root: *const world.World, area: *arena.Arena) enum { none, renewed } {
         const accepting_input = g.resting == null;
-        const renewed = if (g.resting) |rest| rest.renewed else false;
+        const was_renewed = if (g.resting) |rest| rest.renewed else false;
         d.run(g, phase, dt, if (accepting_input) input else .{}, advance_clock and accepting_input, t.map(root), area);
-        if (!renewed and g.resting != null and g.resting.?.renewed) t.restoreProps();
+        const renewed = !was_renewed and g.resting != null and g.resting.?.renewed;
+        if (renewed) t.restoreProps();
         t.afterFrame(g);
+        return if (renewed) .renewed else .none;
     }
 
     fn restoreProps(t: *Travel) void {
@@ -385,7 +388,7 @@ pub const Travel = struct {
 
     pub fn rise(t: *Travel, g: *sim.Game, phase: f32, root: *const world.World, renderer: ?*lighting.Renderer, area: *arena.Arena) void {
         t.restoreProps();
-        if (renderer) |r| r.tracks = .{};
+        if (renderer) |r| r.tracks.reset();
         if (t.last_crystal) |crystal| {
             if (crystal.visit != t.current) {
                 g.rise(area);
@@ -438,7 +441,7 @@ pub const Travel = struct {
         };
         g.resting = null;
         if (renderer) |r| r.tracks.hero = .{};
-        arrive(g, landing, calc.dirXZ(landing, crystal));
+        arrive(g, landing, calc.dirXZ(landing, crystal), area);
         driver.prime(g, phase, area);
         driver.startScript(g, t.map(root), area);
     }
@@ -482,9 +485,9 @@ pub const Travel = struct {
         } else (try t.swapMap(g, next, root, .{ .passage = door_id }, renderer, area)).door;
         if (renderer) |r| r.tracks.hero = .{};
         if (door) |site| {
-            arrive(g, site.landing(), site.into.scale(-1));
+            arrive(g, site.landing(), site.into.scale(-1), area);
         } else {
-            arrive(g, local_start orelse area.heroStart(), arena.facingOf(area.heroStartYaw()));
+            arrive(g, local_start orelse area.heroStart(), arena.facingOf(area.heroStartYaw()), area);
         }
         const links = t.returnsOf(next);
         if (entrance.door != placement.unplaced_id) links.remember(door_id, if (door_id) |id| DoorAnchor.capture(next_map, id) else null, entrance);
@@ -495,7 +498,9 @@ pub const Travel = struct {
         t.current = next;
     }
 
-    fn arrive(g: *sim.Game, pos: V, face: V) void {
+    fn arrive(g: *sim.Game, pos: V, face: V, area: *arena.Arena) void {
+        g.sealed_boss = null;
+        area.resetFogDoors(false);
         g.holdForScript();
         g.standAt(pos, face, false);
         g.climb = null;
@@ -543,7 +548,7 @@ pub const Travel = struct {
         if (arrival == .seat) state.game.resting = null;
         if (t.route_cache) |*cache| cache.routes.deinit();
         t.route_cache = if (departing) |routes| .{ .owner = state, .routes = routes } else null;
-        g.vision = .{};
+        g.disown();
         state.game.script.title = null;
         source_slot.* = state;
         if (next_state) |saved| {
@@ -757,10 +762,10 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     try std.testing.expectEqual(entered_from, g.pos);
     try std.testing.expect(travel.current == null and !area.underground());
 
-    try std.testing.expectEqual(1, hud_play.transitions.foes[0].chip.update(&g, 1, 100));
+    try std.testing.expectEqual(1, hud_play.transitions.foeMeters(1)[0].chip.update(&g, 1, 100));
     try travel.cross(&g, entrance, 0, &root, root_name, store, null, area);
     try std.testing.expectEqual(@as(f32, 7), g.time);
-    try std.testing.expectEqual(0.5, hud_play.transitions.foes[0].chip.update(&g, 0.5, 100));
+    try std.testing.expectEqual(0.5, hud_play.transitions.foeMeters(1)[0].chip.update(&g, 0.5, 100));
     try std.testing.expect(g.vision.pixels.ptr == cave_fog);
     try std.testing.expectEqual(explored, g.vision.pixelAt(explored_at).r);
     try std.testing.expectEqual(@as(usize, 1), travel.visits.items.len);
@@ -781,6 +786,26 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     back.anchor = source_anchor;
     try travel.cross(&g, leave, 0, &root, root_name, store, null, area);
     try std.testing.expect(travel.root_game == null and g.caves.constSlice()[vine].hp == 0);
+}
+
+test "crystal renewal is reported once across catch-up frames" {
+    var root = world.World{};
+    defer root.deinit();
+    try @import("game_fixture.zig").crystalTestWorld(&root);
+    const area = try arena.Arena.playable(&root, null);
+    defer area.destroy();
+    var phase: f32 = 0;
+    var g = driver.freshGame(phase, area);
+    defer g.deinit();
+    g.traveler.tips.skipPausing();
+    var travel = Travel{};
+    defer travel.deinit();
+    var d = driver.Driver{};
+    try std.testing.expectEqual(.none, travel.run(&d, &g, &phase, driver.frame_dt, .{ .interact = true }, false, &root, area));
+    try std.testing.expect(g.resting != null);
+    g.resting.?.age = @import("rest.zig").renew_time - driver.max_frame_dt / 2;
+    try std.testing.expectEqual(.renewed, travel.run(&d, &g, &phase, driver.max_frame_dt, .{}, false, &root, area));
+    try std.testing.expectEqual(.none, travel.run(&d, &g, &phase, driver.max_frame_dt, .{}, false, &root, area));
 }
 
 test "the death fade returns to a clear crystal even when a cave-in blocks the old start" {
@@ -806,7 +831,7 @@ test "the death fade returns to a clear crystal even when a cave-in blocks the o
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const store = world_store.Store{ .root = tmp.dir };
-    travel.run(&stepper, &g, &phase, driver.frame_dt, .{ .interact = true }, false, &root, area);
+    _ = travel.run(&stepper, &g, &phase, driver.frame_dt, .{ .interact = true }, false, &root, area);
     const seat = g.respawn orelse return error.MissingRespawn;
     try std.testing.expect(!g.resting.?.renewed);
     g.resting = null;
@@ -820,10 +845,10 @@ test "the death fade returns to a clear crystal even when a cave-in blocks the o
     g.traveler.fragments = 25;
     g.update(.{}, area);
     const bud = g.localBud() orelse return error.MissingCrystallineBud;
-    while (g.fallProgress() < 1) travel.run(&stepper, &g, &phase, driver.frame_dt, .{}, false, &root, area);
+    while (g.fallProgress() < 1) _ = travel.run(&stepper, &g, &phase, driver.frame_dt, .{}, false, &root, area);
     try std.testing.expect(!travel.busy());
     for (0..60) |_| {
-        travel.run(&stepper, &g, &phase, driver.frame_dt, .{}, false, &root, area);
+        _ = travel.run(&stepper, &g, &phase, driver.frame_dt, .{}, false, &root, area);
         if (travel.busy()) break;
     }
     try std.testing.expect(travel.busy() and g.state == .dead);
@@ -885,11 +910,16 @@ test "a debug warp cancels an unfinished fog crossing" {
     g.pos = v(0, 0, -0.85);
     g.update(.{ .interact = true }, area);
     try std.testing.expect(g.crossing != null);
+    g.sealed_boss = 0;
+    area.loaded_layout.gates.slice()[0].mist().?.boss = 0;
+    area.sealDoors(0);
+    try std.testing.expect(area.gates()[0].fog.?.mist.locked);
     const crystal = v(6, 0, 0);
     try travel.warp(&g, map_bundle.fixture_map, crystal, 0, &map, map_bundle.fixture_map, .{ .root = null }, null, area);
     g.update(.{}, area);
     try std.testing.expectEqual(crystalSeat(crystal), g.pos);
-    try std.testing.expect(g.crossing == null and g.fog_grace == 0);
+    try std.testing.expect(g.crossing == null and g.fog_grace == 0 and g.sealed_boss == null);
+    try std.testing.expect(!area.gates()[0].fog.?.mist.locked);
 }
 
 test "a debug warp lands facing a crystal on another map and back on the root map" {

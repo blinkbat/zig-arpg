@@ -12,7 +12,6 @@ const lighting = @import("lighting.zig");
 const menu = @import("menu.zig");
 const shot_ground = @import("shot_ground.zig");
 const Viewer = @import("hero_view.zig").Viewer;
-const vision = @import("vision.zig");
 const world = @import("world.zig");
 const map_files = @import("map_files.zig");
 const arena = @import("arena.zig");
@@ -151,7 +150,7 @@ test "continue finds clear ground when restored map progress blocks the checkpoi
 }
 
 const Options = struct {
-    const Mode = enum { play, shot, shot_ui, film, check_render, bench, ground_examples };
+    const Mode = enum { play, shot, shot_ui, shot_wide, film, check_render, bench, probe, ground_examples };
 
     mode: Mode = .play,
     map_path: ?[]const u8 = null,
@@ -209,6 +208,7 @@ pub fn main() !void {
     var args = try std.process.argsWithAllocator(std.heap.page_allocator);
     defer args.deinit();
     const options = try Options.parse(&args);
+    if (options.mode == .probe) return @import("large_worlds.zig").probe();
     const map_path = options.map_path;
     const hidden = options.mode != .play;
     var store = try looks_store.Store.init();
@@ -249,13 +249,20 @@ pub fn main() !void {
     var viewer = Viewer{};
     defer viewer.deinit();
     switch (options.mode) {
-        .play => {},
+        .play, .probe => {},
         .bench => return bench.run(&renderer, &viewer, font, looks, area, map_path),
         .ground_examples => return shot_ground.captureGroundExamples(&renderer, &viewer, font, looks, area),
         .shot => return shot.run(&renderer, &viewer, font, looks, area),
-        .film => return @import("shot_fungal.zig").film(&renderer, &viewer, font, looks, area, options.clip),
+        .film => {
+            const prefix = "weapons-";
+            if (options.clip) |clip| {
+                if (std.mem.startsWith(u8, clip, prefix)) return @import("shot_weapons.zig").film(&renderer, looks, area, clip[prefix.len..]);
+            }
+            return @import("shot_fungal.zig").film(&renderer, &viewer, font, looks, area, options.clip);
+        },
         .check_render => return shot.checkRender(&renderer, area),
         .shot_ui => return shot.runUI(&renderer, &viewer, font, looks, area),
+        .shot_wide => return shot.runWide(&renderer, &viewer, font, looks, area),
     }
     rl.setExitKey(.null);
     rl.setWindowMinSize(@intFromFloat(menu.min_window.x), @intFromFloat(menu.min_window.y));
@@ -414,7 +421,7 @@ const App = struct {
         const s = &app.session;
         if (app.playtesting()) {
             s.sounds.listen(&s.playtest.?, s.travel.name(s.editor.name.constSlice()));
-        } else if (app.ui.screen == .playing) {
+        } else if (app.ui.screen == .playing or app.ui.atCrystalMenu(&app.g)) {
             s.sounds.listen(&app.g, app.travel.name(app.rootName()));
         } else s.sounds.leavePlay();
         frame_watch.lap(.update);
@@ -461,6 +468,7 @@ const App = struct {
         } else {
             app.session.driver = .{};
             app.pad.stop();
+            if (!focused) if (app.session.character) |*panel| panel.cancelInteraction();
         }
     }
 
@@ -555,15 +563,13 @@ const App = struct {
 
     fn play(app: *App, frame: controls.Frame) void {
         const g = &app.g;
-        if (frame.restart and g.state == .dead) {
+        if (frame.restart and g.canRise()) {
             app.travel.rise(g, app.phase, app.map, app.renderer, app.area);
             app.driver = .{};
             app.pad.stop();
         }
-        const renewed = if (g.resting) |rest| rest.renewed else false;
-        app.travel.run(&app.driver, g, &app.phase, app.dt, frame.input, frame.advance, app.map, app.area);
-        if (!renewed and g.resting != null and g.resting.?.renewed) {
-            app.renderer.tracks = .{};
+        if (app.travel.run(&app.driver, g, &app.phase, app.dt, frame.input, frame.advance, app.map, app.area) == .renewed) {
+            app.renderer.tracks.reset();
             app.saveCheckpoint();
         }
         app.pad.rumble(g.feel.motor_low, g.feel.motor_high);
@@ -737,6 +743,8 @@ test "fixed storage stays within the memory budgets" {
 test {
     _ = map_files;
     _ = world_store;
+    _ = @import("foe.zig");
+    _ = @import("game_foes.zig");
     _ = @import("armor.zig");
     _ = @import("rings.zig");
     _ = @import("enum_fields.zig");
@@ -756,6 +764,9 @@ test {
     _ = @import("wolf.zig");
     _ = @import("wagon.zig");
     _ = @import("camp.zig");
+    _ = @import("candles.zig");
+    _ = @import("graves.zig");
+    _ = @import("small_snag.zig");
     _ = @import("remains.zig");
     _ = @import("camper.zig");
     _ = @import("luido.zig");
@@ -792,6 +803,11 @@ test {
     _ = @import("passive_board.zig");
     _ = @import("save_slots.zig");
     _ = @import("saved_slots.zig");
+    _ = @import("list.zig");
+    _ = @import("chunk_stream.zig");
+    _ = @import("foe_crowd.zig");
+    _ = @import("foe_rest.zig");
+    _ = @import("open_ground.zig");
     _ = @import("save_preview.zig");
     _ = @import("character_view.zig");
     _ = @import("dialog_view.zig");
@@ -801,6 +817,7 @@ test {
     _ = @import("items_view.zig");
     _ = @import("consumables.zig");
     _ = @import("ground_art.zig");
+    _ = @import("water_art.zig");
     _ = @import("bird.zig");
     _ = @import("firefly.zig");
     _ = @import("foliage.zig");
@@ -814,6 +831,12 @@ test {
     _ = @import("bloat.zig");
     _ = @import("sporeling.zig");
     _ = @import("skeleton_warrior.zig");
+    _ = @import("bandit.zig");
+    _ = @import("bandit_art.zig");
+    _ = @import("bandit_ai.zig");
+    _ = @import("bandit_test.zig");
+    _ = @import("fissure.zig");
+    _ = @import("fissure_art.zig");
     _ = @import("fire_imp.zig");
     _ = @import("chest.zig");
     _ = @import("mimic.zig");
@@ -828,6 +851,7 @@ test {
     _ = @import("fx.zig");
     _ = @import("generation.zig");
     _ = @import("grove.zig");
+    _ = @import("grove_chunks.zig");
     _ = @import("hero.zig");
     _ = @import("hero_motion.zig");
     _ = @import("hero_view.zig");
@@ -840,6 +864,7 @@ test {
     _ = @import("corruptor.zig");
     _ = @import("fungal_shambler.zig");
     _ = @import("fungal_shambler_test.zig");
+    _ = @import("fungal_motion_test.zig");
     _ = @import("split_morel.zig");
     _ = @import("fungal_devourer.zig");
     _ = @import("fungal_warden_test.zig");
@@ -869,12 +894,15 @@ test {
     _ = @import("weather.zig");
     _ = @import("ambience.zig");
     _ = @import("dragonfly.zig");
+    _ = @import("dragonfly_perch.zig");
     _ = @import("haunts.zig");
+    _ = @import("ground_texels.zig");
     _ = @import("weather_fog.zig");
     _ = @import("arena.zig");
     _ = @import("arena_bits.zig");
     _ = @import("arena_test.zig");
     _ = @import("arena_navigation.zig");
+    _ = @import("terrain_paths.zig");
     _ = @import("arena_sight.zig");
     _ = @import("world.zig");
     _ = @import("terrain.zig");
@@ -885,8 +913,14 @@ test {
     _ = @import("editor_test.zig");
     _ = @import("world_test.zig");
     _ = @import("terrain_test.zig");
+    _ = @import("terrain_refresh_test.zig");
+    _ = @import("distant_chunks.zig");
+    _ = @import("editor_roster.zig");
+    _ = @import("placement_ledger.zig");
+    _ = @import("editor_large_test.zig");
     _ = @import("game_surroundings.zig");
     _ = @import("hud_test.zig");
+    _ = @import("hud_play.zig");
     _ = @import("effects_art_test.zig");
     _ = @import("grove_test.zig");
     _ = @import("editor_tool.zig");
@@ -915,6 +949,7 @@ test {
     _ = @import("replay.zig");
     _ = @import("play_view.zig");
     _ = @import("editor_session.zig");
+    _ = @import("large_worlds.zig");
     _ = @import("lighting.zig");
     _ = @import("lighting_model.zig");
     _ = @import("lighting_upload.zig");
@@ -931,6 +966,8 @@ test {
     _ = shot;
     _ = @import("capture.zig");
     _ = @import("shot_scene.zig");
+    _ = @import("shot_bandits.zig");
+    _ = @import("shot_weapons.zig");
     _ = @import("shot_foes.zig");
     _ = @import("shot_hookshot.zig");
     _ = @import("shot_ui.zig");
@@ -940,6 +977,7 @@ test {
     _ = @import("friendly_fire_test.zig");
     _ = @import("hook_pole.zig");
     _ = @import("game_hook_test.zig");
+    _ = @import("weapon_variants_test.zig");
     _ = @import("shot_bosses.zig");
     _ = @import("canvas.zig");
     _ = @import("arena_buckets.zig");

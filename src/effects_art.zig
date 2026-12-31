@@ -1,6 +1,8 @@
 const std = @import("std");
+const list = @import("list.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
+const hero_action = @import("hero_action.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const bow = @import("bow.zig");
@@ -9,9 +11,7 @@ const paper = @import("paper.zig");
 const render_target = @import("render_target.zig");
 const slime = @import("slime.zig");
 const bloat_model = @import("bloat.zig");
-const golem = @import("golem.zig");
 const centipede = @import("twinned_centipede.zig");
-const larva = @import("larva.zig");
 const mother_lantern = @import("mother_lantern.zig");
 const hazard_art = @import("lantern_hazard_art.zig");
 const fungal_art = @import("fungal_hazard_art.zig");
@@ -24,7 +24,6 @@ const crystal_model = @import("crystal.zig");
 const art = @import("art.zig");
 const ailment_model = @import("ailments.zig");
 const imp = @import("fire_imp.zig");
-const mimic = @import("mimic.zig");
 const morel = @import("split_morel.zig");
 const foe_kind = @import("foe_kind.zig");
 const foe_model = @import("foe.zig");
@@ -37,6 +36,8 @@ const vision = @import("vision.zig");
 const TerrainFade = vision.TerrainFade;
 const toad = @import("great_twinned_toad.zig");
 const camp = @import("camp.zig");
+const candles = @import("candles.zig");
+const gen = @import("generation.zig");
 const particleColor = fx.particleColor;
 const rgb = canvas.rgb;
 pub const height = canvas.height;
@@ -84,7 +85,7 @@ const CoalBed = struct {
         return switch (kind) {
             .brazier => .{ .center = v(0, arena.brazier_lip_y - coal_bed_drop, 0) },
             .campfire => .{ .center = v(0, camp.hearth_y - 0.045, 0), .count = 14, .spread = 0.07 },
-            .standing_torch, .wall_torch, .lantern_post, .wagon, .wunda, .frost_bowl => null,
+            .standing_torch, .wall_torch, .lantern_post, .wagon, .wunda, .frost_bowl, .smoldering_campfire, .candles, .melting_candles, .candelabra, .ritual_stand => null,
         };
     }
 
@@ -204,14 +205,15 @@ const VisibleProjectile = struct {
         return std.BoundedArray(VisibleProjectile, empty.capacity());
     }
 
-    fn prepare(out: anytype, shots: anytype, comptime shape: enum { spine, arrow, firebolt }, g: *const game.Game, area: *arena.Arena, region: ?*const Region, fade: ?*const TerrainFade) void {
+    fn prepare(out: anytype, shots: anytype, comptime shape: enum { spine, arrow, quarrel, firebolt }, g: *const game.Game, area: *arena.Arena, region: ?*const Region, fade: ?*const TerrainFade) void {
         out.len = 0;
         for (shots, 0..) |*shot, i| {
-            const tip = shot.flight.tip;
+            const tip = if (shape == .firebolt) shot.center() else shot.flight.tip;
             const bounds = switch (shape) {
                 .spine => paper.Bounds{ .center = tip, .radius = spine_streak_length },
-                .arrow => paper.Bounds{ .center = tip, .radius = bow.arrow_length },
-                .firebolt => cylinderBounds(tip, fireboltTail(shot), 0.105),
+                .arrow => paper.Bounds{ .center = tip, .radius = if (shot.burning()) burning_arrow_reach else bow.arrow_length },
+                .quarrel => paper.Bounds{ .center = tip, .radius = projectiles.Quarrel.length },
+                .firebolt => cylinderBounds(tip, shot.trailPoint(1), if (shot.struck) 1.94 else 1.04),
             };
             if (!reachesRegion(region, bounds)) continue;
             const opacity = visibleOpacity(g, tip, shot.opacity(), fade, area);
@@ -306,8 +308,30 @@ const ShownFire = effect_visibility.ShownFire;
 const ShownBlast = effect_visibility.ShownBlast;
 
 const BlastSprite = struct {
-    const span: f32 = 2.4;
     const tongues = 7;
+    const span = blk: {
+        var widest = core(1).reach();
+        for (0..tongues) |i| widest = @max(widest, tongue(i, 1).reach());
+        break :blk widest;
+    };
+
+    out: f32 = 0,
+    rise: f32,
+    radius: f32,
+
+    fn core(grown: f32) BlastSprite {
+        return .{ .rise = 0.3 * grown, .radius = 0.45 + 0.75 * grown };
+    }
+
+    fn tongue(i: usize, grown: f32) BlastSprite {
+        const lift = f(i) / tongues;
+        const out = 0.95 * grown;
+        return .{ .out = out, .rise = out * (0.25 + 0.85 * lift), .radius = (0.3 + 0.42 * grown) * (1.12 - 0.42 * lift) };
+    }
+
+    fn reach(s: BlastSprite) f32 {
+        return @sqrt(s.out * s.out + s.rise * s.rise) + fire_corona * s.radius;
+    }
 
     // Slides a puff toward the eye until its lower edge clears the ground, so the ground never slices it.
     fn clear(b: ShownBlast, at: V, radius: f32, view: anytype) V {
@@ -315,10 +339,19 @@ const BlastSprite = struct {
         return if (low >= b.ground or view.forward.y >= 0) at else at.add(view.forward.scale((b.ground - low) / view.forward.y));
     }
 
-    fn puff(b: ShownBlast, offset: V, radius: f32, spent: f32, opacity: f32, view: anytype) void {
-        fireSprite(clear(b, b.at.add(offset), radius, view), view.right.scale(radius), view.up.scale(radius), spent, opacity);
+    fn draw(s: BlastSprite, b: ShownBlast, turn: f32, spent: f32, opacity: f32, view: anytype) void {
+        const at = b.at.add(v(s.out * @cos(turn), s.rise, s.out * @sin(turn)));
+        fireSprite(clear(b, at, s.radius, view), view.right.scale(s.radius), view.up.scale(s.radius), spent, opacity);
     }
 };
+
+test "a blast's culling sphere includes every glow as it grows" {
+    for (0..11) |step| {
+        const grown = f(step) / 10;
+        try std.testing.expect(BlastSprite.core(grown).reach() <= BlastSprite.span);
+        for (0..BlastSprite.tongues) |i| try std.testing.expect(BlastSprite.tongue(i, grown).reach() <= BlastSprite.span);
+    }
+}
 
 pub fn drawBlasts(camera: rl.Camera3D, blasts: []const ShownBlast, region: ?*const Region) void {
     if (blasts.len == 0) return;
@@ -330,15 +363,10 @@ pub fn drawBlasts(camera: rl.Camera3D, blasts: []const ShownBlast, region: ?*con
         const grown = calc.ease(blast.spent, 0, 0.4);
         const phase = f(blast.seed % 97);
         for (0..BlastSprite.tongues) |i| {
-            const turn = calc.goldenTurn(phase, i);
-            const lift = f(i) / BlastSprite.tongues;
-            const out = v(@cos(turn), 0.25 + 0.85 * lift, @sin(turn)).scale(0.95 * grown);
-            const radius = (0.3 + 0.42 * grown) * (1.12 - 0.42 * lift);
             const spent = calc.ramp(blast.spent, 0.06 * f(i % 3), 1);
-            BlastSprite.puff(blast, out, radius, spent, opacity, view);
+            BlastSprite.tongue(i, grown).draw(blast, calc.goldenTurn(phase, i), spent, opacity, view);
         }
-        const core = 0.45 + 0.75 * grown;
-        BlastSprite.puff(blast, v(0, 0.3 * grown, 0), core, blast.spent, opacity, view);
+        BlastSprite.core(grown).draw(blast, 0, blast.spent, opacity, view);
     }
     rl.gl.rlEnd();
     texCoord(0, 0);
@@ -359,19 +387,18 @@ pub const EffectLayers = struct {
     const wisp_height_pulse: f32 = 0.17;
     const wisp_width: f32 = 1.18;
     const wisp_width_pulse: f32 = 0.12;
-    const trail_capacity = (1 + foe_kind.slots * max_foe_trails) * trail_segments;
-    buffer: [arena.max_drawn_braziers * puffs_per_fire + trail_capacity + game.gas_slots * wisps + Effects.particle_capacity + Effects.belch_capacity]Layer = undefined,
-    fire_motes: std.BoundedArray(FireMotes, arena.max_drawn_braziers),
-    visible_foes: std.BoundedArray(usize, foe_kind.slots),
-    particles: std.BoundedArray(VisibleParticle, Effects.particle_capacity),
-    stains: std.BoundedArray(usize, Effects.stain_capacity),
-    spines: VisibleProjectile.List("spines"),
-    arrows: VisibleProjectile.List("shots"),
-    firebolts: VisibleProjectile.List("firebolts"),
+    layers: std.ArrayListUnmanaged(Layer) = .{},
+    fire_motes: list.List(FireMotes) = .{},
+    visible_foes: list.List(usize) = .{},
+    particles: std.BoundedArray(VisibleParticle, Effects.particle_capacity) = .{},
+    stains: std.BoundedArray(usize, Effects.stain_capacity) = .{},
+    spines: VisibleProjectile.List("spines") = .{},
+    arrows: VisibleProjectile.List("shots") = .{},
+    quarrels: VisibleProjectile.List("quarrels") = .{},
+    firebolts: VisibleProjectile.List("firebolts") = .{},
     course: std.BoundedArray(CourseMote, course_capacity) = .{},
     hook: ?VisibleHook = null,
-    hazard_visibility: hazard_art.Visibility,
-    count: usize = 0,
+    hazard_visibility: hazard_art.Visibility = .{},
     forward: V = v(0, 0, 1),
     camera: rl.Camera3D = undefined,
     cinders: std.BoundedArray(ShownFire, Effects.particle_capacity) = .{},
@@ -380,6 +407,12 @@ pub const EffectLayers = struct {
     const cached_swarms = 2;
     const course_capacity = (projectiles.Arrow.Course{}).motes.capacity();
     const CourseMote = struct { at: V, opacity: f32 };
+
+    pub fn deinit(effects: *EffectLayers) void {
+        effects.layers.deinit(list.allocator);
+        effects.fire_motes.deinit();
+        effects.visible_foes.deinit();
+    }
 
     fn prepareCourse(effects: *EffectLayers, g: *const game.Game, area: *arena.Arena, region: ?*const Region, fade: ?*const TerrainFade) void {
         effects.course.len = 0;
@@ -428,22 +461,26 @@ pub const EffectLayers = struct {
         return .{ .center = pos.add(v(0, low + half, 0)), .radius = @sqrt(reach * reach + half * half) + width };
     }
 
-    pub fn prepare(effects: *EffectLayers, g: *const game.Game, camera: rl.Camera3D, braziers: []const arena.Brazier, foe_visibility: *const [foe_kind.slots]f32, area: *arena.Arena, region: ?*const Region, fade: ?*const TerrainFade, hazard_visibility: hazard_art.Visibility, dyes: *const liquids.Liquids) void {
+    pub fn prepare(effects: *EffectLayers, g: *const game.Game, camera: rl.Camera3D, braziers: []const arena.Brazier, foe_visibility: []const f32, area: *arena.Arena, region: ?*const Region, fade: ?*const TerrainFade, hazard_visibility: hazard_art.Visibility, dyes: *const liquids.Liquids) void {
         effects.hazard_visibility = hazard_visibility;
         effects.camera = camera;
         effects.cinders.len = 0;
         effects.swarms.len = 0;
-        var layers = std.ArrayListUnmanaged(Layer).initBuffer(&effects.buffer);
-        effects.fire_motes.len = 0;
-        effects.visible_foes.len = 0;
+        effects.fire_motes.clear();
+        effects.visible_foes.clear();
         for (foe_visibility, 0..) |opacity, i| {
-            if (opacity > 0) effects.visible_foes.appendAssumeCapacity(i);
+            if (opacity > 0) effects.visible_foes.add(i);
         }
+        const layers = &effects.layers;
+        layers.clearRetainingCapacity();
+        const trails = (1 + effects.visible_foes.len * max_foe_trails) * trail_segments;
+        layers.ensureTotalCapacity(list.allocator, braziers.len * puffs_per_fire + trails + game.gas_slots * wisps + Effects.particle_capacity + Effects.belch_capacity) catch @panic("Out of memory for effect layers");
         effects.particles.len = 0;
         effects.stains.len = 0;
         VisibleProjectile.prepare(&effects.spines, g.spines.constSlice(), .spine, g, area, region, fade);
         effects.prepareCourse(g, area, region, fade);
         VisibleProjectile.prepare(&effects.arrows, g.shots.constSlice(), .arrow, g, area, region, fade);
+        VisibleProjectile.prepare(&effects.quarrels, g.quarrels.constSlice(), .quarrel, g, area, region, fade);
         VisibleProjectile.prepare(&effects.firebolts, g.firebolts.constSlice(), .firebolt, g, area, region, fade);
         effects.hook = VisibleHook.init(g, area, fade);
         for (&g.fx.stains, 0..) |*stain, i| {
@@ -532,20 +569,21 @@ pub const EffectLayers = struct {
             layers.appendAssumeCapacity(Layer.vapor(p.pos, dx, dy, color, forward));
         }
         for (braziers) |bowl| {
-            if (bowl.heat == 0 or (bowl.flames() and bowl.fire().smoke == 0)) continue;
-            const smoke = bowl.flames() and (region == null or reachesRegion(region, smokeBounds(bowl)));
+            if (bowl.heat == 0) continue;
+            const fire = bowl.fire();
+            if (fire.smoke == 0 and bowl.kind != .frost_bowl) continue;
+            const smoke = fire.smoke > 0 and (region == null or reachesRegion(region, smokeBounds(bowl)));
             const bounds = FireMote.bounds(bowl);
-            const motes = reachesRegion(region, bounds);
+            const motes = fire.flame_rise > 0 and reachesRegion(region, bounds);
             if (!smoke and !motes) continue;
             const sight = g.vision.renderOpacity(g.pos, bowl.pos, fade, area);
             if (sight == 0) continue;
-            if (smoke) appendSmoke(bowl, g.time, sight, forward, &layers);
-            if (motes) effects.fire_motes.appendAssumeCapacity(.prepare(bowl, g.time, sight, bounds));
+            if (smoke) appendSmoke(bowl, g.time, sight, forward, layers);
+            if (motes) effects.fire_motes.add(.prepare(bowl, g.time, sight, bounds));
         }
-        appendSwoosh(g, forward, &layers, .world);
-        appendFoeSwooshes(g, foe_visibility, forward, &layers, area);
+        appendSwoosh(g, forward, layers, .world);
+        appendFoeSwooshes(g, effects.visible_foes.constSlice(), foe_visibility, forward, layers, area);
         std.sort.block(Layer, layers.items, {}, deeperFirst(Layer));
-        effects.count = layers.items.len;
         effects.forward = forward;
     }
 
@@ -557,11 +595,9 @@ pub const EffectLayers = struct {
         pod_art.draw(g, &effects.hazard_visibility.pods, effects.forward, region);
         drawSpines(g, effects.spines.constSlice(), region, effects.forward);
         drawArrows(g, effects.arrows.constSlice(), region);
+        drawQuarrels(g, effects.quarrels.constSlice(), region);
         drawCourse(effects, region);
-        drawFirebolts(g, effects.firebolts.constSlice(), region);
         if (effects.hook) |*hook| hook.draw(region);
-        const glint = g.bowGlint();
-        if (glint > 0) drawBowGlint(glint, actors.rig.bowGlintPoint(), effects.forward, region);
         drawParticles(g, effects.particles.constSlice(), effects.forward, region);
         const visible = effects.visible_foes.constSlice();
         drawCorruptors(g, actors, visible, area, effects.forward, region);
@@ -572,11 +608,10 @@ pub const EffectLayers = struct {
         drawCentipedeEyes(actors, visible, effects.forward, region);
         drawLanternGlows(g, actors, visible, area, effects.forward, region);
         for (effects.fire_motes.constSlice()) |*motes| motes.draw(region);
-        paintLayers(effects.buffer[0..effects.count], effects.forward, region);
+        paintLayers(effects.layers.items, effects.forward, region);
     }
 
     const smoke_source: f32 = 0.24;
-    const smoke_scale: f32 = 1.5;
     const smoke_rate: f32 = 0.2;
     const smoke_source_extent = v(0.1, 0.06, 0.1);
     const smoke_drift = v(1.45, 2.4, 0.55);
@@ -591,18 +626,34 @@ pub const EffectLayers = struct {
     const smoke_warm = rgb(0x625f5c);
     const smoke_cold = rgb(0x5a5b61);
 
-    fn smokePoint(bowl: arena.Brazier, local: V) V {
-        return paper.along(height(bowl.pos, bowl.pos.y - 0.05 * bowl.scale), local, smoke_scale * bowl.scale);
-    }
+    const Plume = struct {
+        foot: V,
+        scale: f32,
+
+        const fire_scale: f32 = 1.5;
+        const ember_scale: f32 = 0.75;
+        const fire_drop: f32 = 0.05;
+
+        fn of(bowl: arena.Brazier) Plume {
+            if (bowl.flames()) return .{ .foot = bowl.pos.subtract(v(0, fire_drop * bowl.scale, 0)), .scale = fire_scale * bowl.scale };
+            const scale = ember_scale * bowl.scale;
+            return .{ .foot = bowl.flameBase().subtract(v(0, smoke_source * scale, 0)), .scale = scale };
+        }
+
+        fn point(p: Plume, local: V) V {
+            return paper.along(p.foot, local, p.scale);
+        }
+    };
 
     pub fn smokeBounds(bowl: arena.Brazier) paper.Bounds {
         const max_billow = smoke_billow + smoke_expansion;
+        const plume = Plume.of(bowl);
         const half_drift = smoke_drift.scale(0.5);
         const extent = half_drift.add(smoke_source_extent.scale(max_billow)).add(v(smoke_sway, 0, smoke_sway * smoke_sway_depth));
         const puff = max_puff_radius * puff_stretch * max_billow * bowl.fire().smoke;
         return .{
-            .center = smokePoint(bowl, half_drift.add(v(0, smoke_source, 0))),
-            .radius = (rl.math.vector3Length(extent) + puff) * smoke_scale * bowl.scale,
+            .center = plume.point(half_drift.add(v(0, smoke_source, 0))),
+            .radius = (rl.math.vector3Length(extent) + puff) * plume.scale,
         };
     }
 
@@ -610,6 +661,7 @@ pub const EffectLayers = struct {
         var prng = std.Random.DefaultPrng.init(bowl.seed +% 1);
         const rng = prng.random();
         const clock = fireClock(time, bowl);
+        const plume = Plume.of(bowl);
         for (0..puffs_per_fire) |j| {
             const seed = (f(j) + 0.55 * rng.float(f32)) / puffs_per_fire;
             const r = calc.between(rng, 0.135, max_puff_radius);
@@ -627,8 +679,8 @@ pub const EffectLayers = struct {
             var color = if (seed < 0.3) smoke_hot else if (seed < 0.65) smoke_warm else smoke_cold;
             color.a = calc.toByte(sight * smoke_opacity * calc.ease(life, 0, 0.1) * (1 - calc.ease(life, 0.22, 0.9)));
             if (color.a == 0) continue;
-            const radii = rl.math.vector3Scale(shape, billow * smoke_scale * bowl.scale * bowl.fire().smoke);
-            layers.appendAssumeCapacity(Layer.init(.{ .puff = .{ .center = smokePoint(bowl, local), .radii = radii, .turn = turn } }, color, forward));
+            const radii = rl.math.vector3Scale(shape, billow * plume.scale * bowl.fire().smoke);
+            layers.appendAssumeCapacity(Layer.init(.{ .puff = .{ .center = plume.point(local), .radii = radii, .turn = turn } }, color, forward));
         }
     }
 };
@@ -801,6 +853,14 @@ fn drawArrows(g: *const game.Game, visible: []const VisibleProjectile, region: ?
     }
 }
 
+fn drawQuarrels(g: *const game.Game, visible: []const VisibleProjectile, region: ?*const Region) void {
+    for (visible) |shot| {
+        if (!reachesRegion(region, shot.bounds)) continue;
+        const flight = g.quarrels.constSlice()[shot.index].flight;
+        bow.arrow(TranslucentInk{ .alpha = calc.toByte(shot.opacity) }, flight.tip, flight.dir, @min(projectiles.Quarrel.length, flight.distance));
+    }
+}
+
 const course_mote: f32 = 0.036;
 const course_opacity: f32 = 0.5;
 
@@ -863,32 +923,58 @@ const VisibleHook = struct {
     }
 };
 
-fn fireboltTail(bolt: *const projectiles.Firebolt) V {
-    const flight = bolt.flight;
-    return flight.tip.subtract(flight.dir.scale(@min(0.48, flight.distance)));
+fn glintPosition(tip: V, crown: V, feet: V, forward: V) V {
+    const depth = @min(crown.dotProduct(forward), feet.add(v(0, 1.1, 0)).dotProduct(forward));
+    const behind = tip.dotProduct(forward) - depth;
+    return tip.subtract(forward.scale(@max(0.03, behind + 0.62)));
 }
 
-fn drawFirebolts(g: *const game.Game, visible: []const VisibleProjectile, region: ?*const Region) void {
-    for (visible) |shot| {
-        if (!reachesRegion(region, shot.bounds)) continue;
-        const bolt = &g.firebolts.constSlice()[shot.index];
-        rl.drawCylinderEx(bolt.flight.tip, fireboltTail(bolt), 0.094, 0, 5, rgb(0xef7b35).fade(0.72 * shot.opacity));
-        rl.drawSphereEx(bolt.flight.tip, 0.075, 3, 5, rgb(0xffd99a).fade(shot.opacity));
+test "bow star clears the hat without leaving the arrowhead in projection" {
+    const crown = v(0, 1.75, 0);
+    for (0..32) |i| {
+        const tip = v(0, 1.18, 0).add(calc.heading(tau * f(i) / 32, 0).scale(0.89));
+        for ([_]f32{ -0.33, -0.78, -1.20 }) |pitch| {
+            const forward = calc.heading(0, pitch);
+            const at = glintPosition(tip, crown, calc.zero, forward);
+            try std.testing.expect(at.subtract(tip).crossProduct(forward).length() < 0.0001);
+            try std.testing.expect(at.subtract(crown).dotProduct(forward) < -0.60);
+        }
     }
 }
 
-fn drawBowGlint(alpha: f32, at: V, forward: V, region: ?*const Region) void {
-    const radius: f32 = 0.27;
+test "Firebolt focus brightens, holds and fades after release" {
+    const release = hero_action.cast_release;
+    try std.testing.expectEqual(0, channelStrength(0));
+    try std.testing.expect(channelStrength(0.2) > 0 and channelStrength(0.2) < 1);
+    try std.testing.expectEqual(1, channelStrength(release));
+    try std.testing.expect(channelStrength(release + 0.08) > 0 and channelStrength(release + 0.08) < 1);
+    try std.testing.expectEqual(0, channelStrength(1));
+    for ([_]hero_action.Weapon{ .wand, .staff }) |weapon| {
+        const frame = 1 / (30 * hero_action.castTime(weapon));
+        try std.testing.expect(castFlash(release) > 0.8);
+        try std.testing.expect(castFlash(release + frame) > 0.9);
+        try std.testing.expect(channelStrength(release + frame) > 0.8);
+        try std.testing.expectEqual(0, castFlash(1));
+    }
+}
+
+pub fn drawBowGlint(alpha: f32, g: *const game.Game, actors: *const Actors, forward: V, region: ?*const Region) void {
+    const at = glintPosition(actors.rig.bowGlintPoint(), actors.rig.crown(), g.pos, forward);
+    const radius: f32 = 0.35;
     if (!reachesRegion(region, .{ .center = at, .radius = radius })) return;
     const plane = facing(forward);
-    const spin = 0.18 + 0.45 * alpha;
+    const pulse = @sin(16 * g.time);
+    const spin = 0.13 + 0.28 * alpha + 0.15 * pulse;
     const wide = plane.x.scale(@cos(spin)).add(plane.y.scale(@sin(spin)));
     const tall = plane.y.scale(@cos(spin)).subtract(plane.x.scale(@sin(spin)));
-    const gold = wardrobe.hexColor(0xffe09a, calc.toByte(alpha * 0.90));
-    const pale = wardrobe.hexColor(0xfff9d2, calc.toByte(alpha));
-    const size = radius * (0.4 + 0.6 * alpha);
-    canvas.quad(at.subtract(tall.scale(size)), at.add(wide.scale(size * 0.13)), at.add(tall.scale(size)), at.subtract(wide.scale(size * 0.13)), gold);
-    canvas.quad(at.subtract(wide.scale(size * 0.75)), at.add(tall.scale(size * 0.095)), at.add(wide.scale(size * 0.75)), at.subtract(tall.scale(size * 0.095)), pale);
+    const pearl = wardrobe.hexColor(0xf7faff, calc.toByte(alpha));
+    const pale = wardrobe.hexColor(0xfaffff, calc.toByte(alpha));
+    const size = radius * (0.46 + 0.46 * alpha + 0.08 * pulse);
+    const core = size * 0.251;
+    paintHalo(at, wide.scale(core), tall.scale(core), pale, forward, region);
+    paintHalo(at, wide.scale(size), tall.scale(size), rgb(0xacc4e0).fade(0.52 * alpha), forward, region);
+    canvas.facing(at.subtract(tall.scale(size)), at.add(wide.scale(size * 0.16)), at.add(tall.scale(size)), at.subtract(wide.scale(size * 0.16)), forward.negate(), pearl);
+    canvas.facing(at.subtract(wide.scale(size * 0.81)), at.add(tall.scale(size * 0.14)), at.add(wide.scale(size * 0.81)), at.subtract(tall.scale(size * 0.14)), forward.negate(), pale);
 }
 
 const spine_streak_length: f32 = 1.55;
@@ -927,14 +1013,14 @@ fn drawSpines(g: *const game.Game, visible: []const VisibleProjectile, region: ?
 }
 
 pub const ShownCrystal = struct { pose: crystal_model.Pose, glow: f32, opacity: f32, body: wardrobe.ColorLook, light: wardrobe.ColorLook };
-pub const ShownCrystals = std.BoundedArray(ShownCrystal, game.crystal_capacity);
+pub const ShownCrystals = list.List(ShownCrystal);
 
-pub fn shownCrystals(g: *const game.Game, fade: ?*const TerrainFade, area: *arena.Arena, looks: *const wardrobe.Looks) ShownCrystals {
-    var shown = ShownCrystals{};
+pub fn gatherCrystals(shown: *ShownCrystals, g: *const game.Game, fade: ?*const TerrainFade, area: *arena.Arena, looks: *const wardrobe.Looks) void {
+    shown.clear();
     for (g.crystals.constSlice()) |c| {
         const site = c.at.site();
         const opacity = g.vision.renderOpacity(g.pos, site.foot, fade, area);
-        if (opacity > 0) shown.appendAssumeCapacity(.{
+        if (opacity > 0) shown.add(.{
             .pose = site.pose(g.time),
             .glow = c.glow,
             .opacity = opacity,
@@ -942,7 +1028,6 @@ pub fn shownCrystals(g: *const game.Game, fade: ?*const TerrainFade, area: *aren
             .light = area.cuts().colorLook(c.at.fitting, .rest_glow, looks),
         });
     }
-    return shown;
 }
 
 pub fn drawCrystalGems(shown: []ShownCrystal, camera: rl.Camera3D) void {
@@ -967,7 +1052,6 @@ pub fn drawPickupGlows(lights: []const rl.Vector4, colors: []const wardrobe.Colo
     for (lights, colors) |light, look| drawCrackedFragment(v(light.x, light.y, light.z), time, light.w, look);
 }
 
-// Self-lit shapes remain visible beyond night sight.
 pub fn drawCrackedFragment(center: V, time: f32, opacity: f32, look: wardrobe.ColorLook) void {
     const phase = time + center.x * 0.37 + center.z * 0.61;
     const core = v(center.x, center.y + 0.035 * @sin(phase * 3), center.z);
@@ -988,10 +1072,14 @@ pub fn flameCorners(right: V, up: V, bowl: arena.Brazier) [flame_uvs.len]V {
 fn flameQuad(right: V, up: V, origin: V, width: f32, rise: f32) [flame_uvs.len]V {
     var corners: [flame_uvs.len]V = undefined;
     for (flame_uvs, &corners) |uv, *at| {
-        const side = paper.along(origin, right, (uv[0] - 0.5) * width);
-        at.* = paper.along(side, up, (uv[1] - 0.13) * rise);
+        const offset = flameOffset(uv, width, rise);
+        at.* = paper.along(paper.along(origin, right, offset[0]), up, offset[1]);
     }
     return corners;
+}
+
+fn flameOffset(uv: [2]f32, width: f32, rise: f32) [2]f32 {
+    return .{ (uv[0] - 0.5) * width, (uv[1] - 0.13) * rise };
 }
 
 fn flameVertexColor(mode: wardrobe.FlameMode, red: u8, blue: u8, opacity: f32) void {
@@ -1038,15 +1126,26 @@ pub fn drawImpFire(camera: rl.Camera3D, pose: imp.Pose, opacity: f32) void {
         }
     }
     const jet = pose.jet orelse return;
-    const side = view.forward.crossProduct(jet.dir);
-    const right = if (side.length() < 0.1) view.right else side.normalize();
     const strength = opacity * calc.ramp(jet.length, 0, 0.65) * (1 - jet.spent);
-    flameVertexColor(.stream, calc.toByte(imp.Jet.radius(jet.length)), calc.toByte(1 - jet.spent), strength);
+    flameRibbon(view.forward, view.right, jet.start, jet.at(jet.length), imp.Jet.radius(jet.length), jet.spent, strength);
+}
+
+fn flameRibbon(forward: V, right: V, start: V, end: V, radius: f32, spent: f32, strength: f32) void {
+    ribbonSection(beginStream(forward, right, start, end, radius, spent, strength), start, end, radius, 0, 1);
+}
+
+fn beginStream(forward: V, right: V, start: V, end: V, radius: f32, spent: f32, strength: f32) V {
+    flameVertexColor(.stream, calc.toByte(radius), calc.toByte(1 - spent), strength);
+    const side = forward.crossProduct(end.subtract(start).normalize());
+    return if (side.length() < 0.1) right else side.normalize();
+}
+
+fn ribbonSection(across: V, start: V, end: V, radius: f32, from: f32, to: f32) void {
     for ([_][2]f32{ .{ -1, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ -1, 1 } }) |uv| {
-        const d = uv[1] * jet.length;
-        const across = imp.Jet.radius(d) * imp.Jet.spread * uv[0];
-        const point = jet.at(d).add(right.scale(across));
-        rl.gl.rlTexCoord2f(across, uv[1]);
+        const u = std.math.lerp(from, to, uv[1]);
+        const width = std.math.lerp(imp.Jet.radius(0), radius, u) * imp.Jet.spread * uv[0];
+        const point = start.lerp(end, uv[1]).add(across.scale(width));
+        rl.gl.rlTexCoord2f(width, u);
         rl.gl.rlVertex3f(point.x, point.y, point.z);
     }
 }
@@ -1088,10 +1187,124 @@ fn fireballBounds(ball: Fireball) paper.Bounds {
 }
 
 const arrow_flames = [_]struct { back: f32, size: f32 }{ .{ .back = 0.62, .size = 0.2 }, .{ .back = 0.36, .size = 0.3 }, .{ .back = 0.08, .size = 0.44 } };
+const arrow_flame_rise = 1.25;
+const burning_arrow_reach = blk: {
+    var reach = bow.arrow_length;
+    for (arrow_flames) |flame| for (flame_uvs) |uv| {
+        const offset = flameOffset(uv, flame.size, arrow_flame_rise * flame.size);
+        reach = @max(reach, flame.back + @sqrt(offset[0] * offset[0] + offset[1] * offset[1]));
+    };
+    break :blk reach;
+};
 
-pub fn drawFlyingFire(effects: *const EffectLayers, fireballs: []const ShownFire, g: *const game.Game, region: ?*const Region) void {
+test "a burning arrow's culling sphere includes its flames from any heading" {
+    for (0..16) |step| {
+        const turn = tau * f(step) / 16;
+        const dir = v(@cos(turn), @sin(turn), 0);
+        for (arrow_flames) |flame| {
+            const at = dir.scale(-flame.back);
+            for (flameQuad(v(1, 0, 0), v(0, 1, 0), at, flame.size, arrow_flame_rise * flame.size)) |corner| {
+                try std.testing.expect(corner.length() <= burning_arrow_reach + 0.0001);
+            }
+        }
+    }
+}
+
+pub fn channelStrength(t: f32) f32 {
+    return calc.window(t, 0.045, 0.40, hero_action.cast_release + 0.07, hero_action.cast_release + 0.211);
+}
+
+fn drawChannel(g: *const game.Game, actors: *const Actors, right: V, up: V, region: ?*const Region) void {
+    const t = g.actionProgress();
+    const strength = channelStrength(t);
+    if (strength <= 0) return;
+    const focus = actors.rig.spellFocus();
+    const origin = g.current.cast_origin orelse focus;
+    if (!reachesRegion(region, cylinderBounds(focus, origin, 1.5))) return;
+    const staff = g.current.weapon == .staff;
+    const flare = castFlash(t);
+    const squeeze = calc.ease(t, hero_action.cast_channel, hero_action.cast_release);
+    const radius = (if (staff) @as(f32, 0.192) else 0.146) * (0.41 + 0.59 * strength - 0.23 * squeeze + 0.54 * flare + 0.073 * @sin(21 * g.time));
+    const count: usize = if (staff) 16 else 11;
+    for (0..count) |i| {
+        const phase = @mod(g.time * 2.25 + f(i) * 0.618, 1);
+        const angle = tau * f(i) / f(count) + 4.5 * g.time + 2.1 * phase;
+        const distance = (0.09 + (0.64 + 0.115 * @sin(f(i) * 5)) * (1 - phase)) * (1 - 0.73 * squeeze);
+        const radial = right.scale(@cos(angle)).add(up.scale(@sin(angle)));
+        const tangent = up.scale(@cos(angle)).subtract(right.scale(@sin(angle)));
+        const spark = focus.add(radial.scale(distance)).add(v(0, -0.23 * (1 - phase), 0));
+        const size = 0.046 + 0.034 * phase;
+        const axis = radial.scale(0.57).subtract(tangent.scale(0.82));
+        const side = tangent.scale(0.57).add(radial.scale(0.82));
+        fireSprite(spark, side.scale(size), axis.scale(2.1 * size), null, calc.arch(phase) * strength * (1 - squeeze));
+    }
+    if (flare > 0) {
+        const flash = if (staff) @as(f32, 0.74) else 0.63;
+        const spread = calc.ease(t, hero_action.cast_release - 0.018, hero_action.cast_release + 0.165);
+        for (0..7) |i| {
+            const angle = 0.62 + tau * f(i) / 7;
+            const ray = right.scale(@cos(angle)).add(up.scale(@sin(angle)));
+            const across = up.scale(@cos(angle)).subtract(right.scale(@sin(angle)));
+            const at = origin.add(ray.scale(flash * (0.21 + spread * (0.71 + 0.19 * @sin(f(i) * 11)))));
+            fireSprite(at, across.scale(0.038), ray.scale(0.13 - 0.079 * spread), null, flare);
+        }
+        fireSprite(origin, right.scale(flash), up.scale(0.10), null, flare);
+        fireSprite(origin, right.scale(0.12), up.scale(flash * 0.79), null, flare);
+    }
+    fireSprite(origin, right.scale(radius), up.scale(radius), 0, strength);
+}
+
+pub fn castFlash(t: f32) f32 {
+    const release = hero_action.cast_release;
+    return calc.window(t, release - 0.038, release + 0.008, release + 0.093, release + 0.177);
+}
+
+pub fn drawFlyingFire(effects: *const EffectLayers, actors: *const Actors, g: *const game.Game, region: ?*const Region) void {
     const view = render_target.cameraBasis(effects.camera);
     rl.gl.rlBegin(rl.gl.rl_quads);
+    if (g.current.action == .cast) drawChannel(g, actors, view.right, view.up, region);
+    for (effects.firebolts.constSlice()) |shot| {
+        if (!reachesRegion(region, shot.bounds)) continue;
+        const bolt = &g.firebolts.constSlice()[shot.index];
+        const tip = bolt.center();
+        const spent = calc.ramp(bolt.flight.stopped orelse 0, 0, projectiles.Firebolt.fade_time);
+        const burst = bolt.burst();
+        const scale: f32 = if (bolt.staff) 1.19 else 1;
+        const tail = bolt.trailPoint(1);
+        const length = tip.distance(tail);
+        if (length > 0.01) {
+            const strength = shot.opacity * calc.ease(length, 0, 0.36);
+            const radius = 0.041 * scale;
+            const across = beginStream(view.forward, view.right, tip, tail, radius, spent, strength);
+            var last = tip;
+            for (0..5) |j| {
+                const next = bolt.trailPoint(f(j + 1) / 5);
+                ribbonSection(across, last, next, radius, f(j) / 5, f(j + 1) / 5);
+                last = next;
+            }
+            for (0..8) |i| {
+                const u = @mod(6.3 * g.time + 0.381 * f(i), 1);
+                const spark = bolt.trailPoint(u).add(across.scale(u * 0.168 * @sin(f(i) * 8)));
+                fireSprite(spark, view.right.scale(0.038), view.up.scale(0.053), null, calc.arch(u) * strength);
+            }
+        }
+        const radius = scale * (0.157 + 0.246 * burst);
+        fireSprite(tip, view.right.scale(radius), view.up.scale(radius * (1 + 0.34 * burst)), spent, shot.opacity);
+        if (burst > 0) {
+            const spread = 1 - (1 - spent) * (1 - spent);
+            const recoil = bolt.flight.dir.scale(-0.64 * spread);
+            const plume = tip.add(recoil).add(v(0, 1.18 * spread, 0));
+            flameRibbon(view.forward, view.right, tip, plume, 0.14 * scale, spent, shot.opacity * burst);
+            for (0..9) |i| {
+                const angle = tau * f(i) / 9 + 0.6;
+                const out = view.right.scale(@cos(angle)).add(view.up.scale(@sin(angle)));
+                const rise = 0.32 + 0.46 * @sin(4 * angle) + 0.39 * (1 - spent);
+                const at = tip.add(recoil.scale(0.8)).add(v(0, spread * rise, 0)).add(out.scale((0.13 + 0.55 * spread) * (0.85 + 0.15 * @sin(5 * angle))));
+                const across = view.up.scale(@cos(angle)).subtract(view.right.scale(@sin(angle)));
+                fireSprite(at, across.scale(0.051), out.scale(0.16 - 0.09 * spent), null, shot.opacity * (1 - spent));
+            }
+        }
+    }
     for (effects.cinders.constSlice()) |cinder| {
         const p = &g.fx.particles[cinder.index];
         if (!reachesRegion(region, cinderBounds(p))) continue;
@@ -1100,7 +1313,7 @@ pub fn drawFlyingFire(effects: *const EffectLayers, fireballs: []const ShownFire
         const center = p.pos.add(view.right.scale(cinder_sway * @sin(age * 9 + p.seed)));
         fireSprite(center, view.right.scale(size), view.up.scale(cinder_height * size), null, cinder.shown);
     }
-    for (fireballs) |fire| {
+    for (actors.fireballs.constSlice()) |fire| {
         const ball = g.fireballs.constSlice()[fire.index];
         if (!reachesRegion(region, fireballBounds(ball))) continue;
         const at = ball.flight.tip;
@@ -1119,21 +1332,30 @@ pub fn drawFlyingFire(effects: *const EffectLayers, fireballs: []const ShownFire
         const lit = shot.opacity * arrow.charge.?.strength();
         for (arrow_flames, 0..) |flame, i| {
             const at = arrow.flight.tip.subtract(arrow.flight.dir.scale(@min(flame.back, arrow.flight.distance)));
-            emitFlame(flameQuad(view.right, view.up, at, flame.size, 1.25 * flame.size), @intCast(83 * i), lit, .brazier);
+            emitFlame(flameQuad(view.right, view.up, at, flame.size, arrow_flame_rise * flame.size), @intCast(83 * i), lit, .brazier);
         }
     }
     rl.gl.rlEnd();
     texCoord(0, 0);
 }
 
-pub fn drawFlames(camera: rl.Camera3D, braziers: []const arena.Brazier, region: ?*const Region) void {
+fn burn(corners: [flame_uvs.len]V, seed: u8, region: ?*const Region) void {
+    if (region != null and !reachesRegion(region, cornerBounds(&corners))) return;
+    emitFlame(corners, seed, 1, .brazier);
+}
+
+pub fn drawFlames(camera: rl.Camera3D, braziers: []const arena.Brazier, recipes: gen.Recipes, region: ?*const Region) void {
     const view = render_target.cameraBasis(camera);
     rl.gl.rlBegin(rl.gl.rl_quads);
     for (braziers) |bowl| {
         if (!bowl.flames() or bowl.heat == 0) continue;
-        const corners = flameCorners(view.right, view.up, bowl);
-        if (region != null and !reachesRegion(region, cornerBounds(&corners))) continue;
-        emitFlame(corners, @truncate(bowl.seed), 1, .brazier);
+        const seed: u8 = @truncate(bowl.seed);
+        if (candles.holderOf(bowl.kind)) |holder| {
+            const fire = bowl.fire();
+            for (candles.row(holder, recipes.with(bowl.style), bowl.seed).constSlice(), 0..) |candle, i| {
+                burn(flameQuad(view.right, view.up, bowl.onMesh(candle.wick()), fire.flame_width * bowl.scale, fire.flame_rise * bowl.scale), seed +% @as(u8, @intCast(57 * i % 256)), region);
+            }
+        } else burn(flameCorners(view.right, view.up, bowl), seed, region);
     }
     rl.gl.rlEnd();
     texCoord(0, 0);
@@ -1530,15 +1752,17 @@ fn skullBounds(at: V, radius: f32) paper.Bounds {
     return .{ .center = skullHead(at, radius), .radius = 1.75 * radius };
 }
 
-fn drawDebris(p: *const fx.Particle, radius: f32, color: Color) void {
+const Debris = enum { bone, skull, board, blade, hoop };
+
+fn drawDebris(debris: Debris, p: *const fx.Particle, radius: f32, color: Color) void {
     const yaw = p.seed;
-    const pitch = if (p.settled()) 0 else (p.max_life - p.life) * 10 + yaw;
+    const pitch = p.tumble();
     const axis = v(@cos(yaw) * @cos(pitch), @sin(pitch), @sin(yaw) * @cos(pitch)).scale(radius);
     const side = v(-@sin(yaw), 0, @cos(yaw)).scale(radius);
     const at = p.pos.add(v(0, radius * 0.14, 0));
     const a = at.subtract(axis);
     const b = at.add(axis);
-    switch (p.kind) {
+    switch (debris) {
         .bone => {
             rl.drawCylinderEx(a, b, radius * 0.1, radius * 0.12, 5, color);
             for ([_]V{ a, b }) |end| rl.drawSphereEx(end, radius * 0.17, 3, 5, color);
@@ -1567,7 +1791,6 @@ fn drawDebris(p: *const fx.Particle, radius: f32, color: Color) void {
                 prev = next;
             }
         },
-        else => unreachable,
     }
 }
 
@@ -1579,8 +1802,8 @@ fn drawParticles(g: *const game.Game, active: []const VisibleParticle, forward: 
         const color = entry.color;
         if (entry.end) |tail| {
             rl.drawCylinderEx(p.pos, tail, radius, 0, if (p.kind == .ichor) 6 else 3, color);
-        } else if (p.kind == .board or p.kind == .hoop or p.kind == .blade or p.kind == .skull or p.kind == .bone) {
-            drawDebris(p, radius, color);
+        } else if (@import("placement.zig").sameTag(Debris, p.kind)) |debris| {
+            drawDebris(debris, p, radius, color);
         } else if (p.kind == .membrane or p.kind == .leaf or p.kind == .cloth) {
             const spin = (p.max_life - p.life) * 12 + p.velocity.x;
             const radial = rl.math.vector3Normalize(v(p.velocity.x, 0, p.velocity.z));

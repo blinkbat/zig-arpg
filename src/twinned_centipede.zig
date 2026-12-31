@@ -24,7 +24,6 @@ pub const spacing: f32 = 0.39;
 pub const joint_count = 9;
 pub const middle = joint_count / 2;
 pub const Body = [joint_count]V;
-const up = v(0, 1, 0);
 pub const dive_time: f32 = 0.7;
 pub const rise_time: f32 = 0.85;
 const buried_depth: f32 = 0.66;
@@ -231,6 +230,8 @@ pub const Pose = struct {
     face: V,
     body: ?Body = null,
     lead: End = .front,
+    recoil: @import("foe.zig").Recoil = .{},
+    slack: f32 = 0,
     stride: f32 = 0,
     pace: f32 = 0,
     snap: paper.Strike = .idle,
@@ -304,6 +305,11 @@ pub const Pose = struct {
 
     fn attackHead(p: Pose, base: Head, end: End) Head {
         var head = base;
+        const flinch = (if (end == p.lead) p.recoil.kick else 0.6 * p.recoil.follow) * (1 - p.collapse());
+        head.pos = calc.offsetXZ(head.pos, head.face, -0.09 * flinch);
+        if (end == p.lead) head.face = calc.Rotation.of(0.25 * p.recoil.side * (1 - p.collapse())).yaw(head.face);
+        head.pitch += 0.19 * flinch;
+        head.roll += (if (end == p.lead) @as(f32, 0.23) else -0.17) * (p.recoil.follow - p.recoil.rebound) * (1 - p.collapse());
         if (end == p.lead) {
             head.pos = calc.offsetXZ(head.pos, head.face, p.biteReach());
             const tilt: f32 = switch (p.snap) {
@@ -312,7 +318,7 @@ pub const Pose = struct {
                     -0.19 * chargeDip(t)
                 else
                     0.26 * calc.ease(t, 0.05, rear_peak) - 0.45 * p.closure(t),
-                .recover => |t| if (p.charging) 0 else -0.19 * (1 - calc.ease(t, 0, 0.66)),
+                .recover => |t| if (p.charging) 0 else -0.19 * (1 - calc.ease(t, 0, 0.66)) + 0.12 * calc.window(t, 0.24, 0.61, 0.63, 1),
             };
             head.pitch += tilt * p.strikeLeft();
         }
@@ -324,8 +330,19 @@ pub const Pose = struct {
         return switch (p.snap) {
             .idle => 0,
             .windup => |t| std.math.lerp(-0.14 * calc.ease(t, 0, 0.50), 0.34, calc.ease(snapProgress(t, false), 0, 0.8)),
-            .recover => |t| 0.34 * (1 - calc.ease(t, 0, 0.72)),
+            .recover => |t| 0.34 * (1 - calc.ease(t, 0, 0.72)) - 0.08 * calc.window(t, 0.20, 0.51, 0.54, 0.95),
         };
+    }
+
+    fn braceWave(p: Pose, i: usize) f32 {
+        const biting = switch (p.snap) {
+            .recover => |t| p.strikeLeft() * calc.window(t - 0.075 * calc.number(p.lead.index(i) - 1), 0, 0.16, 0.19, 0.54),
+            .idle, .windup => 0,
+        };
+        if (!p.split) return biting;
+        const from_break = if (i <= middle) middle - i else i - middle - 1;
+        const t = p.slain - 0.09 * calc.number(from_break);
+        return @max(biting, calc.window(t, 0, 0.11, 0.13, 0.37));
     }
 
     fn scrunch(p: Pose) f32 {
@@ -352,7 +369,8 @@ pub const Pose = struct {
 
     fn opening(p: Pose, end: End) f32 {
         const rest = 0.23 + 0.08 * p.pace * @sin(p.stride * 0.7 + @as(f32, if (end == .front) 0 else 2.4));
-        const amount = if (end != p.lead) rest else switch (p.snap) {
+        const brace = if (p.snap == .recover) calc.window(p.snap.recover, 0.26, 0.61, 0.68, 1) * p.strikeLeft() else 0;
+        const amount = if (end != p.lead) rest + 0.39 * brace else switch (p.snap) {
             .idle => rest,
             .windup => |t| windup: {
                 const width: f32 = if (p.charging) 0.72 else 1;
@@ -361,7 +379,11 @@ pub const Pose = struct {
             },
             .recover => |t| rest * calc.ease(t, 0.16, 1),
         };
-        return std.math.lerp(amount, 0, p.collapse());
+        if (!p.split) return amount;
+        const age = p.slain - (if (end == p.lead) @as(f32, 0.12) else 0.36);
+        const spasm = calc.window(age, 0, 0.12, 0.16, 0.33) + 0.46 * calc.window(age, 0.38, 0.47, 0.49, 0.67);
+        const slack = std.math.lerp(amount, 0.04, calc.ease(p.slain, 0, 0.26));
+        return (slack + 0.52 * spasm) * (1 - p.collapse());
     }
 
     fn headLift(p: Pose, end: End) f32 {
@@ -373,7 +395,7 @@ pub const Pose = struct {
                 0.13 * calc.ease(t, 0.03, rear_peak) - 0.12 * p.closure(t),
             .recover => |t| if (p.charging) 0 else 0.01 * (1 - calc.ease(t, 0, 0.7)),
         };
-        return std.math.lerp(raise - 0.07 * p.scrunch(), -0.14, p.collapse());
+        return std.math.lerp(raise - 0.07 * p.scrunch() - 0.10 * p.slack, -0.14, p.collapse());
     }
 
     pub fn pincers(p: Pose, base: Head, end: End) Pincers {
@@ -470,7 +492,7 @@ pub fn dress(pose: Pose, look: paper.FoeLook, mesh: *paper.Mesh) void {
     const body = pose.joints();
     const joints = pose.collapse();
     const scrunch = pose.scrunch();
-    const tuck = @max(joints, 0.86 * scrunch);
+    const tuck = @max(joints, 0.86 * scrunch, 0.59 * pose.slack);
     const pace = pose.pace * (1 - @max(joints, scrunch));
     const neck_shift = pose.lead.frame(&body).face.scale(0.28 * pose.biteReach());
     const fall_side: f32 = if (pose.fate & 1 == 0) 1 else -1;
@@ -485,7 +507,8 @@ pub fn dress(pose: Pose, look: paper.FoeLook, mesh: *paper.Mesh) void {
         map.lay = width;
         const p = Figure{ .map = map, .mesh = mesh, .flash = look.flash, .fitting = pose.fitting };
         const phase = pose.stride - n * 1.34;
-        const lift = 0.035 * pace * @sin(phase) - 0.09 * joints - 0.07 * scrunch;
+        const brace = pose.braceWave(i);
+        const lift = 0.035 * pace * @sin(phase) - 0.09 * joints - 0.07 * scrunch + 0.13 * brace;
         plate(p.painted(.centipede_shell), lift, width, 0.295, 0.36, paper.tintHex(shell, 0.91 + 0.07 * @cos(n * 2.6)));
         if (broken_ahead or broken_behind) {
             const toward: f32 = if (broken_ahead) 1 else -1;
@@ -499,7 +522,7 @@ pub fn dress(pose: Pose, look: paper.FoeLook, mesh: *paper.Mesh) void {
             const step = @cos(cycle) * 0.20 * walk;
             const rake = if (dig.strength > 0) dig.rake(side, pose.sink) else v(0, 0, 0);
             const hip = v(side * (width - 0.06), 0.20 + lift, 0.035);
-            const knee = v(side * (width + 0.20 - 0.24 * tuck), 0.23 - 0.19 * tuck, -0.06 + step * 0.65).add(rake.scale(0.58));
+            const knee = v(side * (width + 0.20 - 0.24 * tuck + 0.15 * brace), 0.23 - 0.19 * tuck + 0.20 * brace, -0.06 + step * 0.65).add(rake.scale(0.58));
             const foot_drop = 0.65 * pose.scrunchLift(n / (joint_count - 1));
             const toe = v(side * (width + 0.34 - 0.46 * tuck), 0.015 - foot_drop + @max(0, @sin(cycle)) * 0.13 * walk, -0.19 + step + joints * fall_side * side * 0.14).add(rake);
             leg.rod(hip, knee, 0.049, 0.034, legs);
@@ -510,6 +533,24 @@ pub fn dress(pose: Pose, look: paper.FoeLook, mesh: *paper.Mesh) void {
         const p = Figure{ .map = pose.headFrame(&body, end), .mesh = mesh, .flash = look.flash, .fitting = pose.fitting };
         appendHead(p, pose, end, look.tell);
     }
+}
+
+test "centipede knees brace from either lead and both severed ends" {
+    var p = Pose{ .pos = calc.zero, .face = v(0, 0, 1), .snap = .{ .recover = 0.17 } };
+    for ([_]End{ .front, .back }) |lead| {
+        p.lead = lead;
+        try std.testing.expect(p.braceWave(lead.index(1)) > 0.9 and p.braceWave(lead.index(6)) == 0);
+    }
+    p.split = true;
+    const struck = p.braceWave(p.lead.index(1));
+    try std.testing.expect(struck > 0.9);
+    p.slain = 0.12;
+    try std.testing.expect(p.braceWave(p.lead.index(1)) < struck);
+    p.snap = .idle;
+    try std.testing.expect(p.braceWave(middle) == 1 and p.braceWave(middle + 1) == 1);
+    try std.testing.expect(p.braceWave(1) == 0 and p.braceWave(joint_count - 2) == 0);
+    p.slain = writhe_time;
+    for (1..joint_count - 1) |i| try std.testing.expectEqual(@as(f32, 0), p.braceWave(i));
 }
 
 test "twinned centipede pincer contacts pitch with either drawn head on a slope" {
@@ -618,6 +659,26 @@ test "twinned centipede erupts folded with both heads up, then unfolds flat" {
         pose.emerge = r;
         dress(pose, .{}, &mesh);
         for (mesh.vertices.items) |vertex| try std.testing.expect(pose.bounds().contains(vertex.p));
+    }
+}
+
+test "both severed centipede heads twitch in turn and close before the roll" {
+    const Study = @import("mesh_study.zig").Study("severed", 352);
+    var frames = try Study.open("WANDERER_FINISH_FRAMES", calc.zero);
+    defer if (frames) |*s| s.deinit();
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    for ([_]End{ .front, .back }) |lead| {
+        var p = Pose{ .pos = calc.zero, .face = v(0, 0, 1), .lead = lead, .split = true };
+        for ([_]f32{ 0, 0.26, 0.5, 0.60, 0.84, writhe_time }, 0..) |age, i| {
+            p.slain = age;
+            if (i == 1) try std.testing.expect(p.opening(lead) > 0.5 and p.opening(lead.other()) < 0.1);
+            if (i == 2) try std.testing.expect(p.opening(lead.other()) > 0.5 and p.opening(lead) < 0.1);
+            if (i == 5) try std.testing.expect(p.opening(.front) < 0.05 and p.opening(.back) < 0.05);
+            dress(p, .{}, &mesh);
+            for (mesh.vertices.items) |vertex| try std.testing.expect(p.bounds().contains(vertex.p));
+            if (frames) |*s| try s.add(&.{&mesh}, lead == .back and i == 5);
+        }
     }
 }
 

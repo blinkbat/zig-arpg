@@ -80,7 +80,7 @@ test "a seated clock just before nightfall keeps night spawns pending" {
     var d = Driver{};
     travel.runSeated(&d, &g, phase, max_frame_dt, &map, area);
     try std.testing.expect(g.time > 0 and g.pending_foes.isSet(0));
-    travel.run(&d, &g, &phase, max_frame_dt, .{}, false, &map, area);
+    _ = travel.run(&d, &g, &phase, max_frame_dt, .{}, false, &map, area);
     try std.testing.expect(g.foes[0].hp > 0);
 }
 
@@ -159,10 +159,10 @@ pub const Driver = struct {
                 },
                 .combat_press => if (input.requestedAction() != .idle) {
                     inline for (hero_action.Input.combat_presses) |press| @field(d.pending, @tagName(press.field)) = @field(input, @tagName(press.field));
-                    d.pending.combat_press = input.bufferedPress(g.face, input.movingRoll());
+                    d.pending.combat_press = input.bufferedPress(g.aimFacing(), input.movingRoll());
                 },
                 .guard_aim_from_move => if (input.guard_pressed) {
-                    const press = input.bufferedPress(g.face, false);
+                    const press = input.bufferedPress(g.aimFacing(), false);
                     d.pending.aim = press.direction;
                     d.pending.guard_aim_from_move = press.from_move;
                 },
@@ -469,7 +469,8 @@ test "a ladder across an area border shows the destination title after each cros
 fn syncPhase(g: *sim.Game, shared: f32, elapsed: ?f32, area: *arena.Arena) void {
     const phase = mapPhase(shared, area);
     g.vision.blindness = g.traveler.ailments.sightLoss();
-    g.vision.setLighting(lightPhase(phase, area), phase, elapsed);
+    const lamp = if (g.traveler.loadout.wielded(.left) == .moth_lantern) vision.moth_radius else vision.lantern_radius;
+    g.vision.setLampLighting(lightPhase(phase, area), phase, elapsed, lamp);
     g.local_weather.night = g.vision.night_weight > 0;
     g.advanceTimedUnits(phase, area);
 }
@@ -516,7 +517,7 @@ test "a slow frame's catch-up ticks share one pursuit search budget" {
     try std.testing.expect(max_frame_dt / sim_time.tick > 2);
     const search = &area.navigation.searches[1].paths;
     try std.testing.expect(search.frontier.count() > 0);
-    try std.testing.expectEqual(navigation.search_budget, search.final.bits.count());
+    try std.testing.expectEqual(navigation.search_budget, search.final.count());
 }
 
 test "a catch-up frame detects a location crossed between its endpoints" {
@@ -752,6 +753,7 @@ fn canWalkBetween(area: *const arena.Arena, start: V, finish: V, radius: f32) !b
     const first = terrain.cellAt(start.x, start.z).?;
     const last = terrain.cellAt(finish.x, finish.z).?;
     var visited: terrain.CellSet = .empty;
+    defer visited.deinit();
     var queue = std.ArrayList(usize).init(std.testing.allocator);
     defer queue.deinit();
     try queue.append(first);
@@ -808,7 +810,9 @@ test "a sub-tick attack preserves its direction and is spent once" {
     try std.testing.expectEqual(.idle, g.current.action);
     d.advance(&g, sim_time.tick * 0.7, .{}, null, area);
     try std.testing.expectEqual(.swing, g.current.action);
-    try std.testing.expect(g.face.x > 0.99 and !d.pending.attack);
+    try std.testing.expect(g.aimFacing().x > 0.99 and !d.pending.attack);
+    d.advance(&g, sim_time.tick * 5, .{}, null, area);
+    try std.testing.expect(g.face.x > 0.99);
 }
 
 test "a sub-tick bow swap reaches the next attack once across catch-up ticks" {
@@ -839,7 +843,7 @@ test "a charged bow sees held input on every catch-up tick and fires on release"
     d.advance(&g, sim_time.tick * 0.8, .{ .heavy = true, .heavy_held = true }, null, area);
     try std.testing.expect(!g.holdsCharge() and g.traveler.arrows == 1 and g.queue.action == .charged_shot);
     try std.testing.expectEqual(hero_action.Charge.Phase.drawing, g.queue.charge.?.phase);
-    try std.testing.expectApproxEqAbs(@as(f32, 1), g.face.x, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), g.aimFacing().x, 0.001);
 }
 
 test "an off-hand tap commits the cast even if the next press is held" {
@@ -855,7 +859,7 @@ test "an off-hand tap commits the cast even if the next press is held" {
     d.advance(&g, sim_time.tick * 0.3, .{ .guard_release_aim = v(1, 0, 0) }, null, area);
     d.advance(&g, sim_time.tick * 0.5, .{ .guard = true, .guard_pressed = true, .aim = v(0, 0, -1) }, null, area);
     try std.testing.expect(g.current.action == .cast and g.current.charge.?.phase == .committed);
-    try std.testing.expectApproxEqAbs(@as(f32, 1), g.face.x, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), g.aimFacing().x, 0.001);
     d.advance(&g, max_frame_dt, .{ .guard = true }, null, area);
     for (0..sim_time.ticksOf(0.5)) |_| {
         if (g.firebolts.len != 0) break;
@@ -873,7 +877,7 @@ test "a later guard press leaves a buffered strike aimed at its target" {
     d.advance(&g, sim_time.tick * 0.3, .{ .attack = true, .aim = v(1, 0, 0) }, null, area);
     d.advance(&g, sim_time.tick * 0.8, .{ .guard_pressed = true, .aim = v(0, 0, -1) }, null, area);
     try std.testing.expectEqual(.swing, g.current.action);
-    try std.testing.expect(g.face.x > 0.99);
+    try std.testing.expect(g.aimFacing().x > 0.99);
 }
 
 test "an unaffordable strike stays queued toward its target while guarding elsewhere" {
@@ -937,7 +941,7 @@ test "a confused off-hand attack remembers that guard aim came from movement" {
     d.advance(&g, sim_time.tick * 0.4, .{ .guard_pressed = true, .move = v(1, 0, 0) }, null, area);
     d.advance(&g, sim_time.tick * 0.7, .{}, null, area);
     try std.testing.expectEqual(.swing, g.current.action);
-    try std.testing.expect(g.face.x < -0.99);
+    try std.testing.expect(g.aimFacing().x < -0.99);
 }
 
 test "confusion reverses a moving dodge equally for direct and buffered presses" {
@@ -954,7 +958,7 @@ test "confusion reverses a moving dodge equally for direct and buffered presses"
             d.advance(&g, sim_time.tick * 0.7, .{}, null, area);
         } else g.update(input, area);
         try std.testing.expectEqual(.roll, g.current.action);
-        try std.testing.expect(g.face.x < -0.99);
+        try std.testing.expect(g.current.roll_heading.x < -0.99);
     }
 }
 
@@ -967,5 +971,5 @@ test "a sub-tick sideways dodge keeps its direction under lock" {
     d.advance(&g, sim_time.tick * 0.4, .{ .roll = true, .move = v(1, 0, 0) }, null, area);
     d.advance(&g, sim_time.tick * 0.7, .{}, null, area);
     try std.testing.expectEqual(.roll, g.current.action);
-    try std.testing.expect(g.face.x > 0.99);
+    try std.testing.expect(g.current.roll_heading.x > 0.99);
 }

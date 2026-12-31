@@ -272,7 +272,6 @@ test "a held location rectangle uses the placement cache and respects the limit"
     in = fixture.frameAt(6, 8, .{ .x = 90, .y = 100 });
     in.down = true;
     _ = try t.update(&e, in);
-    try testing.expect(e.ghost_footing_of != null);
     try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
     _ = try e.map.add(.{ .kind = .location, .x = 0, .z = 0 });
     _ = try t.update(&e, in);

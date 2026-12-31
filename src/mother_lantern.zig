@@ -663,11 +663,20 @@ fn recoil(cue: Cue, t: f32) Rig {
     const kick = calc.window(t, 0.03, 0.16, 0.18, 0.52);
     r.head = r.head.add(v(0, 0.24 * kick, -0.49 * kick));
     r.pitch -= 0.32 * kick;
-    for (&r.feelers) |*at| at.* = at.add(v(0, -0.5, -0.8).scale(kick));
+    for (&r.feelers, eye_sides) |*at, side| {
+        const lag = t - 0.035 * side;
+        const whip = calc.window(lag, 0.08, 0.26, 0.28, 0.53);
+        const rebound = calc.window(lag, 0.40, 0.58, 0.61, 0.89);
+        at.* = at.add(v(0.40 * whip, -0.78 * whip + 0.38 * rebound, -0.80 * kick + 0.16 * rebound));
+    }
     r.thorax.z -= 0.23 * calc.window(t, 0.05, 0.23, 0.26, 0.56);
     r.flex = 0.32 * calc.window(t, 0.08, 0.25, 0.27, 0.61);
     r.throat *= 1 - calc.ease(t, 0, 0.095);
     r.drip = calc.window(t, 0, 0.23, 0.36, 0.78);
+    const swallow = calc.window(t, 0.34, 0.53, 0.57, 0.86);
+    r.gulp += 0.68 * swallow;
+    r.lids += 0.72 * swallow;
+    r.droop += 0.28 * swallow;
     return r;
 }
 
@@ -1093,7 +1102,6 @@ const tip_shade = 0.6;
 const antenna_rest: u24 = 0x2a3a38;
 
 const blend = wardrobe.blendHex;
-const scatter = calc.scatter;
 
 pub fn glowColor(color: u24, level: f32) u24 {
     return glowAt(color, level, 0.8);

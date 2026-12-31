@@ -5,7 +5,6 @@ const map_items = @import("map_items.zig");
 const map_names = @import("map_names.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
-const game_attack = @import("game_attack.zig");
 const game_foes = @import("game_foes.zig");
 const game_harm = @import("game_harm.zig");
 const game_hero = @import("game_hero.zig");
@@ -51,7 +50,6 @@ const hurt_flash = game.hurt_flash;
 const loadedArena = game_fixture.loadedArena;
 const quick_shot = hero_action.quick_shot;
 const restUntilRenewed = game_fixture.restUntilRenewed;
-const return_timeout = foe_ai.return_timeout;
 const roll_radius = hero_action.roll_radius;
 const stagger_time = combat.stagger_time;
 const starting_life_flasks = hero_action.starting_life_flasks;
@@ -67,6 +65,7 @@ test "the sword tip waits for the Tome to close and follows a left-hand equip" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     game_rest.restoreCharacter(&g, .new_game);
     game_hero.acquire(&g.traveler, .one(.sword));
@@ -127,6 +126,7 @@ test "first pickups stack, repeat toasts stack by item and both expire independe
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     game_hero.acquire(&g.traveler, .one(.cracked_fragment));
     g.advanceNotices(1);
     game_hero.acquire(&g.traveler, .one(.sword));
@@ -236,6 +236,7 @@ test "pickup popups and timed toasts follow the traveler across maps" {
     const area = try arena.testArena();
     defer area.destroy();
     var surface = Game.fresh(area);
+    defer surface.deinit();
     surface.time = 60;
     game_hero.acquire(&surface.traveler, .default);
     surface.advanceNotices(0.5);
@@ -244,6 +245,7 @@ test "pickup popups and timed toasts follow the traveler across maps" {
     surface.traveler.loot_notices.dismissPopup();
 
     var cave = Game.fresh(area);
+    defer cave.deinit();
     cave.takeTraveler(&surface);
     const popup = cave.traveler.loot_notices.popups.constSlice()[0];
     const toast = cave.traveler.loot_notices.toasts.constSlice()[0];
@@ -278,12 +280,14 @@ test "ranged hits wake night sleepers and restart pursuit beyond normal sight ra
     g.aimBow(&quick_shot, area);
     game_projectiles.fireArrow(&g, &quick_shot, area);
     for (0..ticksOf(0.5)) |_| game_projectiles.advanceArrows(&g, area, true);
-    try std.testing.expectEqual(8, f.max_hp - f.hp);
+    try std.testing.expectEqual(quick_shot.weight.damage, f.max_hp - f.hp);
     try std.testing.expect(f.state == .stagger);
     for (0..ticksOf(stagger_time)) |_| game_foes.advanceFoe(&g, f, area);
     try std.testing.expect(f.hp < f.max_hp and f.state == .chase);
     game_foes.advanceFoe(&g, f, area);
-    try std.testing.expect(f.pos.z < 8);
+    try std.testing.expect(f.face.z > 0 and f.face.z < 1);
+    for (0..ticksOf(0.4)) |_| game_foes.advanceFoe(&g, f, area);
+    try std.testing.expect(f.pos.z < 8 and f.face.z < -0.99);
 
     g.current.weapon = .wand;
     f.* = .spawn(.golem, v(0, 0, 8));
@@ -302,6 +306,7 @@ test "crystal gains, spells and loadout survive death while carried fragments go
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     game_hero.acquire(&g.traveler, .{ .counts = .{ .empty_flask = 2 } });
     try std.testing.expectEqual(@as(u8, 3), g.traveler.flask_capacity);
     try std.testing.expectEqual(@as(u8, 1), g.traveler.life_flasks);
@@ -413,6 +418,46 @@ test "a Crystalline Bud clears Mother Lantern and nearby foes on death and on ri
     try std.testing.expectEqual(@as(u16, 19), g.traveler.fragments);
 }
 
+fn crowdFloor(g: *Game) void {
+    for (0..16) |i| {
+        const x = @as(f32, @floatFromInt(i % 4)) * 2 - 3;
+        const z = @as(f32, @floatFromInt(i / 4)) * 2 - 3;
+        g.foes[i] = .spawn(.golem, v(x, 0, z));
+    }
+}
+
+test "Nikol takes his share even when the bud has no room to grow" {
+    const robbery = @import("game_robbery.zig");
+    var map = World{ .floor_w = 8, .floor_d = 8, .start = .{ .x = 0, .z = 0 } };
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    for ([_]u16{ 14, 1 }) |fragments| {
+        var g = Game.fresh(area);
+        defer g.deinit();
+        crowdFloor(&g);
+        g.foes[16] = .spawn(.bandit_lord, v(0, 0, 2));
+        g.traveler.fragments = fragments;
+        g.traveler.hp = 1;
+        game_harm.receive(&g, &g.foes[16], 50, area);
+        try std.testing.expect(g.traveler.bud.?.waiting and !g.canRise());
+        for (0..sim_time.ticksOf(game.fall_time + 0.1)) |_| {
+            if (g.script.active) break;
+            try std.testing.expect(robbery.advance(&g));
+        }
+        try std.testing.expect(g.script.active);
+        g.script.choose(&.{}, 0);
+        try std.testing.expect(!robbery.advance(&g));
+        try std.testing.expect(g.canRise() and g.fading_bud == null);
+        if (fragments == 1) {
+            try std.testing.expect(g.traveler.bud == null);
+        } else {
+            game_rest.rise(&g, area);
+            try std.testing.expectEqual(@as(u16, 10), g.localBud().?.fragments);
+        }
+    }
+}
+
 test "a fully occupied floor holds the fragments until the bud can grow" {
     var map = World{ .floor_w = 8, .floor_d = 8, .start = .{ .x = 0, .z = 0 } };
     defer map.deinit();
@@ -420,11 +465,7 @@ test "a fully occupied floor holds the fragments until the bud can grow" {
     defer area.destroy();
     var g = Game.fresh(area);
     defer g.deinit();
-    for (0..16) |i| {
-        const x = @as(f32, @floatFromInt(i % 4)) * 2 - 3;
-        const z = @as(f32, @floatFromInt(i / 4)) * 2 - 3;
-        g.foes[i] = .spawn(.golem, v(x, 0, z));
-    }
+    crowdFloor(&g);
     g.traveler.fragments = 14;
     game_harm.die(&g, area);
     try std.testing.expect(game_rest.localBud(&g) == null);
@@ -543,6 +584,7 @@ test "resting at a crystal seats the hero, renews him under the curtain and rise
     const area = try loadedArena(&w);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     const pib = &g.foes[0];
     const home = pib.pos;
     try std.testing.expectEqual(FoeKind.pib, pib.kind);
@@ -554,7 +596,7 @@ test "resting at a crystal seats the hero, renews him under the curtain and rise
     g.traveler.ailments.poison.remaining = 3;
     g.traveler.ailments.bleed.remaining = 2;
     g.traveler.ailments.spurt = game_harm.heartbeat / 2;
-    g.items.appendAssumeCapacity(.{ .pos = v(2, 0, 2), .born = 0, .dropped = true });
+    g.items.add(.{ .pos = v(2, 0, 2), .born = 0, .dropped = true });
     const placed = g.items.len - 1;
     try std.testing.expectEqual(Reach{ .crystal = 0 }, g.reachable(area).?);
     g.climb = .{ .ladder = 0, .t = 0, .up = true };
@@ -617,6 +659,7 @@ test "respawn clears a start or crystal seat covered by a landed boulder" {
     defer area.destroy();
     for ([_]bool{ false, true }) |rested| {
         var g = Game.fresh(area);
+        defer g.deinit();
         if (rested) try restUntilRenewed(&g, area);
         const covered = if (g.respawn) |spot| spot.pos else area.heroStart();
         g.pos = trigger;
@@ -641,6 +684,7 @@ test "rising on a map with no clear ground still ends death at the start" {
     try area.load(&map);
     try std.testing.expect(area.nearestGround(area.heroStart()) == null);
     var g = Game.fresh(area);
+    defer g.deinit();
     game_harm.die(&g, area);
     try std.testing.expect(g.state != .playing);
     game_rest.rise(&g, area);
@@ -648,10 +692,11 @@ test "rising on a map with no clear ground still ends death at the start" {
     try std.testing.expectEqual(area.heroStart(), g.pos);
 }
 
-test "Pib drops follow the quarter chance and other foes leave no item" {
+test "Pib drops follow their odds and other foes leave no item" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.drop_luck = std.Random.DefaultPrng.init(37);
     var rolls = g.drop_luck;
     var expected: usize = 0;
@@ -672,6 +717,7 @@ test "a drop from a foe on a bridge can be collected from its deck" {
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
     var g = Game.with(.{ .stats = Stats{ .luck = std.math.maxInt(u8) } }, area);
+    defer g.deinit();
     area.fellBridge(0);
     _ = area.advanceBridges(arena.bridge.fall_time);
     g.pos = area.bridges()[0].deck(0, 0.5);
@@ -770,6 +816,7 @@ test "the first damage popup waits for a second stagger to finish" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     game_harm.receiveHit(&g, null, .{ .damage = 75, .away = zero, .crushing = false }, area);
     try std.testing.expectEqual(Action.stagger, g.current.action);
@@ -805,6 +852,7 @@ test "dying before the first damage popup leaves it available after respawn" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.traveler.hp = 2;
     game_harm.receiveHit(&g, null, .{ .damage = 1, .away = zero, .crushing = false }, area);
     game_harm.receiveHit(&g, null, .{ .damage = 1, .away = zero, .crushing = false }, area);

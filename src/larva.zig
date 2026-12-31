@@ -30,12 +30,20 @@ pub const corpse_hold: f32 = settle_time + 0.5;
 const flip_time: f32 = 0.42;
 const size_spread: f32 = 0.16;
 
-pub fn shedHatching(f: *const Foe, before: f32, after: f32, effects: *fx.Effects) void {
+fn hookedTip(side: f32) V {
+    return v(0.46 * side, 0.03, rim_at + 0.16);
+}
+
+pub fn shedHatching(f: *const Foe, before: f32, after: f32, effects: *fx.Effects, area: *@import("arena.zig").Arena) void {
     const still = calc.zero;
-    const rim = calc.offsetXZ(f.pos, f.face, -0.45);
-    for (scuffs_at) |scuff| if (before < scuff and after >= scuff) effects.burst(.dust, rim, still, 4, 0.5);
+    for (scuffs_at, 0..) |scuff, i| {
+        if (before >= scuff or after < scuff) continue;
+        const claw = f.larvaPose(0).ground().point(hookedTip(if (i % 2 == 0) -1 else 1));
+        const rim = area.walkingPoint(claw);
+        if (!fx.splashAt(effects, rim, area, 4, 0.64)) effects.burst(.dust, rim, f.face, 4, 0.5);
+    }
     if (before < flop_at and after >= flop_at) {
-        effects.burst(.landing_dust, f.pos, still, 6, 0.5);
+        if (!fx.splashAt(effects, f.pos, area, 6, 0.83)) effects.burst(.landing_dust, f.pos, still, 6, 0.5);
         effects.burst(.hemolymph, f.pos, still, 6, 0.6);
     }
     if (before < shake_at and after >= shake_at) effects.burstAt(.hemolymph, f.pos.add(v(0, 0.35, 0)), still, 14, 0.9);
@@ -67,6 +75,7 @@ pub const Pose = struct {
     clock: f32 = 0,
     shot: paper.Strike = .idle,
     reel: f32 = 0,
+    flick: f32 = 0,
     sway: f32 = 0,
     slain: ?f32 = null,
     fate: u32 = 0,
@@ -121,7 +130,15 @@ pub const Pose = struct {
         var m = Motion{};
         var calm: f32 = 1;
         switch (p.shot) {
-            .idle => {},
+            .idle => if (p.idle > 0 and p.orphan == null) {
+                const t = @mod(p.clock, 4.7);
+                const resting = p.idle * (1 - p.pace) * calc.ease(p.hatch, 0.88, 1);
+                const listen = resting * calc.window(t, 0.75, 0.98, 1.24, 1.64);
+                m.hop += 0.12 * listen;
+                m.turn += 0.42 * listen;
+                m.roll -= 0.19 * listen;
+                m.gape -= 0.54 * resting * calc.window(t, 1.01, 1.11, 1.18, 1.43);
+            },
             .windup => |t| {
                 const coil = calc.ease(t, 0, 0.6);
                 const snap = calc.ease(t, snap_start, 1);
@@ -135,19 +152,25 @@ pub const Pose = struct {
             .recover => |t| {
                 const held = 1 - calc.ease(t, 0.25, 0.9);
                 calm = 1 - held;
-                m.shift = snapped.shift * held;
-                m.pitch = snapped.pitch * held;
+                const snap_back = calc.window(t, 0, 0.19, 0.32, 0.67);
+                m.shift = snapped.shift * held - 0.075 * snap_back;
+                m.pitch = snapped.pitch * held + 0.32 * snap_back;
+                m.turn = 0.46 * calc.window(t, 0.12, 0.36, 0.38, 0.72) - 0.23 * calc.window(t, 0.52, 0.74, 0.75, 1);
                 m.gape = lerp(rest_gape, snapped.gape, held);
+                m.roll = -0.36 * calc.window(t, 0.07, 0.28, 0.31, 0.63) + 0.17 * calc.window(t, 0.48, 0.68, 0.71, 1);
+                m.flare = 0.56 * calc.window(t, 0.21, 0.43, 0.48, 0.83);
+                m.hop = 0.12 * snap_back;
             },
         }
         m.pace = p.pace * calm;
-        m.turn = calm * p.idle * 0.32 * @sin(0.9 * p.clock) * @sin(0.37 * p.clock);
+        m.turn += calm * p.idle * 0.32 * @sin(0.9 * p.clock) * @sin(0.37 * p.clock);
         m.gape += calm * 0.07 * @sin(lerp(5.2, 2.3, p.idle) * p.clock);
         m.pitch += calm * 0.025 * @sin(1.7 * p.clock) + m.pace * 0.05 * @sin(2 * p.stride);
-        m.roll = m.pace * 0.07 * @sin(p.stride) + 0.20 * p.sway;
+        m.roll += m.pace * 0.07 * @sin(p.stride) + 0.20 * p.sway;
         m.turn += 0.3 * p.sway;
         m.pitch += 0.30 * p.reel;
-        m.flare = @max(m.flare, 0.6 * p.reel);
+        m.shift -= 0.075 * p.flick;
+        m.flare = @max(m.flare, 0.6 * p.reel, 0.85 * p.flick);
         m.gape = lerp(m.gape, 1.35, p.reel);
         if (p.hatch < 1) m.climb(p.hatch);
         if (p.orphan) |child| {
@@ -443,7 +466,7 @@ fn appendLegs(p: Figure, m: Motion, stride: f32) void {
         if (m.footed < 1) {
             const hold = if (i == 0) m.hook[j] else 0;
             const strain = 0.03 * @sin(stride + 2 * @as(f32, @floatFromInt(j)));
-            const hooked = [_]V{ v(0.52 * side, 0.34 + strain, rim_at - 0.16), v(0.50 * side, 0.30 + strain, rim_at + 0.02), v(0.46 * side, 0.03, rim_at + 0.16) };
+            const hooked = [_]V{ v(0.52 * side, 0.34 + strain, rim_at - 0.16), v(0.50 * side, 0.30 + strain, rim_at + 0.02), hookedTip(side) };
             for (joints[1..], standing, hooked) |*at, stand, hook| at.* = body.point(stand).lerp(hook, hold).lerp(at.*, m.footed);
         }
         figure.loft(chitin, &.{
@@ -476,6 +499,17 @@ pub fn append(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
 }
 
 const test_shots = [_]paper.Strike{ .idle, .{ .windup = 0.3 }, .{ .windup = 0.7 }, .{ .windup = 0.9 }, .{ .windup = 1 }, .{ .recover = 0.5 } };
+
+test "a resting larva lifts its shell before working its jaws with the wing cases shut" {
+    var pose = Pose{ .pos = calc.zero, .face = v(0, 0, 1), .clock = 0.98 };
+    const raised = pose.motion();
+    pose.clock = 1.14;
+    const nip = pose.motion();
+    try std.testing.expect(raised.hop > 0.1 and nip.gape < raised.gape - 0.45);
+    try std.testing.expect(nip.flare == 0 and pose.glows()[2].power == 0);
+    pose.shot = .{ .windup = 0 };
+    try std.testing.expectEqual(@as(f32, 0), pose.motion().hop);
+}
 
 test "a larva opens its wings around the bite warning and closes them on the snap" {
     var pose = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1) };
@@ -546,6 +580,8 @@ test "a bite lands where its recovery starts and settles back to rest" {
     after.shot = .{ .recover = 0 };
     try std.testing.expect(rl.math.vector3Distance(landed.mouth(), after.mouth()) < 1e-4);
     try std.testing.expect(landed.mouth().z > base.mouth().z + 0.2);
+    after.shot = .{ .recover = 0.19 };
+    try std.testing.expect(after.mouth().z < landed.mouth().z - 0.04 and after.mouth().y > landed.mouth().y);
     after.shot = .{ .recover = 1 };
     try std.testing.expect(rl.math.vector3Distance(base.mouth(), after.mouth()) < 1e-4);
 }

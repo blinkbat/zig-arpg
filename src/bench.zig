@@ -19,6 +19,10 @@ const calc = @import("calc.zig");
 const foe_model = @import("foe.zig");
 const sim_time = @import("sim_time.zig");
 const foe_kind = @import("foe_kind.zig");
+const hero_motion = @import("hero_motion.zig");
+const large_worlds = @import("large_worlds.zig");
+const terrain_grid = @import("terrain_grid.zig");
+const UploadBudget = @import("chunk_stream.zig").Budget;
 
 const V = rl.Vector3;
 const v = V.init;
@@ -50,6 +54,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
             defer map.deinit();
             try renderer.loadMapWithRecipes(&map, looks.generators, area);
             over = (try runMap(renderer, font, looks, area, name, false)) or over;
+            over = (try benchStraightRun(renderer, font, looks, area, &map)) or over;
         }
     }
     if (over) return error.OverFrameBudget;
@@ -93,7 +98,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         }
         if (s.hunted or s.trailed) {
             var chasing = false;
-            for (&g.foes) |*f| if (f.hp > 0) {
+            for (g.foes) |*f| if (f.hp > 0) {
                 f.state = .chase;
                 chasing = true;
             };
@@ -104,7 +109,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         }
         if (s.trailed) {
             var k: f32 = 0;
-            for (&g.foes) |*f| if (f.hp > 0) {
+            for (g.foes) |*f| if (f.hp > 0) {
                 const angle = k * calc.golden_angle;
                 const pos = area.grounded(v(start.x + trail_ring * @cos(angle), 0, start.z + trail_ring * @sin(angle)));
                 if (area.fitsAt(pos, f.tune().girth)) placePursuer(f, pos, area);
@@ -151,7 +156,7 @@ fn benchmarkGame(start: V, area: *arena.Arena) sim.Game {
 fn startCrowd(g: *sim.Game, area: *arena.Arena) bool {
     var x = g.pos.x - 2;
     var chasing = false;
-    for (&g.foes) |*f| {
+    for (g.foes) |*f| {
         if (f.hp == 0 or f.kind != .pib) continue;
         const pos = area.grounded(v(x, 0, g.pos.z - 2.5));
         x += 2;
@@ -217,6 +222,91 @@ test "a benchmark keeps simulating after the first hit" {
     try std.testing.expect(g.time > struck and !g.tutorialPauses());
 }
 
+const StraightRun = struct {
+    west: f32,
+    east: f32,
+
+    const stride = hero_motion.sprint_speed * frame_dt;
+
+    fn across(area: *const arena.Arena) StraightRun {
+        const edge = area.halfX() - arena.actor_radius;
+        return .{ .west = -edge, .east = edge };
+    }
+
+    fn frames(r: StraightRun) usize {
+        return @intFromFloat(@ceil((r.east - r.west) / stride));
+    }
+
+    fn at(r: StraightRun, frame: usize, area: *const arena.Arena) V {
+        return area.grounded(v(@min(r.west + @as(f32, @floatFromInt(frame)) * stride, r.east), 0, 0));
+    }
+};
+
+fn benchStraightRun(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena, source: *const world.World) !bool {
+    var map = try large_worlds.surround(source, terrain_grid.max_floor, .filled);
+    defer map.deinit();
+    try renderer.loadMapWithRecipes(&map, looks.generators, area);
+    const run_line = StraightRun.across(area);
+    const east = v(1, 0, 0);
+    var g = benchmarkGame(run_line.at(0, area), area);
+    defer g.deinit();
+    var phase: f32 = vision.early_afternoon;
+    driver.prime(&g, phase, area);
+    const ui = playing(looks);
+    var stepper = Driver{};
+    var frame_time = Tally{};
+    var late_before: usize = 0;
+    var uploaded_before: usize = 0;
+    var most_uploaded: usize = 0;
+    for (0..bench_warmup + run_line.frames()) |i| {
+        if (i == bench_warmup) {
+            late_before = renderer.lateChunks();
+            uploaded_before = UploadBudget.granted;
+        }
+        g.standAt(run_line.at(i -| bench_warmup, area), east, false);
+        g.traveler.hp = g.traveler.stats.maxHp();
+        g.traveler.stamina = g.traveler.stats.maxStamina();
+        const uploaded = UploadBudget.granted;
+        var timer = try std.time.Timer.start();
+        stepper.run(&g, &phase, frame_dt, .{ .move = if (i < bench_warmup) calc.zero else east, .run = true }, false, null, area);
+        rl.beginDrawing();
+        defer rl.endDrawing();
+        _ = try draw(renderer, font, &g, phase, false, &ui, g.time, .live, area);
+        frame_time.add(i, benchDrawTime(&timer));
+        if (i >= bench_warmup) most_uploaded = @max(most_uploaded, UploadBudget.granted - uploaded);
+    }
+    const late_chunks = renderer.lateChunks() - late_before;
+    const over = frame_time.over > 0 or late_chunks > 0;
+    std.debug.print(label ++ " frame {d:>6.3} ms   worst {d:>6.3} ms   over budget {d} of {d}   late chunks {d}   uploaded {d:.1} MB, {d:.2} MB at most in a frame{s}\n", .{
+        "day, sprinting edge to edge",
+        frame_time.mean(),
+        frame_watch.nanosToMs(frame_time.worst),
+        frame_time.over,
+        frame_time.samples,
+        late_chunks,
+        megabytes(UploadBudget.granted - uploaded_before),
+        megabytes(most_uploaded),
+        budgetNote(over),
+    });
+    return over;
+}
+
+fn megabytes(bytes: usize) f64 {
+    return @as(f64, @floatFromInt(bytes)) / (1024 * 1024);
+}
+
+test "a benchmark's straight run crosses the whole floor at sprinting pace" {
+    var map = world.World{ .floor_w = 96, .floor_d = 48 };
+    defer map.deinit();
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    const line = StraightRun.across(area);
+    for ([_]usize{ 0, line.frames() }) |i| try std.testing.expectApproxEqAbs(area.halfX() - arena.actor_radius, @abs(line.at(i, area).x), 0.001);
+    for (1..line.frames()) |i| {
+        try std.testing.expectApproxEqAbs(hero_motion.sprint_speed * frame_dt, line.at(i, area).x - line.at(i - 1, area).x, 0.001);
+    }
+}
+
 fn besideSpawn(area: *arena.Arena, kind: foe_kind.Kind) ?V {
     const offsets = [_]V{ v(spawn_gap, 0, 0), v(-spawn_gap, 0, 0), v(0, 0, spawn_gap), v(0, 0, -spawn_gap) };
     for (area.spawns()) |spawn| {
@@ -262,12 +352,14 @@ const label = "{s:<28}";
 const Tally = struct {
     total: u64 = 0,
     worst: u64 = 0,
+    over: usize = 0,
     samples: usize = 0,
 
     fn add(t: *Tally, frame: usize, ns: u64) void {
         if (frame < bench_warmup) return;
         t.total += ns;
         t.worst = @max(t.worst, ns);
+        t.over += @intFromBool(overBudget(frame_watch.nanosToMs(ns)));
         t.samples += 1;
     }
 

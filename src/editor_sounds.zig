@@ -1,4 +1,5 @@
 const std = @import("std");
+const calc = @import("calc.zig");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
 const board = @import("editor_board.zig");
@@ -121,6 +122,17 @@ const Command = union(enum) {
     }
     pub fn tip(c: Command) ?[]const u8 {
         return switch (c) {
+            .rename => "Edit the name of the open sound. Save a copy to keep both versions.",
+            .library_search => "Find saved sounds by name. Words can appear in any order.",
+            .search => "Search events, groups or dialogue lines. In Links, search by sound name or event key.",
+            .clear, .clear_library => "Clear the search and show all matches in this list.",
+            .missing => "Show only events and dialogue lines with no assigned sound.",
+            .hear => "Play the saved mix for this link, including sounds without a local session.",
+            .delete => "Delete the local session and all its assignments. Exported WAV files stay on disk.",
+            .preset => "Replace this block’s gain, fades and effects together. Undo restores the previous settings.",
+            .reverse => "Play this block backwards. The original recording stays intact.",
+            .zoom_in => "Zoom in around the gold cursor for finer cuts.",
+            .zoom_out => "Zoom out to see more of the timeline.",
             .record => "Record the default microphone on the selected track. Existing audio plays through your headphones. Stop to keep the take.",
             .normalize => std.fmt.comptimePrint("Match active loudness across sounds at {d} dB RMS. Leave {d} dB for peaks before the master fader.", .{ mix.active_rms_db, mix.peak_room_db }),
             .level => "Set this block’s gain from the original recording. Effects and track gain still apply.",
@@ -146,14 +158,41 @@ const Command = union(enum) {
             .track => "Select the destination for a recording or pasted block.",
             .save => "Save the editable session locally and update all assigned mixes.",
             .save_copy => "Make an independent copy without assignments.",
-            .export_wave => "Write a 48 kHz mono WAV in the local sounds folder.",
+            .export_wave => std.fmt.comptimePrint("Write a {d} kHz mono WAV in the local sounds folder.", .{mix.frames_per_ms}),
             .fit => "Show the whole sound.",
             else => null,
         };
     }
 };
 const Pass = board.Pass(Command);
-const Slider = union(enum) { track: u8, master, effect: Style.Field };
+const Slider = union(enum) {
+    track: u8,
+    master,
+    effect: Style.Field,
+
+    fn tip(slider: Slider) []const u8 {
+        return switch (slider) {
+            .track => "Adjust every block on this track before the mix is normalized.",
+            .master => "Adjust the whole mix after normalization. Lower it to leave room for other game sounds.",
+            .effect => |key| switch (key) {
+                .gain => "Adjust only this block. Track and master levels still apply.",
+                .fade_in => "Bring the start of the block up from silence. A short fade can soften clicks.",
+                .fade_out => "Bring the end of the block down to silence.",
+                .high_pass => "Reduce frequencies below this point to cut low rumble.",
+                .low_pass => "Reduce frequencies above this point to soften hiss or muffle the sound.",
+                .gate => "Quiet sounds below this level. Raise it to cut background noise between louder sounds.",
+                .compress => "Bring loud peaks and quiet details closer together.",
+                .drive => "Add distortion by pushing louder sounds into saturation.",
+                .echo => "Mix in delayed repeats. Delay sets the time between them.",
+                .delay => "Set the spacing between repeats. Raise Echo to hear them.",
+                .room => "Add short reflections to make the sound seem indoors.",
+                .tremolo => "Make the volume rise and fall. Rate sets the speed.",
+                .pulse => "Set the number of volume pulses per second. Raise Tremolo to hear them.",
+                .bypass => unreachable,
+            },
+        };
+    }
+};
 const Drag = union(enum) { block: struct { index: usize, origin: u32, kind: enum { move, left, right } }, knob: Slider, seek };
 const Scroll = struct {
     offset: f32 = 0,
@@ -191,6 +230,7 @@ pub const Desk = struct {
     auditioning: bool = false,
     drag: ?Drag = null,
     before: mix.State = .{},
+    nudged: ?Nudge = null,
     library_scroll: Scroll = .{},
     detail: Scroll = .{},
     filter: ?bank_mod.Group = null,
@@ -223,6 +263,7 @@ pub const Desk = struct {
     }
     pub fn show(s: *Desk, editor: anytype) void {
         s.open = true;
+        if (rl.isFileDropped()) rl.unloadDroppedFiles(rl.loadDroppedFiles());
         s.events = bank_mod.catalog(editor.name.constSlice(), editor.map.script.lines.items);
         s.refresh();
         if (s.bank.blocked) s.problem(error.UnreadableBank);
@@ -428,6 +469,7 @@ pub const Desk = struct {
         if (s.clipboard) |*clip| clip.detach(&s.project);
         s.project.deinit();
         s.project = project;
+        s.nudged = null;
         for (&s.waves) |*wave| wave.key = null;
         s.sync_failed = pending;
         s.cursor = 0;
@@ -472,7 +514,7 @@ pub const Desk = struct {
             .new => try s.go(.new, false),
             .load => |id| try s.go(.{ .load = id }, false),
             .save => if (state.name.items().len == 0) s.askName(false) else try s.save(state.name, false),
-            .save_copy => s.askName(true),
+            .save_copy => if (state.blocks.len > 0) s.askName(true),
             .rename => s.askName(false),
             .apply_text => {
                 if (!@import("map_names.zig").validTitle(s.edit.value())) return error.NameRequired;
@@ -537,8 +579,9 @@ pub const Desk = struct {
             .previous, .next => {
                 const n: usize = state.blocks.len;
                 if (n == 0) return;
-                const current = s.selected orelse n - 1;
-                s.choose((current + (if (c == .next) @as(usize, 1) else n - 1)) % n);
+                const forward = c == .next;
+                const current = s.selected orelse if (forward) n - 1 else 0;
+                s.choose(calc.wrapStep(current, n, forward));
                 s.cursor = s.block().?.at;
                 s.follow(s.cursor);
             },
@@ -727,7 +770,7 @@ pub const Desk = struct {
         if (pressed(.home)) return s.run(.rewind);
         if (!mods.ctrl and pressed(.r)) return s.run(.record);
         if (!mods.ctrl and pressed(.s)) return s.run(.split);
-        if (mods.ctrl and pressed(.f)) return s.run(if (s.tab == .assign) .search else .library_search);
+        if (mods.shortcutCtrl() and pressed(.f)) return s.run(if (s.tab == .assign) .search else .library_search);
         const k = input.Input.sampleKeys(mods);
         if (k.contains(.save)) return s.run(if (mods.shift) .save_copy else .save);
         if (k.contains(.undo)) return s.run(.undo);
@@ -738,18 +781,27 @@ pub const Desk = struct {
         const left = input.typingKey(.left);
         if (left or input.typingKey(.right)) {
             const step: u32 = if (mods.shift) mix.frames_per_ms else 10 * mix.frames_per_ms;
-            if (mods.shortcutCtrl()) {
-                const selected = s.block() orelse return;
-                s.stop();
-                const before = s.project.state;
-                selected.at = if (left) selected.at -| step else @min(mix.limit - selected.len, selected.at + step);
-                s.cursor = selected.at;
-                s.follow(s.cursor);
-                return s.project.change(&before);
-            }
+            if (mods.shortcutCtrl()) return s.nudge(left, step, pressed(if (left) .left else .right));
             s.cursor = if (left) s.cursor -| step else @min(mix.limit, s.cursor + step);
             s.follow(s.cursor);
         }
+    }
+    const Nudge = struct { block: usize, at: u32, revision: u64 };
+
+    fn nudge(s: *Desk, left: bool, step: u32, fresh: bool) void {
+        const selected = s.block() orelse return;
+        s.stop();
+        const before = s.project.state;
+        const held = Nudge{ .block = s.selected.?, .at = selected.at, .revision = s.project.revision };
+        selected.at = if (left) selected.at -| step else @min(mix.limit - selected.len, selected.at + step);
+        s.cursor = selected.at;
+        s.follow(s.cursor);
+        if (fresh or !std.meta.eql(s.nudged, held)) {
+            s.nudged = null;
+            if (selected.at == held.at) return;
+            s.project.change(&before);
+        }
+        s.nudged = .{ .block = held.block, .at = selected.at, .revision = s.project.revision };
     }
     fn drop(s: *Desk) !void {
         const list = rl.loadDroppedFiles();
@@ -805,8 +857,8 @@ pub const Desk = struct {
         p.blocked = covered or rec;
         p.text("Sounds", R(top.x, top.y, 142, 36), Size.title, ui.pen);
         const right = top.x + top.width;
-        const name = R(top.x + 145, top.y, top.width - 553, 36);
-        p.input(name, state.name.items(), "Name this sound", .rename);
+        const name = R(top.x + 145, top.y + 5, top.width - 553, 34);
+        p.fieldInput(name, "Sound name", state.name.items(), "Untitled sound", .rename);
         if (s.dirty()) p.text("*", R(name.x + name.width + 4, name.y, 22, 36), Size.title, ui.chosen);
         const actions = R(right - 380, top.y, 380, 36);
         p.button(cell(actions, 4, 0), "Undo", if (s.project.undo.items.len != 0) .undo else null, false);
@@ -833,6 +885,7 @@ pub const Desk = struct {
         const t = if (busy and s.mode != .example) s.head else s.cursor;
         p.text(fmt(&buf, "{d:.3} s", .{f(t) / mix.rate}), R(x, y, 98, 34), Size.subject, if (rec) ui.warn else ui.chosen);
         const meter = R(x + 108, y + 10, right - x - 186, 14);
+        p.help(meter, "Peak level. If the microphone clips, lower its input level and record again. Normalize cannot repair a clipped take.");
         if (p.font != null) {
             rl.drawRectangleRec(meter, ui.soft_fill);
             const level = std.math.clamp(1 + mix.db(s.peak) / 60, 0, 1);
@@ -859,7 +912,7 @@ pub const Desk = struct {
         if (s.modal) |m| {
             if (p.font != null) ui.dim(p.view);
             const problem_text = if (s.ttl > 0 and s.warning) s.notice[0..s.notice_len] else null;
-            if (m == .name or m == .copy) return board.paintEdit(&s.edit, p, l, if (m == .name) "Sound name" else "Save a copy", problem_text);
+            if (m == .name or m == .copy) return board.paintEdit(&s.edit, p, l, if (m == .name) "Sound name" else "Name the copy", problem_text);
             const panel = l.modal(625, 222);
             p.panel(panel);
             if (m == .unlink) {
@@ -887,7 +940,7 @@ pub const Desk = struct {
     fn paintLibrary(s: *Desk, p: *Pass, box: Box) void {
         p.text("Library", R(box.x, box.y, box.width - 88, 34), Size.section, ui.pen);
         p.button(R(box.x + box.width - 80, box.y, 80, 34), "New", .new, false);
-        searchBox(p, rowAt(box, 44, 34), s.names.value(), "Find a sound", .library_search, .clear_library);
+        searchBox(p, rowAt(box, 48, 34), s.names.value(), "Find a sound", .library_search, .clear_library);
         const view = R(box.x, box.y + 88, box.width, box.height - 176);
         const items = s.library.list.items;
         const query = s.names.value();
@@ -924,6 +977,7 @@ pub const Desk = struct {
         const shown = if (range.step == 1) fmt(&buf, "{d:.0}", .{value}) else fmt(&buf, "{d:.1}", .{value});
         var caption: [48]u8 = undefined;
         const title = if (unit.len == 0) label else fmt(&caption, "{s}  {s}", .{ label, unit });
+        p.help(row, slider.tip());
         if (p.slider(row, title, shown, range, value, held, false)) |new| {
             if (!held) {
                 s.before = s.project.state;
@@ -965,6 +1019,7 @@ pub const Desk = struct {
 
     fn timeline(s: *Desk, p: *Pass, box: Box) void {
         const wave = R(box.x + 125, box.y, box.width - 125, box.height);
+        p.help(rowAt(wave, 0, 28), "Drag along the ruler to set where playback, recording and paste begin.");
         const top = box.y + 28;
         const step = (box.height - 28) / mix.tracks;
         const mouse = p.pointer;
@@ -1085,43 +1140,61 @@ pub const Desk = struct {
         const presets = std.enums.values(Preset);
         for (presets, 0..) |preset, i| p.button(cell(rowAt(box, 43, 34), presets.len, i), ui.tagTitle(preset), .{ .preset = preset }, std.meta.eql(b.style, preset.effect()));
         const view = offset(box, 90);
-        s.detail.begin(p, view, Style.knobs.len * 36);
+        const pitch = 36;
+        s.detail.begin(p, view, Style.knobs.len * pitch);
         defer p.unclip();
         for (Style.knobs, 0..) |knob, i| {
-            const row = R(view.x, view.y + f(i) * 36 - s.detail.offset, view.width - 22, 34);
+            const row = R(view.x, view.y + f(i) * pitch - s.detail.offset, view.width - 22, pitch - 2);
             if (s.slide(p, row, .{ .effect = knob.key }, knob.label, knob.unit, .{ .lo = knob.low, .hi = knob.high, .step = knob.step }, knob.get(&b.style))) |v| {
                 knob.set(&b.style, v);
                 b.style.bypass = false;
             }
         }
     }
+    fn linkShown(s: *const Desk, name: []const u8, key: []const u8) bool {
+        return matches(name, s.query.value()) or matches(key, s.query.value());
+    }
+    const DetailRow = struct {
+        const pitch = 59;
+        box: Box,
+
+        fn at(s: *const Desk, view: Box, i: usize) DetailRow {
+            return .{ .box = R(view.x, view.y + f(i) * pitch - s.detail.offset, view.width - 16, pitch - 5) };
+        }
+        fn paint(row: DetailRow, p: *Pass, title: []const u8, note: []const u8, active: bool) void {
+            if (p.font != null) rl.drawRectangleRec(row.box, if (active) ui.row_fill else ui.tile);
+            const line = R(row.box.x + 10, row.box.y + 2, row.box.width - 248, 26);
+            p.text(title, line, Size.subject, if (active) ui.chosen else ui.pen);
+            p.text(note, R(line.x, row.box.y + 28, line.width, 23), Size.small, ui.muted);
+        }
+        fn action(row: DetailRow, i: usize) Box {
+            return cell(R(row.box.x + row.box.width - 230, row.box.y + 9, 222, 36), 2, i);
+        }
+    };
     fn paintLinks(s: *Desk, p: *Pass, summary: Box, view: Box) void {
         var n: usize = 0;
         for (s.bank.entries.items) |entry| for (entry.keys) |*key| {
-            if (matches(entry.name.items(), s.query.value()) or matches(key.items(), s.query.value())) n += 1;
+            if (s.linkShown(entry.name.items(), key.items())) n += 1;
         };
         var buf: [96]u8 = undefined;
         p.text(fmt(&buf, "{d} assignments across all maps", .{n}), summary, Size.body, ui.muted);
-        s.detail.begin(p, view, f(n) * 59);
+        s.detail.begin(p, view, f(n) * DetailRow.pitch);
         defer p.unclip();
-        var y = view.y - s.detail.offset;
+        var i: usize = 0;
         for (s.bank.entries.items) |entry| for (entry.keys) |*key| {
-            if (!matches(entry.name.items(), s.query.value()) and !matches(key.items(), s.query.value())) continue;
-            const row = R(view.x, y, view.width - 16, 54);
-            y += 59;
-            if (!p.visible(row)) continue;
-            if (p.font != null) rl.drawRectangleRec(row, ui.tile);
-            p.text(entry.name.items(), R(row.x + 10, row.y + 2, row.width - 248, 26), Size.subject, ui.pen);
-            p.text(key.items(), R(row.x + 10, row.y + 28, row.width - 248, 23), Size.small, ui.muted);
-            const actions = R(row.x + row.width - 230, row.y + 9, 222, 36);
-            p.button(cell(actions, 2, 0), "Play", .{ .hear = entry.id }, false);
-            p.button(cell(actions, 2, 1), "Remove", .{ .unlink = .{ .id = entry.id, .key = key.* } }, false);
+            if (!s.linkShown(entry.name.items(), key.items())) continue;
+            const row = DetailRow.at(s, view, i);
+            i += 1;
+            if (!p.visible(row.box)) continue;
+            row.paint(p, entry.name.items(), key.items(), false);
+            p.button(row.action(0), "Play", .{ .hear = entry.id }, false);
+            p.button(row.action(1), "Remove", .{ .unlink = .{ .id = entry.id, .key = key.* } }, false);
         };
     }
     fn assignments(s: *Desk, p: *Pass, box: Box) void {
         const groups = std.enums.values(bank_mod.Group);
-        const bar = rowAt(box, 0, 33);
-        searchBox(p, R(bar.x, bar.y, bar.width - 175, 33), s.query.value(), "Find an event or line", .search, .clear);
+        const bar = rowAt(box, 4, 33);
+        searchBox(p, R(bar.x, bar.y, bar.width - 175, 33), s.query.value(), if (s.links) "Find a sound or event key" else "Find an event or line", .search, .clear);
         p.toggle(R(bar.x + bar.width - 166, bar.y, 166, 33), "Unassigned", .missing, s.missing);
         const columns = 5;
         const pitch = 37;
@@ -1156,21 +1229,18 @@ pub const Desk = struct {
         const ready = status == .ready;
         p.text(if (!ready) "Save a sound to assign it. You can still preview existing variations." else fmt(&buf, "{d} events    /    {d} assigned    /    {s}", .{ indices.len, assigned, s.project.state.name.items() }), summary, Size.body, if (!ready) ui.chosen else ui.muted);
         if (indices.len == 0) p.text(if (s.filter == .voices) "No matching lines. Save the map and add dialogue in Script." else "No matching events.", rowAt(view, 10, 35), Size.body, ui.muted);
-        s.detail.begin(p, view, f(indices.len) * 59);
+        s.detail.begin(p, view, f(indices.len) * DetailRow.pitch);
         defer p.unclip();
         for (indices.constSlice(), 0..) |i, k| {
             const event = &s.events.constSlice()[i];
-            const row = R(view.x, view.y + f(k) * 59 - s.detail.offset, view.width - 16, 54);
-            if (!p.visible(row)) continue;
+            const row = DetailRow.at(s, view, k);
+            if (!p.visible(row.box)) continue;
             const key = event.key.items();
             const variations = s.bank.variations(key);
             const n = variations.len;
             const active = for (variations) |index| {
                 if (s.bank.entries.items[index].id == s.project.id) break true;
             } else false;
-            if (p.font != null) rl.drawRectangleRec(row, if (active) ui.row_fill else ui.tile);
-            const title = R(row.x + 10, row.y + 2, row.width - 248, 26);
-            p.text(event.label.items(), title, Size.subject, if (active) ui.chosen else ui.pen);
             var names = std.BoundedArray(u8, 256){};
             names.appendSliceAssumeCapacity(ui.tagTitle(event.group));
             for (variations) |index| {
@@ -1178,10 +1248,9 @@ pub const Desk = struct {
                 names.appendSlice("  /  ") catch break;
                 names.appendSlice(entry.name.items()) catch break;
             }
-            p.text(names.constSlice(), R(title.x, row.y + 28, title.width, 23), Size.small, ui.muted);
-            const actions = R(row.x + row.width - 230, row.y + 9, 222, 36);
-            p.button(cell(actions, 2, 0), if (n == 0) "Empty" else fmt(&buf, "Play  {d}", .{n}), if (n > 0) .{ .example = i } else null, false);
-            p.button(cell(actions, 2, 1), if (active) "Unassign" else "Assign", if (status.allows(active)) .{ .assign = i } else null, active);
+            row.paint(p, event.label.items(), names.constSlice(), active);
+            p.button(row.action(0), if (n == 0) "Empty" else fmt(&buf, "Play  {d}", .{n}), if (n > 0) .{ .example = i } else null, false);
+            p.button(row.action(1), if (active) "Unassign" else "Assign", if (status.allows(active)) .{ .assign = i } else null, active);
         }
     }
 };
@@ -1196,7 +1265,7 @@ fn fmt(buf: []u8, comptime pattern: []const u8, args: anytype) []const u8 {
     return std.fmt.bufPrint(buf, pattern, args) catch "";
 }
 fn searchBox(p: *Pass, box: Box, query: []const u8, prompt: []const u8, op: Command, clear: Command) void {
-    p.input(R(box.x, box.y, box.width - 41, box.height), query, prompt, op);
+    p.fieldInput(R(box.x, box.y, box.width - 41, box.height), "Search", query, prompt, op);
     p.button(R(box.x + box.width - 35, box.y, 35, box.height), "×", if (query.len > 0) clear else null, false);
 }
 fn matches(value: []const u8, query: []const u8) bool {
@@ -1288,6 +1357,31 @@ test "sound desk keeps only the recorded samples and releases empty or refused t
     s.recording = try a.alloc(f32, 1);
     try std.testing.expectError(error.TakeTooLong, s.finishRecording(1));
     try std.testing.expect(s.recording.len == 0 and s.project.sources.items.len == 1);
+}
+
+test "sound search and effects offer help only on the visible control" {
+    var bank = Bank{};
+    const s = try Desk.create(&bank);
+    defer s.destroy();
+    const view = hud.View.fromPixels(hud.View.reference);
+    const box = R(10, 20, 380, 34);
+    var hover = Hover{ .pointer = .init(30, 30) };
+    var p = Pass{ .view = view, .pointer = hover.pointer.?, .tips = &hover };
+    searchBox(&p, box, "bell", "Find a sound", .library_search, .clear_library);
+    try std.testing.expectEqualStrings(Command.tip(.library_search).?, hover.message.constSlice());
+    for (Style.knobs) |knob| {
+        const slider = Slider{ .effect = knob.key };
+        const range = ui.Range{ .lo = knob.low, .hi = knob.high, .step = knob.step };
+        hover.message.len = 0;
+        p.clip(R(10, 40, 380, 100));
+        _ = s.slide(&p, box, slider, knob.label, knob.unit, range, knob.low);
+        try std.testing.expectEqual(0, hover.message.len);
+        p.unclip();
+        _ = s.slide(&p, box, slider, knob.label, knob.unit, range, knob.low);
+        try std.testing.expect(hover.message.len > 0);
+        try std.testing.expectEqualStrings(slider.tip(), hover.message.constSlice());
+        try std.testing.expect(s.drag == null and p.command == null);
+    }
 }
 
 test "sound desk library scrolls to partial rows and clamps after filtering" {
@@ -1576,6 +1670,49 @@ test "a track gain drag stays on the original slider when crossing the master co
     try std.testing.expectEqual(0, s.project.state.gain);
     s.cancelDrag();
     try std.testing.expectEqual(0, s.project.state.lanes[s.track].gain);
+}
+
+test "sound block navigation starts at either end after selecting a track" {
+    var bank = Bank{};
+    const s = try Desk.create(&bank);
+    defer s.destroy();
+    try s.insert(try a.dupe(f32, &.{0.1}));
+    s.cursor = 40;
+    try s.insert(try a.dupe(f32, &.{0.2}));
+    try s.apply(.{ .track = 1 });
+    try s.apply(.previous);
+    try std.testing.expectEqual(40, s.cursor);
+    try s.apply(.{ .track = 1 });
+    try s.apply(.next);
+    try std.testing.expectEqual(0, s.cursor);
+    try s.apply(.previous);
+    try std.testing.expectEqual(40, s.cursor);
+}
+
+test "holding a nudge key banks one undo step" {
+    var bank = Bank{};
+    const s = try Desk.create(&bank);
+    defer s.destroy();
+    try s.insert(try a.dupe(f32, &.{ 0.1, -0.5, 0.25, -0.2 }));
+    const undo = s.project.undo.items.len;
+    for (0..100) |i| s.nudge(false, 480, i == 0);
+    try std.testing.expectEqual(100 * 480, s.block().?.at);
+    try std.testing.expectEqual(undo + 1, s.project.undo.items.len);
+    try s.apply(.reverse);
+    s.nudge(true, 480, false);
+    try std.testing.expectEqual(undo + 3, s.project.undo.items.len);
+    s.nudge(true, 480, true);
+    try std.testing.expectEqual(undo + 4, s.project.undo.items.len);
+    for (0..4) |_| try s.apply(.undo);
+    try std.testing.expectEqual(0, s.block().?.at);
+
+    for (0..files.Project.history_limit) |_| try s.apply(.reverse);
+    s.nudge(false, 480, true);
+    try s.apply(.reverse);
+    const reversed = s.project.state;
+    s.nudge(false, 480, false);
+    try s.apply(.undo);
+    try std.testing.expect(s.project.state.same(&reversed));
 }
 
 test "sound desk timeline drag takes one history step, trims reversed ends and keeps the pointer captured" {

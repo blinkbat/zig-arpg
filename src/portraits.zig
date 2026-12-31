@@ -1,5 +1,4 @@
 const std = @import("std");
-const calc = @import("calc.zig");
 const enum_fields = @import("enum_fields.zig");
 const expression = @import("expression.zig");
 const looks_store = @import("looks_store.zig");
@@ -350,7 +349,7 @@ pub const Library = struct {
             l.versions.append(.{ .id = record.id, .figure = record.figure, .name = wanted, .style = look }) catch return error.InvalidPortrait;
         }
         for (parsed.value.speakers) |*record| {
-            if (record.id == 0 or record.id >= l.next_id or l.speaker(record.id) != null or l.indexOf(record.id) != null) return error.InvalidPortrait;
+            if (record.id == 0 or (record.id >= l.next_id and record.id != map_script.nikol) or l.speaker(record.id) != null or l.indexOf(record.id) != null) return error.InvalidPortrait;
             const wanted = try l.freeSpeakerName(record.name, 0);
             l.speakers.append(.{ .id = record.id, .name = wanted, .portrait = .{ .figure = record.figure, .version = record.version } }) catch return error.InvalidPortrait;
         }
@@ -506,6 +505,18 @@ test "a full portrait ID space refuses additions and still reloads" {
     try testing.expectEqual(Library.version_code - 1, loaded.next_id);
     try testing.expect(loaded.versionOf(last) != null);
     try testing.expectEqual(@as(usize, 0), loaded.speakers.len);
+}
+
+test "Nikol's line cannot borrow the first custom speaker in an older library" {
+    var legacy = try Library.parse("{\"next_id\":5}");
+    const guest = try legacy.addSpeaker("Guest", .{ .figure = .rat });
+    try testing.expectEqual(@as(Id, 5), guest);
+    const line = &map_script.robbery_line;
+    try testing.expectEqualStrings("Nikol", legacy.cast(line).name);
+    try testing.expectEqual(Ref{ .figure = .bandit_lord }, legacy.cast(line).portrait);
+    var library = Shelf.bundled();
+    library.castSpeaker(map_script.nikol, .{ .figure = .hero });
+    try testing.expectEqual(Ref{ .figure = .hero }, library.cast(line).portrait);
 }
 
 test "the hero's own thoughts follow the Wanderer speaker" {

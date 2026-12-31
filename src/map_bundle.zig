@@ -26,6 +26,7 @@ pub const bridge_fixture = fixtureName("bridges");
 pub const plank_bridges_fixture = fixtureName("plank_bridges");
 pub const corruptor_fixture = fixtureName("corruptor");
 pub const shambler_fixture = fixtureName("fungal_shambler");
+pub const bandit_fixture = fixtureName("bandits");
 pub const morel_fixture = fixtureName("split_morel");
 pub const devourer_fixture = fixtureName("fungal_devourer");
 pub const fungal_fixture = fixtureName("fungal_warden");

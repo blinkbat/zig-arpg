@@ -1,6 +1,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
+const List = @import("list.zig").List;
 const camp = @import("camp.zig");
 const gen = @import("generation.zig");
 const luido = @import("luido.zig");
@@ -138,10 +139,11 @@ pub fn dressMaterials(vertices: []paper.Vertex, seed: u64, shadow_opacity: f32) 
 }
 
 pub fn appendAll(poses: []const ?Pose, prior: ?[]const ?Pose, mesh: *paper.Mesh) void {
-    var ends: [@import("arena.zig").PlacementCap.campers.drawn()]usize = undefined;
-    for (poses, 0..) |*optional, i| if (optional.*) |*pose| {
+    var ends = List(usize){};
+    defer ends.deinit();
+    for (poses) |*optional| if (optional.*) |*pose| {
         pose.append(mesh, false);
-        ends[i] = mesh.vertices.items.len;
+        ends.add(mesh.vertices.items.len);
     };
     const key = paper.Mesh.LayoutKey{ .shape = .campers };
     if (prior == null or !sameLayouts(prior.?, poses) or !mesh.drapeCached(key)) {
@@ -151,11 +153,13 @@ pub fn appendAll(poses: []const ?Pose, prior: ?[]const ?Pose, mesh: *paper.Mesh)
     }
     if (mesh.out_of_memory) return;
     var start: usize = 0;
-    for (poses, 0..) |*optional, i| if (optional.*) |*pose| {
-        const vertices = mesh.vertices.items[start..ends[i]];
+    var shown: usize = 0;
+    for (poses) |*optional| if (optional.*) |*pose| {
+        const vertices = mesh.vertices.items[start..ends.get(shown)];
         for (vertices) |*vertex| vertex.p = pose.placing.apply(vertex.p);
         dressMaterials(vertices, pose.seed, pose.shadow_opacity);
-        start = ends[i];
+        start = ends.get(shown);
+        shown += 1;
     };
 }
 

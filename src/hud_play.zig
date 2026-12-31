@@ -9,6 +9,7 @@ const hud_dial = @import("hud_dial.zig");
 const text_format = @import("text_format.zig");
 const prompts = @import("prompt_text.zig");
 const std = @import("std");
+const list = @import("list.zig");
 const rl = @import("raylib");
 const sim = @import("game.zig");
 const retro = @import("retro.zig");
@@ -64,6 +65,10 @@ pub const Prompt = struct {
     const action_text = text_format.Format("{s}" ++ controls.hint_gap ++ "{s}", .{ bindings.interact.hintMax(), @max(script_action.len, text_format.longest(std.meta.Tag(interaction.Reach), reachLabel)) });
     const max = @max(action_text.max, climbHint(true).len, climbHint(false).len);
 
+    fn interactionHint(buf: *action_text.Buffer, pad: bool, label: []const u8) []const u8 {
+        return action_text.print(buf, .{ bindings.interact.hint(pad), label });
+    }
+
     pub fn update(p: *Prompt, g: *const sim.Game, wanted: []const u8) f32 {
         if (!g.script.active and g.script.fade > 0) {
             p.reveal.value = 0;
@@ -98,7 +103,7 @@ const Transitions = struct {
     health_chip: hud_meters.Chip = .{},
     stamina_chip: hud_meters.Chip = .{ .regenerates = true },
     mana_chip: hud_meters.Chip = .{ .regenerates = true },
-    foes: [foe_kind.slots]hud_meters.FoeMeter = @splat(.{}),
+    foes: []hud_meters.FoeMeter = &.{},
     empty_foe: hud_meters.Reveal = .{},
     keg_lock: KegLock = .{},
     boss: hud_meters.BossMeter = .{},
@@ -115,11 +120,17 @@ const Transitions = struct {
     spell_reveal: hud_meters.Reveal = .{},
     spell_ready_reveal: hud_meters.Reveal = .{},
     shown_spell: ?progression.Spell = null,
+
+    pub fn foeMeters(t: *Transitions, count: usize) []hud_meters.FoeMeter {
+        list.hold(hud_meters.FoeMeter, &t.foes, count, .{});
+        return t.foes[0..count];
+    }
 };
 
 pub var transitions = Transitions{};
 
 pub fn resetTransitions() void {
+    list.allocator.free(transitions.foes);
     transitions = .{};
 }
 
@@ -153,8 +164,8 @@ fn reachLabel(reach: std.meta.Tag(interaction.Reach)) []const u8 {
         .crystal => "Rest",
         .crystalline_bud => "Recover Fragments",
         .bridge => "Fell trunk",
-        .hook_pole => "Grapple",
-        .inspect_hook_pole, .unlit_hook_pole => "Inspect pole",
+        .hook_pole => "Hookshot",
+        .inspect_hook_pole, .unlit_hook_pole => "Inspect",
         .gate => "Open gate",
         .fog_door => "Enter fog",
         .inspect_gate => "Inspect gate",
@@ -166,6 +177,15 @@ fn reachLabel(reach: std.meta.Tag(interaction.Reach)) []const u8 {
         .ladder => "Mount ladder",
         .drop_ladder => "Drop ladder",
     };
+}
+
+test "hookshot interaction prompt uses the active Interact binding" {
+    for ([_]bool{ false, true }) |pad| {
+        var buf: Prompt.action_text.Buffer = undefined;
+        try std.testing.expectEqualStrings(bindings.interact.with(pad, "Hookshot"), Prompt.interactionHint(&buf, pad, reachLabel(.hook_pole)));
+        try std.testing.expectEqualStrings(bindings.interact.with(pad, "Inspect"), Prompt.interactionHint(&buf, pad, reachLabel(.inspect_hook_pole)));
+        try std.testing.expectEqualStrings(bindings.interact.with(pad, "Inspect"), Prompt.interactionHint(&buf, pad, reachLabel(.unlit_hook_pole)));
+    }
 }
 
 fn climbHint(pad: bool) [:0]const u8 {
@@ -239,7 +259,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, display: Display, cam
     const prompt_text = if (g.climb != null)
         climbHint(pad)
     else if (action) |a|
-        Prompt.action_text.print(&action_buf, .{ bindings.interact.hint(pad), a })
+        Prompt.interactionHint(&action_buf, pad, a)
     else
         "";
     const available = hud_loot.lootHintOpacity(g) * (1 - dying);
@@ -256,7 +276,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, display: Display, cam
     if (!pad and display.performance and frame_watch.on) commands.reveal(comptime controls.actionHint(controls.keyGlyph(frame_watch.mark_key), "Mark frame"), available);
     commands.draw(commandBounds(view, purse), hud.ivory);
     var projector: ?retro.Projector = null;
-    for (&g.foes, &actors.visibility, &transitions.foes, 0..) |*f, shown, *foe_meter, i| {
+    for (g.foes, actors.visibility, transitions.foeMeters(g.foes.len), 0..) |*f, shown, *foe_meter, i| {
         if (!foe_meter.occupied(f, transitions.empty_foe)) continue;
         const health = hud_meters.healthFraction(f);
         const lost = foe_meter.chip.update(g, health, @floatFromInt(f.max_hp));

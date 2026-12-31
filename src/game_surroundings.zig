@@ -32,7 +32,6 @@ const plunge_reach: f32 = 11;
 const distXZ = calc.distXZ;
 const waterfall = @import("waterfall.zig");
 const environmental_poison = ailment_model.environmental_poison;
-const foe_slots = foe_kind.slots;
 const splash_spacing: f32 = 0.4;
 const terrain = arena.terrain;
 const tick = sim_time.tick;
@@ -47,9 +46,9 @@ pub const Landings = struct {
 
 pub fn boulderOccupants(g: *const Game, area: *const arena.Arena, mending: bool) arena.Arena.Occupants {
     var occupied_ladders = arena.OccupiedLadders.initEmpty();
-    if (area.groundMap().ladders.len != 0 and (mending or area.hasPendingBoulders())) {
+    if (area.groundMap().ladders.len != 0 and (mending or area.bouldersNeedRoom(tick))) {
         if (g.climb) |climb| occupied_ladders.set(climb.ladder);
-        for (&g.foes) |*foe| if (foe.climb) |climb| {
+        for (g.foes) |*foe| if (foe.climb) |climb| {
             occupied_ladders.set(climb.ladder);
         };
     }
@@ -85,7 +84,6 @@ pub fn advanceSurroundings(g: *Game, area: *arena.Arena) Landings {
     for (g.birds.slice()) |*bird| bird.update(g.pos, tick, area);
     for (g.rats.slice()) |*rat| rat.update(g.pos, tick, area);
     for (g.campers.slice()) |*camper| camper.update(g.vision.night_weight > 0, tick);
-    for (g.schools.slice()) |*school| school.update(area.groundMap());
     stirBubbles(&g.fx, g.bubble_stir.random(), g.pos, area);
     stirFalls(&g.fx, g.bubble_stir.random(), g.pos, area.groundMap());
     g.fx.update(tick, area);
@@ -142,7 +140,7 @@ fn blowKeg(g: *Game, i: usize, area: *arena.Arena) void {
 
 pub fn blowShambler(g: *Game, f: *const Foe, area: *arena.Arena) void {
     const heart = shambler.Pose.of(f, g.time).heart();
-    g.pods.flash(heart, 1.7, game_foes.hazardSource(&g.foes, f), area);
+    g.pods.flash(heart, 1.7, game_foes.hazardSource(g.foes, f), area);
     @import("sound_bank.zig").emit(.spore_explosion);
     g.fx.burstScaled(.volatile_smoke, f.pos, zero, 20, 3.4, 1.7);
     g.fx.burstScaled(.volatile_spore, f.pos, zero, 40, 3.8, 1.4);
@@ -207,7 +205,7 @@ pub fn wadeAt(effects: *fx.Effects, at: V, water: arena.terrain.Ground.Shallows)
 
 pub fn wadeSplash(effects: *fx.Effects, next_step: *f32, before: V, pos: V, area: *const arena.Arena) void {
     if (before.x == pos.x and before.y == pos.y and before.z == pos.z) return;
-    const water = area.wadingAt(pos) orelse {
+    const water = (if (area.openHeight(pos) == null) area.wadingAt(pos) else null) orelse {
         next_step.* = 0;
         return;
     };
@@ -250,11 +248,11 @@ fn stirFalls(effects: *fx.Effects, rng: std.Random, hero: V, ground: *const terr
     if (!ground.pouring()) return;
     var cells = terrain.Window.around(hero.x, hero.z, plunge_reach, plunge_reach).clip(ground.falls).cells();
     while (cells.next()) |c| {
-        const lower = &ground.cells[c];
+        const lower = ground.cells.ref(c);
         if (!lower.wet) continue;
         for (terrain.grid_steps) |d| {
             const above = terrain.neighbor(c, d[0], d[1]) orelse continue;
-            const upper = &ground.cells[above];
+            const upper = ground.cells.ref(above);
             if (!upper.pours(lower.*) or rng.float(f32) >= plunge_rate * tick) continue;
             const out = v(@floatFromInt(-d[0]), 0, @floatFromInt(-d[1]));
             const x, const z = terrain.center(c);
@@ -272,13 +270,13 @@ test "waterfall bounds preserve spray and random order as separate ponds drain" 
     terrain.paint(&map, -6, 6, -3, 3, 2);
     const lows = [_]usize{ terrain.cellAt(-3.25, -1.25).?, terrain.cellAt(3.25, 1.25).? };
     for (lows) |low| {
-        map.terrain.levels[low] = -1;
-        map.terrain.water[low] = if (low == lows[0]) 0 else terrain.WaterKind.clear.storeShallow();
-        map.terrain.levels[low + 1] = 0;
-        map.terrain.water[low + 1] = terrain.WaterKind.murkwater.store(1);
+        map.terrain.levels.put(low, -1);
+        map.terrain.water.put(low, if (low == lows[0]) 0 else terrain.WaterKind.clear.storeShallow());
+        map.terrain.levels.put(low + 1, 0);
+        map.terrain.water.put(low + 1, terrain.WaterKind.murkwater.store(1));
     }
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     for (lows, 0..) |low, drained| {
         ground.build(&map);
         for (lows, 0..) |c, i| try std.testing.expectEqual(i >= drained, ground.falls.containsCell(c));
@@ -291,12 +289,12 @@ test "waterfall bounds preserve spray and random order as separate ponds drain" 
         for (0..120) |_| stirFalls(&reference, b.random(), calc.zero, ground);
         try std.testing.expect(reference.next_particle > 0);
         for (clipped.particles[0..clipped.next_particle]) |p| {
-            const source = ground.cells[terrain.cellAt(p.source.x, p.source.z).?];
+            const source = ground.cells.at(terrain.cellAt(p.source.x, p.source.z).?);
             try std.testing.expect(source.flooded() and source.water_kind == .murkwater);
         }
         try std.testing.expectEqualDeep(a, b);
         try std.testing.expectEqualDeep(reference.particles[0..reference.next_particle], clipped.particles[0..clipped.next_particle]);
-        map.terrain.water[low] = terrain.dry;
+        map.terrain.water.put(low, terrain.dry);
     }
     ground.build(&map);
     try std.testing.expect(!ground.pouring());
@@ -392,12 +390,12 @@ pub const AreaHit = union(enum) {
 };
 
 pub fn hurtFoesIn(g: *Game, hit: AreaHit, damage: u16, area: *arena.Arena) void {
-    var newborn = std.StaticBitSet(foe_slots).initEmpty();
+    var newborn = std.StaticBitSet(foe_kind.max_slots).initEmpty();
     if (hit == .gas and hit.gas.remaining == 0) return;
     const origin = hit.origin();
     const reach = hit.reach();
     const cue = hit.cue();
-    for (&g.foes, 0..) |*foe, i| {
+    for (g.foes, 0..) |*foe, i| {
         if (foe.hp == 0 or newborn.isSet(i) or hit.spares(foe, i)) continue;
         if (!foe.contactsNear(origin, origin, reach)) continue;
         const hovers = foe.tune().gait == .float;

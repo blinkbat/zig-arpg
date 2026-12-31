@@ -73,7 +73,6 @@ const Reach = interaction.Reach;
 const terrain = arena.terrain;
 const zero = calc.zero;
 const stamina_flash_time = game.stamina_flash_time;
-const item_capacity = game.item_capacity;
 const Game = game.Game;
 const duel = game_fixture.duel;
 const sturdy_hp = game_fixture.sturdy_hp;
@@ -95,6 +94,7 @@ test "a turned iron gate opens only from its approach side and lets walkers thro
     const far = v(0.75, 0, 0);
     try area.loadPlayable(&map, approach);
     var g = Game.with(.{ .pos = far }, area);
+    defer g.deinit();
 
     try std.testing.expectEqual(Reach.inspect_gate, g.reachable(area).?);
     g.update(.{ .interact = true }, area);
@@ -136,15 +136,17 @@ test "interact at the top of a raised ladder drops it within reach of the foot" 
     const area = try arena.Arena.playable(&map, foot);
     defer area.destroy();
     var g = Game.with(.{ .pos = foot }, area);
+    defer g.deinit();
     try std.testing.expect(g.reachable(area) == null);
 
     g.pos = top;
     try std.testing.expectEqual(Reach{ .drop_ladder = 0 }, g.reachable(area).?);
     g.update(.{ .interact = true }, area);
     try std.testing.expect(area.groundMap().ladders.get(0).drop != null);
-    try std.testing.expectEqual(v(-ladder.dx, 0, -ladder.dz), g.face);
+    try std.testing.expectEqual(v(-ladder.dx, 0, -ladder.dz), g.aimFacing());
     try std.testing.expect(g.reachable(area) == null);
     advance(&g, ticksOf(ladder.dropTime()), .{}, area);
+    try std.testing.expectEqual(v(-ladder.dx, 0, -ladder.dz), g.face);
     try std.testing.expectEqual(@as(?f32, 1), area.groundMap().ladders.get(0).drop);
     try std.testing.expect(g.reachable(area).? == .ladder);
     g.pos = foot;
@@ -178,6 +180,7 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     const pond = area.bridges()[0];
     const trench = area.bridges()[1];
@@ -216,7 +219,7 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     try std.testing.expectEqual(@as(f32, 1), g.borrowed.weight);
     try std.testing.expectEqual(loadout, g.traveler.loadout);
     try std.testing.expectEqual(Weapon.bow, g.heldForHand(.right).?.item.?);
-    const rig = @import("art.zig").Actors.init(&g, area).rig;
+    const rig = @import("figure_pose.zig").heroRig(&g, area);
     try std.testing.expect(rig.weapon == .sword and rig.weapon_opacity == 1);
     var fading_back = false;
     for (0..ticksOf(arena.bridge.fall_time / 2)) |_| {
@@ -229,7 +232,7 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     try std.testing.expect(g.pos.x < -2.5);
     try std.testing.expect(g.reachable(area) == null);
     try std.testing.expectEqual(@as(f32, 0), g.borrowed.weight);
-    try std.testing.expectEqual(@as(?Weapon, .bow), @import("art.zig").Actors.init(&g, area).rig.weapon);
+    try std.testing.expectEqual(@as(?Weapon, .bow), @import("figure_pose.zig").heroRig(&g, area).weapon);
     try std.testing.expectEqual(arena.terrain.levelRise(-1), area.walkingHeight(v(0, 0, pond.root.z)));
 
     for (0..ticksOf(arena.bridge.fall_time)) |_| g.update(.{}, area);
@@ -405,6 +408,7 @@ test "twinned centipede follows alternating bends and switches its leading head 
     const area = try loadedArena(&yard);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     const f = &g.foes[0];
     f.centipede_motion = Centipede.init(f, area);
     f.centipede_motion.?.burrow = .surface;
@@ -620,7 +624,7 @@ test "twinned centipede splashes in clear and murky shallows while tunneling and
     defer area.destroy();
     for (std.enums.values(terrain.WaterKind)) |kind| {
         var cells = terrain.Window.around(0, 0, 6, 6).cells();
-        while (cells.next()) |cell| yard.terrain.water[cell] = kind.storeShallow();
+        while (cells.next()) |cell| yard.terrain.water.put(cell, kind.storeShallow());
         try area.load(&yard);
         var g = Game.fresh(area);
         defer g.deinit();
@@ -717,6 +721,7 @@ test "the regal slime heals itself and nearby living slimes once per cast" {
     const area = try loadedArena(&yard);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     const caster = &g.foes[0];
     const ally = &g.foes[1];
     try std.testing.expectEqual(FoeKind.regal_slime, caster.kind);
@@ -762,6 +767,7 @@ test "the regal slime abandons a heal to retreat and lunges when backed against 
     const area = try loadedArena(&yard);
     defer area.destroy();
     var g = Game.with(.{ .pos = v(0, 0, 4.2) }, area);
+    defer g.deinit();
     const f = &g.foes[0];
     f.* = .spawn(.regal_slime, zero);
     f.warp.wait = Warp.cooldown;
@@ -808,6 +814,7 @@ test "a pressed regal slime winds up slowly, sinks out of reach and surfaces beh
     defer area.destroy();
     for ([_]V{ v(0, 0, -1), v(1, 0, 0) }) |facing| {
         var g = pressRegal(area, facing);
+        defer g.deinit();
         const f = &g.foes[0];
         for (0..ticksOf(Warp.windup) - 1) |_| {
             g.update(.{}, area);
@@ -855,6 +862,7 @@ test "a regal slime picks another side when a wall stands behind the hero" {
     const area = try loadedArena(&yard);
     defer area.destroy();
     var g = pressRegal(area, v(0, 0, -1));
+    defer g.deinit();
     const f = &g.foes[0];
     advance(&g, ticksOf(Warp.windup) + 2, .{}, area);
     try std.testing.expect(f.warp.stage == .under);
@@ -869,6 +877,7 @@ test "breaking a regal slime's poise stops its teleport without a jump in its po
     const area = try loadedArena(&yard);
     defer area.destroy();
     var g = pressRegal(area, v(0, 0, -1));
+    defer g.deinit();
     const f = &g.foes[0];
     advance(&g, ticksOf(0.75 * Warp.windup), .{}, area);
     try std.testing.expect(f.warp.coil == 1 and f.warp.depth > 0 and !f.buried());
@@ -891,6 +900,7 @@ test "a spitter's committed shot hits a standing hero and a walk or roll can eva
     defer area.destroy();
     for ([_]Input{ .{}, .{ .move = v(1, 0, 0) }, .{ .roll = true, .aim = v(0, 0, -1) } }) |input| {
         var g = Game.with(.{ .pos = v(0, 0, 4.8) }, area);
+        defer g.deinit();
         const f = &g.foes[0];
         f.* = .spawn(.spine_spitter, zero);
         advance(&g, ticksOf(spine_blow.tell * spine_aim_lock) + 3, .{}, area);
@@ -924,6 +934,7 @@ test "a directional parry catches a frontal hit and stuns a fresh pib" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
+    defer g.deinit();
     game_fixture.parryDuelHit(&g, area);
     try std.testing.expectEqual(Feedback.parry, g.feel.feedback);
     try std.testing.expectEqualStrings("PARRY!", g.feel.feedback.banner().?);
@@ -1044,11 +1055,7 @@ test "a turned mimic stays disguised until opened, then fights and pays normal r
     const opening = f.blowFor(@import("mimic.zig").Move, .reveal);
     advance(&g, ticksOf(opening.tell), .{}, area);
     try std.testing.expect(!g.traveler.tips.dodge.seen);
-    var splinters: usize = 0;
-    for (&g.fx.particles) |*particle| {
-        if (particle.life > 0 and particle.kind == .splinter) splinters += 1;
-    }
-    try std.testing.expect(splinters > 0);
+    try std.testing.expect(game_fixture.particles(&g.fx, .splinter) > 0);
     advance(&g, ticksOf(opening.recover) + 2, .{}, area);
     try std.testing.expect(g.traveler.tips.dodge.active);
     try std.testing.expectEqual(hp, g.traveler.hp);
@@ -1164,6 +1171,7 @@ test "a chest reveals its item before a separate collection from the front" {
     const area = try loadedArena(&w);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     const stand = chest_model.half_depth + arena.actor_radius + 0.1;
     g.pos = v(0, 0, -stand);
     g.update(.{ .interact = true }, area);
@@ -1222,6 +1230,7 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     var initial = driver.initialCharacter(map_bundle.first_cave);
     initial.fragments = 11;
     driver.restoreStartingCharacter(&g, initial);
@@ -1335,6 +1344,7 @@ test "a pickup beside an opening chest is gathered immediately and the repeat pi
     const area = try loadedArena(&w);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.update(.{ .interact = true }, area);
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(@as(u16, 1), g.traveler.pouch.count(.cracked_fragment));
@@ -1355,6 +1365,7 @@ test "a wall between the hero and a chest blocks its prompt and interaction" {
     const area = try loadedArena(&w);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     try std.testing.expect(g.reachable(area) == null);
     g.update(.{ .interact = true }, area);
     try std.testing.expect(g.chests.constSlice()[0].opened == null);
@@ -1370,6 +1381,7 @@ test "bow quick and charged shots spend ammo at release and an empty quiver refu
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.with(.{ .arrows = 2 }, area);
+    defer g.deinit();
     g.update(.{ .swap_weapon = true, .guard = true }, area);
     try std.testing.expect(g.weapon() == .bow and !g.guard);
     g.update(.{ .attack = true }, area);
@@ -1406,6 +1418,7 @@ test "a left-hand Firebolt request checks both resources before spending" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.traveler.loadout.cycle(.left);
     g.traveler.memorized = .firebolt;
@@ -1436,6 +1449,7 @@ test "heavy bow and Firebolt hold their charge, move slowly, and fire once on re
     for ([_]Weapon{ .bow, .wand, .staff }) |item| {
         const projectile: Action = if (item == .bow) .charged_shot else .cast;
         var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .arrows = @as(u8, 2), .memorized = @as(?progression.Spell, .firebolt), .loadout = progression.Loadout{ .right = .{ item, .sword } } }, area);
+        defer g.deinit();
         g.update(.{ .heavy = true, .heavy_held = true }, area);
         advance(&g, ticksOf(1), .{ .heavy_held = true }, area);
         try std.testing.expectEqual(projectile, g.current.action);
@@ -1453,15 +1467,39 @@ test "heavy bow and Firebolt hold their charge, move slowly, and fire once on re
         try std.testing.expectApproxEqAbs(hero_motion.guard_speed * tick * travel_ticks, g.pos.x, 0.001);
         try std.testing.expectEqual(v(0, 0, 1), g.face);
         if (item == .bow) {
-            const pose = @import("art.zig").Actors.init(&g, area);
-            try std.testing.expect(g.bowGlint() > 0 and pose.rig.nock_opacity == 1);
+            var pose = @import("art.zig").Actors.init(&g, area);
+            defer pose.deinit();
+            try std.testing.expect(g.bowGlint() >= 0.99 and pose.rig.nock_opacity == 1);
+        } else {
+            try std.testing.expect(g.current.cast_origin == null);
         }
         g.update(.{ .aim = v(1, 0, 0) }, area);
+        try std.testing.expect(g.face.x > 0 and g.face.x < 1);
+        if (item != .bow) {
+            try std.testing.expect(!g.holdsCharge() and g.current.cast_origin == null);
+            for (0..ticksOf(g.current.duration * (hero_action.cast_release - hero_action.cast_channel))) |_| {
+                if (g.current.cast_origin != null) break;
+                try std.testing.expect(g.firebolts.len == 0);
+                g.update(.{ .aim = v(-1, 0, 0) }, area);
+            }
+            try std.testing.expect(g.current.cast_origin != null and g.actionProgress() >= hero_action.cast_release);
+            const bolt = g.firebolts.constSlice()[0];
+            if (item == .staff) {
+                try std.testing.expect(g.current.cast_origin.?.y > g.pos.y + 2.1);
+                try std.testing.expect(bolt.emergence > bolt.flight.distance and bolt.emergence < 0.25);
+            } else try std.testing.expect(bolt.emergence > 0.25);
+            try std.testing.expectEqual(0, bolt.opacity());
+            const focus = @import("figure_pose.zig").heroRig(&g, area).spellFocus();
+            try std.testing.expect(focus.distance(g.current.cast_origin.?) < 0.001);
+            try std.testing.expect(focus.distance(bolt.visiblePoint(0)) < 0.001);
+        }
         try std.testing.expect(g.current.charge == null);
-        try std.testing.expectEqual(v(1, 0, 0), g.face);
+        const fired = if (item == .bow) g.shots.constSlice()[0].flight.dir else g.firebolts.constSlice()[0].flight.dir;
+        try std.testing.expect(fired.x > 0.98);
         try std.testing.expectEqual(if (item == .bow) @as(u8, 1) else @as(u8, 2), g.traveler.arrows);
         if (item == .bow) try std.testing.expectEqual(@as(usize, 1), g.shots.len) else try std.testing.expectEqual(@as(usize, 1), g.firebolts.len);
         advance(&g, 8, .{ .heavy_held = true }, area);
+        try std.testing.expectEqual(v(1, 0, 0), g.face);
         if (item == .bow) try std.testing.expectEqual(@as(u8, 1), g.traveler.arrows) else try std.testing.expectEqual(@as(usize, 1), g.firebolts.len);
     }
 }
@@ -1505,6 +1543,7 @@ test "letting go of a heavy bow shot early commits the original release" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .arrows = @as(u8, 2), .loadout = progression.Loadout{ .right_slot = 1 } }, area);
+    defer g.deinit();
     g.clearFoes();
     g.update(.{ .heavy = true, .heavy_held = true }, area);
     const release = v(1, 0, 0);
@@ -1524,11 +1563,14 @@ test "the left-hand action can hold Firebolt while the right hand keeps a sword"
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .memorized = @as(?progression.Spell, .firebolt), .loadout = progression.Loadout{ .left_slot = 1 } }, area);
+    defer g.deinit();
     g.clearFoes();
     g.update(.{ .guard_pressed = true, .guard = true }, area);
     advance(&g, ticksOf(1), .{ .guard = true }, area);
     try std.testing.expect(g.current.action == .cast and g.current.left and g.firebolts.len == 0 and g.holdsCharge());
     g.update(.{}, area);
+    try std.testing.expect(g.firebolts.len == 0 and !g.holdsCharge());
+    advance(&g, ticksOf(g.current.duration * (hero_action.cast_release - hero_action.cast_channel)), .{}, area);
     try std.testing.expect(g.firebolts.len == 1 and !g.holdsCharge());
 }
 
@@ -1537,6 +1579,7 @@ test "hand swap inputs skip empty slots and can select gear from a saved empty s
     defer area.destroy();
     const loadout = progression.Loadout{ .right = .{ .sword, .empty }, .left = .{ .empty, .buckler } };
     var g = Game.with(.{ .loadout = loadout }, area);
+    defer g.deinit();
     g.clearFoes();
     g.traveler.stamina = 0;
     g.update(.{ .attack = true }, area);
@@ -1556,6 +1599,7 @@ test "equipment keeps its owning hand while fading and recognizes identical gear
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .loadout = progression.Loadout{ .left = .{ .buckler, .staff } } }, area);
+    defer g.deinit();
     g.clearFoes();
     try std.testing.expectEqual(Weapon.sword, g.heldForHand(.right).?.item.?);
     try std.testing.expectEqual(Weapon.buckler, g.heldForHand(.left).?.item.?);
@@ -1581,6 +1625,7 @@ test "an immediate left-hand swing has its blade by the start of the swipe" {
     defer area.destroy();
     for ([_]Weapon{ .wand, .staff }) |prior| {
         var g = Game.with(.{ .loadout = progression.Loadout{ .right = .{ .buckler, .bow }, .left = .{ prior, .sword }, .last_swapped = .left } }, area);
+        defer g.deinit();
         g.clearFoes();
         g.update(.{ .swap_left = true, .attack = true }, area);
         try std.testing.expect(g.current.action == .swing and g.current.left);
@@ -1600,6 +1645,7 @@ test "the off-hand attack gets the hero up from a crystal" {
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     try restUntilRenewed(&g, area);
     while (!g.atCrystal()) g.update(.{}, area);
     g.update(.{ .guard_pressed = true }, area);
@@ -1616,6 +1662,7 @@ test "death rises at the last crystal with fragments lost and opened chests, gat
     const area = try loadedArena(&w);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.traveler.fragments = 40;
     g.traveler.hp = 0;
     g.traveler.life_flasks = 0;
@@ -1636,8 +1683,8 @@ test "death rises at the last crystal with fragments lost and opened chests, gat
     g.chests.slice()[0].opened = g.time;
     g.items.slice()[0].collected = g.time;
     const placed = g.items.len;
-    for (0..item_capacity * 2) |_| {
-        g.items.appendAssumeCapacity(.{ .pos = v(3, 0, 3), .born = g.time, .dropped = true });
+    for (0..1000) |_| {
+        g.items.add(.{ .pos = v(3, 0, 3), .born = g.time, .dropped = true });
         g.traveler.fragments = 25;
         g.traveler.hp = 0;
         g.pos = v(5, 0, 5);
@@ -1664,6 +1711,7 @@ test "a crystal at a cliff edge keeps the resting hero on the supported tier" {
     const area = try loadedArena(&w);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     try std.testing.expectEqual(arena.terrain.step, g.pos.y);
     const from = g.pos;
     try restUntilRenewed(&g, area);
@@ -1678,6 +1726,7 @@ test "resting at a crystal from a fallen bridge keeps the seat and respawn on th
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     area.fellBridge(0);
     _ = area.advanceBridges(arena.bridge.fall_time);
     const span = area.bridges()[0];
@@ -1696,6 +1745,7 @@ test "vitality and endurance set resource pools, healing and guarded recovery" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .stats = hero_action.Stats{ .vitality = 50, .endurance = 20 } }, area);
+    defer g.deinit();
     g.clearFoes();
     const stats = g.traveler.stats;
     const base = hero_action.Stats{};
@@ -1716,11 +1766,42 @@ test "vitality and endurance set resource pools, healing and guarded recovery" {
     try std.testing.expectApproxEqAbs(before + stats.staminaRegen(true) * tick, g.traveler.stamina, 0.0001);
 }
 
+test "weighted swings hit in front through both cuts without reaching beyond the head" {
+    var map = World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    for ([_]Weapon{ .mace, .poleaxe }) |weapon| {
+        for ([_]Action{ .swing, .heavy }) |action| {
+            for ([_]melee.Cut{ .fore, .back }) |cut| {
+                var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right = .{ weapon, .empty } } }, area);
+                defer g.deinit();
+                g.clearFoes();
+                const weight = hero_action.strikeWeight(weapon, action).?;
+                const reach: f32 = if (weapon == .mace) 1.25 else 1.82;
+                g.foes[0] = .spawn(.slime_quarter, v(0, 0, reach));
+                g.foes[1] = .spawn(.slime_quarter, v(0, 0, reach + weight.advance + 0.78));
+                g.start(action);
+                g.current.cut = cut;
+                var walking = false;
+                errdefer std.debug.print("{s} {s} {s} hero={any} near={any} far={any}\n", .{ @tagName(weapon), @tagName(action), @tagName(cut), g.pos, g.foes[0].pos, g.foes[1].pos });
+                for (0..ticksOf(weight.time * 0.72)) |_| {
+                    game_attack.advanceAction(&g, .{}, &walking, area);
+                    if (g.actionProgress() < melee.swing(action == .heavy).start) try std.testing.expect(!g.current.struck.isSet(0));
+                }
+                try std.testing.expect(g.current.struck.isSet(0));
+                try std.testing.expect(!g.current.struck.isSet(1));
+            }
+        }
+    }
+}
+
 test "the spear reaches down its point and leaves foes beside the thrust alone" {
     const area = try arena.testArena();
     defer area.destroy();
     for ([_]Action{ .swing, .heavy }) |action| {
         var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right = .{ .spear, .empty } } }, area);
+        defer g.deinit();
         g.clearFoes();
         const weight = hero_action.strikeWeight(.spear, action).?;
         g.foes[0] = .spawn(.slime_quarter, v(0, 0, 2.2));
@@ -1756,6 +1837,7 @@ test "a placed Cracked Fragment waits for a nearby interact press and pays once"
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(@as(usize, 1), g.items.len);
     g.pos = v(3, 0, 0);
@@ -1775,6 +1857,7 @@ test "a lethal blow awards the foe's fragments and play carries on" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
+    defer g.deinit();
     g.traveler.fragments = 0;
     g.foes[0].hp = 2;
     g.foes[0].timer = tuning(.pib).blows[0].tell;
@@ -1789,6 +1872,7 @@ test "holding guard spends stamina, depleted guard breaks and back attacks bypas
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
+    defer g.deinit();
     g.foes[0].timer = 0.25;
     advance(&g, 32, .{ .guard = true }, area);
     try std.testing.expectEqual(Feedback.block, g.feel.feedback);
@@ -1807,7 +1891,10 @@ test "holding guard spends stamina, depleted guard breaks and back attacks bypas
     try std.testing.expectApproxEqAbs(g.traveler.stats.staminaRegen(true) * tick, g.traveler.stamina, 0.0001);
 
     var back = duel(area);
-    back.update(.{ .guard = true, .aim = v(0, 0, 1) }, area);
+    defer back.deinit();
+    back.face = v(0, 0, 1);
+    back.update(.{ .guard = true, .aim = v(0, 0, -1) }, area);
+    try std.testing.expect(back.face.z > 0 and back.face.z < 1);
     try std.testing.expectEqual(Feedback.hurt, back.feel.feedback);
     try std.testing.expectEqual(@as(u16, max_hp - tuning(.pib).blows[0].damage), back.traveler.hp);
 }
@@ -1833,6 +1920,7 @@ test "early roll avoids contact but roll recovery can be punished" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
+    defer g.deinit();
     g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);
     try std.testing.expect(g.traveler.hp == max_hp and g.pos.x > 0 and g.traveler.stamina == hero_action.max_stamina - hero_action.roll_cost);
     g.current.action = .roll;
@@ -1847,6 +1935,7 @@ test "a heavy on a recovering foe leaves its recovery alone" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
+    defer g.deinit();
     sturdy(&g.foes[0]);
     g.foes[0].state = .recover;
     g.foes[0].timer = 2;
@@ -1866,6 +1955,7 @@ test "breaking poise interrupts a tell, a light attack hits once, hits respect f
     const area = try arena.testArena();
     defer area.destroy();
     var heavy = duel(area);
+    defer heavy.deinit();
     sturdy(&heavy.foes[0]);
     heavy.foes[0].timer = tuning(.pib).blows[0].tell;
     heavy.update(.{ .heavy = true }, area);
@@ -1877,6 +1967,7 @@ test "breaking poise interrupts a tell, a light attack hits once, hits respect f
     try std.testing.expectEqual(FoeState.stagger, heavy.foes[0].state);
     try std.testing.expect(heavy.foes[0].velocity.z < -5);
     var light = duel(area);
+    defer light.deinit();
     sturdy(&light.foes[0]);
     light.foes[0].timer = tuning(.pib).blows[0].tell;
     light.update(.{ .attack = true }, area);
@@ -1886,6 +1977,7 @@ test "breaking poise interrupts a tell, a light attack hits once, hits respect f
     try std.testing.expectEqual(@as(u8, sturdy_hp - light_strike.damage), light.foes[0].hp);
     try std.testing.expect(light.foes[0].state != .stagger);
     var miss = duel(area);
+    defer miss.deinit();
     sturdy(&miss.foes[0]);
     miss.foes[0].timer = tuning(.pib).blows[0].tell;
     miss.update(.{ .attack = true, .aim = v(0, 0, 1) }, area);
@@ -1897,6 +1989,7 @@ test "knockback decays into the floor edge and blood lands as finite decals" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.pos = v(area.halfX() - arena.actor_radius - 0.04, 0, 0);
     g.velocity = v(12, 0, 1);
@@ -1915,6 +2008,7 @@ test "fatal hit freezes combat while its impact decays, and a fresh game restore
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
+    defer g.deinit();
     g.traveler.hp = tuning(.pib).blows[0].damage;
     g.update(.{}, area);
     try std.testing.expectEqual(.dead, g.state);
@@ -1923,17 +2017,47 @@ test "fatal hit freezes combat while its impact decays, and a fresh game restore
     try std.testing.expect(g.feel.motor_low > 0);
     advance(&g, 160, .{ .use_item = true, .cycle_item = true, .heavy = true }, area);
     try std.testing.expect(g.traveler.hp == 0 and g.feel.motor_low == 0 and g.feel.shake == 0 and g.traveler.life_flasks == starting_life_flasks and g.traveler.mana_flasks == starting_mana_flasks);
+    g.deinit();
     g = Game.fresh(area);
     try std.testing.expect(g.state == .playing and g.traveler.hp == max_hp and g.traveler.fragments == 0 and g.traveler.life_flasks == starting_life_flasks and g.traveler.mana_flasks == starting_mana_flasks);
+}
+
+test "a hero reversal takes several bounded ticks and finishes even after a tap" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const back = v(0, 0, 1);
+    for ([_]Input{
+        .{ .move = back },
+        .{ .aim = back, .guard = true },
+        .{ .aim = back, .attack = true },
+        .{ .move = back, .roll = true },
+    }) |input| {
+        var g = Game.with(.{ .pos = zero, .face = back.negate() }, area);
+        defer g.deinit();
+        g.clearFoes();
+        for (0..ticksOf(0.1)) |i| {
+            const before = g.face;
+            g.update(if (i == 0) input else .{}, area);
+            const angle = @abs(calc.angleXZ(before, g.face));
+            try std.testing.expect(angle <= hero_motion.turn_rate * tick + 0.00001);
+            try std.testing.expectApproxEqAbs(@as(f32, 1), calc.lengthXZ(g.face), 0.00001);
+            if (i == 0) {
+                try std.testing.expect(angle > 0 and dot(g.face, back) < 0);
+                if (input.moving()) try std.testing.expect(g.pos.z > 0);
+            }
+        }
+        try std.testing.expectEqual(back, g.face);
+    }
 }
 
 test "movement respects analog magnitude and a flask restores health" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.update(.{ .move = v(0.4, 0, 0) }, area);
     try std.testing.expectApproxEqAbs(0.4 * hero_motion.walk_speed * tick, g.pos.x, 0.0001);
-    try std.testing.expectApproxEqAbs(@as(f32, 1), g.face.x, 0.0001);
+    try std.testing.expectApproxEqAbs(@sin(hero_motion.turn_rate * tick), g.face.x, 0.0001);
     const before_run = g.pos.x;
     g.update(.{ .move = v(0.4, 0, 0), .run = true }, area);
     try std.testing.expectApproxEqAbs(0.4 * hero_motion.sprint_speed * tick, g.pos.x - before_run, 0.0001);
@@ -1951,6 +2075,7 @@ test "cycling changes which flask the drink control uses" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.restoreCharacter(.{ .flask_capacity = 2 });
     try std.testing.expectEqual(BeltItem.life, g.traveler.belt.current().?);
     g.traveler.hp = 30;
@@ -1987,6 +2112,7 @@ test "heavy contacts a body's width along the visible overhead sweep once" {
     defer area.destroy();
     for ([_]f32{ -1.5, 0, 1.5 }) |x| {
         var g = duel(area);
+        defer g.deinit();
         g.foes[0] = .spawn(.pib, v(x, 0, -1.3));
         sturdy(&g.foes[0]);
         g.foes[0].state = .recover;
@@ -2001,6 +2127,7 @@ test "a simultaneous hurt or heavy hit cannot erase a parry cue, and a stunned f
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
+    defer g.deinit();
     g.traveler.fragments = tuning(.pib).fragments;
     g.foes[1] = g.foes[0];
     g.foes[1].pos.x = 0.22;
@@ -2012,7 +2139,7 @@ test "a simultaneous hurt or heavy hit cannot erase a parry cue, and a stunned f
     g.foes[0].pos = v(0.05, 0, -1.3);
     g.foes[1].pos = v(-0.05, 0, -1.3);
     g.start(.heavy);
-    g.current.timer = hero_action.heavy_time * 0.41;
+    g.current.timer = hero_action.heavy_time * (1 - heavy_strike.contact) - tick;
     g.update(.{}, area);
     try std.testing.expectEqual(Feedback.parry, g.feel.feedback);
     try std.testing.expect(g.foes[0].hp == 0 and g.foes[1].hp == sturdy_hp - heavy_strike.damage);
@@ -2022,6 +2149,7 @@ test "a foe keeps its last heading when a roll crosses its center" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
+    defer g.deinit();
     g.foes[0] = .spawn(.pib, g.pos);
     g.foes[0].face = v(1, 0, 0);
     g.foes[0].state = .chase;
@@ -2039,6 +2167,7 @@ test "gateposts stop player and enemy strikes while a clear stroke beside a post
         const foe = v(2.10, 0, z);
         for ([_]bool{ false, true }) |heavy| {
             var g = duel(area);
+            defer g.deinit();
             g.pos = hero;
             g.foes[0] = .spawn(.pib, foe);
             g.foes[0].state = .recover;
@@ -2048,6 +2177,7 @@ test "gateposts stop player and enemy strikes while a clear stroke beside a post
             try std.testing.expectEqual(clear, g.foes[0].hp != tuning(.pib).hp);
         }
         var g = duel(area);
+        defer g.deinit();
         g.pos = hero;
         g.foes[0].pos = foe;
         g.foes[0].face = v(-1, 0, 0);
@@ -2061,6 +2191,7 @@ test "a trunk screens an idle foe from aggro and lock-on until the hero steps as
     defer area.destroy();
     const t = area.trees()[0];
     var g = duel(area);
+    defer g.deinit();
     g.pos = v(t.x - 1.5, 0, t.z);
     g.foes[0] = .spawn(.pib, v(t.x + 1.5, 0, t.z));
     g.update(.{ .toggle_lock = true }, area);
@@ -2083,6 +2214,7 @@ test "slimes pursue a stationary opponent around posts and braziers from either 
     }) |pair| {
         for (0..2) |i| {
             var g = duel(area);
+            defer g.deinit();
             g.pos = pair[i];
             g.foes[0] = .spawn(.slime, pair[1 - i]);
             g.foes[0].state = .chase;
@@ -2099,6 +2231,7 @@ test "walk, dodge and impulses stop at arena solids and at the marked platform e
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     const brazier = area.braziers()[0].contact;
     g.pos = v(brazier.x, 0, brazier.z + 1.4);
@@ -2150,6 +2283,7 @@ test "a hero anywhere around a crystal, even pressed against it, can rest there"
     const area = try loadedArena(&w);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     const foot = g.crystals.constSlice()[0].at.site().foot;
     for (0..16) |k| {
         const a = @as(f32, @floatFromInt(k)) * std.math.tau / 16;
@@ -2164,13 +2298,8 @@ test "a hero anywhere around a crystal, even pressed against it, can rest there"
 }
 
 fn lonePib(distance: f32, area: *arena.Arena) Game {
-    var g = Game.with(.{ .pos = zero }, area);
-    const pib_index = area.firstSpawn(.pib).?;
-    for (&g.foes, 0..) |*f, i| if (i != pib_index) {
-        f.hp = 0;
-    };
-    g.foes[pib_index].pos = v(0, 0, -distance);
-    g.foes[pib_index].state = .chase;
+    var g = game_fixture.loneFoe(.pib, distance, area);
+    g.foes[0].state = .chase;
     return g;
 }
 
@@ -2179,7 +2308,8 @@ test "a pib in lunge range crouches, charges along the locked heading and lands 
     defer area.destroy();
     const dash = tuning(.pib).dash.?;
     var g = lonePib(4, area);
-    const i = area.firstSpawn(.pib).?;
+    defer g.deinit();
+    const i = 0;
     g.update(.{}, area);
     try std.testing.expectEqual(FoeState.crouch, g.foes[i].state);
     try std.testing.expectApproxEqAbs(dash.cooldown, g.foes[i].dash_cooldown, tick);
@@ -2195,11 +2325,12 @@ test "a dodged lunge sometimes trips the pib, which then lies still until it get
     const area = try arena.testArena();
     defer area.destroy();
     const dash = tuning(.pib).dash.?;
-    const i = area.firstSpawn(.pib).?;
+    const i = 0;
     var trips: usize = 0;
     var skids: usize = 0;
     for (0..24) |seed| {
         var g = lonePib(4, area);
+        defer g.deinit();
         g.luck = std.Random.DefaultPrng.init(seed);
         g.update(.{}, area);
         advance(&g, ticksOf(dash.tell), .{}, area);
@@ -2232,10 +2363,12 @@ test "a lunge waits out its cooldown before the next charge" {
     defer area.destroy();
     const dash = tuning(.pib).dash.?;
     var g = lonePib(4, area);
-    const i = area.firstSpawn(.pib).?;
+    defer g.deinit();
+    const i = 0;
     g.foes[i].dash_cooldown = 1;
     g.update(.{}, area);
     try std.testing.expectEqual(FoeState.chase, g.foes[i].state);
+    g.deinit();
     g = lonePib(dash.max_range + 0.5, area);
     g.update(.{}, area);
     try std.testing.expectEqual(FoeState.chase, g.foes[i].state);
@@ -2244,14 +2377,16 @@ test "a lunge waits out its cooldown before the next charge" {
 test "a pib winds up inside its trigger range and keeps chasing just beyond it" {
     const area = try arena.testArena();
     defer area.destroy();
-    const pib_index = area.firstSpawn(.pib).?;
+    const pib_index = 0;
     var g = lonePib(1.0, area);
+    defer g.deinit();
     try std.testing.expectEqual(FoeKind.pib, g.foes[pib_index].kind);
     try std.testing.expectEqual(tuning(.pib).hp, g.foes[pib_index].hp);
     g.update(.{}, area);
     try std.testing.expectEqual(FoeState.windup, g.foes[pib_index].state);
     advance(&g, ticksOf(tuning(.pib).blows[0].tell) + 2, .{}, area);
     try std.testing.expectEqual(@as(u16, max_hp - tuning(.pib).blows[0].damage), g.traveler.hp);
+    g.deinit();
     g = lonePib(1.3, area);
     g.update(.{}, area);
     try std.testing.expectEqual(FoeState.chase, g.foes[pib_index].state);
@@ -2265,6 +2400,7 @@ test "each slime winds up at its new range and reaches a retreating hero" {
         const blow = tuning(kind).blows[0];
         const trigger = blow.trigger - margin;
         var g = game_fixture.loneSlime(kind, area);
+        defer g.deinit();
         const foe = &g.foes[0];
         foe.pos = v(0, 0, -trigger);
         foe.state = .chase;
@@ -2281,6 +2417,7 @@ test "a split half cannot be struck again by the swing that split it" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = game_fixture.loneSlime(.slime, area);
+    defer g.deinit();
     const whole: u8 = 40;
     g.foes[0].hp = whole;
     g.foes[0].state = .stagger;
@@ -2309,11 +2446,13 @@ test "a golem picks its slam from afar and its sweep up close" {
     defer area.destroy();
     for ([_]f32{ 4.2, 2.0 }, [_]GolemBlow{ .slam, .sweep }) |distance, blow| {
         var g = loneGolem(distance, area);
+        defer g.deinit();
         g.update(.{}, area);
         try std.testing.expectEqual(FoeState.windup, g.foes[0].state);
         try std.testing.expectEqual(blow.index(), g.foes[0].blow);
     }
     var far = loneGolem(golem_blows.get(.slam).trigger + 0.2, area);
+    defer far.deinit();
     far.update(.{}, area);
     try std.testing.expectEqual(FoeState.chase, far.foes[0].state);
 }
@@ -2322,7 +2461,8 @@ test "the golem lands forward by the end of each attack" {
     const area = try arena.testArena();
     defer area.destroy();
     for (std.enums.values(GolemBlow)) |blow| {
-        const g = golemSwings(blow, v(5, 0, 0), .{}, area);
+        var g = golemSwings(blow, v(5, 0, 0), .{}, area);
+        defer g.deinit();
         try std.testing.expectApproxEqAbs(-golem_swing_distance + blow.move().leap, g.foes[0].pos.z, 0.001);
     }
 }
@@ -2333,6 +2473,7 @@ test "a golem dash closes the gap and only the quick punch deals damage" {
     const dash = tuning(.golem).dash.?;
     const punch = golem_blows.get(.punch);
     var g = loneGolem(dash.max_range, area);
+    defer g.deinit();
     const foe = &g.foes[0];
     g.update(.{}, area);
     try std.testing.expectEqual(FoeState.crouch, foe.state);
@@ -2357,6 +2498,7 @@ test "a golem skips the dash during cooldown and skips the punch when the hero s
     defer area.destroy();
     const dash = tuning(.golem).dash.?;
     var g = loneGolem(dash.min_range, area);
+    defer g.deinit();
     const foe = &g.foes[0];
     foe.dash_cooldown = 2 * tick;
     g.update(.{}, area);
@@ -2382,6 +2524,7 @@ test "a sweep can stop after one hit or cross back once before recovery" {
     var double = false;
     for (0..32) |seed| {
         var g = loneGolem(3, area);
+        defer g.deinit();
         const f = &g.foes[0];
         f.windUp(GolemBlow.sweep.index());
         g.luck = std.Random.DefaultPrng.init(seed);
@@ -2410,6 +2553,7 @@ test "the sweep strikes a hero once, as the arm passes over them" {
     var struck_at: [2]f32 = undefined;
     for ([_]f32{ 1, -1 }, &struck_at) |side, *when| {
         var g = loneGolem(4, area);
+        defer g.deinit();
         const f = &g.foes[0];
         f.face = v(0, 0, 1);
         f.windUp(GolemBlow.sweep.index());
@@ -2434,6 +2578,7 @@ test "a moving golem sheds spaced drops that leave mud on the ground" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneGolem(8, area);
+    defer g.deinit();
     advance(&g, ticksOf(1.25), .{}, area);
     try std.testing.expect(g.fx.next_particle >= 2 and g.fx.next_particle <= 3);
     try std.testing.expect(g.fx.next_stain >= 1);
@@ -2448,11 +2593,14 @@ test "the slam crushes down its lane, a step aside escapes it, and it recharges 
     defer area.destroy();
     const slam = golem_blows.get(.slam);
     var g = golemSwings(.slam, zero, .{}, area);
+    defer g.deinit();
     try std.testing.expectEqual(@as(u16, max_hp - slam.damage), g.traveler.hp);
     try std.testing.expectEqual(FoeState.recover, g.foes[0].state);
-    const aside = golemSwings(.slam, v(-1.2, 0, 0), .{}, area);
+    var aside = golemSwings(.slam, v(-1.2, 0, 0), .{}, area);
+    defer aside.deinit();
     try std.testing.expectEqual(@as(u16, max_hp), aside.traveler.hp);
-    const beyond = golemSwings(.slam, v(0, 0, slam.reach + GolemBlow.slam.move().leap - golem_swing_distance + 0.2), .{}, area);
+    var beyond = golemSwings(.slam, v(0, 0, slam.reach + GolemBlow.slam.move().leap - golem_swing_distance + 0.2), .{}, area);
+    defer beyond.deinit();
     try std.testing.expectEqual(@as(u16, max_hp), beyond.traveler.hp);
     g.traveler.hp = max_hp;
     g.foes[0].dash_cooldown = tuning(.golem).dash.?.cooldown;
@@ -2468,13 +2616,17 @@ test "the sweep catches a hero out at the golem's flank that the whack can't rea
     defer area.destroy();
     const landed = -golem_swing_distance + GolemBlow.sweep.move().leap;
     const flank = v(3, 0, landed + 0.2);
-    const sweep = golemSwings(.sweep, flank, .{}, area);
+    var sweep = golemSwings(.sweep, flank, .{}, area);
+    defer sweep.deinit();
     try std.testing.expectEqual(@as(u16, max_hp - golem_blows.get(.sweep).damage), sweep.traveler.hp);
-    const whack = golemSwings(.whack, flank, .{}, area);
+    var whack = golemSwings(.whack, flank, .{}, area);
+    defer whack.deinit();
     try std.testing.expectEqual(@as(u16, max_hp), whack.traveler.hp);
-    const behind = golemSwings(.sweep, v(3, 0, -golem_swing_distance - 0.2), .{}, area);
+    var behind = golemSwings(.sweep, v(3, 0, -golem_swing_distance - 0.2), .{}, area);
+    defer behind.deinit();
     try std.testing.expectEqual(@as(u16, max_hp), behind.traveler.hp);
-    const front = golemSwings(.whack, v(0, 0, -2.6), .{}, area);
+    var front = golemSwings(.whack, v(0, 0, -2.6), .{}, area);
+    defer front.deinit();
     try std.testing.expectEqual(@as(u16, max_hp - golem_blows.get(.whack).damage), front.traveler.hp);
 }
 
@@ -2482,6 +2634,7 @@ test "a golem tracks a sidestep during the windup and a timed dodge escapes its 
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneGolem(4, area);
+    defer g.deinit();
     g.foes[0].windUp(GolemBlow.slam.index());
     g.pos.x = 1.4;
     const tell = g.foes[0].attack().tell;
@@ -2500,6 +2653,7 @@ test "a roll passes through a committed golem sweep while the arm actually inter
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = loneGolem(4, area);
+    defer g.deinit();
     const foe = &g.foes[0];
     foe.face = v(0, 0, 1);
     foe.windUp(GolemBlow.sweep.index());
@@ -2524,7 +2678,8 @@ test "the overhead golem slam breaks a held guard" {
     const slam = golem_blows.get(.slam);
     const outer_edge = slam.reach + GolemBlow.slam.move().leap - golem_swing_distance + 0.06;
     for ([_]V{ zero, v(0, 0, outer_edge) }) |pos| {
-        const g = golemSwings(.slam, pos, .{ .guard = true, .aim = v(0, 0, -1) }, area);
+        var g = golemSwings(.slam, pos, .{ .guard = true, .aim = v(0, 0, -1) }, area);
+        defer g.deinit();
         try std.testing.expectEqual(@as(u16, max_hp - slam.damage), g.traveler.hp);
         try std.testing.expectEqual(Feedback.break_guard, g.feel.feedback);
     }
@@ -2536,6 +2691,7 @@ test "a light swing reaches the golem's wide body where it would miss a pib" {
     const distance = hero_action.light_reach + light_strike.advance + (tuning(.golem).girth - arena.actor_radius) / 2;
     for ([_]FoeKind{ .golem, .pib }, [_]bool{ true, false }) |kind, hits| {
         var g = loneGolem(distance, area);
+        defer g.deinit();
         g.foes[0] = .spawn(kind, v(0, 0, -distance));
         sturdy(&g.foes[0]);
         g.foes[0].state = .stagger;
@@ -2559,6 +2715,7 @@ test "a sword hit bursts a bloat at impact and its last cloud can kill the hero"
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .pos = zero, .hp = 4 }, area);
+    defer g.deinit();
     g.clearFoes();
     const at = v(0, 0, -1.25);
     g.foes[0] = .spawn(.bloat, at);
@@ -2582,6 +2739,7 @@ test "a bloat popped above the hero's level drops its gas onto the ground below"
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .pos = zero }, area);
+    defer g.deinit();
     g.clearFoes();
     const at = v(0, combat.level_reach + 0.3, -1.25);
     g.foes[0] = .spawn(.bloat, at);
@@ -2603,6 +2761,7 @@ test "a proximity burst poisons nearby foes, chains another sac, and dissipates"
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .pos = zero }, area);
+    defer g.deinit();
     g.clearFoes();
     g.foes[0] = .spawn(.bloat, v(0, 0, -1));
     g.foes[0].pos.y = 0;
@@ -2632,6 +2791,7 @@ test "a traveling bloat leaves a small falling drip behind its path" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .pos = zero }, area);
+    defer g.deinit();
     g.clearFoes();
     g.foes[0] = .spawn(.bloat, v(0, 0, -4));
     const drop = for (0..80) |_| {
@@ -2650,6 +2810,7 @@ test "lock tracks a living foe through strafes, switches in screen order, and re
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .pos = zero }, area);
+    defer g.deinit();
     g.clearFoes();
     const positions = [_]V{ v(-3, 0, -2), v(0, 0, -2), v(3, 0, -2) };
     for (g.foes[0..positions.len], positions) |*f, pos| f.* = .spawn(.slime, pos);
@@ -2676,11 +2837,12 @@ test "locking a high bloat raises the head and keeps a stable horizontal facing 
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1) }, area);
+    defer g.deinit();
     g.clearFoes();
     g.foes[0] = .spawn(.bloat, v(2, 3.4, 0));
     g.update(.{ .toggle_lock = true }, area);
     try std.testing.expectEqual(0, g.lockedFoe());
-    try std.testing.expectEqual(v(1, 0, 0), g.face);
+    try std.testing.expect(g.face.x > 0 and g.face.x < 1);
     const entering = g.motion.look_up;
     try std.testing.expect(entering > 0);
     g.foes[0].pos.x = -arena.actor_radius / 2;
@@ -2700,6 +2862,7 @@ test "attack weight controls forward travel through impact" {
     defer area.destroy();
     for ([_]bool{ false, true }, [_]f32{ light_strike.advance, heavy_strike.advance }) |heavy, distance| {
         var g = Game.with(.{ .pos = zero, .face = v(1, 0, 0) }, area);
+        defer g.deinit();
         g.update(.{ .attack = !heavy, .heavy = heavy, .aim = g.face }, area);
         while (g.current.action != .idle) g.update(.{}, area);
         try std.testing.expectApproxEqAbs(distance, g.pos.x, 0.001);
@@ -2707,18 +2870,58 @@ test "attack weight controls forward travel through impact" {
     }
 }
 
+test "each light strike flows into either follow-up without resetting the weapon or shoulder" {
+    var map = World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    const figure = @import("figure_pose.zig");
+    for ([_]Weapon{ .sword, .mace, .poleaxe, .spear }) |weapon| {
+        for ([_]Action{ .swing, .heavy }) |follow| {
+            var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right = .{ weapon, .empty }, .left = @splat(.empty) } }, area);
+            defer g.deinit();
+            g.start(.swing);
+            var walking = false;
+            while (g.current.timer > tick) game_attack.advanceAction(&g, .{}, &walking, area);
+            const end = figure.heroRig(&g, area);
+            game_attack.advanceAction(&g, .{}, &walking, area);
+            const ready = figure.heroRig(&g, area);
+            g.start(follow);
+            game_attack.advanceAction(&g, .{}, &walking, area);
+            const next = figure.heroRig(&g, area);
+            errdefer std.debug.print("link {s} to {s}\n", .{ @tagName(weapon), @tagName(follow) });
+            for ([_]*const @import("hero.zig").Rig{ &ready, &next }) |rig| {
+                try std.testing.expect(end.point(end.bladePoint(1)).distance(rig.point(rig.bladePoint(1))) < 0.10);
+                try std.testing.expect(end.grip.distance(rig.grip) < 0.04);
+                try std.testing.expect(@abs(end.twist.s - rig.twist.s) < 0.07);
+            }
+            if (weapon.twoHanded()) try std.testing.expect(next.hand.subtract(next.grip).crossProduct(next.axis).length() < 0.002);
+        }
+    }
+}
+
 test "chained light swings alternate forehand and backhand, and a fresh swing is a forehand" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .pos = zero, .face = v(1, 0, 0) }, area);
+    defer g.deinit();
     g.clearFoes();
     g.update(.{ .attack = true, .aim = g.face }, area);
     for ([_]melee.Cut{ .fore, .back, .fore }, 0..) |cut, i| {
         try std.testing.expectEqual(Action.swing, g.current.action);
         try std.testing.expectEqual(cut, g.current.cut);
+        try std.testing.expectEqual(i != 0, g.current.strike_link > 0.95);
         while (g.current.timer > tick) g.update(.{}, area);
+        const pose = @import("figure_pose.zig");
+        const finish = pose.heroStroke(&g, g.actionProgress());
         g.update(.{ .attack = i < 2, .aim = g.face }, area);
+        const resting = pose.heroStroke(&g, g.actionProgress());
+        try std.testing.expect(finish.localEdge(1).distance(resting.localEdge(1)) < 0.06);
+        try std.testing.expect(resting.grip().distance(melee.carry.grip()) > 0.18);
         g.update(.{}, area);
+        const next = pose.heroStroke(&g, g.actionProgress());
+        try std.testing.expect(resting.localEdge(1).distance(next.localEdge(1)) < 0.12);
+        try std.testing.expect(@abs(resting.twist - next.twist) < 0.08);
     }
     try std.testing.expectEqual(Action.idle, g.current.action);
     advance(&g, ticksOf(hero_action.chain_window), .{}, area);
@@ -2732,6 +2935,7 @@ test "a light press early in a swing or just after it still chains the backhand"
     defer area.destroy();
     for ([_]bool{ true, false }) |early| {
         var g = Game.with(.{ .pos = zero, .face = v(1, 0, 0) }, area);
+        defer g.deinit();
         g.clearFoes();
         g.update(.{ .attack = true, .aim = g.face }, area);
         if (early) g.update(.{ .attack = true, .aim = g.face }, area);
@@ -2749,6 +2953,7 @@ test "sprinting spends stamina according to ground covered and exhaustion return
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .pos = zero, .stamina = hero_action.run_cost }, area);
+    defer g.deinit();
     g.clearFoes();
     const run = Input{ .move = v(1, 0, 0), .run = true };
     const half = ticksOf(0.5);
@@ -2768,10 +2973,11 @@ test "sprinting spends stamina according to ground covered and exhaustion return
     try std.testing.expect(!g.traveler.sprint_exhausted and g.traveler.stamina > hero_action.sprint_recovery);
 }
 
-test "locked directional switching skips hidden or opposite targets and preserves free aim" {
+test "locked directional switching skips distant or opposite targets and preserves free aim" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .pos = zero }, area);
+    defer g.deinit();
     g.foes[0].pos = v(0, 0, -3);
     g.foes[1].pos = v(3, 0, -2.5);
     g.foes[2].pos = v(-2, 0, -3);
@@ -2794,6 +3000,7 @@ test "roll launches on input and lands at the requested walking velocity" {
     defer area.destroy();
     for ([_]V{ zero, v(1, 0, 0), v(0, 0, 0.5) }) |exit| {
         var g = Game.with(.{ .pos = zero, .face = v(1, 0, 0) }, area);
+        defer g.deinit();
         g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);
         try std.testing.expect(g.pos.x / tick > 11);
         var last = zero;
@@ -2817,7 +3024,7 @@ test "a roll kicks up every scuff once behind the hero and splashes in shallows"
     for ([_]bool{ false, true }) |wet| {
         if (wet) {
             var cells = terrain.Window.around(0, 0, 6, 6).cells();
-            while (cells.next()) |cell| yard.terrain.water[cell] = terrain.WaterKind.clear.storeShallow();
+            while (cells.next()) |cell| yard.terrain.water.put(cell, terrain.WaterKind.clear.storeShallow());
         }
         try area.load(&yard);
         var g = Game.fresh(area);
@@ -2827,14 +3034,19 @@ test "a roll kicks up every scuff once behind the hero and splashes in shallows"
         var drift: f32 = 0;
         g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);
         while (g.current.action == .roll) {
-            var kicked = false;
+            var kicked: usize = 0;
             for (&g.fx.particles) |*particle| {
                 if (particle.life == 0) continue;
                 try std.testing.expectEqual(wet, particle.kind == .splash);
                 drift += particle.velocity.x;
-                kicked = true;
+                kicked += 1;
             }
-            scuffs += @intFromBool(kicked);
+            if (!wet and kicked != 0) {
+                if (scuffs == 0) try std.testing.expect(kicked >= 15);
+                if (scuffs >= 3) try std.testing.expect(kicked <= 4);
+                if (scuffs == 4) try std.testing.expect(kicked <= 2);
+            }
+            scuffs += @intFromBool(kicked > 0);
             g.fx = .{};
             g.update(.{}, area);
         }
@@ -2852,7 +3064,7 @@ test "a roll off a ledge raises no dust until the hero lands" {
     var yard = World{ .start = .{ .x = 0, .z = 0 } };
     defer yard.deinit();
     var low = terrain.Window.around(6, 0, 5, 4).cells();
-    while (low.next()) |cell| yard.terrain.levels[cell] = -4;
+    while (low.next()) |cell| yard.terrain.levels.put(cell, -4);
     const area = try arena.Arena.create();
     defer area.destroy();
     try area.load(&yard);
@@ -2875,6 +3087,7 @@ test "insufficient stamina pulses once per action press or exhausted sprint atte
     defer area.destroy();
     for ([_]Input{ .{ .attack = true }, .{ .heavy = true }, .{ .roll = true } }) |press| {
         var g = Game.with(.{ .stamina = 0, .rest = 1 }, area);
+        defer g.deinit();
         g.update(press, area);
         try std.testing.expectEqual(Action.idle, g.current.action);
         try std.testing.expectApproxEqAbs(g.traveler.stats.staminaRegen(false) * tick, g.traveler.stamina, 0.0001);
@@ -2884,6 +3097,7 @@ test "insufficient stamina pulses once per action press or exhausted sprint atte
         try std.testing.expect(g.feel.stamina_flash < stamina_flash_time);
     }
     var g = Game.with(.{ .stamina = 0, .rest = 1 }, area);
+    defer g.deinit();
     const run = Input{ .move = v(1, 0, 0), .run = true };
     g.update(run, area);
     try std.testing.expectEqual(stamina_flash_time, g.feel.stamina_flash);
@@ -2899,6 +3113,7 @@ test "a buffered dodge starts when stamina recovers enough to pay for it" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .stamina = hero_action.roll_cost - 0.1, .rest = 1 }, area);
+    defer g.deinit();
     g.clearFoes();
     g.update(.{ .roll = true }, area);
     try std.testing.expectEqual(Action.idle, g.current.action);
@@ -2914,6 +3129,7 @@ test "body separation leaves a mounted hero on the ladder" {
     defer area.destroy();
     try onTerrainMap(area);
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.pos = v(0.25, 0, 1.55);
     g.update(.{ .interact = true }, area);
@@ -2934,6 +3150,7 @@ test "the hero is walled by the cliff, climbs its ladder, drops off its lip and 
     defer area.destroy();
     try onTerrainMap(area);
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.pos = v(3, 0, 0);
     advance(&g, 120, .{ .move = v(0, 0, 1) }, area);
@@ -2972,6 +3189,7 @@ test "ladder traversal needs a mount press and follows reversible up and down in
     const ladder = area.groundMap().ladders.constSlice()[0];
     const heading = v(ladder.dx, 0, ladder.dz);
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.pos = ladder.endpoint(.foot);
     g.face = heading;
@@ -3034,6 +3252,7 @@ test "a bloat holds altitude over the flooded pit and flies straight up a cliff"
     defer area.destroy();
     try onTerrainMap(area);
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.pos = v(3, terrain.step, 6);
     const f = &g.foes[0];
@@ -3063,6 +3282,7 @@ test "a pib climbs the ladder to the hero, a slime takes the ramp, and both walk
     try onTerrainMap(area);
     for ([_]FoeKind{ .pib, .slime }) |kind| {
         var g = Game.fresh(area);
+        defer g.deinit();
         g.clearFoes();
         g.pos = v(0, terrain.step, 6);
         g.foes[0] = .spawn(kind, v(0.25, 0, -1));
@@ -3081,6 +3301,7 @@ test "a pib climbs the ladder to the hero, a slime takes the ramp, and both walk
         try std.testing.expectApproxEqAbs(@as(f32, if (kind == .pib) 0.25 else 6), rose_at.?, 1);
     }
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.pos = v(0, 0, -12);
     g.foes[0] = .spawn(.pib, v(0, 0, -2));

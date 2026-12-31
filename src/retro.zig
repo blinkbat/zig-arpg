@@ -132,6 +132,7 @@ pub const Settings = struct {
     preset: Filter = .original,
     values: Values = .initFill(0),
     multisample: bool = true,
+    force_target: bool = false,
 
     pub fn fromPreset(preset: Filter) Settings {
         var s = Settings{ .preset = preset };
@@ -198,6 +199,7 @@ pub const Settings = struct {
         return s.values.get(effect);
     }
     pub fn active(s: *const Settings) bool {
+        if (s.force_target) return true;
         for (s.values.values) |a| if (a > 0) return true;
         return false;
     }
@@ -228,6 +230,12 @@ pub const Settings = struct {
 
     pub fn projectWorld(s: *const Settings, world: rl.Vector3, camera: rl.Camera3D, size: rl.Vector2) rl.Vector2 {
         return Projector.init(camera, size, s).project(world);
+    }
+
+    pub fn curvePadding(s: *const Settings, size: rl.Vector2) rl.Vector2 {
+        const c = tube.coefficients(s.value(.curve));
+        const span = @max(c.w, @abs(1 + c.z - c.w));
+        return .init(0.5 * size.x * c.x * span / (1 + c.w * c.x), 0.5 * size.y * c.y * span / (1 + c.w * c.y));
     }
 
     pub fn curveProjection(s: *const Settings, pixel: rl.Vector2, w: f32, h: f32) rl.Vector2 {
@@ -335,9 +343,15 @@ const Size = struct {
             if (strength <= to.strength) break std.math.lerp(from.lines, to.lines, (strength - from.strength) / (to.strength - from.strength));
             from = to;
         } else from.lines;
-        const height: i32 = @min(s.height, @as(i32, @intFromFloat(@round(lines))));
+        return s.limitHeight(@intFromFloat(@round(lines)));
+    }
+    fn limitHeight(s: Size, lines: i32) Size {
+        const height = @min(s.height, lines);
         const width = @divTrunc(@as(i64, s.width) * height + @divTrunc(s.height, 2), s.height);
         return .{ .width = @intCast(@max(1, width)), .height = height };
+    }
+    fn scene(s: Size, settings: *const Settings) Size {
+        return s.raster(settings.value(.pixelate));
     }
 };
 
@@ -442,7 +456,7 @@ pub const Screen = struct {
     pub fn prepare(s: *Screen, settings: *const Settings) !void {
         if (!s.title and !settings.active()) return;
         try s.prepareFilm(settings, 0);
-        const size = Size.window().raster(settings.value(.pixelate));
+        const size = Size.window().scene(settings);
         try s.prepareTarget(size, settings.value(.pixelate) == 0);
     }
 
@@ -588,6 +602,17 @@ test "selecting a preset clears old effects; zero sliders restore the direct sce
     s.set(.posterize, 0.25);
     for (0..5) |_| s.set(.posterize, s.value(.posterize) - 0.05);
     try std.testing.expect(s.value(.posterize) == 0 and !s.active());
+}
+
+test "a forced scene target keeps window resolution unless the filter pixelates it" {
+    const settings = Settings{ .force_target = true, .multisample = false };
+    try std.testing.expect(settings.active() and !settings.needsShader());
+    var pixels = settings;
+    pixels.set(.pixelate, pixel_stop.strength);
+    for ([_]Size{ .{ .width = 400, .height = 300 }, .{ .width = 1920, .height = 1080 }, .{ .width = 3840, .height = 2160 } }) |window| {
+        try std.testing.expectEqual(window, window.scene(&settings));
+        try std.testing.expectEqual(window.raster(pixel_stop.strength), window.scene(&pixels));
+    }
 }
 
 test "raster sizes fit the window and preserve target framing" {

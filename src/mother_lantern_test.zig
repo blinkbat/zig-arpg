@@ -54,7 +54,7 @@ const Pit = struct {
     }
 
     fn boss(p: *Pit) *Foe {
-        return for (&p.g.foes) |*f| {
+        return for (p.g.foes) |*f| {
             if (f.kind == .mother_lantern and f.hp != 0) break f;
         } else unreachable;
     }
@@ -182,7 +182,7 @@ test "only the hole stays solid when she lifts her tail" {
         for (0..ticksOf(2.5)) |k| {
             const moving = p.g.bodyRadius();
             p.g.update(.{ .move = inward, .roll = rolling and k % 40 == 0 }, p.area);
-            p.g.traveler.stamina = 100;
+            p.g.traveler.stamina = hero_action.max_stamina;
             const slack = 0.02;
             const girth = @min(moving, p.g.bodyRadius());
             if (calc.distXZ(p.g.pos, f.pos) <= lantern.hole_radius + girth - slack) {
@@ -312,7 +312,7 @@ test "her snap can be parried, her sweep blocked and her stab neither" {
     for ([_]Move{ .snap, .sweep, .stab }) |move| {
         p.face(p.at(0, 2.6));
         p.g.traveler.hp = hero_action.max_hp;
-        p.g.traveler.stamina = 100;
+        p.g.traveler.stamina = hero_action.max_stamina;
         p.g.feel.flash = 0;
         p.g.guard = true;
         p.attack(move);
@@ -579,11 +579,11 @@ test "Blinded cuts sight to arm's length even beside a fire, then lifts" {
     var state = ailments.AilmentState{};
     state.blinded.start(ailments.blindness);
     try std.testing.expectEqual(@as(f32, 1), state.sightLoss());
-    for (0..ticksOf(8)) |_| _ = state.blinded.advance();
+    for (0..ticksOf(ailments.blindness.duration - ailments.blindness_lift)) |_| _ = state.blinded.advance();
     try std.testing.expectApproxEqAbs(@as(f32, 1), state.sightLoss(), 0.01);
-    for (0..ticksOf(0.75)) |_| _ = state.blinded.advance();
+    for (0..ticksOf(ailments.blindness_lift / 2)) |_| _ = state.blinded.advance();
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), state.sightLoss(), 0.02);
-    for (0..ticksOf(0.8)) |_| _ = state.blinded.advance();
+    for (0..ticksOf(ailments.blindness_lift / 2) + 2) |_| _ = state.blinded.advance();
     try std.testing.expectEqual(@as(f32, 0), state.sightLoss());
 
     var map = try map_format.parse("version: 5\nfloor: 36 36\nstart: 0 0\nat: brazier 5 1");
@@ -602,12 +602,18 @@ test "the soft lantern avoids arena rocks and the hero" {
     try p.open(pit ++ "\nat: boulder 3 1 30 1.1");
     defer p.close();
     const f = p.boss();
+    var landed: usize = 0;
     for (0..4 * directions) |i| {
         p.glance(p.at(angleOf(i) / 4, 2.6));
         p.attack(.flash);
         const m = &f.lantern_motion.?;
-        try std.testing.expect(lantern_ai.clearLanding(f, m, m.lay, p.g.pos, p.area) or i % 4 != 0);
+        const clear = lantern_ai.clearLanding(f, m, m.lay, p.g.pos, p.area);
+        for (lantern_ai.lay_spread) |angle| for ([_]f32{ angle, -angle }) |lay| {
+            try std.testing.expect(clear or !lantern_ai.clearLanding(f, m, lay, p.g.pos, p.area));
+        };
+        landed += @intFromBool(clear);
     }
+    try std.testing.expect(landed > 0);
 }
 
 test "Mother Lantern turns to face the far side of her hole without moving it" {
@@ -693,9 +699,12 @@ test "a wound from beyond her leash wakes her and lasts until the grace runs out
     p.g.advanceFoe(f, p.area);
     try std.testing.expectEqual(foe_model.FoeState.chase, f.state);
     try std.testing.expectEqual(wounded, f.hp);
-    for (0..ticksOf(foe_ai.leash_grace) + 1) |_| p.g.advanceFoe(f, p.area);
+    for (0..2) |_| f.weapon_ailments.apply(.poison, &f.indicators);
+    try std.testing.expect(f.weapon_ailments.poison.active());
+    for (0..ticksOf(foe_ai.leash_grace + 0.5)) |_| @import("game_foes.zig").advanceFoes(&p.g, p.area);
     try std.testing.expectEqual(foe_model.FoeState.idle, f.state);
     try std.testing.expectEqual(f.max_hp, f.hp);
+    try std.testing.expect(!f.weapon_ailments.poison.active() and !f.indicators.active());
 }
 
 test "Mother Lantern takes eight heavy blows to stun and one more after each recovery" {
@@ -773,14 +782,32 @@ test "her pose stays continuous and inside projectile bounds through every move"
     };
 }
 
+test "a hit's jolt fades through the start of her next move instead of doubling" {
+    var p: Pit = undefined;
+    try p.open(pit);
+    defer p.close();
+    const f = p.boss();
+    const m = &f.lantern_motion.?;
+    f.state = .chase;
+    for (0..ticksOf(1)) |_| m.follow(f);
+    m.flinch(true);
+    m.follow(f);
+    const glow = m.rig.glow;
+    const feeler = m.rig.feelers[0];
+    p.begin(.jab);
+    m.follow(f);
+    try std.testing.expect(m.rig.glow <= glow);
+    try std.testing.expect(rl.math.vector3Distance(feeler, m.rig.feelers[0]) < 0.2);
+}
+
 fn brood(g: *const Game) usize {
     var count: usize = 0;
-    for (&g.foes) |*f| count += @intFromBool(f.kind == .larva and f.hp != 0);
+    for (g.foes) |*f| count += @intFromBool(f.kind == .larva and f.hp != 0);
     return count;
 }
 
 fn firstLarva(g: *const Game) usize {
-    return for (&g.foes, 0..) |*f, i| {
+    return for (g.foes, 0..) |*f, i| {
         if (f.kind == .larva and f.hp != 0) break i;
     } else unreachable;
 }
@@ -934,14 +961,14 @@ test "a wave climbs out harmless, never passes its cap, and grows once she is fu
     for ([_]bool{ false, true }) |fury| {
         m.fury = fury;
         const wave = m.wave();
-        for (&p.g.foes) |*other| if (other.kind == .larva) {
+        for (p.g.foes) |*other| if (other.kind == .larva) {
             other.* = .spawn(.larva, calc.zero);
             other.hp = 0;
         };
         p.face(p.at(0, 6));
         p.attack(.brood);
         try std.testing.expectEqual(@as(usize, wave.call), brood(&p.g));
-        for (&p.g.foes) |*larva| {
+        for (p.g.foes) |*larva| {
             if (larva.kind != .larva or larva.hp == 0) continue;
             try std.testing.expect(larva.hatch > 0 and larva.buried());
             try std.testing.expect(larva.attack().damage > larva.tune().blows[0].damage);
@@ -1002,7 +1029,7 @@ test "her brood fades in from inside the hole and pays two fragments when slain 
     const fragments = p.g.traveler.fragments;
     p.g.landWeaponHit(index, hero_action.light_strike.hit, 200, larva.ownBody(), v(0, 0, 1), .hit, p.area);
     try std.testing.expect(larva.hp == 0);
-    try std.testing.expectEqual(fragments + 2, p.g.traveler.fragments);
+    try std.testing.expectEqual(fragments + foe_model.summoned_fragments, p.g.traveler.fragments);
 }
 
 test "a rooted hero cannot move or act, each press shortens the root, and it ends by itself" {
@@ -1094,7 +1121,7 @@ test "a roaming larva pays five fragments when slain in combat" {
     const index = firstLarva(&p.g);
     const fragments = p.g.traveler.fragments;
     p.g.landWeaponHit(index, hero_action.light_strike.hit, 200, p.g.foes[index].ownBody(), v(0, 0, 1), .hit, p.area);
-    try std.testing.expectEqual(fragments + 5, p.g.traveler.fragments);
+    try std.testing.expectEqual(fragments + foe_model.tuning(.larva).fragments, p.g.traveler.fragments);
 }
 
 test "a strike aimed at a larva that died with her pays nothing and leaves its collapse alone" {
@@ -1109,7 +1136,7 @@ test "a strike aimed at a larva that died with her pays nothing and leaves its c
     p.g.landWeaponHit(0, hero_action.light_strike.hit, 200, p.boss().ownBody(), v(0, 0, 1), .hit, p.area);
     const slain = larva.slain.?;
     const paid = p.g.traveler.fragments;
-    try std.testing.expect(slain < 0 and paid == before + 350);
+    try std.testing.expect(slain < 0 and paid == before + foe_model.tuning(.mother_lantern).fragments);
     p.g.landWeaponHit(index, hero_action.light_strike.hit, 200, body, v(0, 0, 1), .hit, p.area);
     try std.testing.expectEqual(slain, larva.slain.?);
     try std.testing.expectEqual(paid, p.g.traveler.fragments);
@@ -1121,12 +1148,21 @@ test "a larva killed on its way out of the hole stops climbing, and one still be
     defer p.close();
     p.face(p.at(0, 6));
     p.attack(.brood);
+    const hatching = brood(&p.g);
+    try std.testing.expect(hatching > 0);
     p.boss().hp = 1;
     p.g.landWeaponHit(0, hero_action.light_strike.hit, 200, p.boss().ownBody(), v(0, 0, 1), .hit, p.area);
+    var fallen: usize = 0;
     for (0..ticksOf(2)) |_| {
         p.g.update(.{}, p.area);
-        for (&p.g.foes) |*f| if (f.summoner != null and f.slain != null) try std.testing.expect(f.hatch > 0 and f.bodyShown() == 0 and f.marksShown() == 0);
+        var slain: usize = 0;
+        for (p.g.foes) |*f| if (f.summoner != null and f.slain != null) {
+            slain += 1;
+            try std.testing.expect(f.hatch > 0 and f.bodyShown() == 0 and f.marksShown() == 0);
+        };
+        fallen = @max(fallen, slain);
     }
+    try std.testing.expectEqual(hatching, fallen);
 }
 
 test "at half health she heaves once, then flashes sooner and swaps her tail's side" {
@@ -1169,7 +1205,7 @@ test "when she gives up only her brood dies, and when she dies every larva does"
         p.face(p.at(0, 6));
         p.attack(.brood);
         const before = brood(&p.g);
-        const stray = for (&p.g.foes) |*other| {
+        const stray = for (p.g.foes) |*other| {
             if (other.summoner != null and other.hp != 0) break other;
         } else unreachable;
         stray.pos = p.at(0, foe_ai.leash_radius + 1);
@@ -1179,7 +1215,7 @@ test "when she gives up only her brood dies, and when she dies every larva does"
             f.hp = 1;
             p.g.landWeaponHit(0, hero_action.light_strike.hit, 200, f.ownBody(), v(0, 0, 1), .hit, p.area);
             try std.testing.expectEqual(@as(usize, 0), brood(&p.g));
-            for (&p.g.foes) |*other| if (other.kind == .larva and other.slain != null and other.slain.? < 0) {
+            for (p.g.foes) |*other| if (other.kind == .larva and other.slain != null and other.slain.? < 0) {
                 try std.testing.expectEqual(@as(f32, 1), other.corpseShown());
                 try std.testing.expectEqual(@as(f32, 0), other.marksShown());
             };
@@ -1190,11 +1226,11 @@ test "when she gives up only her brood dies, and when she dies every larva does"
             try std.testing.expectEqual(@as(usize, 1), brood(&p.g));
             try std.testing.expect(before > 1 and !f.lantern_motion.?.fury);
         }
-        const reward: u16 = if (killed) 350 else 0;
+        const reward: u16 = if (killed) foe_model.tuning(.mother_lantern).fragments else 0;
         try std.testing.expectEqual(fragments + reward, p.g.traveler.fragments);
         try std.testing.expect(!p.g.hazards.puddles.constSlice()[0].burns());
         var pibs: usize = 0;
-        for (&p.g.foes) |*other| pibs += @intFromBool(other.kind == .pib and other.hp != 0);
+        for (p.g.foes) |*other| pibs += @intFromBool(other.kind == .pib and other.hp != 0);
         try std.testing.expectEqual(@as(usize, 1), pibs);
     }
 }

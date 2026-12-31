@@ -1,4 +1,3 @@
-const std = @import("std");
 const text_format = @import("text_format.zig");
 const item_facts = @import("item_facts.zig");
 const map_items = @import("map_items.zig");

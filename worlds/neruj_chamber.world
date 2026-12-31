@@ -397,7 +397,7 @@ border: 306 inherit*202 natural*108 inherit*202
 border: 307 inherit*202 natural*108 inherit*202
 border: 308 inherit*202 natural*108 inherit*202
 border: 309 inherit*202 natural*74 inherit*2 natural*32 inherit*202
-at: fungal_warden -4.220007 -4.491768 45 1 seed=12705331 cap=squat spots=dense eyes=small neck=long torso=towering arms=heavy legs=flared
+at: fungal_warden -4.220007 -4.491768 45 1 seed=12705331 boss=159 cap=squat spots=dense eyes=small neck=long torso=towering arms=heavy legs=flared
 at: crystal_spire 5.1189237 -14.195881 85 0.98911417 lean=3.4438941 leanDir=206 seed=876083651 spar.saturation=67
 at: crystal_spire -1.8946459 -16.935223 338 1.2576975 lean=0.23469442 leanDir=305 seed=213500465 spar.saturation=67
 at: crystal_spire -10.927885 -12.650574 243 0.7203459 lean=1.2716727 leanDir=102 seed=3407033264 spar.saturation=67
@@ -471,7 +471,7 @@ at: bellcap 16.348127 22.538265 21.5 0.73000026 lean=0.9390117 leanDir=268 seed=
 at: mushroom_cluster 15.319877 21.96055 90.5 1.1000489 lean=4.7343326 leanDir=166 seed=3225716812
 at: mushroom_cluster 24.235016 14.149677 234 1.2246945 lean=7.5329914 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=16 fungusCap.brightness=108
 at: crystal 11.011803 20.181374 215 seed=1483172786
-at: fog_door 7.826793 11.859718 15 1 w=2.81 top=3.8999999 seed=537175137
+at: fog_door 7.826793 11.859718 15 1 w=2.81 top=3.8999999 seed=537175137 boss=159
 at: bellcap 8.976808 19.63439 134 0.73000026 lean=0.9390117 leanDir=268 seed=1454736180 capShape=pointed capWidth=wide stemShape=stout stemBend=bowed gillDepth=shallow fungusCap.hue=206
 at: bellcap 9.603379 20.354235 344 0.45000017 lean=0.9390117 leanDir=268 seed=1454736180 capShape=natural capWidth=medium stemShape=stout stemBend=bowed gillDepth=medium fungusCap.hue=103
 at: puffballs 6.61216 22.848612 2 0.963801 lean=3.925917 leanDir=12 seed=2324781781

@@ -41,15 +41,7 @@ const Yard = struct {
     }
 
     fn meet(y: *Yard, kind: foes.FoeKind, at: V) *foes.Foe {
-        y.g.resetEncounter();
-        y.g.pos = at;
-        y.g.face = calc.dirXZ(at, calc.zero);
-        y.g.current = .{};
-        y.g.velocity = calc.zero;
-        y.g.feel.flash = 0;
-        y.g.state = .playing;
-        y.g.traveler.stamina = 100;
-        y.heal();
+        fixture.resetDuel(&y.g, at, calc.dirXZ(at, calc.zero));
         const f = &y.g.foes[0];
         f.* = .spawn(kind, calc.zero);
         f.initMotion(y.area);
@@ -67,7 +59,7 @@ const Yard = struct {
     }
 
     fn lost(y: *const Yard) u32 {
-        return @as(u32, hero.max_hp) - y.g.traveler.hp;
+        return fixture.healthLost(&y.g);
     }
 
     fn brawl(y: *Yard, breed: brawler.Breed, at: V) *foes.Foe {
@@ -84,7 +76,7 @@ const Yard = struct {
 
     fn standing(y: *const Yard) usize {
         var n: usize = 0;
-        for (&y.g.foes) |*f| n += @intFromBool(brawler.Breed.of(f.kind) != null and f.hp > 0);
+        for (y.g.foes) |*f| n += @intFromBool(brawler.Breed.of(f.kind) != null and f.hp > 0);
         return n;
     }
 
@@ -153,13 +145,7 @@ test "a brawler's mesh stays on the ground, inside its bounds and near its peers
 
 fn fits(pose: brawler.Pose, mesh: *paper.Mesh) !void {
     brawler.dress(pose, false, mesh);
-    try expect(!mesh.out_of_memory and mesh.vertices.items.len / 3 <= 1200);
-    const box = pose.bounds();
-    var lowest: f32 = 1;
-    for (mesh.vertices.items) |vertex| {
-        try expect(std.math.isFinite(vertex.p.x + vertex.p.y + vertex.p.z) and box.contains(vertex.p));
-        lowest = @min(lowest, vertex.p.y);
-    }
+    const lowest = try fixture.expectMeshFits(mesh, pose.bounds(), 1200);
     try expect(lowest >= 0 and lowest < 0.05 * brawler.physique(pose.breed).scale);
 }
 
@@ -402,10 +388,10 @@ test "Neruj's legs shoulder brawlers aside instead of passing through them" {
             y.heal();
             const away = calc.dirXZ(f.pos, y.g.pos);
             y.g.update(.{ .move = if (circling) calc.dirXZ(calc.zero, calc.leftXZ(away).add(away.scale(0.8 * (3 - calc.distXZ(f.pos, y.g.pos))))) else calc.zero }, y.area);
-            for (&y.g.foes) |*other| landed = landed or (brawler.Breed.of(other.kind) != null and other.landed);
+            for (y.g.foes) |*other| landed = landed or (brawler.Breed.of(other.kind) != null and other.landed);
             if (i % 6 != 0) continue;
             const legs = fungal.Pose.of(f, false, 0).shanks();
-            for (&y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null and other.hp > 0 and other.hatch == 0) {
+            for (y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null and other.hp > 0 and other.hatch == 0) {
                 seen += 1;
                 mesh.vertices.clearRetainingCapacity();
                 brawler.dress(brawler.Pose.of(other, 0), false, &mesh);
@@ -438,7 +424,7 @@ test "a brawler climbing out beside a Neruj of any size has the room it is pushe
             other.* = .spawn(.fungal_oaf, v(0, 0, -out));
             other.initMotion(y.area);
             var blockers = @import("game_bodies.zig").Blockers{ .mode = .solid };
-            game_foes.spaceFoe(&y.g, 1, y.area, &blockers);
+            _ = game_foes.spaceFoe(&y.g, 1, y.area, &blockers);
             try expectEqual(out < room, calc.distXZ(other.pos, v(0, 0, -out)) > 0.001);
         }
     }
@@ -450,7 +436,7 @@ test "Neruj waits out the whole cooldown even if his last brawler falls while he
     const f = y.summon();
     f.recharge = @splat(0);
     f.state = .returning;
-    for (&y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null) game_foes.defeat(&y.g, other, y.area);
+    for (y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null) game_foes.defeat(&y.g, other, y.area);
     warden_ai.muster(f, 0);
     try expectEqual(warden_ai.blow(.summon).cooldown, f.wait(fungal.Move, .summon).*);
     try expect(!f.fungal_motion.?.riled);
@@ -479,7 +465,7 @@ test "Neruj calls no more brawlers until both have fallen, then rages and waits 
     try expectEqual(foe_kind.brawlers.len, y.standing());
     for (0..foe_kind.brawlers.len) |_| {
         try expect(!warden_ai.offered(f, .summon) and !f.fungal_motion.?.riled);
-        for (&y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null and other.hp > 0) {
+        for (y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null and other.hp > 0) {
             game_foes.defeat(&y.g, other, y.area);
             break;
         };
@@ -518,7 +504,7 @@ test "while his brawlers stand Neruj backs away, never follows, spits spores and
         var widest: f32 = 0;
         for (0..ticksOf(60)) |_| {
             y.heal();
-            for (&y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null) {
+            for (y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null) {
                 other.hp = other.max_hp;
             };
             const before = calc.distXZ(f.pos, y.g.pos);
@@ -557,7 +543,7 @@ test "Neruj never calls brawlers through a wall or a fog door" {
             f.windUpMove(fungal.Move, .summon);
             while (f.state == .windup) y.step();
             try expect(y.standing() > 0);
-            for (&y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null and other.hp > 0) try expect(other.pos.z > -0.9);
+            for (y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null and other.hp > 0) try expect(other.pos.z > -0.9);
         }
     }
 }
@@ -570,7 +556,7 @@ test "called brawlers climb out of the ground unhurt, then fight" {
     f.recharge = @splat(60);
     f.windUpMove(fungal.Move, .summon);
     while (y.standing() == 0) y.step();
-    const child = for (&y.g.foes) |*other| {
+    const child = for (y.g.foes) |*other| {
         if (brawler.Breed.of(other.kind) != null) break other;
     } else unreachable;
     try expect(child.bodyShown() == 0 and child.buried());
@@ -594,12 +580,48 @@ test "called brawlers climb out of the ground unhurt, then fight" {
     try expect(y.lost() > 0);
 }
 
+test "a brawler lowers and raises its guard gradually on the way home" {
+    var y = try Yard.open();
+    defer y.close();
+    for (std.enums.values(brawler.Breed)) |breed| {
+        const f = y.meet(breed.kind(), v(0, 0, 8));
+        for (0..ticksOf(0.6)) |_| f.easeRest(f.idleBlend(), f.calmBlend(), f.patrolBlend());
+        try expectEqual(0, f.calmBlend());
+        for ([_]foes.FoeState{ .returning, .idle, .chase }) |state| {
+            const before = f.calmBlend();
+            const hands = brawler.Pose.of(f, 1).rig.hands;
+            f.state = state;
+            for (hands, brawler.Pose.of(f, 1).rig.hands) |a, b| try expect(a.distance(b) < 0.001);
+            f.easeRest(f.idleBlend(), before, f.patrolBlend());
+            try expect(@abs(f.calmBlend() - before) <= 5 * tick + 0.0001);
+            for (0..ticksOf(0.6)) |_| f.easeRest(f.idleBlend(), f.calmBlend(), f.patrolBlend());
+            try expectEqual(@as(f32, if (state == .chase) 0 else 1), f.calmBlend());
+        }
+    }
+}
+
+test "a brawler killed halfway up settles on the ground, and one still buried stays under" {
+    for (std.enums.values(brawler.Breed)) |breed| {
+        var f = foes.Foe.spawn(breed.kind(), calc.zero);
+        f.hatch = 0.6 * f.tune().hatch;
+        const live = brawler.Pose.of(&f, 0);
+        f.hp = 0;
+        f.slain = 0;
+        try expectEqual(live.risen, brawler.Pose.of(&f, 0).risen);
+        f.slain = brawler.corpse_hold;
+        try expectEqual(1, brawler.Pose.of(&f, 0).risen);
+        f.hatch = f.tune().hatch;
+        try expectEqual(0, brawler.Pose.of(&f, 0).risen);
+        try expectEqual(0, f.bodyShown());
+    }
+}
+
 test "brawlers go down with Neruj, and calling more never pays" {
     var y = try Yard.open();
     defer y.close();
     _ = y.summon();
     const before = y.g.traveler.fragments;
-    for (&y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null and other.hp > 0) {
+    for (y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null and other.hp > 0) {
         game_foes.defeat(&y.g, other, y.area);
         break;
     };
@@ -607,7 +629,7 @@ test "brawlers go down with Neruj, and calling more never pays" {
     game_foes.defeat(&y.g, &y.g.foes[0], y.area);
     try expectEqual(0, y.standing());
     for (0..ticksOf(brawler.corpse_hold + 2)) |_| y.step();
-    for (&y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null) try expectEqual(0, other.bodyShown());
+    for (y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null) try expectEqual(0, other.bodyShown());
 }
 
 test "Neruj calls one quick brawler and one slow one" {
@@ -616,7 +638,7 @@ test "Neruj calls one quick brawler and one slow one" {
     for (0..4) |_| {
         _ = y.summon();
         var seen = std.EnumArray(brawler.Breed, usize).initFill(0);
-        for (&y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null and other.hp > 0) {
+        for (y.g.foes) |*other| if (brawler.Breed.of(other.kind) != null and other.hp > 0) {
             seen.getPtr(brawler.Breed.of(other.kind).?).* += 1;
         };
         for (seen.values) |count| try expectEqual(1, count);

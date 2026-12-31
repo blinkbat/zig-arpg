@@ -688,6 +688,7 @@ pub const Runtime = struct {
                         const from = play.hero.face;
                         const towards = calc.directionOrFacing(center.subtract(play.hero.pos), from);
                         run.turn = .{ .from = from, .angle = calc.angleXZ(from, towards) };
+                        play.hero.turn_goal = null;
                     }
                     const turn = &run.turn.?;
                     turn.elapsed += dt;

@@ -36,14 +36,21 @@ pub fn stoneFogInset(box: arena.Block) rl.Vector2 {
     return .init(@max(0, box.w - fog.cell_size), @max(0, box.d - fog.cell_size));
 }
 
-// A stone UV moves the fog texture's origin by twice `fog.uv_origin` to keep U negative.
+// Fog repeats every `fog.whole_span` meters, counted from the tile a stone stands in, so far stones keep their precision.
+const uv_middle: f32 = 0.5;
+
+fn fogTile(at: f32) f32 {
+    return fog.whole_span * @round(at / fog.whole_span);
+}
+
+// Half a tile below zero keeps U negative.
 pub fn stoneUV(x: f32, z: f32, box: arena.Block, sample: [2]u8) rl.Vector2 {
     const inset = stoneFogInset(box);
     const l = box.local(x, z);
     const at = box.world(std.math.clamp(l.x, -inset.x, inset.x), std.math.clamp(l.y, -inset.y, inset.y));
     const steps_u: f32 = @floatFromInt(@as(u16, sample[0]) + 1);
     const steps_v: f32 = @floatFromInt(sample[1]);
-    return rl.Vector2.init(at.x / fog.span - fog.uv_origin - stone_uv_step * steps_u, at.y / fog.span + fog.uv_origin + stone_uv_step * steps_v);
+    return rl.Vector2.init((at.x - fogTile(box.x)) / fog.whole_span - uv_middle - stone_uv_step * steps_u, (at.y - fogTile(box.z)) / fog.whole_span + uv_middle + stone_uv_step * steps_v);
 }
 
 // `stone_uv_glsl` is the shader's copy of this decoder.
@@ -52,18 +59,26 @@ fn unpackStone(uv: rl.Vector2) struct { fog: rl.Vector2, variant: [2]f32 } {
     return .{ .fog = .init(uv.x + stone_uv_step * (variant[0] + 1), uv.y - stone_uv_step * variant[1]), .variant = variant };
 }
 
+fn unpackedFogAt(packed_fog: rl.Vector2, near: rl.Vector2) rl.Vector2 {
+    const at = rl.Vector2.init(packed_fog.x + uv_middle, packed_fog.y - uv_middle).scale(fog.whole_span);
+    return .init(at.x + fogTile(near.x - at.x), at.y + fogTile(near.y - at.y));
+}
+
 pub const stone_uv_glsl = std.fmt.comptimePrint(
-    \\const float stoneStep = {d}, visionOrigin = {d};
+    \\const float stoneStep = {d}, stoneMiddle = {d}, stoneFogSpan = {d};
     \\bool stoneTagged(vec2 uv) {{ return uv.x < 0.0; }}
     \\vec2 stoneVariant(vec2 uv) {{ return floor((vec2(-uv.x - stoneStep, uv.y) + 0.5) / stoneStep); }}
     \\vec2 stoneFog(vec2 uv, vec2 variant) {{ return vec2(uv.x + stoneStep * (variant.x + 1.0), uv.y - stoneStep * variant.y); }}
-    \\vec2 stoneMapUV(vec2 fog) {{ return vec2(fog.x + 2.0 * visionOrigin, fog.y); }}
+    \\vec2 stoneFogAt(vec2 fog, vec2 near) {{
+    \\    vec2 at = vec2(fog.x + stoneMiddle, fog.y - stoneMiddle) * stoneFogSpan;
+    \\    return at + stoneFogSpan * round((near - at) / stoneFogSpan);
+    \\}}
     \\vec2 stoneSampleOf(vec2 variant) {{ return variant / {d:.1}; }}
     \\
-, .{ stone_uv_step, fog.uv_origin, @as(f32, std.math.maxInt(u8)) });
+, .{ stone_uv_step, uv_middle, fog.whole_span, @as(f32, std.math.maxInt(u8)) });
 
 test "a stone's fog point and variation sample pack into one UV and unpack as the shader does" {
-    for ([_]f32{ -35, -31, 31, 35 }) |x| {
+    for ([_]f32{ -505, -129, -35, -31, 31, 35, 127.9, 128.4, 505 }) |x| {
         const box = arena.Block{ .x = x, .z = -x, .w = 0.5, .d = 0.5, .top = 2 };
         for ([_][2]u8{ .{ 0, 0 }, .{ 255, 255 }, .{ 17, 200 } }) |sample| {
             const uv = stoneUV(x, -x, box, sample);
@@ -71,8 +86,9 @@ test "a stone's fog point and variation sample pack into one UV and unpack as th
             const unpacked = unpackStone(uv);
             try std.testing.expectEqual([2]f32{ @floatFromInt(sample[0]), @floatFromInt(sample[1]) }, unpacked.variant);
             try std.testing.expectEqual(wardrobe.unit(sample[0]), unpacked.variant[0] / std.math.maxInt(u8));
-            try std.testing.expectApproxEqAbs(x / fog.span - fog.uv_origin, unpacked.fog.x, 0.0002);
-            try std.testing.expectApproxEqAbs(-x / fog.span + fog.uv_origin, unpacked.fog.y, 0.0002);
+            const at = unpackedFogAt(unpacked.fog, .init(x + 3, 3 - x));
+            try std.testing.expectApproxEqAbs(x, at.x, 0.02);
+            try std.testing.expectApproxEqAbs(-x, at.y, 0.02);
         }
     }
 }

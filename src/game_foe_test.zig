@@ -73,6 +73,55 @@ const tuning = foe_model.tuning;
 const v = V.init;
 const zero = calc.zero;
 
+test "foes turn through a reversal before committing a hop or strike" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .pos = v(0, 0, -0.95) }, area);
+    defer g.deinit();
+    g.clearFoes();
+    for ([_]FoeKind{ .pib, .slime, .slime_half, .slime_quarter, .golem, .larva, .skeleton_warrior, .mimic, .sporeling, .bloat, .regal_slime }) |kind| {
+        var f = Foe.spawn(kind, zero);
+        f.state = .chase;
+        f.warp.wait = 1;
+        f.flight_choice = 1;
+        g.pos.z = if (kind == .bloat) -2.2 else -0.95;
+        const limit = f.tune().steer.rate() * tick;
+        for (0..ticksOf(0.5)) |i| {
+            const before = f.face;
+            game_foes.advanceFoe(&g, &f, area);
+            const angle = @abs(calc.angleXZ(before, f.face));
+            try std.testing.expect(angle <= limit + 0.00001);
+            if (i == 0) try std.testing.expect(angle > 0 and f.face.z > 0);
+            if (f.face.z < -0.96) break;
+            try std.testing.expect(f.state == .chase and f.hop_height == 0);
+        } else return error.FailedToTurn;
+    }
+}
+
+test "a charge turns during its tell and holds its heading after launch" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .pos = v(0, 0, -3) }, area);
+    defer g.deinit();
+    g.clearFoes();
+    for ([_]FoeKind{ .pib, .golem }) |kind| {
+        var f = Foe.spawn(kind, zero);
+        f.state = .chase;
+        g.pos = v(0, 0, -3);
+        for (0..ticksOf(f.tune().dash.?.tell) + 2) |_| {
+            const before = f.face;
+            game_foes.advanceFoe(&g, &f, area);
+            try std.testing.expect(f.state == .crouch or f.state == .dash);
+            try std.testing.expect(@abs(calc.angleXZ(before, f.face)) <= f.tune().steer.rate() * tick + 0.00001);
+            if (f.state == .dash) break;
+        } else return error.FailedToLaunch;
+        try std.testing.expectEqual(v(0, 0, -1), f.face);
+        g.pos = v(3, 0, 0);
+        game_foes.advanceFoe(&g, &f, area);
+        try std.testing.expectEqual(v(0, 0, -1), f.face);
+    }
+}
+
 test "foe trails retain the full slam after wraparound without reserving history for flies" {
     var foe = Foe.spawn(.golem, zero);
     foe.windUp(GolemBlow.slam.index());
@@ -217,6 +266,10 @@ test "ranged hits drip hemolymph from the contacted centipede segment" {
             g.firebolts = .{};
             g.firebolts.appendAssumeCapacity(.{ .flight = flight, .damage = 1 });
             game_projectiles.advanceFirebolts(&g, area, true);
+            try std.testing.expectEqual(hp, f.hp);
+            try std.testing.expect(g.firebolts.constSlice()[0].flight.distance < 0.1);
+            game_projectiles.advanceFirebolts(&g, area, true);
+            try std.testing.expectApproxEqAbs(@as(f32, 0.1), g.firebolts.constSlice()[0].flight.distance, 0.001);
         } else {
             g.shots = .{};
             g.shots.appendAssumeCapacity(.{ .flight = flight, .shot = &quick_shot });
@@ -279,8 +332,8 @@ test "flying junkyard dogs drift over a pond without changing altitude" {
     defer map.deinit();
     var cells = terrain.Window.around(5, 0, 2, 2).cells();
     while (cells.next()) |cell| {
-        map.terrain.levels[cell] = -1;
-        map.terrain.water[cell] = 0;
+        map.terrain.levels.put(cell, -1);
+        map.terrain.water.put(cell, 0);
     }
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -321,13 +374,15 @@ test "a wanderer checks the final slot and ignores a fallen blocker in the same 
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game{};
+    defer g.deinit();
+    g.holdFoes(0);
     const walker = &g.foes[0];
     walker.* = .spawn(.pib, zero);
     const goal = v(0, 0, 1);
     walker.wander.goal = goal;
     const blocker = &g.foes[foe_slots - 1];
     blocker.* = .spawn(.pib, v(0, 0, 0.2));
-    var peers = foe_ai.Peers{ .slots = &g.foes };
+    var peers = foe_ai.Peers{ .slots = g.foes };
     game_foes.wander(walker, area, &peers);
     try std.testing.expect(walker.wander.goal == null and walker.pos.z == 0);
     blocker.hp = 0;
@@ -336,22 +391,108 @@ test "a wanderer checks the final slot and ignores a fallen blocker in the same 
     try std.testing.expect(walker.pos.z > 0);
 }
 
+test "a crowd reserves room for every slime quarter" {
+    var map = world_file.World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game{};
+    defer g.deinit();
+    const spawns: [foe_slots / FoeKind.slime.slotsNeeded() + 1]arena.Spawn = @splat(.{ .kind = .slime, .pos = zero });
+    g.placeFoes(&spawns, area);
+    try std.testing.expect(g.foes.len >= arena.spawnSlotsNeeded(&spawns));
+    try std.testing.expectEqual(g.foes.len, g.foe_trails.len);
+}
+
+test "a poison split beyond a healer's cached peers takes its turn in the same tick" {
+    var map = world_file.World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game{ .pos = v(0, 0, 4) };
+    defer g.deinit();
+    g.placeFoes(&.{
+        .{ .kind = .regal_slime, .pos = v(-8, 0, 0), .ai = .idle_neutral },
+        .{ .kind = .slime, .pos = zero },
+    }, area);
+    const slime = &g.foes[1];
+    slime.hp = slime.max_hp / 2;
+    slime.weapon_ailments.poison.start(.{ .per_second = 3, .duration = 8 });
+    slime.weapon_ailments.poison.debt.owed = sim_time.ticks_per_second - 1;
+    game_foes.advanceFoes(&g, area);
+    try std.testing.expectEqual(.slime_half, g.foes[2].kind);
+    try std.testing.expectEqual(game_foes.split_reel - tick, g.foes[2].timer);
+}
+
 test "Mother Lantern extends a cached peer range when her brood fills a later slot" {
     var map = world_file.World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game{ .pos = v(0, 0, 4) };
+    defer g.deinit();
+    g.holdFoes(0);
     const mother = &g.foes[0];
     mother.* = .spawn(.mother_lantern, zero);
     mother.initMotion(area);
     mother.lantern_motion.?.brood_due = tick / 2;
     for (1..foe_slots - 1) |i| g.pending_foes.set(i);
-    var peers = foe_ai.Peers{ .slots = &g.foes };
+    var peers = foe_ai.Peers{ .slots = g.foes };
     try std.testing.expectEqual(@as(usize, 1), peers.occupied().len);
     game_foes.stepFoe(&g, mother, area, &peers);
     try std.testing.expect(g.foes[foe_slots - 1].summoner != null);
     try std.testing.expectEqual(@as(usize, foe_slots), peers.occupied().len);
+}
+
+test "a regal slime poisoned to death at any depth of its warp surfaces as a corpse" {
+    var map = world_file.World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    const Warp = @import("slime.zig").Warp;
+    for ([_]f32{ 0.8 * Warp.windup, Warp.windup + Warp.under / 2, Warp.windup + Warp.under + 0.2 * Warp.rise }) |moment| {
+        var g = game_fixture.loneFoe(.regal_slime, 2.4, area);
+        defer g.deinit();
+        const f = &g.foes[0];
+        f.state = .chase;
+        for (0..ticksOf(moment)) |_| g.update(.{}, area);
+        try std.testing.expect(f.warp.active() and f.sink() > 0);
+        f.hp = 1;
+        f.weapon_ailments.poison.start(.{ .per_second = 3, .duration = 8 });
+        f.weapon_ailments.poison.debt.owed = sim_time.ticks_per_second - 1;
+        g.update(.{}, area);
+        try std.testing.expect(f.hp == 0 and f.slain != null);
+        var sink = f.sink();
+        while (sink > 0) {
+            g.update(.{}, area);
+            try std.testing.expect(f.sink() < sink and f.corpseShown() == 1);
+            sink = f.sink();
+        }
+        try std.testing.expectEqual(1, f.bodyShown());
+    }
+}
+
+test "a mimic poisoned to death after closing stays a shut chest" {
+    var map = world_file.World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    const Pose = @import("mimic.zig").Pose;
+    var g = game_fixture.loneFoe(.mimic, 12, area);
+    defer g.deinit();
+    const f = &g.foes[0];
+    try std.testing.expect(f.disguised());
+    var last = Pose.of(f, g.time);
+    f.hp = 1;
+    f.weapon_ailments.poison.start(.{ .per_second = 3, .duration = 8 });
+    for (0..ticksOf(1.2)) |_| {
+        g.update(.{}, area);
+        const now = Pose.of(f, g.time);
+        try std.testing.expect(now.reveal == 0 and now.unfurl == 0 and now.scale == last.scale);
+        try std.testing.expect(@abs(now.peek - last.peek) < 0.25);
+        last = now;
+    }
+    try std.testing.expect(f.hp == 0 and f.slain != null);
 }
 
 test "a brood born beyond a healer's cached peers takes its turn in the same tick" {
@@ -360,6 +501,8 @@ test "a brood born beyond a healer's cached peers takes its turn in the same tic
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game{ .pos = v(0, 0, 4) };
+    defer g.deinit();
+    g.holdFoes(0);
     g.foes[0] = .spawn(.regal_slime, v(-8, 0, 0));
     g.foes[0].ai = .idle_neutral;
     const mother = &g.foes[1];
@@ -552,6 +695,25 @@ test "a returning centipede burrows to rest without healing or using a charge" {
     try std.testing.expect(c.burrow == .breaching and f.state == .chase);
 }
 
+test "a stagger on a surfacing centipede plays out while it rises" {
+    var map = world_file.World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.pos = v(8, 0, 8);
+    var f = Foe.spawn(.twinned_centipede, zero);
+    f.centipede_motion = .init(&f, area);
+    const c = &f.centipede_motion.?;
+    c.enter(.rising);
+    f.state = .chase;
+    f.staggerFromHit(f.max_hp);
+    try std.testing.expectEqual(.stagger, f.state);
+    for (0..ticksOf(stagger_time) + 1) |_| game_foes.advanceFoe(&g, &f, area);
+    try std.testing.expect(c.burrow == .rising and f.state == .chase);
+}
+
 test "twinned centipede waits buried, erupts under a close hero and surfaces into reach" {
     var yard = try map_format.parse(burrow_yard);
     defer yard.deinit();
@@ -716,6 +878,7 @@ test "a slain twinned centipede splits and both halves crawl apart before curlin
     const area = try loadedArena(&yard);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.pos = v(9, 0, 9);
     const f = &g.foes[0];
     f.centipede_motion = Centipede.init(f, area);
@@ -755,6 +918,7 @@ test "a bleeding wound drains its full dose within seconds in pulsing spurts" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     const bleed = Centipede.blows.get(.bite).bleed.?;
     game_harm.receiveHit(&g, null, .{ .damage = 0, .away = v(1, 0, 0), .crushing = true, .afflictions = .{ .bleed = bleed } }, area);
@@ -776,6 +940,7 @@ test "spines stop at solid cover and remain spent after contact" {
     defer area.destroy();
     const gate = area.gates()[0];
     var g = Game.with(.{ .pos = v(arena.pillar_x, gate.y, gate.z + 1.5) }, area);
+    defer g.deinit();
     g.clearFoes();
     g.spines.appendAssumeCapacity(.{ .flight = .{ .tip = v(g.pos.x, g.pos.y + torso_y, gate.z - 1.5), .dir = v(0, 0, 1) } });
     for (0..ticksOf(spine_blow.reach / Spine.speed + Spine.vanish)) |_| game_projectiles.advanceSpines(&g, g.pos, area, true);
@@ -798,6 +963,7 @@ test "a thrusting spitter cannot launch from the far side of a thin wall" {
     const area = try loadedArena(&yard);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     var foe = Foe.spawn(.spine_spitter, v(0, 0, -0.56));
     foe.state = .recover;
     foe.timer = foe.attack().recover;
@@ -814,6 +980,7 @@ test "the spitter paints a fading trail as it crawls and fades after the shell s
     const area = try loadedArena(&yard);
     defer area.destroy();
     var g = Game.with(.{ .pos = v(0, 0, 10) }, area);
+    defer g.deinit();
     const f = &g.foes[0];
     f.* = .spawn(.spine_spitter, zero);
     f.state = .chase;
@@ -847,6 +1014,7 @@ test "a brief escape resets the leash timer and a sustained escape sends foes ho
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     for ([_]FoeKind{ .pib, .slime, .golem, .bloat }) |kind| {
         var foe = Foe.spawn(kind, zero);
         foe.hp = 1;
@@ -879,6 +1047,7 @@ test "attack-moving home acquires beyond melee range, pursues, fights and resume
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     var foe = Foe.spawn(.slime, zero);
     foe.pos.x = leash_radius + 1;
     foe.state = .returning;
@@ -936,6 +1105,7 @@ test "a foe that gives up on getting home still spots the hero where it stopped"
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     var foe = Foe.spawn(.pib, zero);
     foe.pos.x = leash_radius * 2;
     foe.state = .returning;
@@ -955,6 +1125,7 @@ test "a bloat that gives up on getting home keeps its cruise height above the gr
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.pos = v(-leash_radius * 2, 0, 0);
     var foe = Foe.spawn(.bloat, zero);
     const cruise = foe.pos.y;
@@ -1023,11 +1194,11 @@ test "a Mother Lantern giving up leaves a neighbor's brood alive" {
             return n;
         }
     };
-    const kept = Brood.living(&g.foes, 1);
-    try std.testing.expect(kept > 0 and Brood.living(&g.foes, 0) > 0);
+    const kept = Brood.living(g.foes, 1);
+    try std.testing.expect(kept > 0 and Brood.living(g.foes, 0) > 0);
     game_foes.forsake(&g, &g.foes[0], false, area);
-    try std.testing.expectEqual(0, Brood.living(&g.foes, 0));
-    try std.testing.expectEqual(kept, Brood.living(&g.foes, 1));
+    try std.testing.expectEqual(0, Brood.living(g.foes, 0));
+    try std.testing.expectEqual(kept, Brood.living(g.foes, 1));
 }
 
 test "bloat gas settles on the bridge when the burst is above the deck" {
@@ -1062,7 +1233,7 @@ test "body classification follows initialized motion for every foe kind" {
         const single = !tower and f.centipede_motion == null;
         try std.testing.expectEqual(tower, f.towering());
         try std.testing.expectEqual(single, f.single());
-        try std.testing.expectEqual(!single or f.tune().gait == .anchored, game_foes.jointedBody(&f));
+        try std.testing.expectEqual(!single or f.tune().gait == .anchored, f.jointed());
     }
 }
 
@@ -1074,6 +1245,7 @@ test "foe spacing follows the scaled Toad in either slot order" {
     for (0..2) |i| {
         var g = Game{ .pos = v(8, 0, 8) };
         defer g.deinit();
+        g.holdFoes(0);
         const toad = &g.foes[i];
         const pib = &g.foes[1 - i];
         toad.* = .spawn(.great_twinned_toad, zero);
@@ -1082,7 +1254,7 @@ test "foe spacing follows the scaled Toad in either slot order" {
         const spacing = foeSpacing(toad.girth(), pib.girth());
         try std.testing.expect(pib.pos.x < spacing);
         var blockers = Blockers{ .mode = .solid };
-        game_foes.spaceFoe(&g, 1, area, &blockers);
+        _ = game_foes.spaceFoe(&g, 1, area, &blockers);
         try std.testing.expectApproxEqAbs(spacing, distXZ(toad.pos, pib.pos), 0.0001);
     }
 }
@@ -1194,6 +1366,7 @@ test "a slain foe fades out, and a split takes a faded slot before its body" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.foes[0] = Foe.spawn(.pib, v(3, 0, 3));
     g.foes[2] = Foe.spawn(.slime, v(-3, 0, 3));
@@ -1236,6 +1409,7 @@ test "a body slain in the air or on a ladder falls to the ground and keeps the k
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.foes[0] = Foe.spawn(.pib, v(3, 1.5, 3));
     g.foes[0].climb = .{ .ladder = 0, .t = 0.5, .up = true };
@@ -1245,4 +1419,213 @@ test "a body slain in the air or on a ladder falls to the ground and keeps the k
     advance(&g, ticksOf(g.foes[0].corpseHold()), .{}, area);
     try std.testing.expectApproxEqAbs(area.groundMap().top(g.foes[0].pos.x, g.foes[0].pos.z), g.foes[0].pos.y, 1e-3);
     try std.testing.expect(g.foes[0].pos.x > 3.2);
+}
+
+test "a slime keeps hopping while it turns round" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .pos = v(0, 0, -5) }, area);
+    defer g.deinit();
+    g.clearFoes();
+    for ([_]FoeKind{ .slime, .slime_half, .slime_quarter }) |kind| for ([_]f32{ -5, -1 }) |distance| {
+        var f = Foe.spawn(kind, zero);
+        f.state = .chase;
+        f.stride = std.math.pi / 2.0;
+        g.pos.z = distance;
+        const step = f.tune().cadence * tick;
+        while (f.face.z > 0.5) {
+            const before = f.stride;
+            game_foes.advanceFoe(&g, &f, area);
+            try std.testing.expectApproxEqAbs(step, f.stride - before, 0.0001);
+        }
+    };
+}
+
+const Perch = struct {
+    g: Game,
+    area: *arena.Arena,
+
+    const Kind = enum { ledge, walls, island, open };
+
+    fn init(kind: Kind, foe: FoeKind, distance: f32) !Perch {
+        var map = world_file.World{ .floor_w = 80, .floor_d = 80 };
+        defer map.deinit();
+        switch (kind) {
+            .ledge => arena.terrain.paint(&map, -3, 3, -3, 3, 1),
+            .walls => for ([_]f32{ 0, 90 }) |yaw| for ([_]f32{ -2, 2 }) |side| {
+                _ = try map.add(.{ .kind = .wall, .x = if (yaw == 0) 0 else side, .z = if (yaw == 0) side else 0, .yaw = yaw, .shape = .{ .w = 5, .d = 0.45, .top = 2 } });
+            },
+            .island => {
+                var cells = arena.terrain.Window.around(0, 0, 4, 4).cells();
+                while (cells.next()) |cell| {
+                    const x, const z = arena.terrain.center(cell);
+                    if (@max(@abs(x), @abs(z)) < 2) continue;
+                    map.terrain.levels.put(cell, -1);
+                    map.terrain.water.put(cell, arena.terrain.WaterKind.clear.store(0));
+                }
+            },
+            .open => {},
+        }
+        const area = try loadedArena(&map);
+        errdefer area.destroy();
+        var g = Game.with(.{ .pos = area.walkingPoint(zero) }, area);
+        g.clearFoes();
+        g.foes[0] = .spawn(foe, area.walkingPoint(v(0, 0, distance)));
+        g.foes[0].initMotion(area);
+        g.foes[0].ai = .idle;
+        g.foes[0].face = v(0, 0, -1);
+        g.foes[0].restartPursuit(.chase);
+        return .{ .g = g, .area = area };
+    }
+
+    fn deinit(p: *Perch) void {
+        p.g.deinit();
+        p.area.destroy();
+    }
+
+    fn shoot(p: *Perch) void {
+        const f = &p.g.foes[0];
+        game_projectiles.landShot(&p.g, .{ .index = 0, .contact = .{ .fraction = 0, .body = f.ownBody() } }, light_strike.hit, 1, calc.dirXZ(p.g.pos, f.pos), .hit, p.area);
+    }
+
+    fn run(p: *Perch, seconds: f32) void {
+        for (0..ticksOf(seconds)) |_| {
+            p.area.startPursuits();
+            game_foes.advanceFoes(&p.g, p.area);
+            game_foes.settleFoes(&p.g, p.area);
+        }
+    }
+
+    fn gap(p: *const Perch) f32 {
+        return distXZ(p.g.foes[0].pos, p.g.pos);
+    }
+};
+
+test "a shot from out of reach sends every walking foe running inside its territory, then it turns to watch" {
+    for (std.enums.values(FoeKind)) |kind| {
+        switch (kind) {
+            .bloat, .twinned_centipede, .mother_lantern, .corruptor, .quayside_scavenger => continue,
+            else => {},
+        }
+        var p = try Perch.init(.ledge, kind, 8);
+        defer p.deinit();
+        const f = &p.g.foes[0];
+        p.run(1);
+        const before = p.gap();
+        p.shoot();
+        var fled = false;
+        for (0..240) |_| {
+            p.run(0.1);
+            if (f.state == .fleeing) fled = true else if (fled) break;
+            try std.testing.expect(distXZ(f.pos, f.home) <= leash_radius + 0.5);
+        }
+        errdefer std.debug.print("{s}: {s} from {d:.2} to {d:.2}\n", .{ @tagName(kind), @tagName(f.state), before, p.gap() });
+        try std.testing.expect(fled and f.state != .fleeing);
+        try std.testing.expect(p.gap() > before + 6);
+    }
+}
+
+test "a cornered or fled foe faces the hero it cannot reach" {
+    var p = try Perch.init(.ledge, .pib, 8);
+    defer p.deinit();
+    const f = &p.g.foes[0];
+    p.shoot();
+    p.run(0.5);
+    try std.testing.expectEqual(.fleeing, f.state);
+    try std.testing.expect(calc.dotXZ(f.face, calc.dirXZ(f.pos, p.g.pos)) < 0);
+    for (0..240) |_| {
+        p.run(0.1);
+        if (f.state != .fleeing) break;
+    }
+    p.run(1.5);
+    try std.testing.expectEqual(.chase, f.state);
+    try std.testing.expect(calc.dotXZ(f.face, calc.dirXZ(f.pos, p.g.pos)) > 0.95);
+}
+
+test "a shot scatters a foe walled off from the hero but only angers one with a way in" {
+    for ([_]Perch.Kind{ .walls, .open }) |kind| {
+        var p = try Perch.init(kind, .pib, 5);
+        defer p.deinit();
+        const before = p.gap();
+        p.shoot();
+        p.run(1.5);
+        const f = &p.g.foes[0];
+        if (kind == .walls) {
+            try std.testing.expectEqual(.fleeing, f.state);
+            try std.testing.expect(p.gap() > before + 1);
+        } else {
+            try std.testing.expect(f.state != .fleeing and p.gap() < before - 1);
+        }
+    }
+}
+
+test "a stranded foe waits until a shot lands, and one that can shoot back stands its ground" {
+    var calm = try Perch.init(.island, .pib, 7);
+    defer calm.deinit();
+    calm.run(2);
+    try std.testing.expectEqual(.chase, calm.g.foes[0].state);
+
+    var answer = try Perch.init(.island, .spine_spitter, 5);
+    defer answer.deinit();
+    answer.shoot();
+    for (0..40) |_| {
+        answer.run(0.05);
+        try std.testing.expect(answer.g.foes[0].state != .fleeing);
+    }
+    try std.testing.expect(!answer.g.foes[0].sniped);
+}
+
+test "a foe that turns for home forgets the shot that would have scattered it" {
+    var p = try Perch.init(.island, .pib, 5);
+    defer p.deinit();
+    const f = &p.g.foes[0];
+    p.shoot();
+    p.run(0.5);
+    try std.testing.expectEqual(.fleeing, f.state);
+    p.g.pos = offset(p.g.pos, v(1, 0, 0), leash_radius + 6);
+    f.outside_time = leash_grace;
+    f.hp = f.tune().hp;
+    p.shoot();
+    for (0..240) |_| {
+        p.run(0.1);
+        if (f.state == .idle) break;
+    }
+    try std.testing.expectEqual(.idle, f.state);
+    p.g.pos = p.area.walkingPoint(v(0, 0, 1.6));
+    f.face = calc.dirXZ(f.pos, p.g.pos);
+    f.dash_cooldown = 60;
+    for (0..20) |_| {
+        p.run(0.1);
+        try std.testing.expectEqual(.chase, f.state);
+    }
+}
+
+test "a fleeing foe turns on the hero as soon as the way is clear" {
+    var p = try Perch.init(.ledge, .pib, 8);
+    defer p.deinit();
+    p.shoot();
+    p.run(0.5);
+    const f = &p.g.foes[0];
+    try std.testing.expectEqual(.fleeing, f.state);
+    p.g.pos = p.area.walkingPoint(offset(f.pos, v(1, 0, 0), 4));
+    p.run(2 * tick);
+    try std.testing.expect(f.state != .fleeing);
+}
+
+test "a real arrow from a ledge scatters the foe below" {
+    var p = try Perch.init(.ledge, .golem, 9);
+    defer p.deinit();
+    const f = &p.g.foes[0];
+    p.g.pos = p.area.walkingPoint(v(0, 0, 2.4));
+    p.g.face = v(0, 0, 1);
+    p.g.traveler.arrows = 1;
+    const hp = f.hp;
+    const mark = f.pos.add(v(0, 0.8, 0));
+    const from = combat.torso(p.g.pos);
+    p.g.shots.appendAssumeCapacity(.{ .flight = .{ .tip = from, .dir = mark.subtract(from).normalize() }, .shot = &hero_action.charged_shot });
+    for (0..ticksOf(1)) |_| game_projectiles.advanceArrows(&p.g, p.area, true);
+    try std.testing.expect(f.hp < hp and f.sniped);
+    const before = p.gap();
+    p.run(3);
+    try std.testing.expect(p.gap() > before + 1);
 }

@@ -104,38 +104,24 @@ fn fungalStride(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: 
     try frames.save(name);
 }
 
-const devourer_windup = [_]f32{ 0.565, 0.965 };
-const devourer_recovery = [_]f32{ 0.125, 0.4375, 0.70, 0.87 };
+fn fungalTurns(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena, name: []const u8, height: f32, field: f32) !void {
+    const foe = &g.foes[0];
+    const face = foe.face;
+    defer foe.face = face;
+    var turns = capture_image.Sheet.init(4, 4, 480, 480);
+    defer turns.deinit();
+    for ([_]V{ v(0, 0, 1), v(1, 0, 0), v(0, 0, -1), v(-1, 0, 0) }, 0..) |way, i| {
+        foe.face = way;
+        try sceneTile(&turns, i, renderer, g, lookFrom(v(0, 8.4, 6.4), v(0, height, 0), field), vision.noon, 0.4, looks, area);
+    }
+    try turns.save(name);
+}
 
 fn advanceSwallow(g: *sim.Game, foe: *const foe_model.Foe, elapsed: *usize, moment: f32, area: *arena.Arena) !void {
     const blow = foe.attack();
     const hold = foe.holdOf().?;
     advanceTo(g, elapsed, blow.tell + moment * blow.recover, area);
     if (foe.state != .recover or foe.blow != hold.blow or (g.grabber() == foe) != (moment < hold.let_go)) return error.UnexpectedSwallow;
-}
-
-test "devourer capture samples the hold and release and refuses a missed grab" {
-    var map = try map_bundle.loadBundled(map_bundle.devourer_fixture);
-    defer map.deinit();
-    const area = try arena.Arena.loaded(&map);
-    defer area.destroy();
-    for ([_]bool{ false, true }) |miss| {
-        var g = shot_scene.freshScene(area, true);
-        defer g.deinit();
-        const foe = try shot_scene.placeSoloFoe(&g, .fungal_devourer, area);
-        g.traveler.tips.skipPausing();
-        g.pos = v(0, 0, if (miss) 5 else 2.5);
-        foe.face = v(0, 0, 1);
-        foe.windUpMove(@import("fungal_devourer.zig").Move, .swallow);
-        var elapsed: usize = 0;
-        for (devourer_windup) |moment| advanceTo(&g, &elapsed, moment * foe.attack().tell, area);
-        if (miss) {
-            try std.testing.expectError(error.UnexpectedSwallow, advanceSwallow(&g, foe, &elapsed, devourer_recovery[0], area));
-        } else {
-            for (devourer_recovery) |moment| try advanceSwallow(&g, foe, &elapsed, moment, area);
-            try std.testing.expect(g.grabber() == null and foe.grabLanded());
-        }
-    }
 }
 
 pub fn captureDevourer(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -145,47 +131,42 @@ pub fn captureDevourer(renderer: *lighting.Renderer, looks: Looks, area: *arena.
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    const foe = try shot_scene.placeSoloFoe(&g, .fungal_devourer, area);
+    var foe = try shot_scene.placeSoloFoe(&g, .fungal_devourer, area);
     g.traveler.tips.skipPausing();
     g.pos = v(1.6, 0, 2.6);
     g.face = calc.dirXZ(g.pos, foe.pos);
     foe.face = g.face.negate();
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "fungal-devourer-play.png");
-    try fungalStride(renderer, &g, looks, area, "fungal-devourer-stride.png", 1.56);
+    try fungalStride(renderer, &g, looks, area, "fungal-devourer-stride.png", 1.28);
     try shot_scene.saveSceneAt(renderer, &g, cameraFor(&g), vision.midnight, 0, looks, area, "fungal-devourer-night.png");
-    const focus = v(0, 1.56, 0);
+    const focus = v(0, 1.28, 0);
     const close = lookFrom(focus.add(v(2.5, 2.17, 5.6)), focus, 3.92);
-    var turns = capture_image.Sheet.init(4, 4, 480, 480);
-    defer turns.deinit();
-    for ([_]V{ v(0, 0, 1), v(1, 0, 0), v(0, 0, -1), v(-1, 0, 0) }, 0..) |face, i| {
-        foe.face = face;
-        try sceneTile(&turns, i, renderer, &g, lookFrom(v(0, 8.4, 6.4), focus, 4.15), vision.noon, 0.4, looks, area);
-    }
-    try turns.save("fungal-devourer-turns.png");
+    try fungalTurns(renderer, &g, looks, area, "fungal-devourer-turns.png", focus.y, 4.15);
     foe.face = v(0, 0, 1);
     g.pos = v(-4, 0, 1);
     try saveScene(renderer, &g, close, looks, area, "fungal-devourer-close.png");
-    foe.windUpMove(devourer.Move, .inhale);
-    foe.setWindupProgress(0.6);
-    try saveScene(renderer, &g, close, looks, area, "fungal-devourer-inhale.png");
-    g.pos = v(0, 0, 3);
-    try saveScene(renderer, &g, cameraFor(&g), looks, area, "fungal-devourer-inhale-play.png");
-    g.pos = v(0, 0, 2.5);
-    g.face = v(0, 0, -1);
-    foe.windUpMove(devourer.Move, .swallow);
-    var frames = capture_image.Sheet.init(devourer_windup.len + devourer_recovery.len, 3, 480, 420);
-    defer frames.deinit();
-    const camera = lookFrom(v(7, 4.3, 4.8), v(0, 1.1, 1.65), 4.7);
-    var elapsed: usize = 0;
-    for (devourer_windup, 0..) |moment, i| {
-        advanceTo(&g, &elapsed, moment * foe.attack().tell, area);
-        try sceneTile(&frames, i, renderer, &g, camera, vision.noon, g.time, looks, area);
+    const start = foe.*;
+    for (std.enums.values(devourer.Move)) |move| {
+        restage(&g, shot_scene.freshScene(area, true));
+        g.traveler.tips.skipPausing();
+        foe = &g.foes[0];
+        foe.* = start;
+        const distance: f32 = if (move == .charge) 5.6 else 1.7;
+        g.pos = v(0, 0, distance);
+        g.face = v(0, 0, -1);
+        foe.windUpMove(devourer.Move, move);
+        var frames = capture_image.Sheet.init(6, 3, 560, 420);
+        defer frames.deinit();
+        const camera = lookFrom(v(7, 4.3, 4.8), v(0, 1.3, distance * 0.5), if (move == .charge) 6.7 else 4.7);
+        var elapsed: usize = 0;
+        const blow = foe.attack();
+        for ([_]f32{ 0.33, 0.60, 0.74, 0.92, 1.04, 1.42 }, 0..) |moment, i| {
+            advanceTo(&g, &elapsed, moment * blow.tell, area);
+            try sceneTile(&frames, i, renderer, &g, camera, vision.noon, g.time, looks, area);
+        }
+        var name: [64]u8 = undefined;
+        try frames.save(try std.fmt.bufPrint(&name, "fungal-devourer-{s}.png", .{@tagName(move)}));
     }
-    for (devourer_recovery, devourer_windup.len..) |moment, i| {
-        try advanceSwallow(&g, foe, &elapsed, moment, area);
-        try sceneTile(&frames, i, renderer, &g, camera, vision.noon, g.time, looks, area);
-    }
-    try frames.save("fungal-devourer-swallow.png");
 }
 
 pub fn captureSplitMorel(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -210,14 +191,8 @@ pub fn captureSplitMorel(renderer: *lighting.Renderer, looks: Looks, area: *aren
             game.face = calc.dirXZ(Stand.at, f.pos);
         }
     }.at;
-    var turns = capture_image.Sheet.init(4, 4, 480, 480);
-    defer turns.deinit();
-    for ([_]V{ v(0, 0, 1), v(1, 0, 0), v(0, 0, -1), v(-1, 0, 0) }, 0..) |face, i| {
-        restart(&g, &original, face);
-        try sceneTile(&turns, i, renderer, &g, lookFrom(v(0, 8.4, 6.4), v(0, 1.1, 0), 3.65), vision.noon, 0.4, looks, area);
-    }
-    try turns.save("split-morel-turns.png");
     restart(&g, &original, calc.dirXZ(original.pos, Stand.at));
+    try fungalTurns(renderer, &g, looks, area, "split-morel-turns.png", 1.1, 3.65);
     for (0..sim_time.ticksOf(2)) |_| {
         morel.shedSpores(foe, g.time, &g.fx);
         g.fx.update(sim_time.tick, area);
@@ -490,7 +465,7 @@ pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.
             .quayside_scavenger => .{ 1.35, 4.6 },
             .corruptor => .{ 1.65, 4.8 },
             .split_morel => .{ 1.23, 3.65 },
-            .fungal_devourer => .{ 1.56, 4.2 },
+            .fungal_devourer => .{ 1.28, 4.2 },
             .fungal_warden => .{ 5.1, 12.2 },
             .fungal_oaf, .fungal_ravager => framed: {
                 const scale = brawler.physique(brawler.Breed.of(kind).?).scale;
@@ -500,6 +475,10 @@ pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.
             .skeleton_warrior => .{ 0.97 * warrior.size, 3.15 * warrior.size },
             .golem => .{ 1.30, 4.2 },
             .fungal_shambler => .{ 1.84, 5.0 },
+            .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => framed: {
+                const build = @import("bandit.zig").physique(@import("bandit.zig").Breed.of(kind).?);
+                break :framed .{ 0.55 * build.top * build.scale, 1.7 * build.top * build.scale };
+            },
             .spine_spitter => .{ 0.5, 2.5 },
             .twinned_centipede => .{ 0.60, 5.4 },
             .mother_lantern => .{ 3.0, 9.6 },
@@ -507,6 +486,8 @@ pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.
             .great_twinned_toad => .{ 1.5, 6.6 },
             .slime_half, .slime_quarter => unreachable,
         };
+        g.resetEncounter();
+        g.fx = .{};
         g.pos = distant;
         g.foes[0] = .spawn(kind, calc.zero);
         const foe = &g.foes[0];

@@ -41,6 +41,10 @@ pub fn clip(text: []const u8, max: usize) []const u8 {
     return text[0..calc.charStart(text, @min(text.len, max))];
 }
 
+pub fn tenths(value: f64) f64 {
+    return @round(value * 10) / 10;
+}
+
 pub fn longest(comptime E: type, comptime name: anytype) usize {
     @setEvalBranchQuota(100_000);
     var most: usize = 0;

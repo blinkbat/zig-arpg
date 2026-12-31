@@ -1,4 +1,5 @@
 const std = @import("std");
+const crowd = @import("foe_crowd.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const combat = @import("combat.zig");
@@ -10,6 +11,7 @@ const fungal_ai = @import("fungal_warden_ai.zig");
 const warrior = @import("skeleton_warrior.zig");
 const scavenger = @import("quayside_scavenger.zig");
 const golem_model = @import("golem.zig");
+const hero_action = @import("hero_action.zig");
 const slime_model = @import("slime.zig");
 const time = @import("sim_time.zig");
 
@@ -17,7 +19,6 @@ const V = @import("raylib").Vector3;
 const v = V.init;
 const Foe = foes.Foe;
 const max_blows = foes.max_blows;
-const spine_blow = foes.spine_blow;
 const spitter_turn_rate = foes.spitter_turn_rate;
 const golemFlight = foes.golemFlight;
 const tick = time.tick;
@@ -40,6 +41,11 @@ pub const Prey = struct {
     pub fn touchedBy(prey: Prey, from: V, to: V, radius: f32) bool {
         const bounds = [2]f32{ prey.pos.y - radius, prey.pos.y + combat.hero_height + radius };
         return combat.sweptContact(from, to, prey.pos, bounds, radius + prey.radius, 0) != null;
+    }
+
+    pub fn touchedByRing(prey: Prey, origin: V, radius: f32, reach: f32, band: f32, area: *arena.Arena) bool {
+        const edge = prey.radius + band;
+        return @abs(calc.distXZ(origin, prey.pos) - radius) <= edge and combat.radialReach(origin, prey.pos, reach + edge, area);
     }
 };
 
@@ -64,6 +70,7 @@ pub const Hit = struct {
     delivery: enum { impact, swarm } = .impact,
     shove: ?foes.Shove = null,
     hurt_flash: ?f32 = null,
+    dealt_by: ?foes.FoeKind = null,
 };
 pub const Tremor = struct { at: V, strength: f32, duration: f32 = combat.quake_during };
 pub const Strike = struct { hit: ?Hit = null, tremor: ?Tremor = null, eruption: ?V = null };
@@ -79,9 +86,10 @@ pub const Dust = struct {
     speed: f32,
     size: f32,
     haze: usize = 0,
+    splash_count: ?usize = null,
 
     pub fn kick(d: Dust, at: V, dir: V, strength: f32, effects: *fx.Effects, area: *arena.Arena) void {
-        if (fx.splashAt(effects, at, area, d.count, d.splash * strength)) return;
+        if (fx.splashAt(effects, at, area, d.splash_count orelse d.count, d.splash * strength)) return;
         effects.burstScaled(.landing_dust, at, dir, d.count, d.speed * strength, d.size * strength);
         effects.burstScaled(.dust_haze, at, dir, d.haze, d.speed * strength, d.size * strength);
     }
@@ -143,7 +151,7 @@ pub fn updateSleep(f: *Foe, night: bool) bool {
 }
 
 fn onPatch(f: *const Foe, at: V, area: *arena.Arena) bool {
-    return distXZ(at, f.home) <= Wander.radius and @abs(area.walkingHeight(at) - f.home.y) <= arena.touch_eps;
+    return distXZ(at, f.home) <= Wander.radius and @abs(area.standingHeight(at) - f.home.y) <= arena.touch_eps;
 }
 
 pub fn wanderStep(f: *Foe, area: *arena.Arena) ?V {
@@ -198,7 +206,9 @@ pub fn trackLeash(f: *Foe, hero: V) bool {
 
 pub fn climb(f: *Foe, area: *arena.Arena) bool {
     if (f.climb) |*ladder| {
-        if (area.climbStep(ladder, &f.pos, &f.face, tick)) f.climb = null;
+        var heading = f.face;
+        if (area.climbStep(ladder, &f.pos, &heading, tick)) f.climb = null;
+        f.steerAlong(heading);
         f.stride += tick * f.tune().cadence;
         return true;
     }
@@ -228,7 +238,73 @@ pub fn acquireTarget(f: *Foe, hero: V, distance: f32, senses: struct { outside: 
     return false;
 }
 
-pub fn pursuitGoal(f: *Foe, hero: V) ?V {
+pub fn takeFright(f: *Foe, hero: V, distance: f32, area: *arena.Arena) void {
+    if (!f.sniped or f.state != .chase) return;
+    _ = area.pursuitTarget(f.pos, hero, f.tune().ladders, &f.pursuit);
+    if (f.pursuit.way == .unknown) return;
+    f.sniped = false;
+    if (f.pursuit.way == .shut and landlocked(f, hero, area) and !outranges(f, hero, distance, area)) f.state = .fleeing;
+}
+
+fn landlocked(f: *const Foe, hero: V, area: *arena.Arena) bool {
+    return switch (f.behavior()) {
+        .bloat, .twinned_centipede, .mother_lantern, .corruptor => false,
+        .quayside_scavenger => f.flight == null and scavenger.Flight.beside(f, hero, area) == null,
+        .regal_slime => !f.warp.active(),
+        .pib, .slime, .golem, .spine_spitter, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .split_morel, .fungal_devourer, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => true,
+    };
+}
+
+fn outranges(f: *const Foe, hero: V, distance: f32, area: *arena.Arena) bool {
+    if (!sameLevel(f.pos, hero) or !clearTorso(f.pos, hero, area)) return false;
+    return for (f.tune().blows) |b| {
+        if (distance >= b.near and distance <= b.trigger) break true;
+    } else false;
+}
+
+const escape_probe: f32 = 1.2;
+const escape_turns = [_]f32{ 0, 0.45, -0.45, 0.9, -0.9, 1.4, -1.4 };
+
+pub fn escape(f: *const Foe, hero: V, area: *arena.Arena) ?V {
+    const t = f.tune();
+    const probe = @max(escape_probe, t.speed / t.cadence);
+    const distance = distXZ(f.pos, hero);
+    const bounds = @max(leash_radius, distXZ(f.pos, f.home));
+    const away = faceToward(hero, f.pos, f.face);
+    var best: f32 = 0;
+    var spot: ?V = null;
+    for (escape_turns) |turn| {
+        const dir = calc.Rotation.of(turn).yaw(away);
+        const end = area.moveAlong(f.pos, dir, probe);
+        if (distXZ(f.pos, end) < 0.4 * probe or distXZ(end, f.home) > bounds) continue;
+        const gained = distXZ(end, hero) - distance;
+        if (gained <= 0) continue;
+        const score = gained + 0.25 * probe * (1 + dot(dir, f.face));
+        if (score <= best) continue;
+        best = score;
+        spot = end;
+    }
+    return spot;
+}
+
+fn refuge(f: *const Foe, hero: V, area: *arena.Arena) ?V {
+    if (distXZ(f.pos, hero) >= hero_action.charged_shot.reach) return null;
+    const open = area.groundMap().direct(.{ f.pos.x, f.pos.y, f.pos.z }, .{ hero.x, hero.z }) and area.clearWalk(f.pos, hero);
+    return if (open) null else escape(f, hero, area);
+}
+
+// A foe with nowhere to go still watches its goal.
+pub fn outlook(f: *const Foe, target: V, goal: V) V {
+    return if (distXZ(f.pos, target) < arena.touch_eps) goal else target;
+}
+
+pub fn pursuitGoal(f: *Foe, hero: V, area: *arena.Arena) ?V {
+    if (f.state == .fleeing) {
+        if (refuge(f, hero, area)) |spot| return spot;
+        f.state = .chase;
+        f.pursuit = .{};
+        return null;
+    }
     const returning = f.state == .returning;
     const goal = if (returning) f.home else hero;
     if (returning) {
@@ -263,7 +339,7 @@ pub const Hop = struct {
     pub fn advance(h: Hop, f: *Foe, goal: V, area: *arena.Arena) bool {
         if (f.stride == 0) {
             const target = if (f.state == .idle) goal else area.pursuitTarget(f.pos, goal, false, &f.pursuit);
-            f.face = faceToward(f.pos, target, f.face);
+            if (f.state != .idle and !f.alignTo(outlook(f, target, goal))) return false;
             f.leap_distance = @min(h.reach, distXZ(f.pos, target));
         }
         const before = calc.ramp(f.stride - h.coil, 0, h.flight);
@@ -284,11 +360,10 @@ pub const Hop = struct {
 
 pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena, random: std.Random, effects: *fx.Effects, clock: f32) void {
     const t = f.tune();
-    const facing = faceToward(f.pos, goal, f.face);
-    if (t.steer == .instant) f.face = facing;
-    const level = f.state != .returning and sameLevel(f.pos, hero);
+    const level = f.state == .chase and sameLevel(f.pos, hero);
     const lunge = if (t.dash) |dash| level and f.dash_cooldown == 0 and distance >= dash.min_range and distance <= dash.max_range else false;
     if (lunge and clearTorso(f.pos, hero, area)) {
+        _ = f.steerToward(hero);
         const dash = t.dash.?;
         f.state = .crouch;
         f.timer = dash.tell;
@@ -297,15 +372,21 @@ pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena,
             .charge => @import("sound_bank.zig").foe(f.kind, .attack, f.pos),
             .follow_up => |blow| f.blow = blow,
         }
-    } else if (if (level and !lunge and (t.steer != .square_up or dot(f.face, facing) > 0.96)) chooseBlow(f, hero, distance, area, random) else null) |i| {
-        if (t.steer == .square_up) f.face = turnToward(f.face, facing, t.steer.square_up * tick);
-        f.windUp(i);
+        return;
+    }
+    const ready = if (level and !lunge) readyBlows(f, hero, distance, area) else Ready{};
+    if (ready.len != 0) {
+        if (t.steer == .square_up) {
+            const facing = f.steerToward(hero);
+            if (!f.squaredUp(facing)) return f.hopInPlace();
+        }
+        f.windUp(pickBlow(ready, random));
         if (f.attack().zone == .spine) aimSpine(f, hero, clock);
     } else {
         const target = area.pursuitTarget(f.pos, goal, t.ladders, &f.pursuit);
-        const heading = faceToward(f.pos, target, f.face);
-        f.face = if (t.steer.rate()) |rate| turnToward(f.face, heading, rate * tick) else heading;
-        const pace = if (t.steer.rate() != null) calc.ease(dot(f.face, heading), 0.50, 0.98) else if (t.gait == .hop) f.hopDrive() else 1;
+        const heading = f.steerToward(outlook(f, target, goal));
+        const drive = if (t.gait == .hop) f.hopDrive() else 1;
+        const pace = calc.ease(dot(f.face, heading), 0.50, 0.98) * drive;
         const before = f.pos;
         f.pos = area.moveAlong(f.pos, heading, @min(t.speed * pace * tick, distXZ(f.pos, target)));
         const traveled = distXZ(before, f.pos);
@@ -315,12 +396,12 @@ pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena,
             f.drip_distance = calc.between(effects.random(), 0.78, 1.43);
         }
         if (t.ladders and f.fall == 0) f.climb = area.ladderStart(f.pos, f.face);
-        f.stride += f.strideOver(traveled, 1);
+        if (traveled > 0) f.stride += f.strideOver(traveled, 1) else f.hopInPlace();
     }
 }
 
 pub fn advanceCrouch(f: *Foe, hero: V, dash: foes.Dash) void {
-    f.face = faceToward(f.pos, hero, f.face);
+    _ = f.steerToward(hero);
     f.timer -= tick;
     if (f.timer <= 0) {
         f.state = .dash;
@@ -354,7 +435,7 @@ pub fn advanceDash(f: *Foe, dash: foes.Dash, hero: V, vulnerable: bool, area: *a
     f.velocity = offset(v(0, 0, 0), f.face, if (trips) 2.2 else 1.4);
     if (trips) {
         f.daze(pib_trip_stun);
-        effects.burst(.dust, f.pos, f.face, 10, 0.6);
+        if (!fx.splashAt(effects, f.pos, area, 10, 0.9)) effects.burst(.dust, f.pos, f.face, 10, 0.6);
     }
     return null;
 }
@@ -362,6 +443,7 @@ pub fn advanceDash(f: *Foe, dash: foes.Dash, hero: V, vulnerable: bool, area: *a
 fn endDash(f: *Foe, state: foes.FoeState, timer: f32) void {
     f.state = state;
     f.dash_recovery = state == .recover;
+    f.reel_span = 0;
     f.recover_rate = 1;
     f.timer = timer;
 }
@@ -397,13 +479,19 @@ fn blowAvailable(f: *const Foe, index: u8, distance: f32, area: *arena.Arena) bo
         .fungal_warden => fungal_ai.offered(f, foes.blowOf(fungal.Move, index)),
         .fire_imp => imp.available(f, foes.blowOf(imp.Move, index), distance, area),
         .quayside_scavenger => scavenger.available(f, foes.blowOf(scavenger.Move, index)),
-        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .mimic, .split_morel, .fungal_devourer, .corruptor, .fungal_oaf, .fungal_ravager, .fungal_shambler => true,
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .mimic, .split_morel, .fungal_devourer, .corruptor, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => true,
     };
 }
 
 pub const Ready = std.BoundedArray(u8, max_blows);
 
 pub fn readyBlows(f: *const Foe, hero: V, distance: f32, area: *arena.Arena) Ready {
+    const ready = readyBlowsWithClearSight(f, distance, area);
+    if (ready.len != 0 and !clearTorso(f.pos, hero, area)) return .{};
+    return ready;
+}
+
+pub fn readyBlowsWithClearSight(f: *const Foe, distance: f32, area: *arena.Arena) Ready {
     const t = f.tune();
     const follow_up: ?usize = if (t.dash) |dash| switch (dash.finish) {
         .charge => null,
@@ -415,17 +503,16 @@ pub fn readyBlows(f: *const Foe, hero: V, distance: f32, area: *arena.Arena) Rea
         if (!blowAvailable(f, @intCast(i), distance, area)) continue;
         ready.appendAssumeCapacity(@intCast(i));
     }
-    if (ready.len != 0 and !clearTorso(f.pos, hero, area)) return .{};
     return ready;
 }
 
 pub fn chooseBlow(f: *const Foe, hero: V, distance: f32, area: *arena.Arena, random: std.Random) ?u8 {
     const ready = readyBlows(f, hero, distance, area);
-    return switch (ready.len) {
-        0 => null,
-        1 => ready.get(0),
-        else => ready.get(random.uintLessThan(usize, ready.len)),
-    };
+    return if (ready.len == 0) null else pickBlow(ready, random);
+}
+
+fn pickBlow(ready: Ready, random: std.Random) u8 {
+    return ready.get(if (ready.len == 1) 0 else random.uintLessThan(usize, ready.len));
 }
 
 pub const foe_spacing: f32 = 0.82;
@@ -465,7 +552,7 @@ pub fn bodiesOverlap(a: V, b: V) bool {
 }
 
 pub fn skipsSpacing(f: *const Foe) bool {
-    return f.hatch > 0 or f.buried() or f.diving();
+    return f.hatch > 0 or f.buried() or f.diving() or f.evading();
 }
 
 pub const Peers = struct {
@@ -492,7 +579,9 @@ pub const Peers = struct {
         const girth = f.girth();
         const berth = f.tune().berth;
         const limit = fixedSpacingLimit(girth, berth);
-        for (p.occupied()) |*other| {
+        var near = crowd.Neighbors.of(f, next, limit, p.occupied().len);
+        while (near.next()) |i| {
+            const other = &p.slots[i];
             if (other.hp == 0 or other == f or !bodiesOverlap(next, other.pos)) continue;
             if (beyondFixedSpacing(next, other, limit)) continue;
             const gap = spacingFrom(girth, berth, other);

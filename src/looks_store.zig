@@ -326,7 +326,7 @@ test "old looks inherit bundled strata, water and material finishes" {
     try std.testing.expectEqual(@as(u8, 171), customized.cape.shininess);
 }
 
-test "Split Morel inherits old shared Looks unless the new part is present" {
+test "Creeping Puffball inherits old shared Looks unless the new part is present" {
     const looks = try parseLooks(
         \\{"brain_folds":{"red":15,"green":35,"blue":82},"brain_skull":{"red":55,"green":35,"blue":82},"morel_skull":{"red":17,"green":35,"blue":82}}
     );

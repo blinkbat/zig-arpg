@@ -20,7 +20,7 @@ const Recording = struct {
     root: ?V = null,
     failed: bool = false,
 };
-var recording: ?*Recording = null;
+threadlocal var recording: ?*Recording = null;
 
 pub fn record(vertices: *std.ArrayListUnmanaged(paper.Vertex), comptime draw: anytype, args: anytype) !void {
     var capture = Recording{ .vertices = vertices };

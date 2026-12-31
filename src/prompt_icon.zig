@@ -54,7 +54,7 @@ pub const Prompt = union(enum) {
                 const y: f32 = @floatFromInt(cy);
                 const s: f32 = @floatFromInt(h);
                 if (button == .left or button == .right) {
-                    rl.drawRectangleRec(.{ .x = x + (if (button == .left) -s * 0.24 else @as(f32, 0.04)), .y = y - s * 0.33, .width = s * 0.2, .height = s * 0.3 }, ink);
+                    rl.drawRectangleRec(.{ .x = x + s * @as(f32, if (button == .left) -0.24 else 0.04), .y = y - s * 0.33, .width = s * 0.2, .height = s * 0.3 }, ink);
                 } else if (button != .pointer) {
                     WHEEL_ROUND.fill(.{ .x = x - WHEEL_PX / 2, .y = y - s * 0.3, .width = WHEEL_PX, .height = s * 0.3 }, ink);
                     if (button == .wheel) for ([_]Direction{ .n, .s }) |d| {

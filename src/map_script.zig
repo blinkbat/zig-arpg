@@ -67,7 +67,7 @@ comptime {
 pub const Prose = List(u8, 512);
 pub const Caption = List(u8, 112);
 pub const max_text = @max(Label.max, Prose.max, Caption.max);
-pub const Portrait = enum { none, hero, pib, golem, bloat, slime, regal_slime, spine_spitter, bird, rat, luido, wunda, wolf };
+pub const Portrait = enum { none, hero, pib, golem, bloat, slime, regal_slime, spine_spitter, bird, rat, luido, wunda, wolf, bandit_lord };
 
 pub const Choice = struct {
     text: Caption = .{},
@@ -104,11 +104,16 @@ pub const Line = struct {
     }
 };
 
-// The Wanderer's speaker in assets/portraits.json. Speaker ids are never reused.
+// Speakers in assets/portraits.json. Their ids are never reused.
 pub const wanderer: Id = 1;
+pub const nikol: Id = std.math.maxInt(u31);
 
 fn thought(comptime text: []const u8) Line {
-    return .{ .speaker = label("Wanderer"), .portrait = .hero, .saved_speaker = .{ .id = wanderer }, .text = comptime Prose.fromSlice(text) catch unreachable };
+    return said("Wanderer", .hero, wanderer, text);
+}
+
+fn said(comptime name: []const u8, portrait: Portrait, speaker: Id, comptime text: []const u8) Line {
+    return .{ .speaker = label(name), .portrait = portrait, .saved_speaker = .{ .id = speaker }, .text = comptime Prose.fromSlice(text) catch unreachable };
 }
 
 pub const bridge_thought = thought("I bet I could fell this tree with a weapon...");
@@ -118,6 +123,7 @@ pub const vines_thought = thought("Dense vines block the way. Hmm...");
 pub const ricochet_thought = thought("I bet an arrow from the right angle would bounce right off this.");
 pub const unlit_thought = thought("Seems like a fire source would light this up.");
 pub const gate_thought = thought("This won't open from this side.");
+pub const robbery_line = said("Nikol", .bandit_lord, nikol, "Ahh, now what was this chump carryin'?");
 
 pub const Event = enum {
     new_game,

@@ -20,7 +20,7 @@ pub fn prepareRoutes(g: *Ground) void {
     var cells = g.floorWindow().cells();
     while (cells.next()) |c| {
         const m = grid_data.center(c);
-        if (g.cells[c].flooded() or !terrain.onFloor(c, g.hx, g.hz)) continue;
+        if (g.cells.at(c).flooded() or !terrain.onFloor(c, g.hx, g.hz)) continue;
         if (walkable.contains(m[0], m[1])) {
             const i, const j = grid_data.coords(c);
             if (i < shaped.i0 or i > shaped.i1 or j < shaped.j0 or j > shaped.j1 or !routeObstacles(g, c)) continue;
@@ -48,9 +48,10 @@ fn fitRoutePoint(g: *const Ground, c: usize, m: [2]f32) ?[2]f32 {
 
 fn routeObstacles(g: *const Ground, c: usize) bool {
     const i, const j = grid_data.coords(c);
-    const limit = g.cells[c].y + grid_data.climb;
+    const limit = g.cells.at(c).y + grid_data.climb;
     for (j -| 1..@min(grid_data.side, j + 2)) |z| {
-        for (grid_data.row(&g.cells, z)[i -| 1..@min(grid_data.side, i + 2)]) |k| {
+        for (i -| 1..@min(grid_data.side, i + 2)) |x| {
+            const k = g.cells.ref(grid_data.index(x, z));
             if (k.flooded() or k.upperBound() > limit) return true;
         }
     }
@@ -134,7 +135,7 @@ fn clearCircle(g: *const Ground, x: f32, z: f32, radius: f32, height: f32, compt
 }
 
 fn contact(g: *const Ground, c: usize, x: *f32, z: *f32, radius: f32, height: f32, comptime mode: ContactMode) bool {
-    const k = g.cells[c];
+    const k = g.cells.at(c);
     if (mode == .walk and k.flooded() and k.sloped()) {
         if (clippedCell(k, c, k.water, true)) |flooded| {
             if (terrain.pushOut(x, z, radius, flooded)) return true;
@@ -142,11 +143,11 @@ fn contact(g: *const Ground, c: usize, x: *f32, z: *f32, radius: f32, height: f3
     }
     const limit = if (mode == .walk and k.flooded() and !k.sloped()) -std.math.inf(f32) else height;
     const rect = clippedCell(k, c, limit, mode == .below);
-    if (g.corners[c] == 0) return terrain.pushOut(x, z, radius, rect orelse return false);
+    if (g.corners.at(c) == 0) return terrain.pushOut(x, z, radius, rect orelse return false);
     var rim: std.BoundedArray(Point, terrain.max_rim_points) = .{};
     for (0..grid_data.turns.len) |n| {
         if (g.bend(c, n)) |b| {
-            const outer = g.cells[b.outside];
+            const outer = g.cells.at(b.outside);
             const outer_contact = switch (mode) {
                 .walk => outer.flooded() or outer.y > height,
                 .below => outer.y < height,

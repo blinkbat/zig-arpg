@@ -11,6 +11,7 @@ const game_harm = @import("game_harm.zig");
 const game_hook = @import("game_hook.zig");
 const game_projectiles = @import("game_projectiles.zig");
 const game_rest = @import("game_rest.zig");
+const game_robbery = @import("game_robbery.zig");
 const game_surroundings = @import("game_surroundings.zig");
 const hero_action = @import("hero_action.zig");
 const world_file = @import("world.zig");
@@ -113,15 +114,20 @@ pub fn interruptAction(g: *Game) void {
 }
 
 pub fn halt(g: *Game) void {
+    g.turn_goal = null;
     g.velocity = zero;
     g.guard = false;
     g.queue.clear();
 }
 
 pub fn think(g: *Game, comptime thought: *const script.Line) void {
-    g.holdForScript();
     @import("sound_bank.zig").emit(.inspect);
-    g.script.openStandalone(thought);
+    say(g, thought);
+}
+
+pub fn say(g: *Game, comptime line: *const script.Line) void {
+    g.holdForScript();
+    g.script.openStandalone(line);
 }
 
 pub fn warnStamina(feel: *Feel) void {
@@ -234,25 +240,27 @@ pub fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) voi
         .fog_door => |pass| {
             @import("sound_bank.zig").emit(.cross_fog);
             g.crossing = .{ .gate = pass.gate, .from = g.pos, .to = pass.to };
-            g.face = calc.dirXZ(g.pos, pass.to);
             halt(g);
+            g.aimAt(calc.dirXZ(g.pos, pass.to));
         },
         .ladder => |climb| {
             @import("sound_bank.zig").emit(.climb_ladder);
             g.climb = climb;
+            g.climb_shift = calc.zero;
             halt(g);
             const ladder = area.groundMap().ladders.constSlice()[climb.ladder];
-            g.face = v(ladder.dx, 0, ladder.dz);
+            g.climb_mount = g.pos.subtract(ladder.endpoint(if (climb.up) .foot else .top));
+            g.aimAt(v(ladder.dx, 0, ladder.dz));
         },
         .inspect_gate => think(g, &script.gate_thought),
         .inspect_ricochet_stone => think(g, &script.ricochet_thought),
         .inspect_hook_pole => think(g, &script.hook_thought),
-        .unlit_hook_pole => if (g.traveler.gear_access.allows(.hookshot)) think(g, &script.dark_hook_thought) else think(g, &script.hook_thought),
+        .unlit_hook_pole => think(g, &script.dark_hook_thought),
         .inspect_brazier, .inspect_torch => think(g, &script.unlit_thought),
         .drop_ladder => |i| {
             const ladder = area.groundMap().ladders.constSlice()[i];
             g.velocity = zero;
-            g.face = v(-ladder.dx, 0, -ladder.dz);
+            g.aimAt(v(-ladder.dx, 0, -ladder.dz));
             @import("sound_bank.zig").emit(.drop_ladder);
             area.dropLadder(i);
         },
@@ -261,12 +269,12 @@ pub fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) voi
             const kind = (gear.item.attack() orelse return think(g, &script.bridge_thought)).kind;
             g.queue.clear();
             g.velocity = zero;
-            g.face = faceToward(g.pos, area.bridges()[i].root, g.face);
+            g.aimAt(faceToward(g.pos, area.bridges()[i].root, g.face));
             if (kind == .melee) game_attack.beginAction(g, .heavy, gear.item, gear.left, null) else game_attack.beginAction(g, .heavy, .sword, false, null);
             g.current.bridge_chop = i;
             g.current.borrowed = kind != .melee;
         },
-        .hook_pole => |i| if (g.traveler.gear_access.allows(.hookshot)) game_hook.fireAt(g, i, area) else think(g, &script.hook_thought),
+        .hook_pole => |i| game_hook.fireAt(g, i, area),
     }
 }
 
@@ -275,7 +283,7 @@ pub fn advanceUpright(g: *Game, input: Input, step: *Step, area: *arena.Arena) b
     if (g.state == .dead) {
         game_projectiles.advanceProjectiles(g, step.before, area, false);
         game_surroundings.advanceGas(g, area, false);
-        g.death_age = @min(fall_time + death_hold, g.death_age + tick);
+        if (!game_robbery.advance(g)) g.death_age = @min(fall_time + death_hold, g.death_age + tick);
         return false;
     }
     if (g.resting != null) {
@@ -319,7 +327,10 @@ pub fn struggle(g: *Game, input: Input) Input {
 pub fn advanceInteraction(g: *Game, input: Input, area: *arena.Arena, map: ?*const world_file.World) bool {
     if (input.interact and g.climb == null) {
         interact(g, area, map);
-        if (g.climb != null or g.crossing != null) return false;
+        if (g.climb != null or g.crossing != null) {
+            g.advanceTurn();
+            return false;
+        }
     }
     return g.resting == null and g.cave_request == null and !g.script.engaged();
 }
@@ -328,7 +339,7 @@ pub const Intent = struct { request: Action, aim: V, locked_aim: ?V };
 
 pub fn readIntent(g: *Game, input: Input, step: *Step, area: *arena.Arena) Intent {
     if (input.first_item) g.traveler.belt.first() else if (input.cycle_item) g.traveler.belt.cycle();
-    game_foes.shedSpores(&g.foes, &g.fx);
+    game_foes.shedSpores(g.foes, &g.fx);
     countDown(&g.traveler.rest);
     const released_queue = ageQueue(&g.queue, input);
     countDown(&g.current.chain);
@@ -346,7 +357,7 @@ pub fn readIntent(g: *Game, input: Input, step: *Step, area: *arena.Arena) Inten
             g.setTarget(g.sight().flickTarget(target, direction, area));
         }
     }
-    const locked_aim = g.lockedFacing(g.face);
+    const locked_aim = g.lockedFacing(g.aimFacing());
     if ((input.swap_weapon or input.swap_left) and g.canSwapEquipment()) {
         var loadout = g.traveler.loadout;
         if (input.swap_weapon) loadout.cycle(.right);
@@ -429,18 +440,31 @@ pub fn actOn(g: *Game, input: Input, intent: Intent, step: *Step, area: *arena.A
     if (g.climb) |*c| {
         if (input.move.z != 0) {
             c.up = input.move.z < 0;
-            if (area.climbStep(c, &g.pos, &g.face, tick)) g.climb = null;
+            var heading = g.aimFacing();
+            if (area.climbStep(c, &g.pos, &heading, tick)) {
+                g.climb = null;
+            } else {
+                const l = area.groundMap().ladders.constSlice()[c.ladder];
+                const remaining = l.high - g.pos.y;
+                g.climb_mount = g.climb_mount.moveTowards(calc.zero, tick * 4);
+                const cross = calc.ease(remaining, 0.44, 0);
+                const lift = remaining * calc.ease(remaining, 0.77, 0.33);
+                g.climb_shift = l.endpoint(.top).subtract(g.pos).scale(cross);
+                g.climb_shift.y = lift;
+                g.climb_shift = g.climb_shift.add(g.climb_mount);
+            }
+            g.aimAt(heading);
         }
         return action_input;
     }
     if (g.current.action != .idle and g.current.action != .drink) return action_input;
-    g.face = calc.directionOrFacing(intent.aim, g.face);
+    g.aimAt(intent.aim);
     if (g.current.action == .drink and g.actionProgress() >= hero_action.drink_commit) return action_input;
     refuseUnpaidQueue(g);
     const reeling = g.queue.action == .hook and g.hook != null;
     if (g.queue.action != .idle and !reeling and g.traveler.stamina >= game_attack.cost(&g.traveler, g.queue.action, g.queue.weapon)) {
         const attack_direction = if (g.queue.action == .roll) g.queue.direction else intent.locked_aim orelse g.queue.direction;
-        g.face = calc.directionOrFacing(attack_direction, g.face);
+        g.aimAt(attack_direction);
         game_attack.startWith(g, g.queue.action, g.queue.weapon, g.queue.left, g.queue.charge);
         action_input.heavy_release_aim = null;
         action_input.guard_release_aim = null;

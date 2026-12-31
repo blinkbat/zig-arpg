@@ -238,6 +238,10 @@ fn dig(c: *const Centipede, area: *const arena.Arena, effects: *fx.Effects) void
 pub fn burrow(f: *Foe, prey: Prey, area: *arena.Arena, random: std.Random, effects: *fx.Effects) Outcome {
     const c = &f.centipede_motion.?;
     c.burrow_ticks += 1;
+    if (f.state == .stagger) {
+        time.countDown(&f.timer);
+        if (f.timer == 0) f.state = .chase;
+    }
     const head = c.lead.frame(&c.body).pos;
     const fold = c.body[centipede.middle];
     const puff = c.burrow_ticks % ticksOf(0.07) == 0;
@@ -503,4 +507,40 @@ test "a far centipede landing matches a scan of the whole floor" {
             try std.testing.expectEqual(expected, found);
         }
     }
+}
+
+test "a centipede penned at both ends follows the wall out without snapping its head round" {
+    const world = @import("world.zig");
+    var map = world.World{ .floor_w = 60, .floor_d = 60 };
+    defer map.deinit();
+    const half = 1.5;
+    arena.terrain.paint(&map, -14, 14, half, 2 * half, 4);
+    arena.terrain.paint(&map, -14, 14, -2 * half, -half, 4);
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadEditor(&map);
+    const goal = v(12, 0, 0);
+    const seeds = 40;
+    var stuck: usize = 0;
+    for (0..seeds) |seed| {
+        var prng = std.Random.DefaultPrng.init(seed);
+        var f = Foe.spawn(.twinned_centipede, zero);
+        f.face = v(0, 0, 1);
+        f.state = .chase;
+        f.centipede_motion = Centipede.init(&f, area);
+        const c = &f.centipede_motion.?;
+        c.enter(.surface);
+        for (0..ticksOf(2)) |_| {
+            area.startPursuits();
+            const lead = c.lead;
+            const before = lead.frame(&c.body).face;
+            crawl(&f, goal, area, prng.random());
+            try std.testing.expect(@abs(calc.angleXZ(before, lead.frame(&c.body).face)) < std.math.pi / 6.0);
+            if (c.needsEscape()) {
+                stuck += 1;
+                break;
+            }
+        }
+    }
+    try std.testing.expect(stuck < seeds / 2);
 }

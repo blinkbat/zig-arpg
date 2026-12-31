@@ -2,24 +2,19 @@ const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
-const foliage = @import("foliage.zig");
-const haunts = @import("haunts.zig");
 const map_format = @import("map_format.zig");
 const paper = @import("paper.zig");
-const placement = @import("placement.zig");
 const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");
+const wing_length = @import("dragonfly_perch.zig").wing_length;
+const Perch = arena.Perch;
 const V = rl.Vector3;
 const v = V.init;
 const between = calc.between;
 
 const reach: f32 = 17;
 const fade_from: f32 = 14.5;
-pub const capacity = haunts.within(reach);
-pub const Swarm = [capacity]?Pose;
 
-// Share of reed tiles that hold one.
-const presence: f32 = 0.62;
 const legs = 5;
 const dart_share: f32 = 0.34;
 const rest_share = [2]f32{ 0.34, 0.52 };
@@ -43,14 +38,13 @@ const Flight = struct {
     offset: f32,
     seed: u64,
 
-    fn of(h: *const haunts.Haunt) ?Flight {
-        var prng = h.prng();
+    fn of(perch: *const Perch) Flight {
+        var prng = std.Random.DefaultPrng.init(perch.seed);
         const r = prng.random();
-        if (r.float(f32) >= presence) return null;
         const period = between(r, 12, 19);
         return .{
-            .perch = h.perch,
-            .home_yaw = between(r, -std.math.pi, std.math.pi),
+            .perch = perch.pos,
+            .home_yaw = perch.yaw,
             .period = period,
             .rest = period * between(r, rest_share[0], rest_share[1]),
             .offset = between(r, 0, period),
@@ -59,6 +53,19 @@ const Flight = struct {
     }
 
     const Moment = struct { pos: V, yaw: f32, airborne: f32 };
+
+    fn pose(f: *const Flight, perch: *const Perch, moment: Moment) Pose {
+        return .{
+            .pos = moment.pos,
+            .yaw = moment.yaw,
+            .scale = perch.scale,
+            .airborne = moment.airborne,
+            .shade = 0.84 + 0.3 * f.offset / f.period,
+            .warmth = 2 * (f.rest / f.period - rest_share[0]) / (rest_share[1] - rest_share[0]) - 1,
+            .sway = perch.sway * (1 - moment.airborne),
+            .fitting = perch.fitting,
+        };
+    }
 
     fn stops(f: *const Flight, round: u64) [legs + 1]V {
         var prng = std.Random.DefaultPrng.init(f.seed +% round *% calc.seed_mix);
@@ -122,35 +129,40 @@ pub const Watcher = struct {
     fade: ?*const vision.TerrainFade,
 };
 
-pub fn gather(swarm: *Swarm, watcher: Watcher, time: f32, hour: f32, rain: f32, area: *arena.Arena) void {
-    swarm.* = @splat(null);
+pub fn gather(swarm: []?Pose, watcher: Watcher, time: f32, hour: f32, rain: f32, area: *arena.Arena) void {
+    @memset(swarm, null);
     if (area.skybox().covered(area.underground())) return;
-    const active = placement.SpawnTime.day.weight(hour) * (1 - calc.ease(rain, shelter_from[0], shelter_from[1]));
-    if (active == 0) return;
+    const dry = 1 - calc.ease(rain, shelter_from[0], shelter_from[1]);
+    if (dry == 0) return;
     const floor = area.groundMap().floor();
-    var count: usize = 0;
-    for (area.haunts(.reeds)) |*haunt| {
-        const distance = calc.distXZ(haunt.foot, watcher.pos);
+    for (area.dragonflies(), swarm) |*perch, *shown| {
+        const distance = calc.distXZ(perch.pos, watcher.pos);
         if (distance >= reach) continue;
-        const flight = Flight.of(haunt) orelse continue;
+        const active = dry * perch.time.weight(hour);
+        if (active == 0) continue;
+        const flight = Flight.of(perch);
         const moment = flight.wary(time, watcher.pos);
-        const height = moment.pos.y - (arena.floor_y + area.flightFloor(moment.pos));
-        const clear = std.math.lerp(1, calc.ease(height, clearance[0], clearance[1]), moment.airborne);
+        if (watcher.vision.renderOpacity(watcher.pos, moment.pos, watcher.fade, area) == 0) continue;
+        var pose = flight.pose(perch, moment);
+        var clear: f32 = 1;
+        if (moment.airborne > 0) {
+            const height = moment.pos.y - (arena.floor_y + area.flightFloor(moment.pos));
+            clear = std.math.lerp(1, calc.ease(height, clearance[0], clearance[1]), moment.airborne);
+            pose.beat = @mod(time * wing_rate + flight.offset, std.math.tau);
+        }
         const near = 1 - calc.ease(distance, fade_from, reach);
         const contained = active * clear * near * floor.edgeFade(moment.pos.x, moment.pos.z);
         if (contained == 0) continue;
-        if (watcher.vision.renderOpacity(watcher.pos, moment.pos, watcher.fade, area) == 0) continue;
-        swarm[count] = .{
-            .pos = moment.pos,
-            .yaw = moment.yaw,
-            .airborne = moment.airborne,
-            .beat = @mod(time * wing_rate + flight.offset, std.math.tau),
-            .shade = 0.84 + 0.3 * flight.offset / flight.period,
-            .warmth = 2 * (flight.rest / flight.period - rest_share[0]) / (rest_share[1] - rest_share[0]) - 1,
-            .sway = foliage.standingArm(v(0, haunt.height(), 0), 1) * (1 - moment.airborne),
-            .opacity = contained,
-        };
-        count += 1;
+        pose.opacity = contained;
+        shown.* = pose;
+    }
+}
+
+pub fn rest(swarm: []?Pose, perches: []const Perch) void {
+    @memset(swarm, null);
+    for (perches, swarm) |*perch, *shown| {
+        const flight = Flight.of(perch);
+        shown.* = flight.pose(perch, .{ .pos = perch.pos, .yaw = perch.yaw, .airborne = 0 });
     }
 }
 
@@ -170,17 +182,12 @@ pub const Pose = struct {
     opacity: f32 = 1,
     fitting: wardrobe.Fitting = .{},
 
-    pub const part = .dragonfly_body;
     pub const layout = .dragonflies;
 
     const Pen = paper.Figure(paper.Critter);
 
     pub fn preview(at: V, time: f32) Pose {
         return .{ .pos = at, .yaw = 0.8, .airborne = 0.5 - 0.5 * @cos(0.9 * time), .beat = @mod(time * wing_rate, std.math.tau) };
-    }
-
-    pub fn still(s: Pose) Pose {
-        return .{ .pos = s.pos, .yaw = s.yaw, .scale = s.scale, .shade = s.shade, .warmth = s.warmth, .fitting = s.fitting };
     }
 
     fn dyed(s: Pose, pigment: u24, factor: f32) u24 {
@@ -201,7 +208,7 @@ pub const Pose = struct {
         const p = Pen{ .mesh = mesh, .map = .{ .pos = s.pos, .scale = s.scale, .turn = .of(s.yaw) }, .fitting = s.fitting, .alpha = calc.toByte(s.opacity), .shadow_opacity = s.opacity };
         s.body(p.painted(.dragonfly_body));
         for ([_]f32{ -1, 1 }) |side| {
-            s.wing(p.painted(.dragonfly_wings), side, 0.052, 0.31, 0.10, 0);
+            s.wing(p.painted(.dragonfly_wings), side, 0.052, wing_length, 0.10, 0);
             s.wing(p.painted(.dragonfly_wings), side, -0.018, 0.285, -0.075, 0.45 * std.math.pi);
         }
         if (s.sway > 0) for (mesh.vertices.items[first..]) |*vertex| {
@@ -245,11 +252,9 @@ pub const Pose = struct {
     }
 };
 
-const test_haunt = haunts.Haunt{ .foot = v(0, arena.floor_y, 0), .perch = v(0.05, arena.floor_y + 1.3, 0), .reach = 0.3, .seed = 0, .part = .reeds, .fitting = .{} };
-
 fn testFlight() Flight {
-    var haunt = test_haunt;
-    while (true) : (haunt.seed += 1) if (Flight.of(&haunt)) |flight| return flight;
+    const at = v(0.05, arena.floor_y + 1.3, 0);
+    return .of(&.{ .ground = at, .pos = at });
 }
 
 test "a dragonfly rests on its reed, darts between hovers and comes home without a jump" {
@@ -296,18 +301,18 @@ test "walking up to a perched dragonfly lifts it off and leaving lets it settle 
     try std.testing.expect(startled.airborne == 1 and startled.pos.y > f.perch.y + 0.6 and startled.pos.x < f.perch.x - 0.8);
 }
 
-test "dragonflies fly by day over open reeds and fade for night, rain and distance" {
+test "placed dragonflies fly by day and fade for night, rain and distance" {
     var map = try map_format.parse("version: 9\n");
     defer map.deinit();
-    for (0..12) |i| _ = try map.add(.{ .kind = .cattails, .x = -9 + 6.2 * @as(f32, @floatFromInt(i % 4)), .z = -8 + 6.2 * @as(f32, @floatFromInt(i / 4)), .seed = i });
+    for (0..12) |i| _ = try map.add(.{ .kind = if (i >= 8) .dragonfly else .cattails, .x = -9 + 6.2 * @as(f32, @floatFromInt(i % 4)), .z = -8 + 6.2 * @as(f32, @floatFromInt(i / 4)), .lift = 1, .seed = i });
     const area = try arena.Arena.loaded(&map);
     defer area.destroy();
     var fog = vision.Vision{};
     fog.everything = true;
     const watcher = Watcher{ .pos = v(0, 0, 14), .vision = &fog, .fade = null };
-    var swarm: Swarm = undefined;
+    var swarm: [4]?Pose = undefined;
     const Count = struct {
-        fn of(poses: *const Swarm) usize {
+        fn of(poses: []const ?Pose) usize {
             var n: usize = 0;
             for (poses) |pose| n += @intFromBool(pose != null);
             return n;
@@ -315,7 +320,14 @@ test "dragonflies fly by day over open reeds and fade for night, rain and distan
     };
     gather(&swarm, watcher, 3, 12, 0, area);
     const day = swarm;
-    try std.testing.expect(Count.of(&day) >= 4 and Count.of(&day) < 12);
+    try std.testing.expectEqual(4, Count.of(&day));
+    const flight = Flight.of(&area.dragonflies()[0]);
+    const resting = flight.period - flight.offset + 0.4 * flight.rest;
+    gather(&swarm, watcher, resting, 12, 0, area);
+    const perched = swarm[0].?;
+    try std.testing.expectEqual(0, perched.airborne);
+    gather(&swarm, watcher, resting + 1.0 / 60.0, 12, 0, area);
+    try std.testing.expectEqualDeep(perched, swarm[0].?);
     gather(&swarm, watcher, 3, 0, 0, area);
     try std.testing.expectEqual(@as(usize, 0), Count.of(&swarm));
     gather(&swarm, watcher, 3, 12, 1, area);
@@ -341,6 +353,20 @@ test "dragonflies fly by day over open reeds and fade for night, rain and distan
             try std.testing.expectEqualDeep(day, swarm);
         }
     }
+}
+
+test "a wing override alone updates cached dragonfly paint" {
+    const plain = Pose{ .pos = v(0, 0, 0) };
+    var cut = plain;
+    cut.fitting.cuts[1] = 3;
+    var cached = paper.Mesh{};
+    defer cached.deinit();
+    var fresh = paper.Mesh{};
+    defer fresh.deinit();
+    paper.appendCrowd(Pose, &.{plain}, null, cached.start());
+    paper.appendCrowd(Pose, &.{cut}, &.{plain}, cached.start());
+    paper.appendCrowd(Pose, &.{cut}, null, fresh.start());
+    try std.testing.expectEqualSlices(paper.Vertex, fresh.vertices.items, cached.vertices.items);
 }
 
 test "a perched dragonfly rides its reed and paint stays put while the wings beat" {

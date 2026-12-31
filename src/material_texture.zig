@@ -45,6 +45,21 @@ fn glslInk(comptime c: [3]f32) []const u8 {
     return std.fmt.comptimePrint("vec3({s},{s},{s})", .{ render_target.glslFloat(c[0]), render_target.glslFloat(c[1]), render_target.glslFloat(c[2]) });
 }
 
+const part_registers = std.math.divCeil(usize, part_count, 4) catch unreachable;
+
+// NVIDIA gives every array element its own register, so four parts share one.
+fn fourPerRegister(comptime T: []const u8, comptime empty: []const u8, comptime values: *const [part_count][]const u8) [part_registers][]const u8 {
+    var groups: [part_registers][]const u8 = undefined;
+    for (&groups, 0..) |*group, i| {
+        var lanes: [4][]const u8 = @splat(empty);
+        for (&lanes, 0..) |*lane, k| if (4 * i + k < part_count) {
+            lane.* = values[4 * i + k];
+        };
+        group.* = std.fmt.comptimePrint("{s}({s},{s},{s},{s})", .{ T, lanes[0], lanes[1], lanes[2], lanes[3] });
+    }
+    return groups;
+}
+
 const shader_material_data = blk: {
     @setEvalBranchQuota(100_000);
     const fmt = std.fmt.comptimePrint;
@@ -66,15 +81,15 @@ const shader_material_data = blk: {
     var traits: [part_count][]const u8 = undefined;
     for (std.enums.values(Part), &dyes, &traits) |part, *dye, *trait| {
         const c = Material.fromPigment(part.pigment());
-        dye.* = fmt("vec4({d},{d},{d},{s})", .{ c.red, c.green, c.blue, render_target.glslFloat(part.density()) });
+        dye.* = fmt("{d}u", .{std.mem.readInt(u32, &.{ c.red, c.green, c.blue, @as(u8, part.density()) }, .big)});
         const uv: enum { paper, local, world } = switch (wardrobe.part_models.get(part)) {
             .fish, .fireflies => unreachable,
             .cracked_fragment, .crystal, .crystalline_bud, .chest, .mimic, .iron_gate, .fog_door, .cave, .cliff_vines => .local,
             .rope_bridge, .wood_bridge => .local,
             .ladder => .world,
             .hero, .pib, .golem => .paper,
-            .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .skeleton_warrior, .bird, .dragonfly, .rat, .bloat, .sporeling, .fire_imp, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
-            .tree, .bush, .snag, .fungal_snag, .grass, .arch, .pier, .wall, .gate, .brazier, .standing_torch, .wall_torch, .frost_bowl, .trunk_bridge, .snag_bridge, .floor, .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .crate, .barrel, .explosive_barrel, .plank, .floating_crate, .floating_barrel, .floating_plank, .mushroom_cluster, .puffballs, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole, .huddled_corpse, .lying_corpse, .pointing_corpse, .huddled_skeleton, .lying_skeleton, .pointing_skeleton => .world,
+            .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .skeleton_warrior, .bird, .dragonfly, .rat, .bloat, .sporeling, .fire_imp, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => .local,
+            .tree, .bush, .snag, .fungal_snag, .grass, .arch, .pier, .wall, .gate, .brazier, .standing_torch, .wall_torch, .frost_bowl, .trunk_bridge, .snag_bridge, .floor, .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .crate, .barrel, .explosive_barrel, .plank, .floating_crate, .floating_barrel, .floating_plank, .mushroom_cluster, .puffballs, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .crystal_growth, .floor_crystals, .wall_crystals, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .smoldering_campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole, .huddled_corpse, .lying_corpse, .pointing_corpse, .huddled_skeleton, .lying_skeleton, .pointing_skeleton, .small_snag, .large_tombstone, .small_tombstone, .crumbled_tombstone, .broken_wagon, .candles, .melting_candles, .candelabra, .ritual_stand => .world,
         };
         const cover_slot: u32 = if (part.cover()) |painted| @as(u32, @intFromEnum(painted)) + 1 else 0;
         const flags = PartFlags{ .plant = part.procedural(), .local_uv = uv != .world, .paper = uv == .paper, .varied = part.varied(), .masonry = wardrobe.part_models.get(part).ruin(), .crystal = part.crystal() };
@@ -110,17 +125,8 @@ const shader_material_data = blk: {
     }
     const ink_list = inks;
     const mean_list = means;
-    const dye_list = dyes;
-    // NVIDIA gives every array element its own register, so four parts share an ivec4.
-    var packed_traits: [std.math.divCeil(usize, part_count, 4) catch unreachable][]const u8 = undefined;
-    for (&packed_traits, 0..) |*group, i| {
-        var lanes: [4][]const u8 = @splat("0");
-        for (&lanes, 0..) |*lane, k| if (4 * i + k < part_count) {
-            lane.* = traits[4 * i + k];
-        };
-        group.* = fmt("ivec4({s},{s},{s},{s})", .{ lanes[0], lanes[1], lanes[2], lanes[3] });
-    }
-    const trait_list = packed_traits;
+    const dye_list = fourPerRegister("uvec4", "0u", &dyes);
+    const trait_list = fourPerRegister("ivec4", "0", &traits);
     var solid_ids: [solid_parts.len][]const u8 = undefined;
     for (solid_parts, &solid_ids) |part, *id| id.* = fmt("{d}", .{@intFromEnum(part)});
     const solid_part_list = solid_ids;
@@ -129,7 +135,8 @@ const shader_material_data = blk: {
     break :blk source ++ render_target.glslEnum(terrain.Border, "border") ++ fmt("const int borderCount = {d};\n", .{std.enums.values(terrain.Border).len}) ++ render_target.glslEnum(terrain.Cover, "cover") ++
         array("vec3", "stains", fmt("{d}", .{stains.len}), &ink_list) ++
         array("vec3", "meanInk", fmt("{d}", .{patterns.len}), &mean_list) ++
-        array("vec4", "partDye", "partCount", &dye_list) ++
+        array("uvec4", "partDyes", fmt("{d}", .{dye_list.len}), &dye_list) ++
+        "vec4 partDye(int p) { uint dye = partDyes[p >> 2][p & 3]; return vec4(dye >> 24, dye >> 16 & 255u, dye >> 8 & 255u, dye & 255u); }\n" ++
         fmt("const int cliffPart = {d};\n", .{@intFromEnum(Part.cliff)}) ++
         array("int", "solidParts", "solidPartCount", &solid_part_list) ++
         fmt("const int sacPart = {d}, bloatEyePart = {d};\n", .{ @intFromEnum(Part.sac), @intFromEnum(Part.bloat_eye) }) ++

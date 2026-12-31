@@ -7,7 +7,9 @@ const jitter = @import("jitter.zig");
 const arena = @import("arena.zig");
 const editor_history = @import("editor_history.zig");
 const editor_fields = @import("editor_fields.zig");
+const editor_placement = @import("editor_placement.zig");
 const editor = @import("editor.zig");
+const editor_roster = @import("editor_roster.zig");
 
 const Field = editor_fields.Field;
 const listed = editor_fields.listed;
@@ -42,7 +44,9 @@ pub fn deleteSelection(e: *Editor) !void {
     }
     const deleting = ids.items.len;
     if (deleting == 0) return;
-    for (e.map.placements.items) |*p| {
+    try e.roster.sync(e);
+    var links = editor_roster.each(e, .linked);
+    while (links.next()) |p| {
         const linked = if (p.kind == .fog_door) link: {
             const boss = e.map.bossPlacement(p.boss) orelse continue;
             break :link e.selected(boss.id);
@@ -205,8 +209,8 @@ pub fn pasteAt(e: *Editor, cursor: V) !void {
             }
         }
     }
-    var standing = if (e.clipboard.items.len == 0) jitter.Standing{} else try jitter.Standing.init(gpa, &e.map, &.{}, e.clipboard.items.len);
-    defer standing.deinit(gpa);
+    var crowd = try editor_placement.Crowd.init(e, &.{}, e.clipboard.items.len);
+    defer crowd.deinit();
     for (e.clipboard.items) |source| {
         var p = source;
         e.clearCopiedNames(&p);
@@ -217,10 +221,10 @@ pub fn pasteAt(e: *Editor, cursor: V) !void {
             e.map.floor().clamp(&to[0], &to[1]);
         }
         if (!e.map.floor().contains(p.x, p.z)) return e.say("Paste would cross the map edge", .{});
-        const refusal = standing.check(p);
+        const refusal = crowd.check(p);
         if (refusal != .ok) return e.refuse(refusal, p.kind);
         _ = try e.appendPlacement(p);
-        standing.census.add(p.kind);
+        crowd.add(p.kind);
     }
     for (e.map.placements.items[appending.first..]) |*pasted| {
         if (e.danglingLocalLink(pasted)) retargetDoor(pasted, map_names.no_name);
@@ -300,7 +304,8 @@ pub fn duplicateSelection(e: *Editor) !void {
     if (e.selection.items.len == 0) return;
     var appending = Appending.begin(e);
     defer appending.end(e);
-    var census = jitter.Census.of(&e.map);
+    try e.roster.sync(e);
+    var census = e.roster.census;
     for (e.selection.items) |id| {
         const original = (e.map.get(id) orelse continue).*;
         if (census.full(original.kind)) {
@@ -314,9 +319,9 @@ pub fn duplicateSelection(e: *Editor) !void {
             e.refuse(refusal, placement.kind);
             continue;
         }
-        const stale = e.ground_stale;
+        const ground = e.ground_state;
         _ = try e.appendPlacement(placement);
-        if (sameCliffCorners(&original, &placement)) e.ground_stale = stale;
+        if (sameCliffCorners(&original, &placement)) e.ground_state = ground;
         census.add(original.kind);
     }
     if (appending.first == e.map.placements.items.len) return;

@@ -8,10 +8,12 @@ const hero_action = @import("hero_action.zig");
 const sim = @import("game.zig");
 const sim_time = @import("sim_time.zig");
 const vision = @import("vision.zig");
+const Flags = @import("list.zig").Flags;
 const world = @import("world.zig");
 const progression = @import("progression.zig");
 const foe_model = @import("foe.zig");
 const foe_kind = @import("foe_kind.zig");
+const foe_rest = @import("foe_rest.zig");
 
 const V = @import("raylib").Vector3;
 const v = V.init;
@@ -28,6 +30,7 @@ fn leaves(value: anytype) u64 {
 
 fn matchesEmpty(value: anytype, comptime empty: @TypeOf(value.*)) bool {
     const T = @TypeOf(value.*);
+    if (T == foe_rest.Rest) return true;
     switch (@typeInfo(T)) {
         .float => {
             const Bits = std.meta.Int(.unsigned, @bitSizeOf(T));
@@ -86,6 +89,8 @@ fn appendLeaves(hash: *std.hash.Wyhash, value: anytype) void {
         inline for (vision.Vision.sight_fields) |name| appendLeaves(hash, &@field(value, name));
         return;
     }
+    if (T == Flags) return appendLeaves(hash, &value.words());
+    if (T == foe_rest.Rest or T == foe_rest.Watch) return;
     if (T == sim.FoeTrail) {
         hash.update(std.mem.asBytes(&@as(u64, value.len)));
         for (1..value.len + 1) |ticks_back| appendLeaves(hash, &value.sample(ticks_back));
@@ -169,6 +174,22 @@ pub fn fingerprint(g: *const sim.Game, area: *arena.Arena) u64 {
     const plants = area.loaded_layout.plants.items;
     const plant_state = if (plants.len == 0) elements(plants) else leaves(&.{ plants, area.loaded_layout.plant_time });
     return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders), elements(kegs), elements(area.fragile()), plant_state, elements(ladders), elements(area.braziers()) }));
+}
+
+test "replay fingerprints read which foes wait, not how their storage grew" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    const none = fingerprint(&g, area);
+    g.pending_foes.set(300);
+    const waiting = fingerprint(&g, area);
+    try std.testing.expect(none != waiting);
+    var copy = try g.clone();
+    defer copy.deinit();
+    try std.testing.expectEqual(waiting, fingerprint(&copy, area));
+    g.pending_foes.unset(300);
+    try std.testing.expectEqual(none, fingerprint(&g, area));
 }
 
 test "replay fingerprints track plant recovery without moving the player" {
@@ -285,12 +306,11 @@ const Player = struct {
     held: Input = .{},
 
     const presses = [_]Input.Field{.attack} ** 8 ++ [_]Input.Field{.heavy} ** 4 ++ [_]Input.Field{.roll} ** 3 ++
-        [_]Input.Field{ .parry, .cycle_target, .flick_target, .use_item, .interact, .cycle_item } ++ Input.toggled_presses;
+        [_]Input.Field{ .parry, .cycle_target, .flick_target, .use_item, .interact, .cycle_item, .first_item } ++ Input.toggled_presses;
 
     comptime {
         var covered = std.EnumSet(Input.Field).initMany(&presses);
         covered.insert(.guard_pressed);
-        covered.insert(.first_item);
         for (Input.latched_presses) |field| std.debug.assert(covered.contains(field));
         for (Input.combat_presses) |press| std.debug.assert(covered.contains(press.field));
     }
@@ -327,23 +347,26 @@ const Player = struct {
     }
 };
 
-test "replay exercises part switching and the rising edge of guard" {
+test "replay exercises part switching, belt controls and the rising edge of guard" {
     var prng = std.Random.DefaultPrng.init(1);
     var player = Player{ .random = prng.random() };
-    var guarded = false;
+    var latched = std.EnumSet(Input.Field).initEmpty();
     var switched = false;
     var previous = false;
     for (0..visit_ticks * 6) |tick| {
         const in = player.input(tick);
         try std.testing.expectEqual(in.guard and !previous, in.guard_pressed);
-        guarded = guarded or in.guard_pressed;
+        inline for (Input.latched_presses) |field| {
+            if (@field(in, @tagName(field))) latched.insert(field);
+        }
         switched = switched or in.switch_part;
         previous = in.guard;
     }
-    try std.testing.expect(guarded and switched);
+    for (Input.latched_presses) |field| try std.testing.expect(latched.contains(field));
+    try std.testing.expect(switched);
 }
 
-fn seedGame(g: *sim.Game, area: *const arena.Arena, seed: u64) void {
+pub fn seedGame(g: *sim.Game, area: *const arena.Arena, seed: u64) void {
     if (!area.underground()) g.weather = .forArea(area, @truncate(seed));
     g.drop_luck = std.Random.DefaultPrng.init(seed);
 }

@@ -7,7 +7,6 @@ const fx = @import("fx.zig");
 const breakables = @import("breakables.zig");
 const Target = breakables.Target;
 const V = @import("raylib").Vector3;
-const v = V.init;
 
 const Impact = union(enum) {
     arc: struct { origin: V, face: V, reach: f32, cosine: f32 },

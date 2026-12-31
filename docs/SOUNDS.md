@@ -15,7 +15,7 @@ Open **Editor → Sounds** beside **Portraits**. The library stays on the left. 
 
 The cursor is the start of playback, recording and paste. Click in a lane or drag along the time ruler. **Loop** repeats from the cursor to the end. **Stop** leaves the cursor where you set it. The live counter and waveform follow recording.
 
-Drag a block to move it in time or between tracks. Overlapping blocks add together. Use the arrows below the tracks to reach covered blocks in creation order. **Split** cuts at the cursor. **Reverse** flips the selected audio. **Remove** takes a block out of the session. Undo restores a whole drag. **Copy** carries the selected audio, trims and settings into another session. **Paste** advances the cursor to the end of the copy.
+Drag a block to move it in time or between tracks. Overlapping blocks add together. Use the arrows below the tracks to reach covered blocks in creation order. **Split** cuts at the cursor. **Reverse** flips the selected audio. **Remove** takes a block out of the session. Undo restores a whole drag or a continuous series of nudges from one held key. An intervening edit starts a separate undo step. **Copy** carries the selected audio, trims and settings into another session. **Paste** advances the cursor to the end of the copy.
 
 Drop one WAV file onto Sounds to import it at the cursor. The editor converts it to 48 kHz mono. **Export WAV** writes a new 16-bit file in the local sounds folder. Each session supports six tracks, 96 blocks and a minute of timeline. Original takes stay available for trimming. Saving and reopening clears unreferenced takes and undo history.
 
@@ -52,8 +52,8 @@ Use the category buttons, search and **Unassigned** to find gaps. Each event acc
 | Crystal | Sit, leave, learn or refund a passive, memorize a spell |
 | World | Enter cave, open gate, cross fog, climb or drop ladder, cut vines, inspect, boulder impact, keg and spore explosions, break bones, wood or goods |
 | Loot | Open chest, take chest loot, pickup, reclaim bud |
-| Foes | Attack, hurt and death for Pib, Slime and both split sizes, Bloat, Golem, Spine Spitter, Regal Slime, Larva, Sporeling, Skeleton Warrior, Fire Imp, Mimic, Quayside Scavenger, Corruptor, Split Morel, Fungal Devourer, Fungal Oaf, Fungal Ravager and Fungal Shambler |
-| Bosses | Attack, hurt and death for Twinned Centipede, Mother Lantern, Great Twinned Toad and Fungal Warden |
+| Foes | Attack, hurt and death for Pib, Slime and both split sizes, Bloat, Golem, Spine Spitter, Regal Slime, Larva, Sporeling, Skeleton Warrior, Fire Imp, Mimic, Quayside Scavenger, Corruptor, Creeping Puffball, Fungal Devourer, Fungal Oaf, Fungal Ravager, Fungal Shambler and both bandits |
+| Bosses | Attack, hurt and death for Twinned Centipede, Mother Lantern, Great Twinned Toad, Fungal Warden and Nikol |
 | Voices | One event per Script line on the named map. The line ID and map filename identify the recording. Windows ignores filename case when matching voices. Reassign after renaming a map. Advancing dialogue stops the previous voice. A response that repeats the same line plays its next variation. |
 
 Attack plays as a foe winds up. Hurt requires health loss on a surviving foe. Distant foes get quieter. Empty events are silent. Assignments take effect immediately, including in editor playtests. Events play the same 16-bit mix before and after reopening the bank. Saving an assigned project refreshes all its links.

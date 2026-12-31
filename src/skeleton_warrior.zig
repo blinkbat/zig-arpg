@@ -38,6 +38,7 @@ pub const slam_shove = 10;
 const block_time = 0.19;
 const idle_cycle = 6;
 pub const break_time = 0.62;
+const break_reel = 0.43;
 const stuck_until = 0.46;
 pub const chase_speed: f32 = 2.2;
 pub const melee_range = 1.43 * size;
@@ -99,7 +100,7 @@ fn brace(t: f32) f32 {
 }
 
 fn guardOf(f: *const Foe, clock: f32) f32 {
-    if (f.shield_hp == 0 or f.climb != null or f.hp == 0) return 0;
+    if (f.shield_hp == 0 or f.climb != null) return 0;
     return switch (f.state) {
         .idle => brace(@mod(f.idleClock(clock), idle_cycle)) * f.idleBlend(),
         .chase => 1,
@@ -113,30 +114,61 @@ fn guardOf(f: *const Foe, clock: f32) f32 {
             .backhand => ease(f.recoverProgress(), 0.61, 1),
             .cut, .smash => 0,
         },
-        .returning, .stagger, .stunned, .crouch, .dash, .fallen => 0,
+        .fleeing, .returning, .stagger, .stunned, .crouch, .dash, .fallen => 0,
     };
 }
 
+pub fn hookShield(f: *Foe, direction: V, held: V, clock: f32, area: *arena.Arena, effects: *fx.Effects) bool {
+    return guardHit(f, direction, 0, held, clock, area, effects);
+}
+
 pub fn block(f: *Foe, direction: V, damage: f64, clock: f32, area: *arena.Arena, effects: *fx.Effects) bool {
-    if (guardOf(f, clock) < 0.8 or calc.dotXZ(f.face, direction) > -0.48) return false;
+    return guardHit(f, direction, damage, null, clock, area, effects);
+}
+
+fn guardHit(f: *Foe, direction: V, damage: f64, hook: ?V, clock: f32, area: *arena.Arena, effects: *fx.Effects) bool {
+    if (f.hp == 0 or guardOf(f, clock) < 0.8 or calc.dotXZ(f.face, direction) > -0.48) return false;
     const center = Pose.of(f, clock, area).shieldCenter();
     const at = center.add(f.face.scale(0.06));
     f.provoke();
-    f.shield_hp -|= f.shield_damage.take(damage);
+    if (hook) |held| {
+        const span = std.math.clamp(calc.distXZ(center, held) - 0.72, 0.35, 2.65);
+        f.shield_pull = calc.faceToward(center, held, f.face).scale(span);
+        f.shield_hp = 0;
+        f.shield_damage = .{};
+    } else f.shield_hp -|= f.shield_damage.take(damage);
     const broken = f.shield_hp == 0;
     f.shield_impact = if (broken) break_time else block_time;
-    effects.burstAt(.spark, at, f.face, if (broken) 28 else 15, if (broken) 1.5 else 1.05);
+    effects.burstAt(.spark, at, f.face, if (broken and hook == null) 28 else 15, if (broken) 1.5 else 1.05);
     for (sides) |s| {
         const out = calc.rightXZ(f.face).scale(s).add(f.face.scale(0.35));
         effects.spurtScaled(.spark, at, out, if (broken) 1.5 else 1, 1.25);
     }
     if (broken) {
         f.shield_origin = center;
-        effects.burstAt(.stone_chip, center, f.face, 12, 1.1);
-        f.state = .stagger;
-        f.timer = 0.43;
+        if (hook == null) effects.burstAt(.stone_chip, center, f.face, 12, 1.1);
+        f.staggerFor(break_reel, direction);
     }
     return true;
+}
+
+const slip = 0.34;
+
+fn tornCenter(f: *const Foe, pull: V, t: f32) V {
+    const loose = calc.ramp(t, slip, 0.89);
+    const side = calc.rightXZ(pull.normalize());
+    const height = 0.29 * calc.parabola(calc.ramp(t, 0.05, 0.76)) - (f.shield_origin.y - f.pos.y - 0.22) * loose * loose;
+    return f.shield_origin.add(pull.scale(ease(t, 0.06, 0.77))).add(side.scale(0.78 * loose)).add(v(0, height, 0));
+}
+
+pub fn hookedCenter(f: *const Foe) ?V {
+    const pull = f.shield_pull orelse return null;
+    const t = 1 - f.shield_impact / break_time;
+    return if (t <= slip) tornCenter(f, pull, t) else null;
+}
+
+pub fn tension(f: *const Foe) f32 {
+    return calc.window(1 - f.shield_impact / break_time, 0, 0.19, 0.24, slip + 0.07);
 }
 
 const takeoff = 0.27;
@@ -180,17 +212,21 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
     if (previous) |old| {
         const props = @import("game_props.zig");
         const now = Pose.of(f, 0, area);
-        const contact = !f.landed and prey.vulnerable and combat.torsoStrike(f.pos, f.face, prey.pos, b.reach, b.zone.arc, area) and switch (move) {
-            .push => prey.touchedBy(old.shieldCenter(), now.shieldCenter(), 0.35),
-            .smash, .cut, .backhand => swept(old, now, prey),
-        };
-        if (move == .push) {
-            props.sweep(effects, area, f.pos, old.shieldCenter(), now.shieldCenter(), 0.35);
-        } else {
+        const eligible = !f.landed and prey.vulnerable and combat.torsoStrike(f.pos, f.face, prey.pos, b.reach, b.zone.arc, area);
+        const contact: bool = if (move == .push) push: {
+            const start = old.shieldCenter();
+            const end = now.shieldCenter();
+            const hit = eligible and prey.touchedBy(start, end, 0.35);
+            props.sweep(effects, area, f.pos, start, end, 0.35);
+            break :push hit;
+        } else swing: {
+            const start = old.blade();
             const edge = now.blade();
-            props.sweep(effects, area, f.pos, old.blade()[1], edge[1], 0.17);
+            const hit = eligible and swept(start, edge, prey);
+            props.sweep(effects, area, f.pos, start[1], edge[1], 0.17);
             props.sweep(effects, area, f.pos, edge[0], edge[1], 0.17);
-        }
+            break :swing hit;
+        };
         if (contact) {
             f.landed = true;
             outcome.hit = f.hitOf(b, calc.faceToward(f.pos, prey.pos, f.face));
@@ -215,7 +251,40 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
 }
 
 const slam_shake = 0.3;
+
+pub fn freeAxe(f: *const Foe, effects: *fx.Effects, area: *arena.Arena) void {
+    if (f.slam_target == null or Move.of(f) != .smash) return;
+    const left = f.attack().recover * (1 - stuck_until);
+    if (f.recoverLeft() > left or f.recoverLeft() + tick * f.recover_rate <= left) return;
+    const edge = Pose.of(f, 0, area).blade()[1];
+    const foot = area.walkingPoint(v(edge.x, f.pos.y, edge.z));
+    const pull = ai.Dust{ .count = 6, .speed = 0.68, .size = 0.78, .splash = 0.86 };
+    if (combat.clearLevelTorso(f.pos, foot, area)) pull.kick(foot, f.face.negate(), 1, effects, area);
+}
+
 const slam_ring = 0.5 * size;
+
+test "axe pull breaks the surface once even through extended recovery" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var f = Foe.spawn(.skeleton_warrior, calc.zero);
+    f.shield_hp = 0;
+    f.windUpMove(Move, .smash);
+    f.finishWindup();
+    f.slam_target = f.pos;
+    const edge = Pose.of(&f, 0, area).blade()[1];
+    f.reel(2 * f.attack().recover);
+    var effects = fx.Effects{};
+    while (f.timer > 0) {
+        f.timer -= tick;
+        freeAxe(&f, &effects, area);
+        if (f.recoverProgress() < stuck_until) try std.testing.expectEqual(0, effects.next_particle);
+    }
+    try std.testing.expectEqual(6, effects.next_particle);
+    for (effects.particles[0..effects.next_particle]) |piece| {
+        try std.testing.expect(piece.kind == .landing_dust and calc.distXZ(edge, piece.pos) < 0.13);
+    }
+}
 const slam_dust = ai.Dust{ .count = 3, .splash = 1.2, .speed = 1.3, .size = 1.5 };
 
 fn slamDebris(effects: *fx.Effects, at: V, face: V, area: *arena.Arena) void {
@@ -229,10 +298,12 @@ fn slamDebris(effects: *fx.Effects, at: V, face: V, area: *arena.Arena) void {
     effects.burstScaled(.stone_chip, at, face.scale(0.42), 22, 1.65, 1.3);
 }
 
-fn swept(old: Pose, now: Pose, prey: ai.Prey) bool {
-    const a = old.blade();
-    const b = now.blade();
+fn swept(a: [2]V, b: [2]V, prey: ai.Prey) bool {
     return prey.touchedBy(a[0], b[0], 0.17) or prey.touchedBy(a[1], b[1], 0.17) or prey.touchedBy(b[0], b[1], 0.17);
+}
+
+fn planting(age: f32) f32 {
+    return ease(age, 0, 0.39);
 }
 
 pub const Pose = struct {
@@ -252,11 +323,13 @@ pub const Pose = struct {
     recovery: f32 = 0,
     lift: f32 = 0,
     recoil: f32 = 0,
+    sag: f32 = 0,
     shielded: bool = true,
     block_recoil: f32 = 0,
     shield_origin: V = v(0, 0, 0),
     planted: V = v(0, 0, 0),
     breaking: f32 = 0,
+    torn: bool = false,
     death: ?f32 = null,
 
     pub fn of(f: *const Foe, clock: f32, area: *arena.Arena) Pose {
@@ -266,16 +339,25 @@ pub const Pose = struct {
                 pose.block_recoil = calc.window(1 - f.shield_impact / block_time, 0, 0.22, 0.28, 1);
             } else {
                 pose.breaking = f.shield_impact / break_time;
-                pose.shield_origin = pose.local(f.shield_origin);
+                pose.torn = f.shield_pull != null;
+                pose.shield_origin = pose.local(if (f.shield_pull) |pull| tornCenter(f, pull, 1 - pose.breaking) else f.shield_origin);
             }
         }
-        if (f.state == .idle) pose.travel_speed *= ai.Wander.speed_scale;
-        const blend = f.idleBlend();
-        if (blend > 0 and f.hp > 0) {
+        pose.travel_speed *= std.math.lerp(1, ai.Wander.speed_scale, f.patrolBlend());
+        const blend = f.idleBlend() * (1 - planting(f.slain orelse 0));
+        if (blend > 0) {
             pose.idle(f.idleClock(clock));
             pose.brace_weight *= blend;
             pose.glance *= blend;
             pose.settle *= blend;
+        }
+        const hit = f.recoil();
+        if (f.state == .stagger) pose.recoil = hit.kick - 0.25 * hit.rebound;
+        pose.glance += 0.12 * hit.rebound - 0.24 * hit.follow + 0.46 * hit.side;
+        if (f.state == .stunned) {
+            pose.recoil = f.hitFlinch() - 0.91 * f.stunWeight();
+            pose.sag = f.stunDrag();
+            pose.glance += 0.4 * f.stunSway() * pose.sag;
         }
         pose.guard = guardOf(f, clock);
         if (f.state == .windup or f.state == .recover) {
@@ -284,6 +366,7 @@ pub const Pose = struct {
             if (pose.move == .smash and pose.death == null) pose.lift = jumpHeight(pose.progress);
             if (f.state == .recover) pose.recovery = f.recoverProgress();
             if (f.state == .recover and pose.move == .smash) {
+                pose.glance += 0.58 * calc.window(pose.recovery, 0.10, 0.28, 0.34, 0.51) - 0.36 * calc.window(pose.recovery, 0.5, 0.63, 0.67, 0.92);
                 if (f.slam_target) |anchor| pose.planted = pose.local(anchor).clampValue(0, 12);
             }
         }
@@ -314,6 +397,13 @@ pub const Pose = struct {
 
     fn shieldCenter(p: Pose) V {
         return p.point(Rig.of(p).guard.origin);
+    }
+
+    fn looseShield(p: Pose) paper.Frame {
+        const t = 1 - p.breaking;
+        const peel = ease(t, 0.06, 0.42);
+        const spin = calc.ramp(t, 0.2, 1);
+        return frame(p.shield_origin, -0.42 * peel + 3.1 * spin, 0.05 + 0.49 * peel + 4.1 * spin, 0.03 - 1.9 * spin).scaled(1 - ease(t, 0.73, 1));
     }
 
     pub fn bounds(p: Pose) paper.Bounds {
@@ -405,7 +495,7 @@ const Rig = struct {
 
     fn of(p: Pose) Rig {
         const age = p.death orelse 0;
-        const plant = ease(age, 0, 0.39);
+        const plant = planting(age);
         const lean = ease(age, 0.08, 0.58);
         const gait = Gait.of(p, plant);
         const moving = gait.weight;
@@ -462,6 +552,7 @@ const Rig = struct {
                     const catch_up = calc.window(p.recovery, 0, 0.09, 0.1, 0.38);
                     const strain = calc.window(p.recovery, 0.17, stuck_until, 0.49, 0.72);
                     const pull = ease(p.recovery, stuck_until, 0.61);
+                    const wrench = calc.window(p.recovery, stuck_until, 0.54, 0.58, 0.81);
                     const drop = ease(t, 0.76, 1);
                     two = weight * ease(t, 0, takeoff);
                     const raised_hand = v(-14 + 9 * draw, 113 + 61 * draw - 18 * load, 42 - 14 * draw);
@@ -473,13 +564,15 @@ const Rig = struct {
                     roll = lerp(roll, -0.16 * hang, two);
                     edge_turn = std.math.pi / 2.0 * two;
                     twist = lerp(twist, -0.38 * load + 0.31 * hang - 0.14 * drop, two);
-                    shift = weight * (-7 * load + 5 * hang + 6 * catch_up);
-                    bank = weight * (0.16 * load - 0.29 * hang - 0.18 * drop);
+                    shift = weight * (-7 * load + 5 * hang + 6 * catch_up - 9 * wrench);
+                    bank = weight * (0.16 * load - 0.29 * hang - 0.18 * drop - 0.19 * strain + 0.32 * wrench);
                     crouch += weight * (20 * load - 4 * hang + 22 * drop + 9 * catch_up - 4 * strain - 10 * pull);
                     bend += weight * (0.33 * load - 0.21 * hang + 0.77 * drop + 0.15 * catch_up - 0.13 * strain - 0.28 * pull);
                 },
             }
         }
+        hand = hand.lerp(v(-55, 76, 32), p.sag);
+        pitch = lerp(pitch, -0.86, p.sag);
         hand = hand.lerp(v(-23, climb.rung(-1, 3) / scale, 28), climb.weight);
         hand = hand.lerp(v(-44, 55, 60), plant);
         pitch = lerp(pitch, -std.math.pi, plant);
@@ -489,6 +582,12 @@ const Rig = struct {
         crouch = lerp(crouch, 34, lean);
         bend = lerp(bend, 0.96, lean) - (p.recoil * 0.24 + p.block_recoil * 0.09) * (1 - plant);
         twist += 0.1 * p.block_recoil;
+        if (p.torn) {
+            const tug = calc.window(1 - p.breaking, 0, 0.21, 0.25, 0.56) * (1 - plant);
+            bend += 0.51 * tug;
+            twist -= 0.39 * tug;
+            crouch += 5 * tug;
+        }
         const sway = -6 * gait.sway + shift;
         const pelvis = frame(v(sway, 76 - crouch, -2), 0.29 * gait.swing + cut * twist * 0.35, 0, -0.09 * gait.sway);
         const ribs = frame(v(-6 * (1 - moving) + sway, 112 - crouch - 15 * bend, 24 * bend), twist, -0.03 - bend - 0.08 * lean, 0.2 - 0.15 * lean - 0.16 * moving + bank);
@@ -496,6 +595,7 @@ const Rig = struct {
         const carry_shield = v(48 - 30 * raised - 6 * gait.sway, 70 + 38 * raised + gait.bob, 20 + 23 * raised + (11 - 7 * raised) * drag);
         var center = v(45 - 36 * raised, 101 + 19 * raised, 50 - 4 * raised + 36 * push).lerp(carry_shield, moving);
         center = center.lerp(v(63, 93, 8), cut);
+        center = center.lerp(v(51, 74, 34), p.sag);
         center = center.add(v(4, -3, -10).scale(p.block_recoil));
         center = center.lerp(v(32, climb.rung(1, 3) / scale, 35), climb.weight);
         center = center.lerp(v(49, 71, 18), ease(age, 0, 0.25));
@@ -506,7 +606,13 @@ const Rig = struct {
         const guard = frame(center, (0.4 + 0.52 * moving) * (1 - raised) + drop + 0.89 * cut, lerp(0.42 - 0.37 * raised - 0.12 * moving + 0.19 * p.block_recoil, std.math.pi / 2.0, drop), 0.23 - 0.2 * raised);
         const fist = guard.point(v(0, 0, -11));
         const free = if (p.shielded or climb.weight > 0) fist else v(55 - 15 * moving - 6 * gait.sway, 81 - 9 * moving + gait.bob + 3 * drag, 18 + 14 * drag).lerp(fist, raised);
-        const support = free.lerp(haft.point(v(0, -16, 0)), @max(two, lean));
+        var support = free.lerp(haft.point(v(0, -16, 0)), @max(two, lean));
+        if (p.torn) {
+            const reach = 1 - ease(1 - p.breaking, 0.16, 0.47);
+            const shoulder = ribs.point(collarEnd(1));
+            const grip_at = p.looseShield().point(v(0, 0, -11));
+            support = support.lerp(shoulder.add(grip_at.subtract(shoulder).clampValue(0, 74)), reach);
+        }
         return .{ .ribs = ribs, .head = head, .haft = haft, .guard = guard, .support = support, .pelvis = pelvis, .gait = gait };
     }
 };
@@ -919,7 +1025,9 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
         grip(model.framed(bones, off_hand));
     }
     if (pose.death) |age| fallPiece(p, hands, age - 0.84, -0.26, 0.08, -0.9);
-    if (pose.shielded or pose.breaking > 0) {
+    if (pose.torn) {
+        shield(model.framed(p.painted(.warrior_shield), pose.looseShield()), 0);
+    } else if (pose.shielded or pose.breaking > 0) {
         const guard = if (pose.shielded) rig.guard else frame(pose.shield_origin, 0, 0.05, 0.03);
         shield(model.framed(p.painted(.warrior_shield), guard), if (pose.shielded) 0 else 1 - pose.breaking);
     }
@@ -989,6 +1097,49 @@ test "skeleton warrior braces, scans both sides and leaves an opening before the
     try expect(!block(&f, front, 1, 1.5, area, &effects));
     try expect(block(&f, front.negate(), 1, 1.5, area, &effects));
     try expect(f.state == .chase and f.shield_hp == shield_hp - 1);
+}
+
+test "the hook only strips a braced shield and carries it whole out of a shove" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var f = Foe.spawn(.skeleton_warrior, calc.zero);
+    var effects = fx.Effects{};
+    const held = v(0.3, 1.1, 5);
+    try expect(!hookShield(&f, front.negate(), held, 5, area, &effects));
+    try expect(!hookShield(&f, front, held, 1.5, area, &effects));
+    try expect(f.shield_hp == shield_hp and f.shield_pull == null);
+    f.windUpMove(Move, .push);
+    f.setWindupProgress(0.89);
+    const center = Pose.of(&f, 0, area).shieldCenter();
+    try expect(hookShield(&f, front.negate(), held, 0, area, &effects));
+    try expect(f.state == .stagger and f.shield_hp == 0 and f.hp == f.max_hp);
+    try expect(hookedCenter(&f).?.distance(center) < 0.001);
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    var width: f32 = 0;
+    for (0..41) |i| {
+        const t = calc.number(i) / 40;
+        f.shield_impact = break_time * (1 - t);
+        f.timer = @max(0, break_reel - break_time * t);
+        const pose = Pose.of(&f, 0, area);
+        try checkMesh(pose, &mesh);
+        try checkHands(pose);
+        try expect((hookedCenter(&f) != null) == (t <= slip));
+        var radius: f32 = 0;
+        const at = pose.point(pose.shield_origin);
+        for (mesh.vertices.items) |vertex| {
+            if (wardrobe.partAt(vertex.uv.x) == .warrior_shield) radius = @max(radius, vertex.p.distance(at));
+        }
+        if (i == 0) width = radius;
+        if (i <= 28) try std.testing.expectApproxEqAbs(width, radius, 0.001);
+        if (i == 17) {
+            try expect(at.z > center.z + 1 and at.y > center.y);
+            try expect(at.distance(pose.point(Rig.of(pose).support)) > 0.8);
+        }
+        if (i == 34) try expect(radius > 0 and radius < width and at.y < center.y);
+        if (i == 40) try expect(radius == 0 and !pose.torn);
+    }
+    try expect(width > 0.4);
 }
 
 test "skeleton warrior breaks his shield on blocked damage and loses the push" {
@@ -1203,6 +1354,26 @@ test "skeleton warrior rig keeps the axe planted while the bones fall and fade" 
     try expect(anchor != null and fading and f.slain == null);
 }
 
+test "a slain skeleton warrior lets his shield down from where he held it and blocks nothing" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]@import("foe.zig").FoeState{ .idle, .chase }) |state| {
+        var f = Foe.spawn(.skeleton_warrior, calc.zero);
+        f.state = state;
+        var before = Rig.of(Pose.of(&f, 1.5, area));
+        f.hp = 0;
+        for (0..ticksOf(0.6)) |i| {
+            f.slain = calc.number(i) * tick;
+            const now = Rig.of(Pose.of(&f, 1.5, area));
+            try expect(before.guard.origin.distance(now.guard.origin) < 4);
+            before = now;
+        }
+        f.slain = 0;
+        var effects = fx.Effects{};
+        try expect(!block(&f, front.negate(), 1, 1.5, area, &effects));
+    }
+}
+
 test "skeleton warrior rig stays inside its draw bounds and budget in motion" {
     var mesh = paper.Mesh{};
     defer mesh.deinit();
@@ -1289,6 +1460,19 @@ test "skeleton warrior lurches over planted feet and drags the splinted leg" {
     }
 }
 
+test "skeleton warrior keeps both grips in reach through stagger and full stun" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]bool{ true, false }) |shielded| {
+        var f = Foe.spawn(.skeleton_warrior, calc.zero);
+        if (!shielded) f.shield_hp = 0;
+        f.staggerFromHit(f.max_hp);
+        while (f.timer > 0) : (f.timer -= tick) try checkHands(Pose.of(&f, 0, area));
+        f.daze(f.stunThreshold());
+        while (f.state == .stunned) : (f.settleStun()) try checkHands(Pose.of(&f, 0, area));
+    }
+}
+
 test "skeleton warrior grips remain reachable on patrol and through attacks" {
     for (0..61) |i| {
         const phase = @as(f32, @floatFromInt(i)) / 60;
@@ -1346,6 +1530,18 @@ test "skeleton warrior advances each gait by actual ground travel" {
         try std.testing.expectApproxEqAbs(f.pos.z, pose.stride / std.math.tau * cycleOver(pose.travel_speed), 0.001);
         try expect((pose.travel_speed < chase_speed) == patrol);
     }
+}
+
+test "skeleton warrior keeps his stride length on the tick he notices the hero" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var f = Foe.spawn(.skeleton_warrior, v(0, 0, 0));
+    f.easeRest(f.idleBlend(), f.calmBlend(), f.patrolBlend());
+    const strolling = Pose.of(&f, 0, area).travel_speed;
+    f.state = .chase;
+    try std.testing.expectEqual(strolling, Pose.of(&f, 0, area).travel_speed);
+    for (0..ticksOf(0.6)) |_| f.easeRest(f.idleBlend(), f.calmBlend(), f.patrolBlend());
+    try std.testing.expectEqual(chase_speed, Pose.of(&f, 0, area).travel_speed);
 }
 
 test "skeleton warrior leads with the broad edge through both cuts and the falling chop" {

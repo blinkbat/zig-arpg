@@ -77,7 +77,7 @@ test "every slider has a row on some panel" {
 }
 
 fn variationHeading(model: Model) ?[:0]const u8 {
-    @setEvalBranchQuota(4000);
+    @setEvalBranchQuota(comptime 100 * std.enums.values(Model).len);
     return switch (model) {
         inline else => |m| if (comptime !hasVariedPart(m)) null else switch (m) {
             .grass => "Across tufts",
@@ -90,6 +90,7 @@ fn variationHeading(model: Model) ?[:0]const u8 {
             .wagon => "Across wagons",
             .tent => "Across tents",
             .campfire => "Across campfires",
+            .smoldering_campfire => "Across smoldering campfires",
             .lantern_post => "Across lantern posts",
             .log_seat => "Across log seats",
             .sack => "Across sacks",
@@ -104,6 +105,15 @@ fn variationHeading(model: Model) ?[:0]const u8 {
             .bedroll => "Across bedrolls",
             .ricochet_stone => "Across ricochet stones",
             .hook_pole => "Across hook-poles",
+            .small_snag => "Across small snags",
+            .large_tombstone => "Across large tombstones",
+            .small_tombstone => "Across small tombstones",
+            .crumbled_tombstone => "Across crumbled tombstones",
+            .broken_wagon => "Across broken wagons",
+            .candles => "Across candles",
+            .melting_candles => "Across melting candles",
+            .candelabra => "Across candelabras",
+            .ritual_stand => "Across ritual stands",
             .explosive_barrel => "Across explosive barrels",
             .bellcap => "Across bellcaps",
             .tablecap => "Across tablecaps",
@@ -330,7 +340,14 @@ fn sliderTip(slider: Slider) ?[]const u8 {
         .hue_low, .hue_high => "Each specimen gets a hue shift within this range. Match both ends for a uniform shift.",
         .value_low, .value_high => "Each specimen gets a brightness shift within this range. Match both ends to remove variation.",
         .grit => "Vary the fine grain in the soil bands.",
-        .hue, .saturation, .brightness, .contrast, .red, .green, .blue, .spacing, .waviness, .banding => null,
+        .hue => "Shift the material’s colors around the color wheel. Zero keeps the original hues.",
+        .saturation => "Reduce to zero for gray. At 100% the original color intensity is preserved.",
+        .brightness => "Lighten or darken the material without changing its base dye.",
+        .contrast => "Increase the difference between light and dark areas of the pattern.",
+        .red, .green, .blue => "Mix the base dye. Reset adjustments leaves these channels unchanged.",
+        .spacing => "Change the distance between soil bands on exposed cliffs.",
+        .waviness => "Bend the soil bands. Lower this for straighter layers.",
+        .banding => "Adjust how strongly the soil layers stand out from one another.",
     };
 }
 
@@ -736,7 +753,10 @@ pub const Look = struct {
         if (l.generating) l.drawGenerator(draft, font, view, hover) else l.drawMaterial(draft, font, view, .{}, hover);
         l.drawFooter(font, view, if (l.opponent() != null) "Back to map" else "Back to the map", hover);
         if (l.previewActionOf()) |action| {
-            if (action == .clip) hover.offer(previewAction(view), "Cycle through the hero’s animations in this preview.");
+            hover.offer(previewAction(view), switch (action) {
+                .clip => "Cycle through the hero’s animations in this preview.",
+                .leaf_spray => "Switch between the whole plant and a single spray of leaves to inspect the foliage.",
+            });
             const action_text = text_format.Format("{s}  >", .{@max(text_format.longest(Clip, Clip.name), whole_plant.len, leaf_spray.len)});
             var buf: action_text.Buffer = undefined;
             const name = switch (action) {
@@ -774,7 +794,8 @@ pub const Look = struct {
                 .variation => "Set how much color varies from one specimen to the next.",
                 .strata => "Shape the layers of soil visible on exposed cliffs.",
                 .finish => "Control how the surface reflects light.",
-                .color, .texture => null,
+                .color => "Mix the base dye and adjust the colors of the finished material.",
+                .texture => "Choose a pattern and adjust its size, smoothness and strength.",
             });
         }
         if (l.panel == .color) {

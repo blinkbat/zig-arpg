@@ -77,6 +77,7 @@ pub const Pose = struct {
     fall: f32 = 0,
     shiver: f32 = 0,
     head_turn: f32 = 0,
+    ears: [2]f32 = .{ 0, 0 },
     mood: Expression = .{},
     knife_check: f32 = 0,
     knife_turn: f32 = 0,
@@ -108,6 +109,7 @@ pub const Pose = struct {
         const topple = calc.ramp(seconds, start, impact);
         const bounce = calc.between(r, 0, max_bounce) * calc.arch(calc.ramp(seconds, impact, impact + bounce_time));
         p.death = topple * topple - bounce;
+        for (&p.ears) |*ear| ear.* *= 1 - p.death;
         inline for (.{ "tilt", "raise", "chop", "lunge", "drop", "shiver", "head_turn", "knife_check", "knife_turn", "sleep" }) |name| @field(p, name) *= 1 - p.death;
         p.drop += calc.between(r, 0, max_buckle) * calc.arch(calc.ramp(seconds, 0, impact));
         p.face = Rotation.of(calc.between(r, -max_twist, max_twist) * calc.ease(seconds, start, impact + bounce_time)).yaw(p.face);
@@ -364,7 +366,8 @@ fn scowl(p: Paper) void {
         const a = v(side * 0.09, 1.25, 0.03);
         const b = v(side * (0.25 + 0.05 * sleep), 1.17 + 0.04 * sleep, 0.02 + 0.06 * sleep);
         const back = v(side * 0.17, 1.21, -0.07);
-        const top = v(side * (0.27 + 0.17 * sleep), 1.43 - 0.42 * sleep, 0.05 + 0.13 * sleep);
+        const flick = p.map.pose.ears[@intFromBool(side > 0)] * (1 - sleep);
+        const top = v(side * (0.27 + 0.17 * sleep + 0.11 * flick), 1.43 - 0.42 * sleep - 0.15 * flick, 0.05 + 0.13 * sleep - 0.11 * flick);
         skin.tri(a, b, top, hide);
         skin.tri(b, back, top, shade);
         skin.tri(back, a, top, shade);

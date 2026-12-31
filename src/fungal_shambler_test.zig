@@ -1,6 +1,7 @@
 const std = @import("std");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
+const fixture = @import("game_fixture.zig");
 const foes = @import("foe.zig");
 const game = @import("game.zig");
 const hero_action = @import("hero_action.zig");
@@ -26,10 +27,7 @@ const Yard = struct {
     g: game.Game,
 
     fn open(placements: []const placement.Placement) !Yard {
-        var map = world.World{};
-        defer map.deinit();
-        for (placements) |p| _ = try map.add(p);
-        const area = try arena.Arena.loaded(&map);
+        const area = try fixture.arenaWith(placements);
         var y = Yard{ .area = area, .g = game.Game.fresh(area) };
         y.g.traveler.tips.skipPausing();
         return y;
@@ -42,7 +40,6 @@ const Yard = struct {
 
     fn meet(y: *Yard, hero: V) *foes.Foe {
         y.g.clearFoes();
-        y.g.pods = .{};
         y.g.pos = hero;
         y.g.face = calc.dirXZ(hero, calc.zero);
         y.g.traveler.hp = y.g.traveler.stats.maxHp();
@@ -69,7 +66,7 @@ const Yard = struct {
     }
 
     fn lost(y: *const Yard) u32 {
-        return @as(u32, y.g.traveler.stats.maxHp()) - y.g.traveler.hp;
+        return fixture.healthLost(&y.g);
     }
 };
 
@@ -166,6 +163,21 @@ test "a volley lobs its pods in quick order, then cools down, and is held back u
     for (0..time.ticksOf(1.5)) |_| y.step();
     try expect(y.lost() > 0);
     try expect(foes.shambler_blows.get(.volley).near > foes.shambler_blows.get(.flail).trigger);
+}
+
+test "a shambler killed on a volley shot loses its muzzle flash with the charge" {
+    var f = foes.Foe.spawn(.fungal_shambler, calc.zero);
+    f.windUpMove(Move, .volley);
+    f.setWindupProgress((shambler.Volley.shot(0) + tick) / f.attack().tell);
+    const live = shambler.Pose.of(&f, 0);
+    try expect(live.kick > 0.5 and live.charge > 0.5);
+    f.hp = 0;
+    f.slain = 0;
+    try expectEqual(live.kick, shambler.Pose.of(&f, 0).kick);
+    f.slain = 0.2;
+    const dead = shambler.Pose.of(&f, 0);
+    try expectEqual(0, dead.kick);
+    try expectEqual(0, dead.charge);
 }
 
 test "an exploding pod hurts the hero and foes, spares its thrower and lights a barrel" {

@@ -56,6 +56,11 @@ pub const Item = enum {
     firebolt_scroll,
     empty_flask,
     murkberry,
+    barbed_hookshot,
+    flame_bow,
+    black_widow,
+    mirror_shield,
+    moth_lantern,
 
     pub fn name(i: Item) [:0]const u8 {
         return switch (i) {

@@ -9,7 +9,8 @@ A `.world` file stores terrain, placements, areas and scripts. [Editor controls]
 - Make edits through [Editor](../src/editor.zig), which owns selection and tracks changes to the live scene. [Transactions](../src/editor_transactions.zig) group gestures and apply undo and redo.
 - Gestures and Look edits share one undo stack. Undo restores a whole stroke or drag, and placement undo preserves touched records and their order.
 - A refused click keeps the ghost. A refused drag restores the selection.
-- Loader and editor share limits for fixtures and split descendants. Shrinking must leave every placement origin, the hero start and area borders inside. [Placement checks](../src/jitter.zig) · [Arena capacities](../src/arena.zig)
+- Floors run from 8 to 1024 m a side and stay centered at the origin, so resizing trims or extends opposite sides together and nothing else moves. Shrinking must leave every placement origin, the hero start and area borders inside. Undo brings back the ground it cut off.
+- Loader and editor share limits for fixtures and split descendants. A map holds up to 65,536 trees, 8192 props, 8192 ramps, 4096 ruins, 4096 foes, 4096 fires and 1024 each of gates, bridges, ladders, cave mouths, chests, crystals and locations. [Placement checks](../src/jitter.zig) · [Arena capacities](../src/arena.zig)
 - Every text field shares [text_edit.zig](../src/text_edit.zig). Undo inside a field covers the typing. Once stored, undo covers the whole change.
 
 ### Format and storage
@@ -37,11 +38,16 @@ A `.world` file stores terrain, placements, areas and scripts. [Editor controls]
 
 ## Editor interaction
 
+The map stays at window resolution as you zoom out. A filter preview can still add pixelation. Past the play camera, the editor skips multisampling, cast shadows and water reflections. Zoom back in to check lighting and reflections. Playtests and isolated Look previews keep their usual rendering.
+
+On floors wider than 256 m the wheel zooms out farther, in step with the wider side. Ground, water and scenery beyond the loaded area show as [simplified 32 m chunks](../src/distant_chunks.zig) in the same colors, with a few blocks standing in for each tree, ruin or large prop. They catch up with edits a few chunks a frame, nearest first. Zoom in to place or judge details. The game never shows them.
+
 [Sounds](SOUNDS.md) records and edits local multitrack sessions. Open **Assign** to connect mixes to game events and dialogue lines. Sound edits have their own save and undo history.
 
 - **Palette.** Tabs sort under headings. Crystals, loot, doors, crossings, fires, arrow targets, hook-poles and breakables are **Interactables**. **Props** are solid, **Decor** never blocks and **Ground** shapes the map. The palette shows the next placement and **Object** the selection, and both can coexist. Brushes, water, area borders and floor dimensions clear the selection and open **Object**.
 - **Scrolling.** Use the wheel over a long list or drag its scrollbar. The placement tool stays active. In **Script**, list and details scroll separately.
-- **Tips.** Hover for placement rules, item and foe stats, Look scope, Script effects or the name of a color tab. They hide while dragging, editing text or playtesting. The command row prioritizes the current gesture and cancellation, then wheel adjustments and shortcuts.
+- **Field labels.** A small label sits on the top edge of a field when there is no separate caption. It stays visible as you type or choose a value. In Script, the label identifies what a condition checks or an action needs, such as a flag, conversation or duration.
+- **Tips.** Hover for placement rules, item and foe stats, Look adjustments, Script conditions and actions, portrait settings or sound effects and assignments. Tips hide while dragging, editing text or playtesting. The command row prioritizes the current gesture and cancellation, then wheel adjustments and shortcuts.
 - **Text.** Script text edits in place, and a new line, response, trigger or flag is ready to type. Clicking elsewhere, Tab, Ctrl+S and F5 keep what you typed. Esc drops it. In a flag list, type a new name and press Enter to create and link it.
 - **Eraser.** **Ground → Eraser** restores base texture and inherited borders, erases shallows and clears plants, ordinary rocks, cave formations, loose debris and standalone cliff vines by placement point. Heights, deep water, structures, camp props, wildlife, units, items and interactables survive, including linked and breakable boulders.
 - **Smooth or rumple.** Ground rises and falls gently until painted. **Ground → Smooth or rumple** paints **Smooth** for buildings and paths, **Rolling** for broad swells and **Rumpled** for short bumps. Shift restores **Natural**. The eraser leaves relief alone.
@@ -61,7 +67,7 @@ An asterisk beside **Map Script** marks unsaved changes. The footer reports save
 Begin with the version. The floor is centered at the origin and measured in metres. Write `at: kind X Z [yaw [scale]]` followed by any `key=value` fields. Yaw is in degrees from +Z. Only `Kind.scaled` kinds accept a scale, and it needs a yaw before it. Lift is relative to the ground seat. Lean pivots at the foot.
 
 ```text
-version: 9
+version: 10
 name: Example
 floor: 54 54
 start: 0 3.5 0
@@ -82,9 +88,10 @@ area_border: {"title":"Grove","path":[[-4,4],[4,4],[0,10]],"side":"inside"}
 | Bridge, location | Full dimensions `w`, `d` |
 
 - **Loot.** Pickups and chests default to one Cracked Fragment. Use `item=murkberry*3` for three Murkberries, `item=empty_flask` for an Empty Flask, `item=sword` or `item=bow,arrows*12`. Armor tags are `patched_cap`, `padded_vest` and `worn_boots`. Ring tags are the [`Ring`](../src/rings.zig) names, such as `copper_band`. The spell scroll is `firebolt_scroll`. `cracked_soul` is accepted and saves as `cracked_fragment`.
-- **Grid rows.** `ground:`, `water:`, `cover:`, `border:` and `relief:` start with a zero-based index and fill the entire grid width: 512 cells from version 4, 128 before. Use `value*count` for runs and `_` for dry cells. Omitted rows are level, dry moss. Unspecified borders inherit nearby styles, then soft. Unspecified relief is `natural`, and the others are `smooth`, `rolling` and `rumpled`.
+- **[Weapon variants](SYSTEMS.md#weapon-variants).** Use `barbed_hookshot`, `flame_bow`, `black_widow`, `mirror_shield` or `moth_lantern`. All bows use the same `arrows` stack.
+- **Grid rows.** `ground:`, `water:`, `cover:`, `border:` and `relief:` start with the row and its first cell, both counted from the middle of the floor. `cover: -3 5 sand*4` paints four half-metre cells three rows toward -Z and five cells toward +X. Use `value*count` for runs and `_` for dry cells. Omitted cells are level, dry moss. Unspecified borders inherit nearby styles, then soft. Unspecified relief is `natural`, and the others are `smooth`, `rolling` and `rumpled`.
 - **Water values.** A plain level is clear water. `murk/-1`, `lava/-1` and `soup/-1` set kind and level. `shallow`, `murk-shallow`, `lava-shallow` and `soup-shallow` fill permanently at the local ground level.
-- **Versions** 2 to 8 added, in order, height and water, cover, the wider centered grid, border styles, murkwater, shallows and area borders. Version 9 adds [location outlines and local weather](#locations-and-weather) and [lighting](#location-lighting). Older rows keep their world coordinates.
+- **Versions** 2 to 8 added, in order, height and water, cover, the wider centered grid, border styles, murkwater, shallows and area borders. Version 9 adds [location outlines and local weather](#locations-and-weather) and [lighting](#location-lighting). Version 10 counts grid rows from the middle and allows floors up to 1024 m. Before it, a row had only its zero-based index and filled the whole grid: 512 cells from version 4, 128 before. Older rows keep their world coordinates.
 - **Legacy, dropped on save:** Look overrides for trunk-bridge leaves, puffball gills and stalks, and Mother Lantern slabs, and pre-v4 pier and wall `missing` keys.
 - **Climate.** `climate: showers` enables changing weather. `climate: cave` sets lantern-lit visibility under a stone ceiling whose height follows the highest terrace. Overhead views look through it. [Weather](../src/weather.zig) · [Ground fog](../src/weather_fog.zig)
 - **Tall scenery.** Trees, ruins, posts and other tall scenery show whole once the hero sees any ground they cover on screen. Objects wider than they are tall, such as long walls, show column by column. [`showWhole`](../src/grove.zig)
@@ -178,6 +185,19 @@ Luido, Wunda and the wolf are under **Units → Travelers**. Wagon, tent, campfi
 - By day the wolf stands and sits now and then, and at night mostly lies down. Luido sits on his stump at night, or all day with **Stance**. To hitch the wolf, place it between the wagon's shafts at the same yaw.
 - **Generator** changes a build. Set build, dyes, stock or **Seed** for one placement in **Object**. [Goods](../src/goods.zig) · [Recipes](../src/generation.zig) · [Camp models](../src/camp.zig)
 - Campfire, lantern post, wagon lamp and Wunda's staff use the shared flame and real lights. They cast shadows, stop at walls and count toward the map's fire limit. Tents and wagons block sight.
+- **Props → Camp → Smoldering campfire** gives off a thin trail of smoke and a faint ember glow. The stones block movement but leave sight clear. The embers cannot be lit or extinguished and leave arrows unchanged. The glow counts toward the map's fire limit. Its own **Look** colors the stones, charred logs, ash and embers. Use **Generator** to change the stone ring and log count.
+
+### Graves, wrecks and rituals
+
+| Object | Where | Placement |
+| --- | --- | --- |
+| Large, small and crumbled tombstone | **Props → Graves** | Block movement. The front faces +Z at zero **Yaw**. **Generator** sets outline, carving, wear and moss. The crumbled one sets stump, fallen slab and rubble. [Models](../src/graves.zig) |
+| Broken wagon | **Props → Debris** | Blocks movement. **Generator** sets the lost wheel, canopy, boards and load. [Model](../src/broken_wagon.zig) |
+| Small snag | **Props → Trees** | A dead sapling with a thin trunk to walk around. Separate from the larger **Snag** and with its own **Look**. [Model](../src/small_snag.zig) |
+| Candelabra, ritual stand | **Props → Ritual** | Block movement and leave sight open. The stand holds gold cups, candles, papers, a stone bowl and herbs. **Generator** sets how many of each. [Models](../src/candles.zig) |
+| Candles, melting candles | **Decor → Candles** | Never block. Use **Lift** to set them on a table or ledge. |
+
+Every wick carries the shared flame and each object casts one real light, which counts toward the map's fire limit. Candles are always lit. Arrows pass through the flame without catching and cannot put it out.
 
 ### Fog doors
 
@@ -231,24 +251,25 @@ Hover over a placed foe to see its name, health, Fragments, AI and spawn time. W
 
 ### Spawn times
 
-**Spawn time** in **Object** applies to foes, birds, rats, fish and **Fireflies**. Windows are **Dawn** (5–7), **Day** (7–17), **Dusk** (17–19), **Night** (19–5) and **Dusk and night** (17–5). Map records use `spawnTime=`, such as `at: pib 3 0 spawnTime=night`.
+**Spawn time** in **Object** applies to foes, birds, rats, fish, **Fireflies** and **Dragonfly**. Windows are **Dawn** (5–7), **Day** (7–17), **Dusk** (17–19), **Night** (19–5) and **Dusk and night** (17–5). Map records use `spawnTime=`, such as `at: pib 3 0 spawnTime=night`.
 
 - **Any time** places units when the map loads. Otherwise a unit appears once its window opens and the hero is out of range, and stays after it closes. Resting or rising rearms timed foes.
 - Each **Fireflies** placement anchors a small group, by default at **Dusk and night**, fading at the window's edges. **Scale** sets their roaming area, **Lift** the height and **Seed** their flight and pulses.
+- Each **Dragonfly** placement anchors one dragonfly, by default in the **Day**, fading at the window's edges. It chooses the nearest cattail clump within reach, rests on its tallest seed head and sways with the reed. Elsewhere it rests on the ground or water. **Lift** raises or lowers the perch, the angle sets which way it faces at rest and **Seed** varies its flight. In play it darts between hovers, lifts away when the hero comes close and hides from rain and under cavern roofs. The editor shows it at rest. [Dragonflies](../src/dragonfly.zig) · [Perches](../src/dragonfly_perch.zig)
 
 ### Ambience
 
 Scenery brings its own life, so none of this is placed or saved. Each 6 m tile keeps at most one source of each kind. [Haunts](../src/haunts.zig)
 
-- **Cattails** draw dragonflies that rest on the seed heads, dart between hovers and lift away when the hero comes close. They fly by day under open sky and shelter from rain. **Units → Wildlife → Dragonfly** opens their shared Look. [Dragonflies](../src/dragonfly.zig)
 - **Bellcaps, broadcaps and tablecaps** shed gold spores, dimmer at night and in rain. Under open sky, dry daylight falls beside some of them in a faint slanted shaft. [Ambience](../src/ambience.zig)
 - **Crystals** hold a few drifting motes in their own Look's color. Their facets glint as the lantern, fires or sun move across them, scaled by the Look's **Shininess**. [Surface shader](../src/surface.frag)
 
 ## Live edits and baking
 
-- **Placements.** A changed placement hides its baked range and draws a cached specimen, with `grove.liveMatrices` supplying live shadow transforms. After the gesture settles, a worker rebakes affected batches and the main thread swaps the result, keeping newer edits live. [Editor view](../src/editor_view.zig) · [Scenery batches](../src/grove.zig)
+- **Cost.** An edit refreshes only the 32 m tiles it reaches: painted ground, the ponds, ramps and ladders beside it, and the footings and rims standing on it. The result must match a full rebuild cell for cell. Clicks, drags and box selection read one compact [row per placement](../src/editor_roster.zig) instead of the placements. Opening a map, resizing its floor or switching maps rebuilds everything once. [Local refresh](../src/terrain_refresh.zig)
+- **Placements.** A changed placement hides its baked range and draws a cached specimen, with `grove.liveMatrices` supplying live shadow transforms. After the gesture settles, a worker rebakes the affected kinds in the 32 m chunks they touch and the main thread swaps the result, keeping newer edits live. It copies only the placements in those chunks and shares the rest with the last bake. [Editor view](../src/editor_view.zig) · [Scenery chunks](../src/grove_chunks.zig)
 - **Reuse.** Fixture-only edits reuse scenery, as do terrain edits that preserve placement heights, floating motion and plant fog anchors. The depth under a floating prop can change how far it bobs even when its seat stays level. Transform-only edits refresh collision and sight on built ground before the mesh bake. Geometry edits reuse material cuts while the loaded arena and the map's overrides match.
-- **Serials.** Relief paint refreshes the drawn heights and ground serial while preserving the shape serial, settled water and collision surface. Terrain edits rebake affected wall, top and rim chunks. Water reuses its mesh while the resolved wet cells, liquid types, heights and curved banks stay the same. `Arena.sightRevision` tracks ground serial, layout generation and trunk recipes. Editor bakes skip pursuit routing. [Arena loads and sight](../src/arena.zig)
+- **Serials.** Relief paint refreshes the drawn heights and ground serial while preserving the shape serial, settled water and collision surface. The ground mesh is built in 32 m chunks aligned to the world origin, and terrain edits rebake only the chunks around them. Maps up to 256 m keep every chunk loaded. Larger maps load chunks around the camera on background threads, and Frame watch counts any that load too late as `late_chunks`. Water reuses its mesh while the resolved wet cells, liquid types, heights and curved banks stay the same. `Arena.sightRevision` tracks ground serial, layout generation and trunk recipes. Editor bakes skip pursuit routing. [Arena loads and sight](../src/arena.zig)
 - **Map texture.** Reuse it while ordered opaque blocks, landed boulders and gate lintels match. It repacks if light rows exceed its width or fires change bins, and within a bin only the brazier row updates. Ground textures and visible location lights update independently. Ground cover IDs map to `wardrobe.Part` names. [Upload](../src/lighting_upload.zig) · [Shader packing](../src/lighting_map.zig)
 - **Footsteps** fold ground plants around their roots by a fixed distance, so tall stems bend through a smaller angle. Wind still moves them. [Foliage motion](../src/foliage.zig)
 - **Playtest.** F5 and both **Play from here** actions flush edits, check the start against active trunk recipes and prepare routing. Maps with foes build waypoints on entry, others on first detour. Playtests use a separate character and draft map, and Esc restores selection, camera and undo. An invalid start keeps the editor open, and a blocked start at launch opens it for repair. **New Game** checks the saved start. [Editor session](../src/editor_session.zig) · [Startup](../src/main.zig)
@@ -317,7 +338,7 @@ Murkwater Basin uses `"atmosphere":"murkwater"` on its existing area border. Eve
 
 ## Dialogue and triggers
 
-- **Dialogue.** **Script → Dialogue** holds lines, [speakers and portraits](#speakers-and-portraits) and response links. Responses can set flags, end dialogue or carry conditions. If none can show, the line follows **Continue to**. **Preview** starts at the selected line with every flag clear.
+- **Dialogue.** **Script → Dialogue** holds lines, [speakers and portraits](#speakers-and-portraits) and response links. Responses can set flags, end dialogue or carry conditions. If none can show, the line follows **Continue to**. **Preview** starts at the selected line with every flag clear. Line triggers can change flags and wait during the preview. Closing it discards those changes.
 - **Events** are interaction at a named location (**Add trigger**), map load, the start of a new game, first movement in a new game, location entry and exit, chest opening, a dialogue line appearing, linked boulders settling and conditions becoming true. Conditions check flags and completed conversations.
 - **Order.** Actions run in order. **Open dialogue** can start at any line, and later actions wait for it to close. Higher-priority rules start first. Repeating entry rules rearm on exit. **Dialogue line appears** runs flags and waits at once, and anything else after the dialogue closes.
 - **Crossings.** **Enter a location** and **Exit a location** accept named areas and locations. Filter by crossing edge or require **Settle time** on the new side. Crossing back cancels the wait.
@@ -340,6 +361,7 @@ Scripts are stored as `dialog_line:`, `trigger:` and `script_flag:` records. `sc
 - **Save** changes the portrait on every line and speaker that uses it. **Save as new** adds a named version, such as `Pib (mad)`. Give each line its own version to change expression during a conversation.
 - **Script → Speakers** pairs a name with a portrait for any line on any map, and changing the speaker updates them all. Override **Portrait** on one line to vary it. **Save speaker** turns a line's name and portrait into a reusable speaker. Thoughts written in code use the Wanderer's speaker.
 - Portraits and speakers are shared between maps and take colors from the figure's Look. A line stores the saved record's ID with its own name and figure, and falls back to those if the record is deleted.
+- Nikol's robbery line uses a reserved speaker ID outside the editor's allocation range. Older libraries keep their own speakers and use the line's built-in name and portrait for Nikol.
 
 [Portraits workspace](../src/editor_portraits.zig) · [Portrait rendering](../src/hero_view.zig) · [Expressions](../src/expression.zig)
 

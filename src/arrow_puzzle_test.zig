@@ -5,6 +5,7 @@ const calc = @import("calc.zig");
 const editor_commands = @import("editor_commands.zig");
 const foe_model = @import("foe.zig");
 const game = @import("game.zig");
+const game_fixture = @import("game_fixture.zig");
 const game_projectiles = @import("game_projectiles.zig");
 const game_rest = @import("game_rest.zig");
 const hero_action = @import("hero_action.zig");
@@ -40,8 +41,7 @@ fn fireAt(area: *const arena.Arena, x: f32, z: f32) *const arena.Brazier {
 }
 
 fn loose(area: *arena.Arena, pos: V, face: V, shot: *const projectiles.BowShot) Game {
-    var g = Game.with(.{ .pos = pos, .face = face, .arrows = @as(u8, 5) }, area);
-    g.clearFoes();
+    var g = game_fixture.archer(area, pos, face);
     shoot(&g, shot, area);
     return g;
 }
@@ -81,6 +81,24 @@ test "arrows trade fire and cold with each kind of flame" {
         var settled = fire;
         settled.burning = after.burning;
         try testing.expect(!settled.reacts(after.carries));
+    }
+}
+
+test "Flame Bow lights cold fires without a source on both draws" {
+    const area = try puzzleArena();
+    defer area.destroy();
+    for ([_]*const projectiles.BowShot{ &quick_shot, &charged_shot }) |shot| {
+        var g = game_fixture.archer(area, v(-7, 0, -2), north);
+        defer g.deinit();
+        g.current.weapon = .flame_bow;
+        for (area.braziers(), 0..) |fire, i| {
+            if (fire.foot.z == -5) area.setBurning(i, false);
+        }
+        try testing.expect(!fireAt(area, -7, -5).burning);
+        shoot(&g, shot, area);
+        try testing.expect(g.shots.constSlice()[0].burning());
+        fly(&g, area);
+        try testing.expect(fireAt(area, -7, -5).burning);
     }
 }
 
@@ -202,6 +220,28 @@ test "the course shows only for a free charged shot and fades with the draw" {
     for (0..ticksOf(0.3)) |_| {
         g.update(.{}, area);
         try testing.expectEqual(@as(f32, 0), g.course_shown);
+    }
+    for ([_]bool{ false, true }) |locked| {
+        var held = Game.with(.{ .pos = v(-7, 0, 3), .face = north, .arrows = @as(u8, 5), .loadout = progression.Loadout{ .right_slot = 1 } }, area);
+        defer held.deinit();
+        held.clearFoes();
+        if (locked) {
+            held.foes[0] = .spawn(.pib, v(-7, 0, -1));
+            held.foes[0].ai = .idle_neutral;
+            held.target = .{ .foe = 0 };
+        }
+        held.update(.{ .heavy = true, .heavy_held = true }, area);
+        held.update(.{ .heavy_held = true }, area);
+        if (!locked) {
+            try testing.expect(held.course_shown > 0);
+            held.course_shown = 0;
+            held.traveler.arrows = 0;
+        }
+        for (0..ticksOf(0.5)) |_| {
+            held.update(.{ .heavy_held = true }, area);
+            try testing.expect(held.current.action == .charged_shot and (held.target != null) == locked);
+            try testing.expectEqual(@as(f32, 0), held.course_shown);
+        }
     }
 }
 
@@ -361,7 +401,7 @@ test "an arrow that catches fire as it bounces turns toward a cold fire at once"
     try testing.expect(arrow.burning() and @abs(arrow.flight.headingXZ().x) > 0.9);
     var level = arrow;
     level.charge = null;
-    level.steer(&g.foes, area);
+    level.steer(g.foes, area);
     try testing.expect(@abs(level.flight.dir.y - arrow.flight.dir.y) > 0.01);
     fly(&g, area);
     try testing.expect(fireAt(area, -4, -3).burning or fireAt(area, 4, -3).burning);

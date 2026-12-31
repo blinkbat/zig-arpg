@@ -130,9 +130,6 @@ fn rowOf(comptime entry: FilterEntry) usize {
         if (std.meta.eql(e, entry)) break i;
     } else unreachable;
 }
-const reset_row = rowOf(.reset);
-const off_row = rowOf(.off);
-const back_row = rowOf(.close);
 const repeat_delay = controls.repeat_delay;
 const coarse_step: f32 = 0.10;
 const fine_step: f32 = 0.01;
@@ -778,7 +775,7 @@ test "default startup and reset restore the selected filter mix" {
     try std.testing.expectEqual(@as(f32, 0.15), startup.value(.edges));
     s.screen = .filters;
     s.filter.selectPreset(.vhs);
-    s.filter_row = reset_row;
+    s.filter_row = rowOf(.reset);
     _ = s.update(.{ .confirm = true }, true, v2(0, 0), v2(1280, 720), @import("driver.zig").frame_dt);
     try std.testing.expectEqual(startup, s.filter);
 }
@@ -800,6 +797,7 @@ test "the crystal menu opens when seated and backing out of a submenu stays seat
     const area = try @import("arena.zig").testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     var s = State{ .screen = .playing };
     try std.testing.expect(!s.openCrystal(&g));
     try std.testing.expectEqual(Screen.playing, s.screen);
@@ -841,6 +839,7 @@ test "the Tome shortcut returns to play or opens the game menu on Select" {
     const area = try @import("arena.zig").testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     var s = State{ .screen = .playing };
     const pointer = v2(0, 0);
     _ = s.update(.{ .tome = true }, true, pointer, min_window, 0);
@@ -986,7 +985,7 @@ test "pointer uses scaled row bounds, opens the filter panel, and has an explici
 
 test "clicking Close during navigation leaves the filter unchanged" {
     const view = hud.View.fromPixels(min_window);
-    const close = FilterPanel.init(view).row(back_row);
+    const close = FilterPanel.init(view).row(rowOf(.close));
     var s = State{ .screen = .filters };
     const before = s.filter;
     s.updateFilters(.{ .mouse_pressed = true, .up = true }, false, v2(close.x + 4, close.y + 4), view, 0.01);
@@ -1022,10 +1021,10 @@ test "all effects are navigable and a held controller direction repeats after a 
     const startup = (State{}).filter;
     try std.testing.expectEqual(startup, s.filter);
     s.filter.set(.grain, 1);
-    s.filter_row = reset_row;
+    s.filter_row = rowOf(.reset);
     _ = s.update(.{ .confirm = true }, true, mouse, size, 0.01);
     try std.testing.expectEqual(startup, s.filter);
-    s.filter_row = off_row;
+    s.filter_row = rowOf(.off);
     _ = s.update(.{ .confirm = true }, true, mouse, size, 0.01);
     try std.testing.expect(!s.filter.active());
     _ = s.update(.{ .back = true }, true, mouse, size, 0.01);
@@ -1048,7 +1047,7 @@ test "drag retains its slider when the pointer passes over another row and stops
     _ = s.update(.{}, false, low, size, 0.01);
     _ = s.update(.{ .mouse_moved = true }, false, middle, size, 0.01);
     try std.testing.expect(s.drag == null and s.filter.value(effects[0]) == 0);
-    const back = panel.row(back_row);
+    const back = panel.row(rowOf(.close));
     try std.testing.expect(back.y + back.height < view.h);
     try std.testing.expect(track.x + track.width < (view.w + FilterPanel.width) / 2);
 }

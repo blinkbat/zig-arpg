@@ -1,4 +1,5 @@
 const std = @import("std");
+const list = @import("list.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
@@ -7,7 +8,6 @@ const hero_motion = @import("hero_motion.zig");
 
 const V = rl.Vector3;
 const Foe = @import("foe.zig").Foe;
-const foe_slots = @import("foe_kind.zig").slots;
 const beacon_range = [2]f32{ 12, 14 };
 const Keg = arena.Keg;
 const distXZ = calc.distXZ;
@@ -51,7 +51,7 @@ pub fn nearestPart(pos: V, foe: *const Foe) V {
 
 pub const View = struct {
     pos: V,
-    foes: *const [foe_slots]Foe,
+    foes: []const Foe,
     vision: *const @import("vision.zig").Vision,
     sight_loss: f32,
 
@@ -94,19 +94,19 @@ pub const View = struct {
         return distance;
     }
 
-    fn candidateCount(area: *const arena.Arena) usize {
-        return foe_slots + area.kegs().len;
+    fn candidateCount(g: View, area: *const arena.Arena) usize {
+        return g.foes.len + area.kegs().len;
     }
 
-    fn candidate(slot: usize, area: *const arena.Arena) Target {
-        return if (slot < foe_slots) .{ .foe = slot } else .ofKeg(&area.kegs()[slot - foe_slots]);
+    fn candidate(g: View, slot: usize, area: *const arena.Arena) Target {
+        return if (slot < g.foes.len) .{ .foe = slot } else .ofKeg(&area.kegs()[slot - g.foes.len]);
     }
 
     fn nearestAmong(g: View, first: usize, end: usize, area: *arena.Arena) ?Target {
         var closest: ?Target = null;
         var distance: f32 = acquire_range;
         for (first..end) |slot| {
-            const target = candidate(slot, area);
+            const target = g.candidate(slot, area);
             distance = g.targetDistance(target, distance, area) orelse continue;
             closest = target;
         }
@@ -114,11 +114,11 @@ pub const View = struct {
     }
 
     pub fn nearestFoe(g: View, area: *arena.Arena) ?Target {
-        return g.nearestAmong(0, foe_slots, area);
+        return g.nearestAmong(0, g.foes.len, area);
     }
 
     pub fn nearestTarget(g: View, area: *arena.Arena) ?Target {
-        return g.nearestFoe(area) orelse g.nearestAmong(foe_slots, candidateCount(area), area);
+        return g.nearestFoe(area) orelse g.nearestAmong(g.foes.len, g.candidateCount(area), area);
     }
 
     const Row = struct {
@@ -126,33 +126,32 @@ pub const View = struct {
         area: *const arena.Arena,
 
         fn leftOf(row: Row, a: usize, b: usize) bool {
-            const x = row.view.position(candidate(a, row.area)).x;
-            const y = row.view.position(candidate(b, row.area)).x;
+            const x = row.view.position(row.view.candidate(a, row.area)).x;
+            const y = row.view.position(row.view.candidate(b, row.area)).x;
             return if (x == y) a < b else x < y;
         }
     };
 
     pub fn switchTarget(g: View, current: Target, forward: bool, area: *arena.Arena) Target {
-        var order: [foe_slots + arena.max_props]usize = undefined;
-        var count: usize = 0;
+        var order = list.List(usize){};
+        defer order.deinit();
         var held: ?usize = null;
-        for (0..candidateCount(area)) |slot| {
-            const target = candidate(slot, area);
+        for (0..g.candidateCount(area)) |slot| {
+            const target = g.candidate(slot, area);
             if (std.meta.eql(target, current)) held = slot else if (g.targetDistance(target, acquire_range, area) == null) continue;
-            order[count] = slot;
-            count += 1;
+            order.add(slot);
         }
-        const slots = order[0..count];
+        const slots = order.slice();
         std.mem.sort(usize, slots, Row{ .view = g, .area = area }, Row.leftOf);
-        return candidate(calc.stepIn(usize, slots, held orelse return current, forward), area);
+        return g.candidate(calc.stepIn(usize, slots, held orelse return current, forward), area);
     }
 
     pub fn flickTarget(g: View, current: Target, direction: V, area: *arena.Arena) Target {
         var next = current;
         const origin = g.position(current);
         var best = std.math.inf(f32);
-        for (0..candidateCount(area)) |slot| {
-            const target = candidate(slot, area);
+        for (0..g.candidateCount(area)) |slot| {
+            const target = g.candidate(slot, area);
             if (std.meta.eql(target, current) or g.targetDistance(target, acquire_range, area) == null) continue;
             const at = g.position(target);
             const alignment = dot(direction, calc.dirXZ(origin, at));
@@ -203,7 +202,7 @@ test "a flick without a candidate preserves a hidden lock until its deadline" {
     const area = try arena.Arena.create();
     defer area.destroy();
     try area.load(&.{});
-    var foes: [foe_slots]Foe = @splat(@import("foe.zig").empty_slot);
+    var foes: [2]Foe = @splat(@import("foe.zig").empty_slot);
     foes[0] = .spawn(.pib, V.init(0, 0, 4));
     const vision = @import("vision.zig").Vision{ .reach = 1 };
     const view = View{ .pos = V.init(0, 0, 0), .foes = &foes, .vision = &vision, .sight_loss = 0 };

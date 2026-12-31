@@ -1,7 +1,6 @@
 const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
-const calc = @import("calc.zig");
 const capture_image = @import("capture.zig");
 const lighting = @import("lighting.zig");
 const map_bundle = @import("map_bundle.zig");
@@ -42,24 +41,13 @@ fn captureCamp(renderer: *lighting.Renderer, map: *const world.World, looks: Loo
     const wide = play_camera.at(focus, play_camera.height);
     try shot_scene.saveScene(renderer, &g, wide, looks, area, "npc-play.png");
 
-    const back = v(-0.8, 0, -2.4);
-    const edge = vision.side / 2;
-    g.vision.fillRows(0, edge, .blank);
-    g.time += vision.TerrainFade.seconds / 2;
-    try shot_scene.saveScene(renderer, &g, wide, looks, area, "npc-fade-out.png");
-    if (@abs(renderer.terrain_fade.opacity(back) - 0.5) > 0.01) return error.CampFadeOut;
-    g.time += vision.TerrainFade.seconds;
-    try shot_scene.drawSceneFrame(renderer, &g, wide, looks, area);
-    if (renderer.terrain_fade.opacity(back) != 0) return error.CampStillVisible;
-    g.vision.fillRows(0, edge, .white);
-    g.time += vision.TerrainFade.seconds / 2;
-    try shot_scene.saveScene(renderer, &g, wide, looks, area, "npc-fade-in.png");
-    if (@abs(renderer.terrain_fade.opacity(back) - 0.5) > 0.01) return error.CampFadeIn;
-    g.time += vision.TerrainFade.seconds;
-    const awake = g.campers;
+    try shot_scene.captureFade(renderer, &g, wide, looks, area, v(-0.8, 0, -2.4), "npc");
+    var awake = g.campers.clone();
+    defer awake.deinit();
     for (g.campers.slice()) |*c| c.update(true, 0);
     try shot_scene.saveSceneAt(renderer, &g, wide, vision.midnight, fire_time, looks, area, "npc-play-night.png");
-    const settled = g.campers;
+    var settled = g.campers.clone();
+    defer settled.deinit();
 
     g.pos = v(0, 0, 9);
     const Close = struct { at: V, eye: V, height: f32, night: bool = false, name: []const u8 };
@@ -73,7 +61,8 @@ fn captureCamp(renderer: *lighting.Renderer, map: *const world.World, looks: Loo
         .{ .at = v(3.3, 1.2, 1.5), .eye = v(-0.6, 2.4, 8), .height = 2.8, .night = true, .name = "npc-wunda-night.png" },
     }) |shot| {
         const phase: f32 = if (shot.night) vision.midnight else vision.noon;
-        g.campers = if (shot.night) settled else awake;
+        g.campers.deinit();
+        g.campers = if (shot.night) settled.clone() else awake.clone();
         try shot_scene.saveSceneAt(renderer, &g, lookFrom(shot.at.add(shot.eye), shot.at, shot.height), phase, fire_time, looks, area, shot.name);
     }
 }
@@ -151,10 +140,9 @@ fn captureRest(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !
 }
 
 fn captureEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, map: *world.World, looks: Looks, area: *arena.Arena) !void {
-    try renderer.loadMap(map, area);
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(map, map_bundle.camp_fixture, renderer, looks, area, false);
+    try session.enterFixture(map, map_bundle.camp_fixture, renderer, looks, area);
     try session.focusFixture(.tent, 9, error.MissingTent);
     session.panel.tab = .object;
     try session.shootFixture(renderer, viewer, font, area, "npc-editor-tent.png");

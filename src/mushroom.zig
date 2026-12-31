@@ -30,9 +30,7 @@ pub const Cap = struct {
 pub const Species = enum { broadcap, bellcap, tablecap, mushroom_cluster, puffballs };
 
 pub fn species(kind: Kind) ?Species {
-    return switch (kind) {
-        inline else => |k| if (@hasField(Species, @tagName(k))) @field(Species, @tagName(k)) else null,
-    };
+    return map_placement.sameTag(Species, kind);
 }
 
 fn landmark(s: Species) ?Cap {

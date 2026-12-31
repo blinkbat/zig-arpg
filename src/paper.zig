@@ -672,6 +672,12 @@ pub const VertexArray = struct {
         gl.rlUnloadVertexBuffer(array.vbo);
     }
 
+    pub fn fill(array: VertexArray, offset: usize, bytes: []const u8) void {
+        std.debug.assert(offset + bytes.len <= array.count * @sizeOf(Vertex));
+        gl.rlUpdateVertexBuffer(array.vbo, bytes.ptr, @intCast(bytes.len), @intCast(offset));
+        gl.rlDisableVertexBuffer();
+    }
+
     pub fn drawRuns(array: VertexArray, runs: anytype) void {
         var run = runs.next() orelse return;
         _ = gl.rlEnableVertexArray(array.vao);
@@ -709,14 +715,19 @@ pub const Run = struct {
     };
 };
 
-pub fn loadVertexArray(vertices: [*]const Vertex, count: usize, dynamic: bool) !VertexArray {
+const buffer = struct {
+    // The binding refuses the null data that reserves an empty buffer.
+    extern "c" fn rlLoadVertexBuffer(data: ?*const anyopaque, size: c_int, dynamic: bool) c_uint;
+};
+
+pub fn loadVertexArray(vertices: ?[*]const Vertex, count: usize, dynamic: bool) !VertexArray {
     if (count > max_buffer_vertices) return error.VertexBufferTooLarge;
     const vao = gl.rlLoadVertexArray();
     if (vao == 0) return error.VertexArrayFailed;
     errdefer gl.rlUnloadVertexArray(vao);
     if (!gl.rlEnableVertexArray(vao)) return error.VertexArrayFailed;
     defer gl.rlDisableVertexArray();
-    const vbo = gl.rlLoadVertexBuffer(vertices, @intCast(count * @sizeOf(Vertex)), dynamic);
+    const vbo = buffer.rlLoadVertexBuffer(vertices, @intCast(count * @sizeOf(Vertex)), dynamic);
     if (vbo == 0) return error.VertexBufferFailed;
     defer gl.rlDisableVertexBuffer();
     bindVertexLayout();
@@ -831,29 +842,39 @@ pub fn expectPaintedOn(rest: []const Vertex, posed: []const Vertex) !void {
     try std.testing.expect(moved > rest.len / 10);
 }
 
-fn nextBand(comptime Pose: type, poses: *[]const ?Pose) ?wardrobe.Band {
+fn nextFitting(comptime Pose: type, poses: *[]const ?Pose) ?wardrobe.Fitting {
     while (poses.len > 0) {
         const head = poses.*[0];
         poses.* = poses.*[1..];
-        if (head) |pose| return pose.fitting.band(Pose.part);
+        if (head) |pose| return pose.fitting;
     }
     return null;
 }
 
-fn sameBands(comptime Pose: type, a: []const ?Pose, b: []const ?Pose) bool {
+fn sameFittings(comptime Pose: type, a: []const ?Pose, b: []const ?Pose) bool {
     var left = a;
     var right = b;
-    while (nextBand(Pose, &left)) |band| if (band != nextBand(Pose, &right)) return false;
-    return nextBand(Pose, &right) == null;
+    while (nextFitting(Pose, &left)) |fitting| {
+        if (!std.meta.eql(fitting, nextFitting(Pose, &right) orelse return false)) return false;
+    }
+    return nextFitting(Pose, &right) == null;
+}
+
+fn atRest(pose: anytype) @TypeOf(pose) {
+    var rest = @TypeOf(pose){ .pos = pose.pos, .yaw = pose.yaw };
+    inline for (.{ "scale", "shade", "warmth", "fitting" }) |trait| {
+        if (@hasField(@TypeOf(pose), trait)) @field(rest, trait) = @field(pose, trait);
+    }
+    return rest;
 }
 
 // Fixed vertex counts per pose let the shared rest layout track only material bands.
 pub fn appendCrowd(comptime Pose: type, poses: []const ?Pose, previous: ?[]const ?Pose, mesh: *Mesh) void {
     for (poses) |optional| if (optional) |pose| pose.append(mesh);
     const key = Mesh.LayoutKey{ .shape = Pose.layout };
-    if (previous) |prior| if (sameBands(Pose, prior, poses) and mesh.drapeCached(key)) return;
+    if (previous) |prior| if (sameFittings(Pose, prior, poses) and mesh.drapeCached(key)) return;
     const rest = restLayout();
-    for (poses) |optional| if (optional) |pose| pose.still().append(rest);
+    for (poses) |optional| if (optional) |pose| atRest(pose).append(rest);
     mesh.cacheDrape(key);
 }
 
@@ -872,6 +893,7 @@ pub const Mesh = struct {
             rats,
             campers,
             quayside_scavenger,
+            bandit: struct { breed: @import("bandit.zig").Breed, lit: bool },
             fungal_brawler: struct { breed: @import("fungal_brawler.zig").Breed, seed: u64, recipe: @import("generation.zig").FungalBrawler },
         },
         gear: [2]?@import("progression.zig").Item = @splat(null),

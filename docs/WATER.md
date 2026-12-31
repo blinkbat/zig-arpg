@@ -58,4 +58,6 @@ A thick, tawny orange broth made to sit quietly against fungal dirt. Wading does
 
 **Bubbles.** The shader scatters small ones across murkwater and soup. The game [spawns](../src/game_surroundings.zig) larger ones away from shore that burst into a ring and a [puff of gas](../src/fx.zig).
 
-[Ground mesh](../src/ground_art.zig)
+**Chunks.** The sheet is built in 32 m chunks aligned to the world origin. Maps up to 256 m keep all of them. Larger maps load them ahead of the hero. Take heights, kinds and shore values from the world, never from the chunk, so a pond matches across an edge. An edit rebuilds only the chunks whose water it changes. [Water sheet](../src/water_art.zig)
+
+[Fall and spill faces](../src/ground_art.zig)

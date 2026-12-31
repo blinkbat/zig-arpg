@@ -7,6 +7,7 @@ const calc = @import("calc.zig");
 const camp = @import("camp.zig");
 const wolf = @import("wolf.zig");
 const Recipe = @import("generation.zig").Wagon;
+const Part = @import("wardrobe.zig").Part;
 const Figure = model.Figure;
 const lerp = std.math.lerp;
 const tau = std.math.tau;
@@ -14,8 +15,8 @@ const sides = [_]f32{ -1, 1 };
 
 const wheel_radius: f32 = 0.56;
 const tire: f32 = 0.055;
-const wheel_x: f32 = 0.68;
-const axle_z: f32 = -0.05;
+pub const wheel_x: f32 = 0.68;
+pub const axle_z: f32 = -0.05;
 const floor_y: f32 = 0.74;
 const bed_x: f32 = 0.5;
 const bed_z: f32 = 0.82;
@@ -44,7 +45,7 @@ pub const Pose = struct {
     pub fn dress(p: Pose, mesh: *paper.Mesh) void {
         const q = Figure{ .map = .{ .frame = model.frameOf(p.pos, p.face), .seed = p.seed }, .mesh = mesh.start(), .shadow_opacity = 1 };
         const cut = Cut.of(p.recipe);
-        for (sides) |s| wheel(q, s, p.travel / wheel_radius, 6 + 2 * @as(usize, @intFromEnum(p.recipe.spokes)));
+        for (sides) |s| wheel(camp.turned(q, v(s * wheel_x, wheel_radius, axle_z), 0, -p.travel / wheel_radius, 0), .{ .wood = .wagon_wheels, .iron = .wagon_iron, .hub = .wagon_brass }, s, 6 + 2 * @as(usize, @intFromEnum(p.recipe.spokes)), 0);
         bed(q, cut);
         canopy(q, cut, p.recipe);
         shafts(q, p.recipe.shafts == .raised);
@@ -77,10 +78,11 @@ const Cut = struct {
     }
 };
 
-fn wheel(p: Figure, s: f32, roll: f32, spokes: usize) void {
-    const w = camp.turned(p, v(s * wheel_x, wheel_radius, axle_z), 0, -roll, 0);
-    const wood = camp.ink(w, .wagon_wheels);
-    const iron = camp.ink(w, .wagon_iron);
+pub const WheelParts = struct { wood: Part, iron: Part, hub: Part };
+
+pub fn wheel(w: Figure, parts: WheelParts, s: f32, spokes: usize, lost: usize) void {
+    const wood = camp.ink(w, parts.wood);
+    const iron = camp.ink(w, parts.iron);
     const count = 10;
     const rim = struct {
         fn at(x: f32, radius: f32) [count]V {
@@ -92,13 +94,13 @@ fn wheel(p: Figure, s: f32, roll: f32, spokes: usize) void {
     iron.join(&outer[0], &outer[1], 1);
     wood.join(&inner[0], &inner[1], 0.74);
     for (0..2) |k| wood.join(&outer[k], &inner[k], 1);
-    for (0..spokes) |i| {
+    for (lost..spokes) |i| {
         const a = tau * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(spokes));
         const out = v(0, @sin(a), @cos(a));
-        wood.tube(3, out.scale(0.07), out.scale(wheel_radius - 1.8 * tire), 0.036, 0.028, p.map.worn(i, 0.2));
+        wood.tube(3, out.scale(0.07), out.scale(wheel_radius - 1.8 * tire), 0.036, 0.028, w.map.worn(i, 0.2));
     }
     wood.rod(5, v(-0.07, 0, 0), v(0.07, 0, 0), 0.105, 0.105, 0.76);
-    camp.ink(w, .wagon_brass).spike(5, v(s * 0.07, 0, 0), v(s * 0.14, 0, 0), 0.06, 1);
+    camp.ink(w, parts.hub).spike(5, v(s * 0.07, 0, 0), v(s * 0.14, 0, 0), 0.06, 1);
 }
 
 fn bed(p: Figure, c: Cut) void {
@@ -210,7 +212,7 @@ fn bottle(p: Figure, at: V, shade: f32) void {
     camp.spun(camp.turned(p, at, 0, 0, 0), 5, &.{ .{ .y = 0, .r = 0.05, .part = .wagon_goods }, .{ .y = 0.1, .r = 0.058, .part = .wagon_goods, .shade = shade }, .{ .y = 0.17, .r = 0.022, .part = .wagon_goods, .shade = shade } }, 0, 0);
 }
 
-fn pan(p: Figure, hook: V, radius: f32, swing: f32, part: @import("wardrobe.zig").Part) void {
+fn pan(p: Figure, hook: V, radius: f32, swing: f32, part: Part) void {
     const q = camp.turned(p, hook, 0, 0, swing);
     camp.ink(q, .wagon_iron).tube(3, v(0, 0, 0), v(0, -0.2, 0), 0.014, 0.014, 1);
     const s = std.math.sign(hook.x);

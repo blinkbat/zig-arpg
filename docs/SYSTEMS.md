@@ -17,7 +17,7 @@ Hold these when changing a system.
 - A drink or belt item takes effect and spends its charge shortly before the action ends. Another affordable action can interrupt it only in the first moment. Stagger can interrupt it at any point, and before the effect lands nothing is spent.
 - The lock never moves to a barrel by itself.
 - `Arrow.course` runs the real flight for the aiming motes, so change the two together.
-- A fire or frost charge leaves bow damage unchanged. A ricochet never adds reach.
+- A fire or frost charge picked up in flight leaves ordinary bow damage unchanged. A ricochet never adds reach.
 
 ### Persistence
 
@@ -25,7 +25,7 @@ Hold these when changing a system.
 - A second death destroys the previous bud and its contents.
 - Resting and seated changes to passives, spells or flasks write the active slot. Editor playtests use a separate character and never write checkpoints.
 - An unnamed current or required return map leaves the previous checkpoint intact.
-- Saves accept earlier names for Fragments, Cracked Fragments and Crystalline Buds. A save that holds the retired Arc spell loads without it. Locked gear and duplicate unique weapons block loading. Full-access characters may equip duplicates, and full access saved before the hookshot includes it.
+- Saves accept earlier names for Fragments, Cracked Fragments and Crystalline Buds. A save that holds the retired Arc spell loads without it. Locked gear and duplicate unique weapons block loading. Full-access characters may equip duplicates. Collecting every weapon doesn't grant full access. Full access saved before the hookshot includes it.
 
 ### Foes
 
@@ -35,7 +35,11 @@ Hold these when changing a system.
 
 ## Movement
 
+The hero pivots quickly toward movement, aim or a locked target. A tap finishes the turn even after release. Walking and rolling start in the requested direction immediately. A charged shot takes the aim at release, while a guard protects the direction the hero currently faces.
+
 Aiming or locking on changes sideways movement to a hop from trailing boot to leading boot. Guarding lowers the step. The hop offers no dodge protection or obstacle clearance. [Hero motion](../src/hero_motion.zig)
+
+Keep ladder travel reversible and preserve the simulation's landing checks. Stow held gear while both hands climb. Watch the last part of the roll in profile. Keep the burst at push-off, then thin the dry scuffs as the boots settle. Shallow water still splashes.
 
 ## Equipment and attributes
 
@@ -44,9 +48,11 @@ Aiming or locking on changes sideways movement to a hop from trailing boot to le
 - A slot opens a grid of the gear that fits it, starting on the piece you have on. Details compare damage or armor before and after, gains in blue and losses in red. Confirm to equip, or confirm the equipped piece to take it off. Moving a unique weapon frees its previous slot.
 - In play, each hand switches independently and skips empty slots. Bows, poleaxes, spears and staves need both hands. If each hand has a single two-handed weapon, switch to the hand whose weapon you want to draw.
 - A left-hand sword takes priority over a buckler in the other hand, and guard and parry become its light and heavy strikes.
-- A wand leaves a hand free. A staff boosts spell potency. The hero model does not show armor or rings.
+- A wand leaves a hand free. A staff takes longer to cast and deals more damage for the same mana. The hero model does not show armor or rings.
 - Rings use the same [modifiers](../src/passive_nodes.zig) as the passive tree, and gains from both add together. Moving a ring to another slot frees its old one.
 - With a Duelist's Ring, a parry strengthens the next melee strike begun within `riposte_window`. A miss still spends it.
+
+See [hero weapon motions](HUMANOIDS.md#hero-weapon-motions) for timing, reach and tradeoffs. Sword, mace and poleaxe check the posed striking edge each active tick, once per foe per blow. The light sword samples halfway between ticks during the cut so the tip can catch a small body without widening the blade. The spear checks the outer part of the shaft through the point at full extension. An enemy inside the guiding hand can slip under the thrust. Breakable cover shields a foe through the last active tick of a swing.
 
 [Equipment](../src/equipment_view.zig) · [Armor](../src/armor.zig) · [Rings](../src/rings.zig) · [Attributes and moves](../src/hero_action.zig) · [Gear and grips](../src/progression.zig)
 
@@ -58,6 +64,24 @@ Aiming or locking on changes sideways movement to a hop from trailing boot to le
 | Dexterity | Sword, spear, bow and hookshot damage |
 | Intelligence | Spell damage, maximum mana and mana recovery, which is zero without added Intelligence |
 | Luck | Eligible item drops, including the Pib's Cracked Fragment |
+
+### Weapon tuning review
+
+The second reel's light sword dealt 0.625 base damage per stamina while the longer spear dealt 0.75 and the mace 0.81. Its heavy cut also lost sustained damage to the light cut. Give the sword a reason to stay in close, keep the spear economical only when the point connects, reward committing both hands to a poleaxe chop and retain the mace's stun advantage. Check light sword contact against the moving steel across the cut. Preserve the buckler's timing and the hook's return lockout. Check the quick arrow against the cost of waiting for full draw and compare both casting tools at equal mana, including time exposed after release.
+
+In the current [attack weights](../src/hero_action.zig), light sword has the earliest contact and shortest recovery. Heavy sword buys more damage per stamina and stronger interruption but takes longer to connect. The light cut's narrow [contact margin](../src/melee.zig) keeps a near miss outside the Toad's body from registering. The spear travels farther and gives up lateral coverage and stagger. Mace is the shortest melee option and holds a target still longest. Poleaxe takes the longest to swing and pushes hardest. Its descending chop delivers the highest base melee damage.
+
+Quick bow shots cost little and leave the hero free sooner. A full draw yields more damage per arrow, longer range and stronger interruption. Both Firebolts spend the same mana. The staff imposes longer startup and recovery for higher damage, stagger and displacement. The wand leaves a free hand. The buckler retains its short parry window. The hook trades repeat speed and damage for a long stun and access to hook poles. Its return animation follows chain tension without extending the mechanical lockout.
+
+#### Sixth reel balance study
+
+At base stats before this pass the sword paid 15 stamina for 10 damage while the spear paid 17 for 12 at longer reach. The mace and poleaxe both delivered about 28.6 damage per second on light attacks. Heavy mace beat heavy poleaxe on both sustained damage and efficiency while leaving room for a shield. Compare full cycles, including the time after the hit. Give quick sword combinations a stamina advantage, reward the two-handed chop, and make the thrust less forgiving near the hands. Check a small body between consecutive sword samples. Keep the mace's short reach and stun, the bow's mobile full draw, the buckler's facing and the hook's return lock.
+
+At equal mana the staff already bought more damage per second and per cast than the wand. Make the wand recover sooner and let the staff spend longer on its lift. Preserve the minimum held pose, charge cancellation and the cover check from the chest. Keep the physical flight and visible source together on the first unobstructed frame.
+
+After the changes, the light sword narrowly beats the light spear on damage per stamina. The spear still covers more ground. The mace interrupts for longer on a light hit and cycles faster than the poleaxe. The two-handed chop now earns slightly more damage per stamina than a heavy mace blow and leaves the longest opening after contact. The quick arrow and hook cost less time and less stamina respectively. A full draw also costs less stamina. Guard direction, parry timing and movement restrictions stay the same.
+
+Across uninterrupted tap casts the wand now deals about 4% more damage per second than the staff. A single staff hit still deals about 58% more damage per mana and hits harder through stagger and knockback. These comparisons use [base actions](../src/hero_action.zig) before equipment bonuses, regeneration, misses or enemy defenses.
 
 ### Items
 
@@ -75,24 +99,43 @@ Each spell comes from its scroll, an ordinary item. Collecting it once is enough
 | --- | --- | --- |
 | Firebolt | Flies until it meets a foe or solid cover. | Holds the bolt until you release it, for the same mana and damage. |
 
-With a left-hand wand, tap the left-hand action to cast or hold it to keep the bolt ready.
+With a left-hand wand, tap the left-hand action to cast or hold it to keep the bolt ready. Fire gathers above the hat even on a tap. Releasing a held cast commits the aim and starts the forward flick. The wand releases at extension. An idle staff rests upright in one hand but still occupies both equipment slots. To cast, the traveler lifts it with both hands and releases from the raised crown. The shot checks for cover and nearby fires from chest height.
+
+### Weapon variants
+
+| Equipment | Use |
+| --- | --- |
+| Barbed Hookshot | Builds bleed. Reels in tiny foes and draws the traveler toward large ones. Medium foes stay put. Both hookshots catch poles and strip a raised Skeleton Warrior shield. |
+| Flame Bow | Both draws start with a burning arrow. While burning, it adds fire damage and builds burn. It lights torches, braziers and barrels. A frost bowl turns the arrow cold. |
+| Black Widow | Both draws build poison. The arrow can also carry fire or frost. |
+| Mirror Shield | A timed frontal parry returns a spine or an imp fireball along its incoming path. Holding guard blocks normally. Bursts, pools, breath and other area attacks never reflect. |
+| Moth Lantern | Wield it in the left hand to widen the light at night and underground and add lightning damage to attacks and spells. A two-handed weapon puts it away. |
+
+The [hook weight of each foe](../src/foe_kind.zig) determines which end of a barbed line moves. Pibs, larvae, sporelings and quarter slimes are tiny. A Twinned Centipede is large. Terrain and interruptions stop the pull. The traveler remains vulnerable throughout a fight with the hook.
+
+Bleed, burning and poison build independently on hits that reach the body. Partial buildup fades after a pause. At the threshold the status mark appears and the foe takes damage over time. Further hits cannot restart an active effect. Fire resistance applies to the fire portion of a hit and to burning.
 
 ### Hookshot
 
 A one-handed ranged weapon. The hook deals little damage and builds more stun than a heavy strike, then returns on its chain. You can't attack again until it is back. Cover and full reach also turn it around, and a stagger cancels the shot.
 
+- A hook that catches a Skeleton Warrior's raised shield pulls it off in one shot. The chain draws tight until the shield slips free. The warrior staggers without losing health. A shot past his guard hits him normally and leaves the shield in his hand.
 - Catching the ring of a hook-pole pulls the traveler to a free spot beside the post, across chasms, water and drops, untouchable on the way. It needs a clear path and room to land. With no locked target, a shot aimed near a pole in reach goes to its ring.
-- **Interact** offers the grapple when the traveler faces a visible pole that a straight walk can't reach. It borrows an owned hookshot that isn't equipped. Without one the traveler only has a thought about it.
-- Standing beside any pole offers the same thought, with or without a hookshot. If only darkness hides the pole across the gap, a traveler with a hookshot remarks that it's too dark to see where it goes. A fire burning near the far pole reveals it and allows the grapple.
+- The **Hookshot** prompt appears when the traveler owns a hookshot and faces a visible pole in range across a gap. Only the destination needs a pole. A straight walk to the landing rules out the prompt. **Interact** borrows the hookshot if unequipped.
+- Without a hookshot, a distant pole gives no prompt. Walk up to a pole to **Inspect** it. If only darkness hides the pole across the gap, a traveler with a hookshot remarks that it's too dark to see where it goes. A fire burning near the far pole reveals it and allows the grapple.
 - Ground above the traveler hides its poles, so a grapple goes across or down.
 
 [Flight and pull](../src/hookshot.zig) · [Firing](../src/game_hook.zig) · [Offer](../src/interaction.zig)
 
 ### Charging and stamina
 
+Compare the [base moves](../src/hero_action.zig) over a whole action and per point spent. Every melee heavy gives more damage per stamina and lands later. Repeated light sword cuts still win on damage per second over its heavy. The heavy closes more distance and pushes the target back. The spear trades width and stagger for reach, the mace trades reach for stagger and the poleaxe spends the most stamina to move a group. A quick shot costs the least stamina per arrow. Drawing fully gets more out of each arrow. A staff gives more damage for the same mana and leaves the caster exposed longer after release. Count the return trip when comparing hookshot recovery.
+
 - Drawing a heavy bow shot or charging a spell slows movement to guarding speed. Sprinting or rolling cancels it.
+- The cool white star at the arrowhead brightens as the draw finishes and pulses at full draw until release. Its center stays on the projected arrowhead even when the hero faces away.
 - Running, attacking, dodging and blocking spend stamina. Recovery pauses after exertion and slows during guard. It starts at once after an unaffordable action, an exhausted sprint attempt or a block that drains stamina. Parries restore stamina.
-- Free shots settle their height with `loft` on the next flame, frost bowl, ricochet stone or explosive barrel that would react. The arrow falls as usual when a foe stands nearer, cover blocks the way or the climb is too steep. Free Firebolts do the same only toward cold fires and barrels, one after another. They leave the chest, so a fire at arm's length still catches. Locked shots fly straight until a bounce.
+- Free shots settle their height with `loft` on the next flame, frost bowl, ricochet stone or explosive barrel that would react. The arrow falls as usual when a foe stands nearer, cover blocks the way or the climb is too steep. Free Firebolts do the same only toward cold fires and barrels, one after another. Locked shots fly straight until a bounce.
+- Firebolt gathers sparks around the raised weapon. The flash and first visible core use the same tip as the model. The trail follows the curve from that tip onto the aimed path, then shrinks toward the core. The game checks the path from the chest for nearby cover and fires. A hit before the core clears the weapon can still flare at contact. A strike throws sparks back and sends a plume upward. Running out of range just lets the flame die away.
 - Charging a free bow shot shows faint motes along the path, ending at the first thing it strikes, lights or puts out, or a short way past the first bounce.
 
 ### Breakable scenery
@@ -115,9 +158,9 @@ Armor still softens direct hits. Wards then reduce the matching part of a foe's 
 | --- | --- |
 | Physical | Pib chops, Mud Golem slams, Fire Imp claws, Mother Lantern's pincers |
 | Fire | Fire Imp breath and fireballs, the fiery share of Fungal Shambler pods and death blasts |
-| Cold | The cold share of Neruj's spore balls and the exploding mushrooms he and the Split Morel grow |
+| Cold | The cold share of Neruj's spore balls and the exploding mushrooms he and the Creeping Puffball grow |
 | Lightning | Mother Lantern's flash |
-| Chaos | Caustic Bloat gas, Murkwater Corruptor rings, Split Morel screeches, Mother Lantern's acid and the chaos share of fungal attacks |
+| Chaos | Caustic Bloat gas, Murkwater Corruptor rings, Creeping Puffball screeches and spore puffs, Mother Lantern's acid and the chaos share of fungal attacks |
 
 Prismatic ward and Aegis add to fire, cold and lightning resistance. Only Void ward and Deep ward reduce chaos damage. Physical damage gets no ward reduction. Wards leave ailment buildup and ongoing ailment damage alone. They also leave lava, barrel blasts, attacks by the traveler and damage between foes alone.
 
@@ -180,7 +223,7 @@ In the tree, select with WASD, arrows, left stick or a click. Pan with a mouse d
 ## Rest, death and saves
 
 - **Rest.** **Interact** at a crystal to sit and set your respawn point. It replenishes resources and flasks, clears ailments and returns ordinary foes to their posts. Defeated bosses stay dead and their fog doors stay open through rest, death and travel. [Resting](../src/rest.zig)
-- **Death.** A Crystalline Bud holds your Fragments where you fell or on nearby clear ground. If no spot is free it waits until foes return. You wake at your last crystal, even across maps, or at the map start. Dying empty-handed leaves no new bud. A worn Mourner's Ring keeps all your Fragments and breaks, and leaves no bud. It stays whole if you had none.
+- **Death.** A Crystalline Bud holds your Fragments where you fell or on nearby clear ground. If no spot is free it waits until foes return. You wake at your last crystal, even across maps, or at the map start. Dying empty-handed leaves no new bud. If Nikol or [one of his bandits](FOES.md#nikol-and-his-bandits) lands the killing blow while he lives on that map, he speaks over the body, then takes a quarter of the bud, rounded up. A worn Mourner's Ring keeps all your Fragments and breaks, and leaves no bud. It stays whole if you had none.
 - **Continue** restores the traveler, clock, any outstanding bud on a named map and the chain of return doors.
 - **World progress.** Resting saves every visited named map, including explored terrain, defeated bosses, chests, placed pickups, vines, gates, bridges, dropped ladders, cave-ins, dialogue and triggers. Pending crossings resume if the trigger still matches and you remain on the destination side. Continue restores the last successful save, so rest after a victory before quitting.
 - **Returning to a map.** Saved changes apply before arrival. Current sight is recalculated from where you stand. Boss defeats match the map, species and original position, even if the editor reorders placements. Older slots keep their saved map changes and begin tracking other maps, exploration and boss defeats from then on. [Checkpoints](../src/save_slots.zig)
@@ -199,7 +242,7 @@ In the tree, select with WASD, arrows, left stick or a click. Pan with a mouse d
 
 ## Foe pursuit and rewards
 
-- **Routes.** Ground foes use [waypoints](../src/arena_navigation.zig) with straight hops of at most one leash length and a total path of four. Fliers fly home. A return timeout lets a stranded foe settle where it stops.
+- **Routes.** Ground foes use [waypoints](../src/arena_navigation.zig) with straight hops of at most one leash length and a total path of four. Fliers fly home. On a floor wider than the [search area](../src/terrain_paths.zig), a foe gives up and stands still when its only way around cliffs or water strays farther from its goal than any route on the start map. A return timeout lets a stranded foe settle where it stops.
 - **Bridges.** Ground foes detour around a trunk until it lands and can cross a plank bridge between banks at different heights. Rails and low decks block pursuit. A high deck leaves the path beneath open. Bloat gas settles on a deck within one step below the burst, otherwise on the surface underneath.
 - **Rewards.** Foes award Fragments immediately. Each half of a split Mold Slime carries half its parent's. Summoned larvae pay less than roaming ones. Luck affects a separate roll for ground drops. [Fragment rewards](../src/foe.zig) · [Drops](../src/loot.zig) · [Combat](../src/game_foes.zig)
 - **Pickups.** The first of each item shows a centered popup, dismissed oldest first. Later ones stack above the Fragment counter and fade. When too many arrive at once, the rest wait their turn. Collecting the same item again updates its count and extends the timer. Checkpoints remember which items you have seen. [Loot notifications](../src/hud_loot.zig)

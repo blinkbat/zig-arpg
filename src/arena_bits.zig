@@ -9,7 +9,8 @@ pub fn set(masks: []u64, i: usize) void {
 }
 
 pub fn isSet(bit_set: anytype, i: usize) bool {
-    if (!@hasField(@TypeOf(bit_set.*), "masks")) return bit_set.isSet(i);
+    const Set = @TypeOf(bit_set.*);
+    if (!@hasField(Set, "masks") or @typeInfo(@FieldType(Set, "masks")) != .array) return bit_set.isSet(i);
     const masks = &bit_set.masks;
     const bits = @bitSizeOf(@TypeOf(masks[0]));
     return masks[i / bits] >> @intCast(i % bits) & 1 != 0;
@@ -50,6 +51,7 @@ fn MaskIterator(comptime intersect: bool) type {
 }
 
 pub const Iterator = MaskIterator(false);
+pub const Intersection = MaskIterator(true);
 
 pub fn iterate(masks: []const u64) Iterator {
     var it = Iterator{ .masks = masks, .other = {} };
@@ -57,7 +59,7 @@ pub fn iterate(masks: []const u64) Iterator {
     return it;
 }
 
-pub fn intersections(a: []const u64, b: []const u64) MaskIterator(true) {
+pub fn intersections(a: []const u64, b: []const u64) Intersection {
     @import("std").debug.assert(a.len == b.len);
     var it = MaskIterator(true){ .masks = a, .other = b };
     if (a.len > 0) it.bits = it.wordBits();

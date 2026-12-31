@@ -72,7 +72,24 @@ pub fn framed(p: Figure, frame: paper.Frame) Figure {
     return q;
 }
 
-pub const Slice = struct { at: V, w: f32, h: f32, shade: f32 = 1 };
+pub const Slice = struct {
+    at: V,
+    w: f32,
+    h: f32,
+    shade: f32 = 1,
+
+    pub fn round(at: V, radius: f32) Slice {
+        return .{ .at = at, .w = radius, .h = radius };
+    }
+};
+
+// The base stays open. Its rim comes back for figures that show it.
+pub fn spike(p: Figure, root: V, tip: V, width: f32, depth: f32, color: u24) [3]V {
+    const axes = paper.basis(normalize(tip.subtract(root)), v(0, 1, 0), 0.93);
+    const rim = paper.section(3, root, axes.x, axes.y, width, depth);
+    p.fan(tip, &rim, color);
+    return rim;
+}
 
 pub fn loft(p: Figure, slices: []const Slice, up: V, comptime sides: usize, color: u24, salt: usize, rough: f32) void {
     _ = loftRings(p, slices, up, sides, color, salt, rough, false, null);

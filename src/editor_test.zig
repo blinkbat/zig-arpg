@@ -237,7 +237,7 @@ test "resizing the floor updates the ground bounds through undo and redo" {
 test "focus follows a lifted placement on raised ground" {
     var e = Editor.init(null);
     defer e.deinit();
-    e.map.terrain.levels[terrain.cellAt(1.25, 2.25).?] = 1;
+    e.map.terrain.levels.put(terrain.cellAt(1.25, 2.25).?, 1);
     const id = try e.place(.{ .kind = .tree, .x = 1.25, .z = 2.25, .lift = 0.4 });
     e.select(id, false);
     e.focus();
@@ -429,7 +429,7 @@ test "the right-click menu offers what lies under the cursor and each pick is on
     try testing.expectEqualSlices(Action, &.{.focus}, e.menu(.{ .x = 0, .y = 0 }, start_id, null).?.actions.constSlice());
     terrain.paint(&e.map, -2, 2, -2, 2, -1);
     _ = try e.map.add(.{ .kind = .ramp, .x = 2, .z = 0, .shape = jitter.defaultShape(.ramp) });
-    e.ground_stale = true;
+    e.ground_state = .lost;
     const dry_pit = e.menu(.{ .x = 0, .y = 0 }, null, v(0, 0, 0)).?;
     try testing.expectEqualSlices(Action, &.{ .fill, .paint, .flatten, .start_here, .play_here }, dry_pit.actions.constSlice());
     const entries = e.history.entries.items.len;
@@ -499,6 +499,26 @@ test "a refused ghost does not place and a cancelled drag leaves no entry" {
     try testing.expectEqual(@as(f32, 0), e.map.get(id).?.x);
     try testing.expectEqual(entries, e.history.entries.items.len);
     try testing.expect(!e.dirty());
+}
+
+test "an object dragged past the edge stops inside the floor wherever it started" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    e.newMap("edge", 26, 26);
+    const id = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
+    e.select(id, false);
+    var prng = std.Random.DefaultPrng.init(5);
+    const random = prng.random();
+    for (0..64) |_| {
+        const p = e.map.get(id).?;
+        p.x = random.float(f32) * 24 - 12;
+        p.z = random.float(f32) * 24 - 12;
+        try e.beginGesture();
+        e.dragSelection(100, -100);
+        try testing.expect(e.map.floor().contains(e.map.at(id).?.x, e.map.at(id).?.z));
+        try testing.expectApproxEqAbs(13, e.map.at(id).?.x, 1e-4);
+        try e.cancelGesture();
+    }
 }
 
 test "full editor history keeps chronological undo, redo and branching across rollover" {
@@ -602,23 +622,24 @@ test "a script record added after undo gets a new ID" {
     try testing.expect((try next.addTrigger()) > abandoned_trigger);
 }
 
+const Move = struct {
+    fn to(x: f32, p: *Placement) void {
+        p.x = x;
+    }
+};
+
 test "a school of fish is refused on dry ground and placed in a pond" {
     var e = Editor.init(null);
     defer e.deinit();
     terrain.paint(&e.map, -3, 3, -3, 3, -1);
-    e.ground_stale = true;
+    e.ground_state = .lost;
     _ = e.groundNow();
     try testing.expect(e.ground.fill(&e.map.terrain, terrain.cellAt(0.25, 0.25).?));
-    e.ground_stale = true;
+    e.ground_state = .lost;
     try testing.expectEqual(jitter.Refusal.dry, e.check(.{ .kind = .fish, .x = 5, .z = 0 }, &.{}));
     try testing.expectEqual(jitter.Refusal.ok, e.check(.{ .kind = .fish, .x = 1, .z = 1 }, &.{}));
     const school = try e.place(.{ .kind = .fish, .x = 1, .z = 1 });
     e.select(school, false);
-    const Move = struct {
-        fn to(x: f32, p: *Placement) void {
-            p.x = x;
-        }
-    };
     e.editSelection(@as(f32, 5), Move.to);
     try testing.expectEqual(@as(f32, 1), e.map.get(school).?.x);
     e.editSelection(@as(f32, 1.5), Move.to);
@@ -640,7 +661,7 @@ test "fish are pickable at their swim depth in a deep pond" {
     var e = Editor.init(null);
     defer e.deinit();
     terrain.paint(&e.map, -3, 3, -3, 3, -2);
-    e.ground_stale = true;
+    e.ground_state = .lost;
     try e.pour(0.25, 0.25, .clear);
     const p = Placement{ .kind = .fish, .x = 0.25, .z = 0.25 };
     const school = @import("fish.zig").School.spawn(p, e.groundNow()).?;
@@ -658,7 +679,7 @@ test "pouring the existing water kind keeps the ground build and history" {
     var e = Editor.init(null);
     defer e.deinit();
     terrain.paint(&e.map, -3, 3, -3, 3, -1);
-    e.ground_stale = true;
+    e.ground_state = .lost;
     try e.pour(0.25, 0.25, .clear);
     const serial = e.groundNow().serial;
     const edits = e.history.entries.items.len;
@@ -696,7 +717,7 @@ test "undoing a pond refuses a stationary water placement ghost" {
     var e = Editor.init(null);
     defer e.deinit();
     terrain.paint(&e.map, -3, 3, -3, 3, -1);
-    e.ground_stale = true;
+    e.ground_state = .lost;
     try e.pour(0.25, 0.25, .clear);
     for ([_]Kind{ .fish, .floating_plank, .floating_crate, .floating_barrel }) |kind| {
         e.armed = .{ .kind = kind };
@@ -715,7 +736,7 @@ test "floating debris left by a drained pond can only be duplicated after refill
     var e = Editor.init(null);
     defer e.deinit();
     terrain.paint(&e.map, -3, 3, -3, 3, -1);
-    e.ground_stale = true;
+    e.ground_state = .lost;
     const x = 0.25;
     const z = 0.25;
     try e.pour(x, z, .clear);
@@ -755,7 +776,7 @@ test "open centres the orbit at the hero's ground height" {
     var e = Editor.init(null);
     defer e.deinit();
     var map = World{};
-    map.terrain.levels[terrain.cellAt(0.25, 0.25).?] = 2;
+    map.terrain.levels.put(terrain.cellAt(0.25, 0.25).?, 2);
     map.start.x = 0.25;
     map.start.z = 0.25;
     e.reset(map, map_bundle.fixtureName("raised_start"));
@@ -795,10 +816,10 @@ test "undo updates a stationary ghost and rebuilds the ground only for landforms
     _ = try e.place(.{ .kind = .ladder, .x = 2, .z = 0 });
     _ = e.groundNow();
     _ = try e.undo();
-    try testing.expect(e.ground_stale);
+    try testing.expect(e.groundStale());
     _ = e.groundNow();
     _ = try e.redo();
-    try testing.expect(e.ground_stale);
+    try testing.expect(e.groundStale());
 }
 
 test "terrain clipboard includes partial cells and the exact positive floor boundary" {
@@ -806,21 +827,21 @@ test "terrain clipboard includes partial cells and the exact positive floor boun
     defer e.deinit();
     e.newMap("edge", 60.25, 60);
     const source = terrain.cellAt(30.1, 0.25).?;
-    e.map.terrain.cover[source] = .sand;
+    e.map.terrain.cover.put(source, .sand);
     try e.selectCells(&.{@intCast(source)});
     try e.copySelection();
     try testing.expectEqual(1, e.clipboard_cells.items.len);
     const target = terrain.cellAt(-30.1, 29.75).?;
     try e.pasteAt(v(-30.1, 0, e.map.halfZ()));
-    try testing.expectEqual(terrain.Cover.sand, e.map.terrain.cover[target]);
+    try testing.expectEqual(terrain.Cover.sand, e.map.terrain.cover.at(target));
     try testing.expect(e.cellSelected(target));
     _ = try e.undo();
-    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[target]);
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover.at(target));
     e.deselect();
     try e.selectCells(&.{ @intCast(source - 1), @intCast(source) });
     try e.copySelection();
     try e.pasteAt(v(-30.75, 0, 0.25));
-    try testing.expectEqual(terrain.Cover.sand, e.map.terrain.cover[terrain.cellAt(-30.1, 0.25).?]);
+    try testing.expectEqual(terrain.Cover.sand, e.map.terrain.cover.at(terrain.cellAt(-30.1, 0.25).?));
     try testing.expectEqual(1, e.selected_cells.items.len);
 }
 
@@ -829,9 +850,9 @@ test "copied terrain pastes with its objects in one undo step and the menu narro
     defer e.deinit();
     const source = terrain.cellAt(-4.25, 0.25).?;
     const neighbor = terrain.cellAt(-3.75, 0.25).?;
-    e.map.terrain.levels[source] = 1;
-    e.map.terrain.cover[neighbor] = .sand;
-    e.ground_stale = true;
+    e.map.terrain.levels.put(source, 1);
+    e.map.terrain.cover.put(neighbor, .sand);
+    e.ground_state = .lost;
     const fragment = try e.place(.{ .kind = .cracked_fragment, .x = -3.8, .z = 0.25 });
     e.select(fragment, false);
     try e.selectCells(&.{ @intCast(neighbor), @intCast(source), @intCast(source) });
@@ -842,8 +863,8 @@ test "copied terrain pastes with its objects in one undo step and the menu narro
     try e.pasteAt(v(4.1, 0, 4.4));
     const pasted = terrain.cellAt(4.25, 4.25).?;
     const pasted_neighbor = terrain.cellAt(4.75, 4.25).?;
-    try testing.expectEqual(@as(i8, 1), e.map.terrain.levels[pasted]);
-    try testing.expectEqual(terrain.Cover.sand, e.map.terrain.cover[pasted_neighbor]);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.levels.at(pasted));
+    try testing.expectEqual(terrain.Cover.sand, e.map.terrain.cover.at(pasted_neighbor));
     try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
     const copy = e.map.placements.items[1];
     try testing.expectApproxEqAbs(@as(f32, 4.7), copy.x, 0.0001);
@@ -858,11 +879,11 @@ test "copied terrain pastes with its objects in one undo step and the menu narro
     try testing.expect(e.menu(.{ .x = 0, .y = 0 }, null, v(4.25, 0, 4.25)).?.actions.get(0) != .objects_only);
 
     _ = try e.undo();
-    try testing.expectEqual(@as(i8, 0), e.map.terrain.levels[pasted]);
-    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[pasted_neighbor]);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.levels.at(pasted));
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover.at(pasted_neighbor));
     try testing.expectEqual(@as(usize, 1), e.map.placements.items.len);
     _ = try e.redo();
-    try testing.expectEqual(@as(i8, 1), e.map.terrain.levels[pasted]);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.levels.at(pasted));
     try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
 }
 
@@ -1058,12 +1079,10 @@ test "the gesture footprint cache follows selected edits and refreshes for other
     defer e.deinit();
     const moving = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
     const blocker = try e.place(.{ .kind = .tree, .x = 5, .z = 0 });
-    const Move = struct {
-        fn to(x: f32, p: *Placement) void {
-            p.x = x;
-        }
-    };
     e.select(moving, false);
+    for (1..jitter.Standing.min_indexed_checks) |i| {
+        e.select(try e.place(.{ .kind = .grass, .x = 0, .z = @floatFromInt(4 + i) }), true);
+    }
     try e.beginGesture();
     e.editSelection(@as(f32, 1), Move.to);
     const gesture = e.footing_of.?.gesture;
@@ -1079,7 +1098,6 @@ test "the gesture footprint cache follows selected edits and refreshes for other
     e.select(blocker, false);
     e.editSelection(@as(f32, 2), Move.to);
     try testing.expectEqual(@as(f32, 3), e.map.at(blocker).?.x);
-    try testing.expect(e.footing_of == null);
     try e.endGesture();
 }
 
@@ -1091,17 +1109,17 @@ test "resizing during a gesture refreshes the surrounding cliff footprints" {
     terrain.paint(&e.map, -edge, edge - terrain.cell, -edge, edge, 1);
     _ = try e.place(.{ .kind = .cliff_vines, .x = edge, .z = 0.25, .yaw = 270 });
     const moving = try e.place(.{ .kind = .cliff_vines, .x = edge - terrain.cell / 2, .z = 3, .yaw = 270 });
-    const Move = struct {
+    const MoveDepth = struct {
         fn to(z: f32, p: *Placement) void {
             p.z = z;
         }
     };
     e.select(moving, false);
     try e.beginGesture();
-    e.editSelection(@as(f32, 2.75), Move.to);
+    e.editSelection(@as(f32, 2.75), MoveDepth.to);
     try testing.expectEqual(@as(f32, 2.75), e.map.at(moving).?.z);
     e.setFloor(terrain_grid.min_floor, e.map.floor_d);
-    e.editSelection(@as(f32, 0.25), Move.to);
+    e.editSelection(@as(f32, 0.25), MoveDepth.to);
     try testing.expectEqual(@as(f32, 2.75), e.map.at(moving).?.z);
     try e.endGesture();
 }
@@ -1428,7 +1446,7 @@ test "the orbit camera keeps its pitch inside the clamp and zooms by one step a 
     o.look(0, 10000);
     try testing.expectEqual(Orbit.min_pitch, o.pitch);
     const d = o.dist;
-    o.zoom(1);
+    o.zoom(1, .of(32, 32));
     try testing.expectApproxEqAbs(d * (1 - Orbit.zoom_step), o.dist, 0.0001);
     try testing.expect(o.eye().y > o.target.y);
     o.look(0, -10000);
@@ -1458,16 +1476,16 @@ test "a ground brush paints the visible part of an edge cell and skips cells bey
     e.paint(4.1, 3.9, false);
     try e.endStroke();
     const levels = &e.map.terrain.levels;
-    try testing.expectEqual(e.brush.level, levels[terrain.cellAt(4.1, 3.9).?]);
-    try testing.expectEqual(@as(i8, 0), levels[terrain.cellAt(4.6, 3.9).?]);
-    try testing.expectEqual(@as(i8, 0), levels[terrain.cellAt(4.1, 4.1).?]);
+    try testing.expectEqual(e.brush.level, levels.at(terrain.cellAt(4.1, 3.9).?));
+    try testing.expectEqual(@as(i8, 0), levels.at(terrain.cellAt(4.6, 3.9).?));
+    try testing.expectEqual(@as(i8, 0), levels.at(terrain.cellAt(4.1, 4.1).?));
 }
 
 test "the relief brush keeps heights and paint, saves with the map and undoes in one stroke" {
     var e = Editor.init(null);
     defer e.deinit();
     const cell = terrain.cellAt(0.25, 0.25).?;
-    e.map.terrain.levels[cell] = 1;
+    e.map.terrain.levels.put(cell, 1);
     const serial = e.groundNow().serial;
     e.setCell(.cover, cell, @intFromEnum(terrain.Cover.sand));
     e.arm(.{ .relief = .smooth });
@@ -1477,24 +1495,24 @@ test "the relief brush keeps heights and paint, saves with the map and undoes in
     try e.beginStroke();
     e.paint(0.25, 0.25, false);
     try e.endStroke();
-    try testing.expectEqual(terrain.Relief.smooth, e.map.terrain.relief[cell]);
+    try testing.expectEqual(terrain.Relief.smooth, e.map.terrain.relief.at(cell));
     try testing.expectEqual(0, e.groundNow().reliefAt(0.4, 0.3));
     try testing.expect(e.ground.serial != serial);
     try testing.expectEqual(serial, e.ground.shape_serial);
     try testing.expectEqual(1, e.ground.cover_version);
-    const full = try testing.allocator.create(terrain.Ground);
-    defer testing.allocator.destroy(full);
+    const full = try terrain.Ground.create();
+    defer full.destroy();
     full.buildEditorSurface(&e.map);
-    try testing.expectEqualSlices(f32, &full.relief_heights, &e.ground.relief_heights);
-    try testing.expectEqual(1, e.map.terrain.levels[cell]);
-    try testing.expectEqual(terrain.Cover.sand, e.map.terrain.cover[cell]);
+    try testing.expectEqualDeep(full.relief_heights, e.ground.relief_heights);
+    try testing.expectEqual(1, e.map.terrain.levels.at(cell));
+    try testing.expectEqual(terrain.Cover.sand, e.map.terrain.cover.at(cell));
 
     var text = std.ArrayList(u8).init(testing.allocator);
     defer text.deinit();
     try map_format.write(&e.map, text.writer());
     var loaded = try map_format.parse(text.items);
     defer loaded.deinit();
-    try testing.expectEqualSlices(terrain.Relief, &e.map.terrain.relief, &loaded.terrain.relief);
+    try testing.expect(e.map.terrain.relief.eql(&loaded.terrain.relief));
 
     _ = try e.undo();
     try testing.expectEqual(before, e.groundNow().reliefAt(0.4, 0.3));
@@ -1502,7 +1520,7 @@ test "the relief brush keeps heights and paint, saves with the map and undoes in
     try e.beginStroke();
     e.paint(0.25, 0.25, true);
     try e.endStroke();
-    try testing.expectEqual(terrain.Relief.natural, e.map.terrain.relief[cell]);
+    try testing.expectEqual(terrain.Relief.natural, e.map.terrain.relief.at(cell));
     try e.beginStroke();
     e.paint(0.25, 0.25, false);
     _ = e.groundNow();
@@ -1512,9 +1530,9 @@ test "the relief brush keeps heights and paint, saves with the map and undoes in
     e.setCell(.relief, cell, @intFromEnum(terrain.Relief.smooth));
     e.setCell(.levels, cell, 2);
     try testing.expect(e.groundNow().shape_serial != prior);
-    try testing.expect(e.relief_changes.isEmpty());
+    try testing.expect(e.relief_edits.isEmpty());
     full.buildEditorSurface(&e.map);
-    try testing.expectEqualSlices(f32, &full.relief_heights, &e.ground.relief_heights);
+    try testing.expectEqualDeep(full.relief_heights, e.ground.relief_heights);
 }
 
 test "a brush remembers only edited rows and retains their first values" {
@@ -1523,7 +1541,7 @@ test "a brush remembers only edited rows and retains their first values" {
     e.arm(.{ .cover = .dirt });
     e.brush.radius = 0.25;
     const cell = terrain.cellAt(0.25, 0.25).?;
-    e.map.terrain.cover[cell] = .loam;
+    e.map.terrain.cover.put(cell, .loam);
     try e.beginStroke();
     e.paint(0.25, 0.25, false);
     e.paint(0.25, 0.25, true);
@@ -1534,11 +1552,11 @@ test "a brush remembers only edited rows and retains their first values" {
     try testing.expectEqual(@as(usize, 0), rows.get(.levels).count() + rows.get(.water).count());
     try e.endStroke();
     _ = try e.undo();
-    try testing.expectEqual(terrain.Cover.loam, e.map.terrain.cover[cell]);
-    try testing.expectEqual(terrain.Border.inherit, e.map.terrain.border[cell]);
+    try testing.expectEqual(terrain.Cover.loam, e.map.terrain.cover.at(cell));
+    try testing.expectEqual(terrain.Border.inherit, e.map.terrain.border.at(cell));
     _ = try e.redo();
-    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[cell]);
-    try testing.expectEqual(e.brush.border, e.map.terrain.border[cell]);
+    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover.at(cell));
+    try testing.expectEqual(e.brush.border, e.map.terrain.border.at(cell));
     const buffer = e.stroke_buffer.?;
     try e.beginStroke();
     try testing.expect(e.stroke.?.before == buffer);
@@ -1552,8 +1570,8 @@ test "the ground menu's Paint ground changes levels while a cover is armed" {
     e.brush = .{ .level = 2, .radius = 0.25 };
     try e.perform(.paint, v(1.25, 0, 2.25));
     const c = terrain.cellAt(1.25, 2.25).?;
-    try testing.expectEqual(@as(i8, 2), e.map.terrain.levels[c]);
-    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[c]);
+    try testing.expectEqual(@as(i8, 2), e.map.terrain.levels.at(c));
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover.at(c));
 }
 
 test "a sculpt stroke rounds a terrace junction and undo restores the old ground" {
@@ -1568,7 +1586,7 @@ test "a sculpt stroke rounds a terrace junction and undo restores the old ground
         try e.perform(.paint, v(stroke.x, 0, stroke.z));
     }
     const tip = terrain.cellAt(0.25, 0.25).?;
-    try std.testing.expectEqual(@as(i8, 3), e.map.terrain.levels[tip]);
+    try std.testing.expectEqual(@as(i8, 3), e.map.terrain.levels.at(tip));
     try std.testing.expectEqual(2 * terrain.step, e.groundNow().rise(0.01, 0.01));
     try std.testing.expectEqual(3 * terrain.step, e.groundNow().rise(0.25, 0.25));
     _ = try e.undo();
@@ -1583,53 +1601,53 @@ test "a map edit drains leaked and buried water together and undo restores both"
     const buried = terrain.cellAt(0.25, 0.25).?;
     const leaked = terrain.cellAt(2.25, 0.25).?;
     const pond = terrain.cellAt(4.25, 0.25).?;
-    e.map.terrain.water[buried] = 0;
-    e.map.terrain.water[leaked] = 1;
-    e.map.terrain.levels[pond] = -1;
-    e.map.terrain.water[pond] = 0;
+    e.map.terrain.water.put(buried, 0);
+    e.map.terrain.water.put(leaked, 1);
+    e.map.terrain.levels.put(pond, -1);
+    e.map.terrain.water.put(pond, 0);
     try testing.expect(e.groundNow().stranded_water);
     _ = try e.place(.{ .kind = .grass, .x = 0, .z = 0 });
     try testing.expect(!e.groundNow().stranded_water);
-    try testing.expectEqual(terrain.dry, e.map.terrain.water[buried]);
-    try testing.expectEqual(terrain.dry, e.map.terrain.water[leaked]);
-    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[pond]);
+    try testing.expectEqual(terrain.dry, e.map.terrain.water.at(buried));
+    try testing.expectEqual(terrain.dry, e.map.terrain.water.at(leaked));
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water.at(pond));
     _ = try e.undo();
     try testing.expect(e.groundNow().stranded_water);
-    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[buried]);
-    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water.at(buried));
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water.at(leaked));
 }
 
 test "skybox, title and script edits leave authored water alone" {
     var e = Editor.init(null);
     defer e.deinit();
     const leaked = terrain.cellAt(2.25, 0.25).?;
-    e.map.terrain.water[leaked] = 1;
+    e.map.terrain.water.put(leaked, 1);
     try testing.expect(e.groundNow().stranded_water);
 
     try e.beginGesture();
     e.setSkybox(.{ .red = 145 });
     try e.endGesture();
     try testing.expect(e.dirty());
-    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water.at(leaked));
     try e.setMapTitle("New title");
     var script = scripting.Script{};
     defer script.deinit();
     _ = try script.addFlag();
     try e.replaceScript(&script);
-    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water.at(leaked));
 
     _ = try e.undo();
     _ = try e.undo();
-    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water.at(leaked));
     try testing.expectEqual(@as(usize, 0), e.map.script.flags.items.len);
     try testing.expectEqual(@as(usize, 0), e.map.name.len);
     _ = try e.undo();
     try testing.expect(!e.dirty());
-    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water.at(leaked));
     _ = try e.redo();
     try testing.expect(e.dirty());
     try testing.expectEqual(@as(f32, 145), e.map.skybox.red);
-    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water.at(leaked));
 }
 
 test "wall crystals face out from terrain and masonry and survive undo and redo" {
@@ -1743,13 +1761,11 @@ test "wall torch targets follow undo and replacement at the same index" {
     _ = try e.place(.{ .kind = .wall, .x = 0, .z = 0, .shape = .{ .w = 1.6, .d = 0.4, .top = 2 } });
     e.arm(.{ .kind = .wall_torch });
     e.rollGhost(0, 0.6);
-    try testing.expectEqual(1, e.wall_targets.indices.len);
     try testing.expectApproxEqAbs(@as(f32, 0.4), e.ghost.?.z, 0.0001);
     _ = try e.undo();
     _ = try e.place(.{ .kind = .rock, .x = 0, .z = 0 });
     e.arm(.{ .kind = .wall_torch });
     e.rollGhost(0, 0.65);
-    try testing.expectEqual(0, e.wall_targets.indices.len);
     try testing.expectEqual(@as(f32, 0.65), e.ghost.?.z);
 }
 
@@ -1783,10 +1799,10 @@ test "restyling a dirt border without changing its cover supports undo and redo"
         try e.endStroke();
     }
     _ = try e.undo();
-    try testing.expectEqual(terrain.Border.straight, e.groundNow().cells[c].border);
+    try testing.expectEqual(terrain.Border.straight, e.groundNow().cells.at(c).border);
     _ = try e.redo();
-    try testing.expectEqual(terrain.Border.frayed, e.groundNow().cells[c].border);
-    try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells[c].cover);
+    try testing.expectEqual(terrain.Border.frayed, e.groundNow().cells.at(c).border);
+    try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells.at(c).cover);
 }
 
 test "recoloring a cave keeps the ground while ladder wood updates the cached ladder" {
@@ -1821,13 +1837,13 @@ test "recoloring a cave keeps the ground while ladder wood updates the cached la
     e.select(ladder, false);
     try std.testing.expect(try e.tailor(.ladder_wood, looks.ladder_wood, .{ .slider = .{ .which = .red, .value = 9 } }));
     try e.endGesture();
-    try testing.expect(!e.ground_stale);
+    try testing.expect(!e.groundStale());
     try testing.expectEqual(serial, e.groundNow().serial);
     const revision = e.groundNow().ladder_version;
     const painted = e.map.at(ladder).?.tailoring.of(.ladder_wood);
     try testing.expectEqualDeep(painted, e.groundNow().ladders.constSlice()[0].look);
     _ = try e.undo();
-    try testing.expect(!e.ground_stale);
+    try testing.expect(!e.groundStale());
     try testing.expectEqualDeep(wardrobe.Tailor{}, e.groundNow().ladders.constSlice()[0].look);
     try testing.expect(e.groundNow().ladder_version != revision);
     _ = try e.redo();
@@ -1836,8 +1852,6 @@ test "recoloring a cave keeps the ground while ladder wood updates the cached la
 }
 
 test "an own look reaches the selected objects of the lead's model as one undo step" {
-    const area = try arena.testArena();
-    defer area.destroy();
     var e = Editor.init(null);
     defer e.deinit();
     const a = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
@@ -1866,8 +1880,6 @@ test "an own look reaches the selected objects of the lead's model as one undo s
 }
 
 test "a favorite whose own look the shader has no room for is refused" {
-    const area = try arena.testArena();
-    defer area.destroy();
     var e = Editor.init(null);
     defer e.deinit();
     try fillLooks(&e);
@@ -1923,8 +1935,6 @@ test "a selection sharing cuts rechecks capacity on the next gesture" {
 }
 
 test "an own look the shader has no room for is refused and leaves the map as it was" {
-    const area = try arena.testArena();
-    defer area.destroy();
     var e = Editor.init(null);
     defer e.deinit();
     try fillLooks(&e);
@@ -1976,9 +1986,9 @@ test "eraser respects the footprint and keeps height, deep water, structures and
     var e = Editor.init(null);
     defer e.deinit();
     const pond = terrain.cellAt(0.25, 0.25).?;
-    e.map.terrain.levels[pond] = -1;
-    e.map.terrain.water[pond] = terrain.WaterKind.murkwater.store(0);
-    e.map.terrain.cover[pond] = .dirt;
+    e.map.terrain.levels.put(pond, -1);
+    e.map.terrain.water.put(pond, terrain.WaterKind.murkwater.store(0));
+    e.map.terrain.cover.put(pond, .dirt);
     for ([_]Kind{ .shipwreck, .arch, .ladder, .slime, .gate, .cave, .crystal, .chest, .location, .fish, .trunk_bridge, .standing_torch }) |kind| {
         try testing.expect(!Editor.erasable(&.{ .kind = kind, .x = 0, .z = 0 }));
     }
@@ -1999,15 +2009,15 @@ test "eraser respects the footprint and keeps height, deep water, structures and
     try testing.expect(e.map.at(rock) == null);
     e.cancelStroke();
     try testing.expect(e.map.at(rock) != null and !e.canUndo());
-    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[pond]);
+    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover.at(pond));
     try e.beginStroke();
     e.paint(0.25, 0.25, false);
     try e.endStroke();
     try testing.expect(e.map.at(rock) == null);
     try testing.expect(e.map.at(brittle) != null and e.map.at(linked) != null);
-    try testing.expectEqual(-1, e.map.terrain.levels[pond]);
-    try testing.expectEqual(terrain.WaterKind.murkwater.store(0), e.map.terrain.water[pond]);
-    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[pond]);
+    try testing.expectEqual(-1, e.map.terrain.levels.at(pond));
+    try testing.expectEqual(terrain.WaterKind.murkwater.store(0), e.map.terrain.water.at(pond));
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover.at(pond));
 }
 
 test "erasing the shallows that hold a pond drains it in the same undo step" {
@@ -2016,24 +2026,24 @@ test "erasing the shallows that hold a pond drains it in the same undo step" {
     const lower = terrain.cellAt(0.25, 0.25).?;
     const upper = terrain.cellAt(0.75, 0.25).?;
     const grid = &e.map.terrain;
-    grid.levels[lower] = -1;
-    grid.levels[upper] = -1;
-    grid.water[lower] = terrain.WaterKind.clear.storeShallow();
-    grid.water[upper] = terrain.WaterKind.clear.store(0);
-    try testing.expect(e.groundNow().cells[upper].flooded());
+    grid.levels.put(lower, -1);
+    grid.levels.put(upper, -1);
+    grid.water.put(lower, terrain.WaterKind.clear.storeShallow());
+    grid.water.put(upper, terrain.WaterKind.clear.store(0));
+    try testing.expect(e.groundNow().cells.at(upper).flooded());
     e.arm(.eraser);
     e.brush.radius = 0.25;
     try e.beginStroke();
     e.paint(0.25, 0.25, false);
     try e.endStroke();
-    try testing.expectEqual(terrain.dry, grid.water[lower]);
-    try testing.expectEqual(terrain.dry, grid.water[upper]);
+    try testing.expectEqual(terrain.dry, grid.water.at(lower));
+    try testing.expectEqual(terrain.dry, grid.water.at(upper));
     _ = try e.undo();
-    try testing.expectEqual(terrain.WaterKind.clear.storeShallow(), grid.water[lower]);
-    try testing.expectEqual(terrain.WaterKind.clear.store(0), grid.water[upper]);
+    try testing.expectEqual(terrain.WaterKind.clear.storeShallow(), grid.water.at(lower));
+    try testing.expectEqual(terrain.WaterKind.clear.store(0), grid.water.at(upper));
     _ = try e.redo();
-    try testing.expectEqual(terrain.dry, grid.water[lower]);
-    try testing.expectEqual(terrain.dry, grid.water[upper]);
+    try testing.expectEqual(terrain.dry, grid.water.at(lower));
+    try testing.expectEqual(terrain.dry, grid.water.at(upper));
 }
 
 test "an eraser stroke drops what it erases from the selection" {
@@ -2058,11 +2068,11 @@ test "canceling an unrecorded stroke restores the map and its live surface" {
     try e.beginStroke();
     e.setCell(.levels, cell, 1);
     e.setCell(.cover, cell, @intFromEnum(terrain.Cover.dirt));
-    try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells[cell].cover);
+    try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells.at(cell).cover);
     e.cancelStroke();
     try testing.expect(e.stroke == null and !e.dirty() and e.history.cursor == 0);
-    try testing.expectEqual(0, e.map.terrain.levels[cell]);
-    try testing.expectEqual(terrain.Cover.base, e.groundNow().cells[cell].cover);
+    try testing.expectEqual(0, e.map.terrain.levels.at(cell));
+    try testing.expectEqual(terrain.Cover.base, e.groundNow().cells.at(cell).cover);
 }
 
 test "renaming a door retargets both local link forms and undoes together" {
@@ -2160,7 +2170,7 @@ test "a wall torch matches a wall on a ramp and skips an unreachable mount acros
     var e = Editor.init(null);
     defer e.deinit();
     const wall = Placement{ .kind = .wall, .x = 1.25, .z = 2.25, .lift = -0.9, .shape = .{ .w = 1.6, .d = 0.5, .top = 2 } };
-    e.map.terrain.levels[terrain.cellAt(wall.x, wall.z).?] = 1;
+    e.map.terrain.levels.put(terrain.cellAt(wall.x, wall.z).?, 1);
     _ = try e.place(wall);
     e.arm(.{ .kind = .wall_torch });
     e.rollGhost(1.25, 2.85);
@@ -2173,7 +2183,7 @@ test "a wall torch matches a wall on a ramp and skips an unreachable mount acros
     try testing.expectEqual(@as(f32, 2.75), e.ghost.?.z);
     try testing.expectEqual(wall.lift, e.ghost.?.lift);
     e.setCell(.levels, under_wall, 1);
-    e.map.terrain.levels[terrain.cellAt(wall.x, 4).?] = 1;
+    e.map.terrain.levels.put(terrain.cellAt(wall.x, 4).?, 1);
     _ = try e.place(.{ .kind = .ramp, .x = wall.x, .z = wall.z, .yaw = 90, .shape = .{ .w = 1.5, .d = 1 } });
     e.rollGhost(wall.x, 1.65);
     const torch = e.ghost.?;
@@ -2203,8 +2213,8 @@ test "cover updates accumulate dirty rows until upload and survive a pending gro
     e.setCell(.levels, first, 1);
     e.setCell(.cover, last, @intFromEnum(terrain.Cover.sand));
     const rebuilt = e.groundNow();
-    try testing.expect(rebuilt.serial != serial and rebuilt.cover_version == 0);
-    try testing.expectEqual(terrain.levelRise(1), rebuilt.cells[first].y);
-    try testing.expectEqual(terrain.Cover.dirt, rebuilt.cells[first].cover);
-    try testing.expectEqual(terrain.Cover.sand, rebuilt.cells[last].cover);
+    try testing.expect(rebuilt.serial != serial and rebuilt.cover_version > version);
+    try testing.expectEqual(terrain.levelRise(1), rebuilt.cells.at(first).y);
+    try testing.expectEqual(terrain.Cover.dirt, rebuilt.cells.at(first).cover);
+    try testing.expectEqual(terrain.Cover.sand, rebuilt.cells.at(last).cover);
 }

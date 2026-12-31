@@ -11,6 +11,7 @@ const scenery = @import("scenery.zig");
 const foliage_motion = @import("foliage.zig");
 const Flex = foliage_motion.Flex;
 const View = @import("scene_view.zig").View;
+const Budget = @import("chunk_stream.zig").Budget;
 const V = rl.Vector3;
 const v = V.init;
 const Color = rl.Color;
@@ -24,7 +25,7 @@ const world_file = @import("world.zig");
 const terrain = @import("terrain.zig");
 
 pub fn groundOf(w: *const World) !*terrain.Ground {
-    const ground = try gpa.create(terrain.Ground);
+    const ground = try terrain.Ground.create();
     ground.buildSurface(w);
     return ground;
 }
@@ -63,8 +64,11 @@ pub const Footing = struct { window: terrain.Window, level: f32, sig: u64 };
 pub const Batch = struct {
     vertices: []Vertex = &.{},
     items: []Item = &.{},
+    // Null until every vertex is uploaded.
     array: ?paper.VertexArray = null,
     max_sway: f32 = 0,
+    sending: ?paper.VertexArray = null,
+    sent: usize = 0,
 
     pub fn take(vertices: *std.ArrayListUnmanaged(Vertex), items: *std.ArrayListUnmanaged(Item)) !Batch {
         const owned = try vertices.toOwnedSlice(gpa);
@@ -93,8 +97,37 @@ pub const Batch = struct {
         batch.array = array;
     }
 
+    pub fn complete(batch: *const Batch) bool {
+        return batch.vertices.len == 0;
+    }
+
+    pub fn bytes(batch: *const Batch) usize {
+        if (batch.items.len == 0) return batch.vertices.len * @sizeOf(Vertex);
+        const last = &batch.items[batch.items.len - 1];
+        return (last.first + last.count) * @sizeOf(Vertex);
+    }
+
+    pub fn uploadSome(batch: *Batch, budget: *Budget) !bool {
+        if (batch.complete()) return true;
+        const all = std.mem.sliceAsBytes(batch.vertices);
+        const drawn = rl.isWindowReady();
+        const end = batch.sent + budget.take(all.len - batch.sent);
+        if (drawn and end > batch.sent) {
+            if (batch.sending == null) batch.sending = try paper.loadVertexArray(null, batch.vertices.len, false);
+            batch.sending.?.fill(batch.sent, all[batch.sent..end]);
+        }
+        batch.sent = end;
+        if (end < all.len) return false;
+        if (drawn) batch.array = batch.sending;
+        batch.sending = null;
+        gpa.free(batch.vertices);
+        batch.vertices = &.{};
+        return true;
+    }
+
     pub fn deinit(batch: Batch) void {
         if (batch.array) |array| array.deinit();
+        if (batch.sending) |array| array.deinit();
         gpa.free(batch.vertices);
         gpa.free(batch.items);
     }
@@ -114,6 +147,25 @@ pub const Batch = struct {
         array.drawRuns(&runs);
     }
 };
+
+test "a batch uploads across frames within the budget and counts its bytes throughout" {
+    var vertices = std.ArrayListUnmanaged(Vertex){};
+    try vertices.appendNTimes(gpa, .{ .p = v(1, 0, 0), .c = .white, .uv = .init(0, 0) }, 30);
+    var items = std.ArrayListUnmanaged(Item){};
+    try appendItem(&items, vertices.items, 0);
+    var batch = try Batch.take(&vertices, &items);
+    defer batch.deinit();
+    const all = 30 * @sizeOf(Vertex);
+    const third = Budget{ .left = all / 3 + 1 };
+    for (0..3) |frame| {
+        var budget = third;
+        try std.testing.expect(!batch.complete() and batch.array == null);
+        try std.testing.expectEqual(frame == 2, try batch.uploadSome(&budget));
+        try std.testing.expectEqual(all, batch.bytes());
+        try std.testing.expectEqual(frame == 2, budget.left > 0);
+    }
+    try std.testing.expect(batch.complete());
+}
 
 pub fn SeenRuns(comptime Selection: type) type {
     return struct {
@@ -155,26 +207,33 @@ pub const Mesh = struct {
     recipes: gen.Recipes = .{},
     cuts: wardrobe.Cuts,
     world: World,
-    ground_serial: u64 = 0,
-    ground_matches_world: bool = false,
-
-    pub fn adoptTerrain(m: *Mesh, map: *const World) void {
-        m.world.terrain = map.terrain;
-        m.ground_matches_world = false;
-    }
 
     const Emit = fn (*Builder, placement.Placement, *const terrain.Ground, usize) anyerror!?Item;
 
-    fn buildBatch(w: *const World, ground: *const terrain.Ground, recipes: gen.Recipes, cuts: *const wardrobe.Cuts, comptime kind: BatchKind, comptime emit: Emit) !Batch {
-        var b = Builder{ .recipes = recipes };
+    pub const From = struct {
+        placements: []const placement.Placement,
+        ground: *const terrain.Ground,
+        recipes: gen.Recipes,
+        cuts: *const wardrobe.Cuts,
+    };
+
+    pub fn buildBatch(from: From, comptime kind: BatchKind) !Batch {
+        const emit: Emit = comptime switch (kind) {
+            .ruins, .falling, .kegs, .fragile => ruinItem,
+            .trees => treeItem,
+            .grass => tuftItem,
+            .floating => floatingItem,
+        };
+        const ground = from.ground;
+        var b = Builder{ .recipes = from.recipes };
         defer b.list.deinit(gpa);
         defer b.anchor_rim.deinit(gpa);
         var items = std.ArrayListUnmanaged(Item){};
         defer items.deinit(gpa);
-        for (w.placements.items) |raw| {
+        for (from.placements) |raw| {
             if (batchOfPlacement(&raw) != kind) continue;
             const first = b.list.items.len;
-            b.fitting = cuts.fitting(raw);
+            b.fitting = from.cuts.fitting(raw);
             try items.append(gpa, try emit(&b, raw, ground, first) orelse continue);
             if (comptime kind == .falling) for (1..@max(1, raw.brittle)) |hit| {
                 var cracked = raw;
@@ -239,106 +298,22 @@ pub const Mesh = struct {
         return item;
     }
 
-    fn generateBatch(mesh: *const Mesh, ground: *const terrain.Ground, recipes: gen.Recipes, comptime kind: BatchKind) !Batch {
-        const emit = comptime switch (kind) {
-            .ruins, .falling, .kegs, .fragile => ruinItem,
-            .trees => treeItem,
-            .grass => tuftItem,
-            .floating => floatingItem,
-        };
-        return buildBatch(&mesh.world, ground, recipes, &mesh.cuts, kind, emit);
-    }
-
     pub fn snapshot(w: *const World, recipes: gen.Recipes, cuts: *const wardrobe.Cuts) !Mesh {
         return .{ .world = try w.cloneGeometry(), .recipes = recipes, .cuts = cuts.* };
     }
 
     pub fn generateBatches(mesh: *Mesh) !void {
         const ground = try groundOf(&mesh.world);
-        defer gpa.destroy(ground);
+        defer ground.destroy();
         try mesh.generateOn(ground);
     }
 
     pub fn generateOn(mesh: *Mesh, ground: *const terrain.Ground) !void {
-        try mesh.generateSelectedOn(ground, .initFull());
-    }
-
-    pub fn generateSelectedOn(mesh: *Mesh, ground: *const terrain.Ground, selection: BatchSet) !void {
-        try mesh.generateSelected(ground, selection, false);
-    }
-
-    fn generateSelected(mesh: *Mesh, ground: *const terrain.Ground, selection: BatchSet, comptime upload_now: bool) !void {
-        try mesh.replaceSelected(ground, mesh.recipes, selection, upload_now);
-        mesh.ground_serial = ground.serial;
-        mesh.ground_matches_world = false;
-    }
-
-    fn replaceSelected(mesh: *Mesh, ground: *const terrain.Ground, recipes: gen.Recipes, selection: BatchSet, comptime upload_now: bool) !void {
-        var generated: [batch_kinds.len]?Batch = @splat(null);
-        errdefer for (generated) |maybe| if (maybe) |batch| batch.deinit();
-        inline for (batch_kinds, 0..) |kind, i| {
-            if (selection.contains(kind)) {
-                generated[i] = try mesh.generateBatch(ground, recipes, kind);
-                if (upload_now) try generated[i].?.upload();
-            }
-        }
-        for (mesh.batches(), generated) |slot, maybe| if (maybe) |batch| {
+        inline for (batch_kinds) |kind| {
+            const batch = try buildBatch(.{ .placements = mesh.world.placements.items, .ground = ground, .recipes = mesh.recipes, .cuts = &mesh.cuts }, kind);
+            const slot = &@field(mesh, @tagName(kind));
             slot.deinit();
             slot.* = batch;
-        };
-    }
-
-    pub fn changedBatches(m: *const Mesh, next: *const Mesh) BatchSet {
-        const before = &m.world;
-        const after = &next.world;
-        if (before.floor_w != after.floor_w or before.floor_d != after.floor_d or
-            !std.mem.eql(i8, &before.terrain.levels, &after.terrain.levels) or
-            !std.mem.eql(i8, &before.terrain.water, &after.terrain.water) or
-            !m.samePlacements(next, null)) return .initFull();
-
-        var selection = BatchSet.initEmpty();
-        inline for (batch_kinds) |kind| {
-            if (!kind.sameRecipes(m.recipes, next.recipes) or !m.samePlacements(next, kind)) selection.insert(kind);
-        }
-        return selection;
-    }
-
-    fn nextPlacement(items: *[]const placement.Placement, comptime kind: ?BatchKind) ?*const placement.Placement {
-        for (items.*, 0..) |*p, i| {
-            if (if (kind) |k| batchOfPlacement(p) != k else !p.kind.affectsTerrain()) continue;
-            items.* = items.*[i + 1 ..];
-            return p;
-        }
-        return null;
-    }
-
-    fn samePlacements(m: *const Mesh, next: *const Mesh, comptime kind: ?BatchKind) bool {
-        var before: []const placement.Placement = m.world.placements.items;
-        var after: []const placement.Placement = next.world.placements.items;
-        while (nextPlacement(&before, kind)) |old| {
-            const new = nextPlacement(&after, kind) orelse return false;
-            if (kind == null and old.kind.cliff() and new.kind.cliff()) {
-                if (old.x != new.x or old.z != new.z) return false;
-                continue;
-            }
-            if (kind == null and old.kind == .ladder) {
-                if (!old.sameExceptTailoring(new)) return false;
-                continue;
-            }
-            if (!std.meta.eql(old.*, new.*)) return false;
-            if (kind != null) {
-                const old_coords: [2]f32 = .{ old.x, old.z };
-                const new_coords: [2]f32 = .{ new.x, new.z };
-                if (@as(u64, @bitCast(old_coords)) != @as(u64, @bitCast(new_coords))) return false;
-                if (!std.meta.eql(m.cuts.fitting(old.*), next.cuts.fitting(new.*))) return false;
-            }
-        }
-        return nextPlacement(&after, kind) == null;
-    }
-
-    pub fn retainBatches(next: *Mesh, previous: *Mesh, replacements: BatchSet) void {
-        for (next.batches(), previous.batches(), batch_kinds) |slot, old, kind| {
-            if (!replacements.contains(kind)) std.mem.swap(Batch, slot, old);
         }
     }
 
@@ -349,93 +324,10 @@ pub const Mesh = struct {
         return mesh;
     }
 
-    pub fn upload(mesh: *Mesh) !void {
-        for (mesh.batches()) |batch| try batch.upload();
-    }
-
-    pub fn init(w: *const World, recipes: gen.Recipes, cuts: *const wardrobe.Cuts, ground: *const terrain.Ground) !Mesh {
-        var mesh = try snapshot(w, recipes, cuts);
-        errdefer mesh.deinit();
-        try mesh.buildUploaded(ground);
-        mesh.ground_matches_world = true;
-        return mesh;
-    }
-
-    fn buildUploaded(mesh: *Mesh, ground: *const terrain.Ground) !void {
-        try mesh.generateSelected(ground, .initFull(), true);
-    }
-
     pub fn batches(m: *Mesh) [batch_kinds.len]*Batch {
         var list: [batch_kinds.len]*Batch = undefined;
         inline for (batch_kinds, 0..) |kind, i| list[i] = &@field(m, @tagName(kind));
         return list;
-    }
-
-    pub fn footingMoved(m: *const Mesh, ground: *const terrain.Ground, previous: ?*const terrain.Ground) bool {
-        const plant_batches = [_]*const Batch{ &m.trees, &m.grass };
-        const changes = if (previous) |old| window: {
-            var cells: usize = 0;
-            for (plant_batches) |batch| for (batch.items) |*item| {
-                const f = item.footing orelse continue;
-                if (!uniformFooting(ground, f.level)) cells += f.window.cellCount();
-            };
-            break :window ground.footingChanges(old, cells / 2);
-        } else null;
-        if (changes) |window| if (window.isEmpty()) return false;
-        for (plant_batches) |batch| for (batch.items) |*item| {
-            const f = item.footing orelse continue;
-            if (changes) |window| if (f.window.clip(window).isEmpty()) continue;
-            if (footingSig(ground, f.window, f.level) != f.sig) return true;
-        };
-        return false;
-    }
-
-    // ids must implement contains(u32).
-    pub fn hide(m: *Mesh, ids: anytype) void {
-        for (m.batches()) |batch| for (batch.items) |*item| {
-            item.hidden = ids.contains(item.id);
-        };
-    }
-
-    pub fn rebuild(m: *Mesh, w: *const World, cuts: *const wardrobe.Cuts, ground: *const terrain.Ground) !void {
-        const next = try init(w, m.recipes, cuts, ground);
-        m.deinit();
-        m.* = next;
-        m.ground_matches_world = false;
-    }
-
-    pub fn rebuildWithRecipes(m: *Mesh, w: *const World, recipes: gen.Recipes, cuts: *const wardrobe.Cuts, ground: *const terrain.Ground) !void {
-        var next = try snapshot(w, recipes, cuts);
-        errdefer next.deinit();
-        if (m.canReuseWorldBake(&next)) {
-            next.retainBatches(m, .initEmpty());
-            next.ground_serial = ground.serial;
-        } else try next.buildUploaded(ground);
-        next.ground_matches_world = true;
-        m.deinit();
-        m.* = next;
-    }
-
-    pub fn canReuseWorldBake(m: *Mesh, next: *const Mesh) bool {
-        if (!m.ground_matches_world or !std.meta.eql(m.recipes, next.recipes) or
-            !std.meta.eql(m.cuts, next.cuts) or m.changedBatches(next).count() != 0) return false;
-        for (m.batches()) |batch| for (batch.items) |*item| {
-            if (item.hidden) return false;
-        };
-        return true;
-    }
-
-    pub fn apply(m: *Mesh, recipes: gen.Recipes, active_ground: *const terrain.Ground) !bool {
-        if (std.meta.eql(m.recipes, recipes)) return false;
-        const owned = if (m.ground_serial == active_ground.serial) null else try groundOf(&m.world);
-        defer if (owned) |ground| gpa.destroy(ground);
-        var selection = BatchSet.initEmpty();
-        inline for (batch_kinds) |kind| {
-            if (!kind.sameRecipes(m.recipes, recipes)) selection.insert(kind);
-        }
-        try m.replaceSelected(owned orelse active_ground, recipes, selection, true);
-        m.recipes = recipes;
-        return true;
     }
 
     pub fn deinit(m: *Mesh) void {
@@ -444,18 +336,6 @@ pub const Mesh = struct {
     }
 
     pub const Pass = enum { scene, static_shadows, moving_shadows };
-
-    pub fn draw(m: *const Mesh, shader: rl.Shader, view: View, pass: Pass) void {
-        var list: std.BoundedArray(*const Batch, batch_kinds.len) = .{};
-        inline for (batch_kinds) |kind| {
-            if (comptime kind == .falling or kind == .kegs or kind == .fragile) continue;
-            const batch = &@field(m, @tagName(kind));
-            if (pass == .scene or (kind.shadowPass() == pass and (pass != .moving_shadows or batch.array != null))) {
-                list.appendAssumeCapacity(batch);
-            }
-        }
-        if (list.len != 0) drawBatches(shader, view, list.constSlice(), {});
-    }
 
     pub const LoosePose = struct {
         id: u32 = 0,
@@ -474,22 +354,11 @@ pub const Mesh = struct {
     };
     pub const LoosePass = union(enum) { surface: struct { model: i32, opacity: i32 }, shadow: render_target.ShadowUniforms };
 
-    pub fn drawMovingShadows(m: *const Mesh, shader: rl.Shader, view: View, poses: LoosePoses, uniforms: render_target.ShadowUniforms) void {
-        m.draw(shader, view, .moving_shadows);
-        m.drawLoose(shader, view, poses, .{ .shadow = uniforms });
-    }
-
     pub const LoosePoses = struct { boulders: []const LoosePose, kegs: []const LoosePose, fragile: []const LoosePose = &.{} };
 
-    pub fn drawLoose(m: *const Mesh, shader: rl.Shader, view: View, poses: LoosePoses, pass: LoosePass) void {
-        drawPosed(&m.falling, shader, view, poses.boulders, rl.math.matrixTranslate(0, arena.DropBoulder.height, 0), pass);
-        drawPosed(&m.kegs, shader, view, poses.kegs, rl.math.matrixIdentity(), pass);
-        drawPosed(&m.fragile, shader, view, poses.fragile, rl.math.matrixIdentity(), pass);
-    }
-
-    fn drawPosed(batch: *const Batch, shader: rl.Shader, view: View, poses: []const LoosePose, unposed: rl.Matrix, pass: LoosePass) void {
+    pub fn drawPosed(batch: *const Batch, items: []const Item, shader: rl.Shader, view: View, poses: []const LoosePose, unposed: rl.Matrix, pass: LoosePass) void {
         const array = batch.array orelse return;
-        var runs = LooseRuns{ .items = batch.items, .poses = poses, .view = view, .unposed = unposed, .shadow = pass == .shadow };
+        var runs = LooseRuns{ .items = items, .poses = posesFrom(poses, items[0].id), .view = view, .unposed = unposed, .shadow = pass == .shadow };
         var group = runs.next() orelse return;
         const projection = paper.beginVertexArrays(shader, gl.rlGetTextureIdDefault());
         defer paper.endVertexArrays();
@@ -509,6 +378,14 @@ pub const Mesh = struct {
             array.drawRuns(&once);
             group = runs.next() orelse break;
         }
+    }
+
+    fn posesFrom(poses: []const LoosePose, id: u32) []const LoosePose {
+        return poses[std.sort.partitionPoint(LoosePose, poses, id, struct {
+            fn before(first: u32, pose: LoosePose) bool {
+                return pose.id < first;
+            }
+        }.before)..];
     }
 
     const LooseRuns = struct {
@@ -574,7 +451,7 @@ test "loose draws combine adjacent pieces without bridging gaps, transforms or d
     try std.testing.expectEqual(0.5, shadow.next().?.opacity);
 }
 
-const BatchKind = enum {
+pub const BatchKind = enum {
     ruins,
     trees,
     grass,
@@ -583,13 +460,20 @@ const BatchKind = enum {
     kegs,
     fragile,
 
-    fn sameRecipes(kind: BatchKind, a: gen.Recipes, b: gen.Recipes) bool {
+    pub fn loose(kind: BatchKind) bool {
+        return switch (kind) {
+            .falling, .kegs, .fragile => true,
+            .ruins, .trees, .grass, .floating => false,
+        };
+    }
+
+    pub fn sameRecipes(kind: BatchKind, a: gen.Recipes, b: gen.Recipes) bool {
         var recipes = batch_recipes.get(kind).iterator();
         while (recipes.next()) |recipe| if (!a.matches(b, recipe)) return false;
         return true;
     }
 
-    fn shadowPass(kind: BatchKind) ?Mesh.Pass {
+    pub fn shadowPass(kind: BatchKind) ?Mesh.Pass {
         return switch (kind) {
             .ruins, .trees => .static_shadows,
             .floating, .kegs, .fragile => .moving_shadows,
@@ -597,9 +481,9 @@ const BatchKind = enum {
         };
     }
 };
-const batch_kinds = std.enums.values(BatchKind);
+pub const batch_kinds = std.enums.values(BatchKind);
 const batch_recipes = blk: {
-    @setEvalBranchQuota(2_000);
+    @setEvalBranchQuota(200 * batch_kinds.len * std.enums.values(placement.Kind).len);
     var batches = std.EnumArray(BatchKind, std.EnumSet(gen.Kind)).initFill(.initEmpty());
     for (std.enums.values(placement.Kind)) |kind| {
         const batch = batchOf(kind) orelse continue;
@@ -624,13 +508,35 @@ fn batchOf(kind: placement.Kind) ?BatchKind {
     };
 }
 
-fn batchOfPlacement(p: *const placement.Placement) ?BatchKind {
+pub fn batchOfPlacement(p: *const placement.Placement) ?BatchKind {
     return if (p.isLooseBoulder()) .falling else batchOf(p.kind);
 }
 
 pub fn castsShadow(kind: placement.Kind) bool {
     return (batchOf(kind) orelse return false).shadowPass() != null;
 }
+
+pub fn drawnReach(p: *const placement.Placement) f32 {
+    if (p.kind.ruin()) return ruin_margin + p.shape.top + std.math.hypot(p.shape.w, p.shape.d);
+    if (p.kind.trunked()) return trunk_spread * p.scale;
+    if (p.kind.tuft()) return tuft_spread * p.scale;
+    const size = scenery.extents(p.kind);
+    return 2 * (size.height + size.reach) * p.scale;
+}
+
+pub fn groundReach(p: *const placement.Placement) f32 {
+    return switch (batchOfPlacement(p) orelse return 0) {
+        .trees, .grass => {
+            // Drawn parts trade height for width, so the farthest fog sample is a slanted reach away.
+            return drawnReach(p) * @sqrt(1 + fog_slope * fog_slope) + fog_slope * @abs(p.lift) + anchor_margin + anchor_blend + terrain.cell;
+        },
+        .ruins, .floating, .falling, .kegs, .fragile => terrain.cell,
+    };
+}
+
+const ruin_margin: f32 = 1;
+const trunk_spread: f32 = 12;
+const tuft_spread: f32 = 1;
 
 pub fn drawBatches(shader: rl.Shader, view: ?View, list: []const *const Batch, selection: anytype) void {
     for (list) |batch| {
@@ -825,6 +731,11 @@ pub const anchor_margin = terrain.cell + vision.cell_size;
 // No steeper than the sight circle's own falloff.
 pub const anchor_blend = vision.day_radius * vision.falloff_fraction;
 
+const fog_slope = slope: {
+    const eye = @import("play_camera.zig").offset;
+    break :slope std.math.hypot(eye.x, eye.z) / eye.y;
+};
+
 pub fn fogSamples(p: V, base: f32) [2][2]f32 {
     const eye = @import("play_camera.zig").offset;
     const drop = p.y - base;
@@ -834,7 +745,7 @@ pub fn fogSamples(p: V, base: f32) [2][2]f32 {
 // Long walls share sight by column. Anything taller than it is wide shares it from its foot.
 pub fn showWhole(run: []Vertex, root: [2]f32, base: f32, origin: enum { foot, by_shape }) void {
     const eye = @import("play_camera.zig").offset;
-    const slope = std.math.hypot(eye.x, eye.z) / eye.y;
+    const slope = fog_slope;
     var height: f32 = 0;
     var spread: f32 = 0;
     var covered: f32 = 0;
@@ -962,7 +873,7 @@ fn rimRow(row: []const [2]f32, q: [2]f32, squared: *f32) enum { beyond, clear, t
     return .clear;
 }
 
-fn uniformFooting(ground: *const terrain.Ground, level: f32) bool {
+pub fn uniformFooting(ground: *const terrain.Ground, level: f32) bool {
     return ground.lowest >= level - terrain.stride_reach and ground.highest <= level + terrain.stride_reach;
 }
 
@@ -993,6 +904,20 @@ pub fn itemFrom(list: []const Vertex, first: usize) ?Item {
 
 pub fn appendItem(items: *std.ArrayListUnmanaged(Item), list: []const Vertex, first: usize) !void {
     if (itemFrom(list, first)) |item| try items.append(gpa, item);
+}
+
+pub fn tileBounds(items: []const Item) paper.Bounds {
+    var lo = items[0].center;
+    var hi = lo;
+    var radius = items[0].radius;
+    for (items[1..]) |*item| {
+        lo = lo.min(item.center);
+        hi = hi.max(item.center);
+        radius = @max(radius, item.radius);
+    }
+    var bounds = paper.Bounds.ofBox(lo, hi);
+    bounds.radius += radius;
+    return bounds;
 }
 
 pub fn itemOver(list: []const Vertex, first: usize, count: usize) Item {
@@ -1446,7 +1371,6 @@ fn prongs(comptime build_mesh: bool, b: *Builder, r: Random, crown: @FieldType(g
     }
 }
 
-// About the foot, apply scale, yaw, lean, then lift.
 pub fn baked(kind: placement.Kind) bool {
     return batchOf(kind) != null;
 }
@@ -1519,6 +1443,7 @@ fn treeMatrices(t: arena.Tree, recipes: gen.Recipes, parts: []const Item) Matric
     return matrices;
 }
 
+// About the foot, apply scale, yaw, lean, then lift.
 pub fn matrixOf(p: placement.Placement) rl.Matrix {
     const placing = Placing.of(p);
     const o = placing.apply(v(0, 0, 0));

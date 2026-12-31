@@ -1,5 +1,4 @@
 const std = @import("std");
-const calc = @import("calc.zig");
 const enum_fields = @import("enum_fields.zig");
 const Outfit = @import("armor.zig").Outfit;
 const Rings = @import("rings.zig").Rings;
@@ -20,6 +19,11 @@ pub const Item = enum(u4) {
     spear = 7,
     hookshot = 8,
     empty = 9,
+    barbed_hookshot = 10,
+    flame_bow = 11,
+    black_widow = 12,
+    mirror_shield = 13,
+    moth_lantern = 14,
 
     pub fn name(item: Item) [:0]const u8 {
         return switch (item) {
@@ -32,15 +36,32 @@ pub const Item = enum(u4) {
             .buckler => "Buckler",
             .spear => "Spear",
             .hookshot => "Hookshot",
+            .barbed_hookshot => "Barbed Hookshot",
+            .flame_bow => "Flame Bow",
+            .black_widow => "Black Widow",
+            .mirror_shield => "Mirror Shield",
+            .moth_lantern => "Moth Lantern",
             .empty => "Empty",
         };
     }
 
     pub fn twoHanded(item: Item) bool {
         return switch (item) {
-            .bow, .poleaxe, .staff, .spear => true,
-            .sword, .mace, .wand, .buckler, .hookshot, .empty => false,
+            .bow, .flame_bow, .black_widow, .poleaxe, .staff, .spear => true,
+            else => false,
         };
+    }
+
+    pub fn isBow(item: ?Item) bool {
+        return item == .bow or item == .flame_bow or item == .black_widow;
+    }
+
+    pub fn isShield(item: ?Item) bool {
+        return item == .buckler or item == .mirror_shield;
+    }
+
+    pub fn fits(item: Item, hand: Hand) bool {
+        return item != .moth_lantern or hand == .left;
     }
 
     pub const Attack = struct {
@@ -52,10 +73,10 @@ pub const Item = enum(u4) {
         return switch (item) {
             .sword, .spear => .{ .kind = .melee, .scaling = .dexterity },
             .mace, .poleaxe => .{ .kind = .melee, .scaling = .strength },
-            .bow => .{ .kind = .bow, .scaling = .dexterity },
+            .bow, .flame_bow, .black_widow => .{ .kind = .bow, .scaling = .dexterity },
             .wand, .staff => .{ .kind = .spell, .scaling = .intelligence },
-            .hookshot => .{ .kind = .hook, .scaling = .dexterity },
-            .buckler, .empty => null,
+            .hookshot, .barbed_hookshot => .{ .kind = .hook, .scaling = .dexterity },
+            .buckler, .mirror_shield, .moth_lantern, .empty => null,
         };
     }
 };
@@ -103,7 +124,7 @@ pub const Loadout = struct {
     }
 
     pub fn equip(l: *Loadout, hand: Hand, i: Slot, access: GearAccess, gear: Item) void {
-        if (!access.allows(gear) or gear == l.item(hand, i)) return;
+        if (!gear.fits(hand) or !access.allows(gear) or gear == l.item(hand, i)) return;
         if (access != .all and gear != .empty) {
             for (slots) |entry| {
                 const other_hand, const other_slot = entry;
@@ -114,12 +135,11 @@ pub const Loadout = struct {
     }
 
     pub fn allowedBy(l: Loadout, access: GearAccess) bool {
-        if (access == .all) return true;
         var equipped = std.EnumSet(Item).initEmpty();
         for (slots) |entry| {
             const gear = l.item(entry[0], entry[1]);
             if (gear == .empty) continue;
-            if (!access.allows(gear) or equipped.contains(gear)) return false;
+            if (!gear.fits(entry[0]) or !access.allows(gear) or (access != .all and equipped.contains(gear))) return false;
             equipped.insert(gear);
         }
         return true;
@@ -143,8 +163,16 @@ pub const Loadout = struct {
         l.last_swapped = hand;
     }
 
-    pub fn hasBuckler(l: Loadout) bool {
-        return l.wielded(.right) == .buckler or l.wielded(.left) == .buckler;
+    pub fn shield(l: Loadout) ?Item {
+        const left = l.wielded(.left);
+        if (Item.isShield(left)) return left;
+        const right = l.wielded(.right);
+        return if (Item.isShield(right)) right else null;
+    }
+
+    pub fn hook(l: Loadout, access: GearAccess) Item {
+        if (l.handHolding(.barbed_hookshot) != null or !access.allows(.hookshot)) return .barbed_hookshot;
+        return .hookshot;
     }
 
     pub fn rightAttack(l: Loadout) ?Item {
@@ -162,7 +190,7 @@ pub const Loadout = struct {
     }
 
     pub fn canGuard(l: Loadout) bool {
-        return l.hasBuckler() and l.leftHeavy() == null;
+        return l.shield() != null and l.leftHeavy() == null;
     }
 
     pub fn wielded(l: Loadout, hand: Hand) ?Item {
@@ -466,11 +494,10 @@ pub const Character = struct {
 pub const GearAccess = enum(u16) {
     unarmed = 0,
     sword = equipmentBit(.sword),
+    // The empty bit is never unlocked, so a character who finds every weapon still falls short of full access.
     all = every: {
         var bits: Bits = 0;
-        for (std.enums.values(Item)) |item| {
-            if (item != .empty) bits |= equipmentBit(item);
-        }
+        for (std.enums.values(Item)) |item| bits |= equipmentBit(item);
         break :every bits;
     },
     _,

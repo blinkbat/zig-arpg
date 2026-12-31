@@ -1,10 +1,8 @@
-const prompts = @import("prompt_text.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const sim = @import("game.zig");
 const vision = @import("vision.zig");
 const ailment_model = @import("ailments.zig");
-const mother_lantern = @import("mother_lantern.zig");
 const hazard_model = @import("lantern_hazards.zig");
 const loot_model = @import("loot.zig");
 const controls = @import("controls.zig");
@@ -31,7 +29,6 @@ const meter_gap = hud_meters.meter_gap;
 const Indicators = ailment_model.Indicators;
 const equipment_gap = hud_equipment.equipment_gap;
 const loot_banner_title = hud_loot.loot_banner_title;
-const loot_toast_width = hud_loot.loot_toast_width;
 const loot_toast_height = hud_loot.loot_toast_height;
 const loot_toast_gap = hud_loot.loot_toast_gap;
 const tip_body_size = hud_tips.tip_body_size;
@@ -512,6 +509,8 @@ test "player status names fade out before their independent symbols appear" {
 
 test "Toad meter fades with pursuit and distance without moving the lock" {
     var g = sim.Game{ .state = .playing };
+    defer g.deinit();
+    g.holdFoes(0);
     const f = &g.foes[0];
     f.* = .spawn(.great_twinned_toad, g.pos);
     g.target = .{ .foe = 0 };
@@ -535,6 +534,8 @@ test "Toad meter fades with pursuit and distance without moving the lock" {
 
 test "an earlier idle or slain boss does not hide the engaged boss meter" {
     var g = sim.Game{ .state = .playing };
+    defer g.deinit();
+    g.holdFoes(0);
     g.foes[0] = .spawn(.mother_lantern, calc.zero);
     g.foes[1] = .spawn(.mother_lantern, calc.zero);
     g.foes[1].state = .chase;
@@ -564,8 +565,28 @@ test "an earlier idle or slain boss does not hide the engaged boss meter" {
     try std.testing.expect(boss.health > 0 and boss.health < 1);
 }
 
+test "a boss meter forgets the last game's boss before a smaller game starts" {
+    var g = sim.Game{ .state = .playing, .time = 9 };
+    defer g.deinit();
+    g.holdFoes(@import("foe_kind.zig").slots);
+    const slot = g.foes.len - 1;
+    g.foes[slot] = .spawn(.mother_lantern, g.pos);
+    g.foes[slot].state = .chase;
+    var boss = BossMeter{};
+    try std.testing.expectEqual(1, boss.update(&g));
+    try std.testing.expectEqual(slot, boss.slot);
+    g.deinit();
+    g = .{ .state = .playing };
+    g.holdFoes(0);
+    try std.testing.expect(slot >= g.foes.len);
+    try std.testing.expectEqual(0, boss.update(&g));
+    try std.testing.expectEqual(null, boss.slot);
+}
+
 test "a foe meter fades with the corpse and resets before its slot is reused" {
     var g = sim.Game{};
+    defer g.deinit();
+    g.holdFoes(0);
     var foe_meter = FoeMeter{};
     const f = &g.foes[0];
     try std.testing.expect(!foe_meter.occupied(f, .{}));
@@ -625,16 +646,16 @@ test "the death title fades in before dissolving and keeps its last shape as it 
     g.death_age = 0;
     var title = DeathReveal{};
     try std.testing.expectEqual(@as(f32, 0), title.update(&g));
-    g.death_age = 0.27;
+    g.death_age = 0.075 * sim.fall_time;
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), title.update(&g), 0.0001);
     try std.testing.expectEqual(@as(f32, 0), title.dissolve);
-    g.death_age = 0.6;
+    g.death_age = sim.fall_time / 6;
     try std.testing.expectEqual(@as(f32, 1), title.update(&g));
     try std.testing.expectEqual(@as(f32, 0), title.dissolve);
-    g.death_age = 1.8;
+    g.death_age = sim.fall_time / 2;
     try std.testing.expectEqual(@as(f32, 1), title.update(&g));
     try std.testing.expect(title.dissolve > 0 and title.dissolve < 1);
-    g.death_age = 3.6;
+    g.death_age = sim.fall_time;
     try std.testing.expectEqual(@as(f32, 1), title.update(&g));
     try std.testing.expectEqual(@as(f32, 1), title.dissolve);
     g.state = .playing;

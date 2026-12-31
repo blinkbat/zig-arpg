@@ -14,6 +14,8 @@ const world = @import("world.zig");
 const progression = @import("progression.zig");
 const cave_travel = @import("cave_travel.zig");
 const calc = @import("calc.zig");
+const fx = @import("fx.zig");
+const paper = @import("paper.zig");
 
 const V = rl.Vector3;
 const v = V.init;
@@ -74,12 +76,16 @@ pub fn compassAngle(i: usize) f32 {
     return std.math.tau * @as(f32, @floatFromInt(i)) / compass_points;
 }
 
+pub fn healthLost(g: *const Game) u32 {
+    return g.traveler.stats.maxHp() - g.traveler.hp;
+}
+
 pub fn holdParry(g: *Game) void {
     g.current = .{ .action = .parry, .duration = 1, .timer = 1 - (hero_action.parry_open + hero_action.parry_close) / 2 };
 }
 
 pub fn parryDuelHit(g: *Game, area: *arena.Arena) void {
-    for (&g.foes) |*f| if (f.state == .windup) {
+    for (g.foes) |*f| if (f.state == .windup) {
         f.timer = 10 * tick;
     };
     g.update(.{ .parry = true }, area);
@@ -106,6 +112,50 @@ pub fn restUntilRenewed(g: *Game, area: *arena.Arena) !void {
 }
 
 pub const loadedArena = arena.Arena.loaded;
+
+pub fn arenaWith(placements: []const placement.Placement) !*arena.Arena {
+    var map = world.World{};
+    defer map.deinit();
+    for (placements) |p| _ = try map.add(p);
+    return loadedArena(&map);
+}
+
+pub fn particles(effects: *const fx.Effects, kind: fx.Kind) usize {
+    var n: usize = 0;
+    for (&effects.particles) |*p| n += @intFromBool(p.life > 0 and p.kind == kind);
+    return n;
+}
+
+pub fn archer(area: *arena.Arena, pos: V, face: V) Game {
+    var g = Game.with(.{ .pos = pos, .face = face, .arrows = @as(u8, 5) }, area);
+    g.clearFoes();
+    return g;
+}
+
+// Returns the lowest point of the mesh.
+pub fn expectMeshFits(mesh: *const paper.Mesh, bounds: paper.Bounds, triangle_budget: usize) !f32 {
+    try std.testing.expect(!mesh.out_of_memory);
+    try std.testing.expect(mesh.vertices.items.len / 3 <= triangle_budget);
+    var lowest = std.math.inf(f32);
+    for (mesh.vertices.items) |vertex| {
+        try std.testing.expect(std.math.isFinite(vertex.p.x + vertex.p.y + vertex.p.z) and bounds.contains(vertex.p));
+        lowest = @min(lowest, vertex.p.y);
+    }
+    return lowest;
+}
+
+pub fn resetDuel(g: *Game, pos: V, face: V) void {
+    g.resetEncounter();
+    g.standAt(pos, face, false);
+    g.current = .{};
+    g.velocity = zero;
+    g.guard = false;
+    g.feel.flash = 0;
+    g.state = .playing;
+    g.traveler.hp = hero_action.max_hp;
+    g.traveler.stamina = hero_action.max_stamina;
+    g.traveler.ailments = .{};
+}
 
 pub fn loneFoe(kind: FoeKind, distance: f32, area: *arena.Arena) Game {
     var g = Game.with(.{ .pos = zero }, area);

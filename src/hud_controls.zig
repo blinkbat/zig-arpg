@@ -61,7 +61,7 @@ const unlisted = [_]HintRow{
     .{ .name = "Aim", .hint = aimHint },
 };
 const list_gap: f32 = 8;
-const lock_step: f32 = 28;
+const lock_step = row_step;
 const hour_step: f32 = 43;
 const footer_height: f32 = 41;
 const controls_size = v2(526, title_height + rule_gap + (unlisted.len + listed.len) * row_step + list_gap + rule_gap + (lock_rows.len - 1) * lock_step + hour_step + footer_height);

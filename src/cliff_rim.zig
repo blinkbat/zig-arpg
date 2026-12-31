@@ -1,6 +1,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
+const calc = @import("calc.zig");
 const canvas = @import("canvas.zig");
 const paper = @import("paper.zig");
 const terrain = arena.terrain;
@@ -12,6 +13,7 @@ const v = V.init;
 
 const least_drop = terrain.step / 2;
 const seam_eps = 0.002;
+pub const ladder_clearance: f32 = 1;
 
 const Lip = struct {
     reach: f32,
@@ -46,7 +48,7 @@ pub const Gatherer = struct {
     failed: bool = false,
 
     pub fn wall(w: *Gatherer, a: usize, b: usize, ends: [2]Point, _: V) void {
-        const cells = [2]*const terrain.Cell{ &w.g.cells[a], &w.g.cells[b] };
+        const cells = [2]*const terrain.Cell{ w.g.cells.ref(a), w.g.cells.ref(b) };
         const index = [2]usize{ a, b };
         var y: [2][2]f32 = undefined;
         for (cells, index, &y) |cell, c, *side| for (ends, side) |p, *height| {
@@ -60,7 +62,7 @@ pub const Gatherer = struct {
         if (length < seam_eps) return;
         const middle = (ends[0] + ends[1]) * @as(Point, @splat(0.5));
         for (w.g.ladders.constSlice()) |ladder| {
-            if (@abs(ladder.x - middle[0]) + @abs(ladder.z - middle[1]) < 1 and @abs(ladder.high - y[up][0]) < terrain.climb) return;
+            if (@abs(ladder.x - middle[0]) + @abs(ladder.z - middle[1]) < ladder_clearance and @abs(ladder.high - y[up][0]) < terrain.climb) return;
         }
         var out = Point{ span[1] / length, -span[0] / length };
         const inward = terrain.center(index[up]) - middle;
@@ -158,7 +160,7 @@ fn scatter(lip: Lip, a: V, b: V, outward: V) void {
         paper.fan(canvas.pen, root.subtract(v(0, 0.035 * size, 0)), &ring, .white);
         return;
     }
-    const side = v(-outward.z, 0, outward.x);
+    const side = calc.leftXZ(outward);
     defer canvas.setRoot(null);
     for ([_]f32{ -1, 0, 1 }) |fan| {
         const reach = size * (0.25 - 0.065 * @abs(fan) + 0.028 * turn * fan);
@@ -181,17 +183,18 @@ fn testCliffs(ground: *terrain.Ground, cover: terrain.Cover) !void {
     const world = @import("world.zig");
     var map = world.World{ .floor_w = 24, .floor_d = 24 };
     defer map.deinit();
-    @memset(&map.terrain.cover, cover);
-    for (&map.terrain.levels, 0..) |*level, c| {
+    map.fill(.cover, cover);
+    var painted = map.cells();
+    while (painted.next()) |c| {
         const x, const z = terrain.center(c);
-        if (z < 2 * @sin(x)) level.* = 1;
+        if (z < 2 * @sin(x)) map.terrain.levels.put(c, 1);
     }
     ground.buildEditorSurface(&map);
 }
 
 test "neighboring edges meet at one lip shape and a loose end tapers to the cliff" {
-    const g = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(g);
+    const g = try terrain.Ground.create();
+    defer g.destroy();
     try testCliffs(g, .moss);
     var gatherer = Gatherer{ .g = g };
     defer gatherer.edges.deinit(std.heap.page_allocator);
@@ -218,8 +221,8 @@ test "neighboring edges meet at one lip shape and a loose end tapers to the clif
 }
 
 test "every cover follows the cliff top with two slim facets and sparse detail" {
-    const g = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(g);
+    const g = try terrain.Ground.create();
+    defer g.destroy();
     var list = std.ArrayListUnmanaged(paper.Vertex){};
     defer list.deinit(std.heap.page_allocator);
     for (std.enums.values(terrain.Cover)) |cover| {
@@ -265,20 +268,22 @@ test "every cover follows the cliff top with two slim facets and sparse detail" 
 
 test "water pouring over an edge and a low lip carry no rim" {
     const world = @import("world.zig");
-    const g = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(g);
+    const g = try terrain.Ground.create();
+    defer g.destroy();
     var map = world.World{ .floor_w = 24, .floor_d = 24 };
     defer map.deinit();
-    for (&map.terrain.water, 0..) |*water, c| {
-        if (terrain.center(c)[1] < 0) water.* = terrain.WaterKind.clear.storeShallow();
+    var painted = map.cells();
+    while (painted.next()) |c| {
+        if (terrain.center(c)[1] < 0) map.terrain.water.put(c, terrain.WaterKind.clear.storeShallow());
     }
     g.buildEditorSurface(&map);
     var gatherer = Gatherer{ .g = g };
     defer gatherer.edges.deinit(std.heap.page_allocator);
     @import("ground_art.zig").walkWalls(g, g.floorWindow(), &gatherer);
     try std.testing.expectEqual(0, gatherer.edges.items.len);
-    for (&map.terrain.levels, 0..) |*level, c| {
-        if (terrain.center(c)[1] < 0) level.* = 1;
+    painted = map.cells();
+    while (painted.next()) |c| {
+        if (terrain.center(c)[1] < 0) map.terrain.levels.put(c, 1);
     }
     g.buildEditorSurface(&map);
     @import("ground_art.zig").walkWalls(g, g.floorWindow(), &gatherer);

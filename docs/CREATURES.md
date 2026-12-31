@@ -99,15 +99,15 @@ Compare the [lineups](../src/shot_foes.zig) at the same zoom, with the hero for 
 
 | Enemy | What should stay visible |
 | --- | --- |
-| Split Morel | The cleft curves between a tall fold and a lower fan. The jaw clears the gills and each planted foot stays put until the claws lift. |
-| Fungal Devourer | The eyes stay above the flared rim. The arms fold back as the gills open and the feet stay under the hood. |
+| Creeping Puffball | The round puffball rolls over a smaller host. The three eyes clear the underside and the tentacle tips curl up as each pad lifts. |
+| Fungal Devourer | A small body carries a wide horned skull. Three sockets face up and amber crystals fan out behind it. The muzzle lifts to clear the claws. |
 | Fungal Shambler | The three bells branch away from the exposed eye. The chest sits back over the hips and the neck still hooks forward. The claw clears the club foot. |
 | Skeleton Warrior | The skull droops on the limp, with the sockets still visible above the shield. |
 | Fungal Oaf and Ravager | The caps tip back to leave both fists visible in guard. |
 | Quayside Scavenger | The bill hangs slightly to one side, clear of the breast. It comes around for a peck. |
 | Fungal Warden | The neck shows below the cap. The eyes and crystal move together as the head lists. |
 
-The Mud Golem's eye, the Corruptor's sacs, the Split Morel's face, Mother Lantern's feelers and the Toad's eyes already read from above. Use them for comparison. Check a deliberate slump, a raised arm and a release separately. Keep foot plants, the strike and the projectile origin tied to the same rig.
+The Mud Golem's eye, the Corruptor's sacs, the Creeping Puffball's face, Mother Lantern's feelers and the Toad's eyes already read from above. Use them for comparison. Check a deliberate slump, a raised arm and a release separately. Keep foot plants, the strike and the projectile origin tied to the same rig.
 
 ## Triangle counts by size
 
@@ -118,21 +118,24 @@ Compare bodies at play zoom from several directions and pick the closest matches
 | Spine Spitter | 1.14 | 608 |
 | Sporeling | 1.03 | 808 |
 | Pib | 1.40 | 782 |
-| Mold Slime | 0.60 | 790 |
+| Mold Slime | 0.60 | 710 |
 | Mimic, awake | 1.97 | 829 |
 | Fire Imp | 1.84 | 854 |
 | Larva | 0.57 | 876 |
-| Regal Slime | 1.43 | 892 |
+| Regal Slime | 1.43 | 812 |
 | Quayside Scavenger | 3.03 | 897 |
+| Bandit with daggers | 1.79 | 934 |
 | Fungal Oaf | 3.23 | 942 |
+| Bandit with a crossbow | 2.04 | 956 |
 | Mud Golem | 3.24 | 996 |
+| [Nikol](../src/bandit.zig) | 3.37 | 1,000 |
 | [Skeleton Warrior](../src/skeleton_warrior.zig) | 2.67 | 1,023 |
 | Fungal Ravager | 2.28 | 1,056 |
 | Twinned Centipede, surfaced | 0.54 | 1,328 |
-| Fungal Devourer | 3.16 | 1,484 |
-| Fungal Shambler | 3.74 | 1,495 |
-| Split Morel | 2.55 | 1,540 |
 | Caustic Bloat | 1.49 | 1,638 |
+| Fungal Shambler | 3.61 | 1,840 |
+| Fungal Devourer | 2.69 | 1,444 |
+| Creeping Puffball | 3.10 | 1,942 |
 | Murkwater Corruptor | 3.44 | 2,033 |
 | Fungal Warden | 9.65 | 3,704 |
 | Mother Lantern | 7.80 | 6,546 |
@@ -157,6 +160,14 @@ Each limit is in `triangleLimit` in [camp.zig](../src/camp.zig), set from the fo
 | Goods table, stocked | 1.03 | 283 | 320 |
 | Weapon rack, full | 1.71 | 271 | 320 |
 | Lantern post | 1.79 | 198 | 200 |
+| Large tombstone | 1.41 | 308 | 320 |
+| Small tombstone | 0.71 | 256 | 280 |
+| Crumbled tombstone | 0.58 | 475 | 480 |
+| Broken wagon | 1.39 | 861 | 1,024 |
+| Candles | 0.40 | 280 | 320 |
+| Melting candles | 0.25 | 418 | 440 |
+| Candelabra | 1.40 | 757 | 760 |
+| Ritual stand, dressed | 1.08 | 764 | 780 |
 | Sack | 0.60 | 192 | 200 |
 | Log seat | 0.47 | 85 | 96 |
 | Bedroll | 0.24 | 72 | 96 |

@@ -52,7 +52,6 @@ const UnsavedPrompt = editor_prompt.UnsavedPrompt;
 const drawPrompt = editor_prompt.drawPrompt;
 const placementLabel = editor_links.placementLabel;
 const promptAnswer = editor_prompt.promptAnswer;
-const promptBox = editor_prompt.promptBox;
 const prompt_text = editor_prompt.prompt_text;
 const Size = ui.Size;
 const text = ui.text;
@@ -272,7 +271,7 @@ pub const Gauge = union(enum) {
                     .stars => "Adjust the stars at night.",
                 },
                 .level => "Paint this height across the stroke. Cutting a pond rim can drain the pond.",
-                .brush => null,
+                .brush => "Distance from the center of the brush to its edge. The same size carries over to other brush tools.",
                 .water => |control| switch (control) {
                     .reflection => "How strongly scenery appears in the surface. Set to zero to turn reflections off.",
                     .refraction => "How much the moving surface distorts the view underwater.",
@@ -294,11 +293,13 @@ pub const Gauge = union(enum) {
                 .scale => if (kind == .fireflies) "Change how far the group roams from its center." else null,
                 .lift => "Offset the object from where it rests on the terrain or water.",
                 .seed => "Change the generated variation while keeping the position, angle and scale.",
-                .w, .d => if (kind != null and kind.?.fullExtent()) null else "Measured from the center to one edge. The full span is twice this value.",
-                .top, .missing, .light_tint => null,
+                .w, .d => if (kind != null and kind.?.fullExtent()) "Measured from one edge to the other." else "Measured from the center to one edge. The full span is twice this value.",
+                .top => if (kind == .fog_door) "Set how high the fog rises from the ground." else "Height above the base. Use Lift to move the whole structure up or down.",
+                .missing => "Remove stones from one side of the arch. Mirror swaps the broken side.",
+                .light_tint => "Choose the light color inside this outline. Raise the light level to see the tint.",
                 .ricketiness => "Make the planks more uneven and increase the sway underfoot.",
                 .brittle => "Count flashes from Mother Lantern that reach this boulder in her second phase. Set to Never to keep it intact.",
-                .spawn_time => if (kind == .fireflies) "The group fades in and out at the edges of this time window." else "Timed units appear when the hero is far enough away. They stay after the window closes.",
+                .spawn_time => if (kind == .fireflies) "The group fades in and out at the edges of this time window." else if (kind == .dragonfly) "The dragonfly fades in and out at the edges of this time window." else "Timed units appear when the hero is far enough away. They stay after the window closes.",
                 .ai => "Idle junkyard dog wanders nearby. Idle stays put. Idle neutral waits for a hit before fighting.",
                 .light => "Light the inside of this outline. Overlapping lights mix.",
                 .light_fade => "Soften the transition from the lit area to its surroundings.",
@@ -326,6 +327,15 @@ fn settings(list: []const Setting) Gauges {
     return out;
 }
 
+fn liquidName(kind: terrain.WaterKind) [:0]const u8 {
+    return switch (kind) {
+        .clear => "Water",
+        .murkwater => "Murkwater",
+        .fungal_soup => "Fungal soup",
+        .lava => "Lava",
+    };
+}
+
 fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
     return switch (armed) {
         .kind => |kind| editor.kindLabel(kind),
@@ -337,17 +347,9 @@ fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
         .ground => "Sculpt height",
         .relief => "Smooth or rumple",
         .eraser => "Eraser",
-        .water => |kind| switch (kind) {
-            .clear => "Water",
-            .murkwater => "Murkwater",
-            .fungal_soup => "Fungal soup",
-            .lava => "Lava",
-        },
+        .water => |kind| liquidName(kind),
         .shallows => |kind| switch (kind) {
-            .clear => "Water shallows",
-            .murkwater => "Murkwater shallows",
-            .fungal_soup => "Fungal soup shallows",
-            .lava => "Lava shallows",
+            inline else => |k| comptime liquidName(k) ++ " shallows",
         },
         .area_border => "Area borders",
         .none, .favorite => null,
@@ -394,7 +396,7 @@ pub const Entry = struct {
     }
 
     fn preview(entry: Entry) bool {
-        return entry.model == .crystalline_bud or entry.model == .dragonfly;
+        return entry.model == .crystalline_bud;
     }
 
     fn text(entry: Entry) [:0]const u8 {
@@ -405,7 +407,6 @@ pub const Entry = struct {
         return switch (entry.armed) {
             .none => switch (entry.model) {
                 .crystalline_bud => "Edit the shared appearance of Crystalline Buds that grow when the hero dies.",
-                .dragonfly => "Edit the shared appearance of dragonflies. They live wherever cattails grow and fly by day.",
                 else => null,
             },
             .start => "Move the starting point for this map. The arrow shows which way the hero will face.",
@@ -438,13 +439,16 @@ pub const Entry = struct {
                 .sporeling => "Hops and lands in a cloud of confusing spores.",
                 .skeleton_warrior => "Carries a double axe and a battered shield.",
                 .fire_imp => "Slashes with its claws, breathes fire and throws bouncing fireballs.",
-                .fungal_devourer => "Draws the hero in for a bite or lunges, swallows and spits them out.",
-                .split_morel => "Runs from the hero, screeches and leaves small exploding mushrooms.",
+                .fungal_devourer => "Headbutts, charges and slashes with its claws.",
+                .split_morel => "Ambles away from the hero, screeches and grows exploding mushrooms.",
                 .corruptor => "Stays rooted and releases rings of poisonous gas.",
                 .fungal_warden => "A boss with a long stride. Link fog doors to him with Set boss.",
                 .fungal_oaf => "Big and slow, with a one-sided oyster cap.",
                 .fungal_ravager => "Small and quick, with a trumpet-shaped chanterelle cap.",
                 .fungal_shambler => "Lobs exploding spores and flails up close. Its corpse curls up, then blows up.",
+                .bandit_lord => "A field boss who swings a two-handed sword overhead. One blow splits the ground ahead of him.",
+                .bandit_cutthroat => "Fast and fragile. Chains cuts from two daggers and darts in.",
+                .bandit_crossbowman => "Keeps away and shoots a crossbow. Reloads between shots.",
                 .quayside_scavenger => "Hops and flies over gaps. Pecks, sweeps its bill and swallows the hero whole.",
                 .mimic => "Hides in a chest. Hops, slaps, bites and grabs when opened.",
                 .golem => "A heavy melee fighter with wide sweeps and a rushing punch.",
@@ -455,6 +459,7 @@ pub const Entry = struct {
                 .great_twinned_toad => "A field boss that stays calm until struck. Preview poses in the Object tab.",
                 .fish => "Place in water. Fish stay on their own water level, even beside a waterfall.",
                 .fireflies => "Place a roaming group. Scale sets its range and Lift sets its height.",
+                .dragonfly => "Place on cattails to rest it on a seed head. It darts around its perch and hides from rain.",
                 .rope_bridge, .wood_bridge => "Rest both ends on land. A red outline means the span is too steep, blocked or missing a landing.",
                 .trunk_bridge, .snag_bridge => "Place the bridge where it will land. Choose Fell from this end to set the starting bank.",
                 .fungal_snag => "The trunk blocks movement. Set how far the fungus has climbed in Generator.",
@@ -466,7 +471,17 @@ pub const Entry = struct {
                 .wagon => "Blocks movement and sight. Its lantern lights the ground.",
                 .tent => "Blocks movement and sight. Change the ropes, door and canvas in Generator.",
                 .campfire => "Lights the ground. The ring of stones blocks movement.",
+                .smoldering_campfire => "Embers smoke among charred logs. The stones block movement.",
                 .lantern_post => "Lights the ground. The post blocks movement.",
+                .small_snag => "The broken trunk blocks movement. Shape it in Generator.",
+                .large_tombstone => "Blocks movement. Choose a slab or a cross in Generator.",
+                .small_tombstone => "Blocks movement. Shape it in Generator.",
+                .crumbled_tombstone => "The stump and fallen top block movement.",
+                .broken_wagon => "Tipped onto its side with a wheel lost. The bed blocks movement.",
+                .candles => "Lights the ground. The hero can pass through. Use Lift to set them on a table or stone.",
+                .melting_candles => "Lights the ground. The hero can pass through. Use Lift to set them on a table or stone.",
+                .candelabra => "Lights the ground. The stand blocks movement.",
+                .ritual_stand => "Lights the ground. The table blocks movement. Set its cups, candles, papers and herbs in Generator.",
                 .weapon_rack => "Blocks movement until broken. Choose the weapons and shield in Generator.",
                 .goods_table => "Blocks movement until broken. Choose the goods and cloth in Generator.",
                 .log_seat => "Blocks movement. Shape it in Generator.",
@@ -519,9 +534,14 @@ pub fn actionTip(action: editor.Action) ?[]const u8 {
         .reroll => "Roll a new seed and vary the angle, lean and size where supported.",
         .new_seed => "Change the generated variation without changing the angle, lean or size.",
         .raise_ladder => "Fold an iron ladder at the cliff top. The hero must drop it from above before anyone can climb it.",
+        .lower_ladder => "Start with the ladder in place so the hero can climb from either end.",
+        .mirror => "Flip the stonework from side to side while keeping its position and angle.",
+        .paint => "Apply the current brush height here.",
+        .flatten => "Return the ground under the brush to level zero.",
         .put_out_fire => "Start this fire cold. Flame lights it during play, and resting puts it out again.",
         .light_fire => "Start this fire burning. Cold puts it out during play, and resting lights it again.",
         .add_door_vines => "Block this entrance until the vines are cut.",
+        .remove_door_vines => "Allow travel through this entrance without cutting vines.",
         .fill => "Fill connected ground up to the next water level. The rim must hold water on every side.",
         .drain => "Drain the connected pond. Floating debris settles on the bed.",
         .start_here => "Move the saved hero start to this spot.",
@@ -629,7 +649,7 @@ pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Fo
     .nested(.fish),
     .nested(.rat),
     .nested(.fireflies),
-    .{ .armed = .none, .model = .dragonfly, .indent = true },
+    .nested(.dragonfly),
     .heading("Travelers", .luido),
     .nested(.luido),
     .nested(.wunda),
@@ -639,6 +659,7 @@ pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Fo
     .nested(.bush),
     .nested(.snag),
     .nested(.fungal_snag),
+    .nested(.small_snag),
     .nested(.stump),
     .heading("Mushrooms", .broadcap),
     .nested(.broadcap),
@@ -668,14 +689,23 @@ pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Fo
     .nested(.wagon),
     .nested(.tent),
     .nested(.campfire),
+    .nested(.smoldering_campfire),
     .nested(.lantern_post),
     .nested(.log_seat),
     .heading("Remains", .huddled_corpse),
     .nested(.huddled_corpse),
     .nested(.lying_corpse),
     .nested(.pointing_corpse),
+    .heading("Graves", .large_tombstone),
+    .nested(.large_tombstone),
+    .nested(.small_tombstone),
+    .nested(.crumbled_tombstone),
+    .heading("Ritual", .ritual_stand),
+    .nested(.ritual_stand),
+    .nested(.candelabra),
     .heading("Debris", .shipwreck),
     .nested(.shipwreck),
+    .nested(.broken_wagon),
     .heading("Plants", .grass),
     .nested(.grass),
     .nested(.tall_grass),
@@ -693,6 +723,9 @@ pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Fo
     .nested(.wall_crystals),
     .heading("Camp", .bedroll),
     .nested(.bedroll),
+    .heading("Candles", .candles),
+    .nested(.candles),
+    .nested(.melting_candles),
     .heading("Debris", .floating_plank),
     .nested(.floating_plank),
     .nested(.floating_crate),
@@ -747,7 +780,8 @@ pub const palette = [_]Entry{ .{ .armed = .start, .model = .hero }, .heading("Fo
 };
 
 const Group = Model.Group;
-pub const map_title_button = ui.railRow(43, 32);
+const map_heading_y = 12;
+pub const map_title_button = ui.railRow(map_heading_y + Size.section + 3 + ui.label_above, 32);
 pub const game_view_button = ui.railRow(map_title_button.y + map_title_button.height + 3, 30);
 const group_top = game_view_button.y + game_view_button.height + 4;
 const palette_pitch = 31;
@@ -1104,7 +1138,7 @@ fn showsRows(e: *const editor.Editor, fields: []const Gauge) bool {
 }
 
 pub fn detailRow(view: hud.View, i: usize, fields: usize, extras: usize) rl.Rectangle {
-    return ui.stack(ui.inspectorRow(view, extraButton(view, extras, fields).y + 30, 36), 39, i);
+    return ui.stack(ui.inspectorRow(view, extraButton(view, extras, fields).y + 30, 36), 39 + ui.label_above, i);
 }
 
 pub fn generatorChoice(view: hud.View, first: rl.Rectangle, count: usize, i: usize) rl.Rectangle {
@@ -1629,11 +1663,12 @@ pub const Panel = struct {
         defer rl.endMode2D();
         if (!look.isolated) placementTip(view, &e.map, tool.hover, hover);
         hud.borderedPanel(rl.Rectangle.init(0, 0, rail, view.h), forest);
-        text(font, "Map Editor", rail_x, 14, Size.title, pen);
+        text(font, "Map Editor", rail_x, map_heading_y, Size.section, pen);
         var buf: MapTitleText = undefined;
-        const name = if (e.map.name.len > 0) e.map.name.constSlice() else if (e.name.len > 0) e.name.constSlice() else "Name map";
+        const name = if (e.map.name.len > 0) e.map.name.constSlice() else if (e.name.len > 0) e.name.constSlice() else "Untitled";
         const title = shownMapTitle(font, &buf, name, e.dirty());
         ui.fieldTile(font, map_title_button, title, .edit, Size.body);
+        ui.floatingLabel(font, map_title_button, "Map title");
         hover.offer(map_title_button, "Edit the display title. For a map saved on disk, you can also rename the file and update incoming links.");
         button(font, game_view_button, "Reset to Game View", ui.accent, Size.button);
         hover.offer(game_view_button, "Restore the play camera angle and zoom at the current spot.");
@@ -1678,7 +1713,7 @@ pub const Panel = struct {
                 hover.offer(row, switch (action) {
                     .rotate => "Turn the selection around its center.",
                     .scale => "Resize objects and change their spacing around the group center.",
-                    .move_x, .move_z => null,
+                    .move_x, .move_z => "Move the whole selection along this map axis, regardless of the camera angle.",
                 });
                 text(font, group_labels.get(action), row.x, ui.middleY(row, Size.body), Size.body, pen);
                 ui.stepButtons(font, row, groupStep, ui.railColors(false));
@@ -1690,6 +1725,8 @@ pub const Panel = struct {
         hover.offer(playButton(view), "Test the draft at the camera target with a separate character. The hero start stays put.");
         hover.offer(fileButton(view, .save), "Save changes to this map and shared Looks. Shared changes affect every map.");
         hover.offer(fileButton(view, .save_as), "Save a separate map and keep editing the copy. Local doors link within the copy.");
+        hover.offer(fileButton(view, .open), "Load another map or browse the test maps. Shared Look edits carry over.");
+        hover.offer(tabButton(view, .object), "Adjust the selection or the active ground tool. The palette controls what you place next.");
         hover.offer(tabButton(view, .look), if (look.isolated) "Changes here affect every map that uses these defaults." else "Edit selected objects of the same type or open the shared defaults.");
         hover.offer(tabButton(view, .script), "Write dialogue, set flags and choose what happens when a trigger fires.");
         hover.offer(tabButton(view, .sounds), "Record and layer sounds, edit effects and assign mixes to game events and dialogue.");
@@ -1775,6 +1812,7 @@ pub const Panel = struct {
             const reset = liquidReset(view, place, fields.len);
             hud.rect(x, reset.y, liquid_chip, reset.height, place.chip(&draft.liquids));
             button(font, reset, "Reset color & opacity", ui.rowColors(false), Size.body);
+            hover.offer(reset, "Restore the original color and opacity of this liquid on every map.");
             ui.lines(font, empty.hint, x, liquidHintTop(view, place, fields.len), Size.small, moss_ink);
         };
         if (e.lead() == null and e.armed == .map_options) {
@@ -1794,11 +1832,17 @@ pub const Panel = struct {
                 };
                 const box = choice.box(view, fields.len);
                 ui.toggleButton(font, box, label, choice.mode() == sky.mode, Size.body);
-                if (choice == .auto) hover.offer(box, "Follow the map climate. Caves have a stone ceiling.");
-                if (choice == .reset) hover.offer(box, "Restore Auto and all default colors and settings for this skybox.");
+                hover.offer(box, switch (choice) {
+                    .auto => "Follow the map climate. Caves have a stone ceiling.",
+                    .open_sky => "Show open sky even in a cave. The map climate stays the same.",
+                    .cavern => "Show a stone ceiling without changing the map climate.",
+                    .reset => "Restore Auto and all default colors and settings for this skybox.",
+                });
             }
             if (!sky.covered(e.map.climate == .cave)) {
-                drawDayNight(font, skyPreviewRow(view, fields.len), e.sky_preview_night);
+                const preview = skyPreviewRow(view, fields.len);
+                drawDayNight(font, preview, e.sky_preview_night);
+                hover.offer(preview, "Preview the sky at this time of day. The playtest clock stays unchanged.");
             }
             if (sky_preview) |tex| {
                 const toggle = skyPreviewRow(view, fields.len);
@@ -1818,7 +1862,14 @@ pub const Panel = struct {
             if (e.armed == .relief) {
                 text(font, "Ground surface", x, cover_grid_y - section_gap, Size.section, pen);
                 for (std.enums.values(terrain.Relief)) |relief| {
-                    ui.toggleButton(font, reliefButton(view, relief), ui.tagTitle(relief), relief == e.armed.relief, Size.small);
+                    const box = reliefButton(view, relief);
+                    ui.toggleButton(font, box, ui.tagTitle(relief), relief == e.armed.relief, Size.small);
+                    hover.offer(box, switch (relief) {
+                        .natural => "Restore the ground’s usual uneven surface. Relief leaves movement and collision unchanged.",
+                        .smooth => "Level small bumps under paths and buildings. Terrace heights stay the same.",
+                        .rolling => "Paint broad swells. The hero still moves on level ground.",
+                        .rumpled => "Paint short, uneven bumps. The hero still moves on level ground.",
+                    });
                 }
             }
             if (e.armed == .cover) {
@@ -1867,18 +1918,20 @@ pub const Panel = struct {
                 }
             },
             .crystal_name, .destination => {
-                text(font, editor.kindLabel(at.kind), x, heading_y, Size.body, pen);
                 const width = first.width - ui.field_reserve;
                 const title = if (at.kind == .crystal) &at.crystal_name else &at.door_name;
                 const action: editor.Action = if (at.kind == .crystal) .name_crystal else .name_door;
-                const name = if (title.len == 0) action.label() else fitName(font, &buf, title.constSlice(), width, Size.body);
+                const name = if (title.len == 0) "Unnamed" else fitName(font, &buf, title.constSlice(), width, Size.body);
                 ui.fieldTile(font, first, name, .edit, Size.body);
+                ui.floatingLabel(font, first, if (at.kind == .crystal) "Crystal name" else "Door name");
                 hover.offer(first, actionTip(action));
                 if (at.kind == .crystal) return;
-                hover.offer(detailRow(view, 1, fields.len, extras.len), actionTip(.link_door));
+                const link = detailRow(view, 1, fields.len, extras.len);
+                hover.offer(link, actionTip(.link_door));
                 const destination = if (at.target_door.len != 0) at.target_door.constSlice() else at.destination.constSlice();
                 const target = if (destination.len == 0) editor.Action.link_door.label() else fitName(font, &buf, destination, width, Size.body);
-                ui.fieldTile(font, detailRow(view, 1, fields.len, extras.len), target, .pick, Size.body);
+                ui.fieldTile(font, link, target, .pick, Size.body);
+                ui.floatingLabel(font, link, "Destination");
             },
             .generator => |model| {
                 const rows = gen.Style.rows(model);

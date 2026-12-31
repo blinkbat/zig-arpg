@@ -129,7 +129,7 @@ pub fn slipsThroughFoes(g: *const Game) bool {
 pub fn moveHero(g: *const Game, from: V, target: V, area: *arena.Arena) V {
     var next = moveAmongFoes(g, from, target, area);
     var blockers = Blockers{ .mode = .hard };
-    for (&g.foes) |*f| {
+    for (g.foes) |*f| {
         if (!f.blocksHero()) continue;
         blockers.keepClear(f, &next, g.bodyRadius(), .walk, area, g);
     }
@@ -145,7 +145,7 @@ pub fn moveAmongFoes(g: *const Game, from: V, target: V, area: *arena.Arena) V {
     const step_sq = calc.dotXZ(delta, delta);
     if (step_sq == 0) return next;
     var stop: f32 = 1;
-    var bodies = bodiesBeside(&g.foes, from, next, radius);
+    var bodies = bodiesBeside(g.foes, from, next, radius);
     while (bodies.next()) |body| {
         const gap = from.subtract(body.pos);
         const approach = calc.dotXZ(gap, delta);
@@ -164,7 +164,7 @@ pub fn restoreBody(g: *Game, area: *arena.Arena) void {
     if (!g.compact_body or g.current.action == .roll or g.state == .dead or g.resting != null) return;
     const candidate = area.move(g.pos, g.pos);
     if (!area.fitsAt(candidate, arena.actor_radius)) return;
-    var bodies = bodiesBeside(&g.foes, candidate, candidate, arena.actor_radius);
+    var bodies = bodiesBeside(g.foes, candidate, candidate, arena.actor_radius);
     while (bodies.next()) |body| {
         if (calc.distSquaredXZ(candidate, body.pos) < body.reach * body.reach) return;
     }

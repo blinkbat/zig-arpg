@@ -1,6 +1,12 @@
 const std = @import("std");
 
 pub const slots = 512;
+pub const max_slots = 8192;
+pub const nobody = std.math.maxInt(usize);
+
+pub fn slotsFor(spawns: usize) usize {
+    return if (2 * spawns <= slots) slots else @min(max_slots, 2 * spawns + slots / 2);
+}
 
 pub const Brood = struct {
     flash: u8,
@@ -31,7 +37,7 @@ pub const AI = enum {
     }
 };
 
-pub const placeable = [_]Kind{ .pib, .slime, .regal_slime, .bloat, .sporeling, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .skeleton_warrior, .fire_imp, .mimic, .quayside_scavenger, .corruptor, .split_morel, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .fungal_devourer };
+pub const placeable = [_]Kind{ .pib, .slime, .regal_slime, .bloat, .sporeling, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .skeleton_warrior, .fire_imp, .mimic, .quayside_scavenger, .corruptor, .split_morel, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .fungal_devourer, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman };
 
 comptime {
     var listed = std.EnumSet(Kind).initEmpty();
@@ -81,10 +87,23 @@ pub const Kind = enum {
     fungal_ravager,
     fungal_shambler,
     fungal_devourer,
+    bandit_lord,
+    bandit_cutthroat,
+    bandit_crossbowman,
+
+    pub const HookWeight = enum { tiny, medium, large };
+
+    pub fn hookWeight(kind: Kind) HookWeight {
+        return switch (kind) {
+            .pib, .slime_quarter, .larva, .sporeling => .tiny,
+            .slime, .slime_half, .bloat, .spine_spitter, .skeleton_warrior, .fire_imp, .mimic, .split_morel, .fungal_shambler, .bandit_cutthroat, .bandit_crossbowman => .medium,
+            .golem, .regal_slime, .twinned_centipede, .mother_lantern, .great_twinned_toad, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_devourer, .bandit_lord => .large,
+        };
+    }
 
     pub fn defaultAI(kind: Kind) AI {
         return switch (kind) {
-            .twinned_centipede, .mother_lantern, .corruptor, .fungal_warden => .idle,
+            .twinned_centipede, .mother_lantern, .corruptor, .fungal_warden, .bandit_lord => .idle,
             .great_twinned_toad, .mimic => .idle_neutral,
             else => .idle_junkyard_dog,
         };
@@ -132,6 +151,9 @@ pub const Behavior = enum {
     fungal_ravager,
     fungal_shambler,
     fungal_devourer,
+    bandit_lord,
+    bandit_cutthroat,
+    bandit_crossbowman,
 
     pub fn of(kind: Kind) Behavior {
         return switch (kind) {
@@ -141,7 +163,7 @@ pub const Behavior = enum {
     }
 };
 
-pub const SwipeFamily = enum { pib, skeleton_warrior, golem, twinned_centipede, mother_lantern, larva, great_twinned_toad, fire_imp, mimic, quayside_scavenger, fungal_warden, fungal_oaf, fungal_ravager, fungal_shambler };
+pub const SwipeFamily = enum { pib, skeleton_warrior, golem, twinned_centipede, mother_lantern, larva, great_twinned_toad, fire_imp, mimic, quayside_scavenger, fungal_warden, fungal_oaf, fungal_ravager, fungal_shambler, fungal_devourer, bandit_lord, bandit_cutthroat };
 
 pub const Family = enum {
     pib,
@@ -165,6 +187,9 @@ pub const Family = enum {
     fungal_ravager,
     fungal_shambler,
     fungal_devourer,
+    bandit_lord,
+    bandit_cutthroat,
+    bandit_crossbowman,
 
     pub fn of(kind: Kind) Family {
         return switch (kind) {

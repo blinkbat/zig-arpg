@@ -81,8 +81,8 @@ pub fn advance(f: *Foe, prey: ai.Prey, peers: *ai.Peers, area: *arena.Arena, ran
                 f.leap_distance = 0;
             }
         },
-        .chase, .returning => {
-            const goal = ai.pursuitGoal(f, prey.pos) orelse return .{};
+        .chase, .fleeing, .returning => {
+            const goal = ai.pursuitGoal(f, prey.pos, area) orelse return .{};
             hop(f, goal, area, effects);
         },
         .windup => switch (f.currentMove(Move)) {
@@ -100,7 +100,9 @@ pub fn advance(f: *Foe, prey: ai.Prey, peers: *ai.Peers, area: *arena.Arena, ran
         .recover, .stagger, .fallen => {
             f.timer -= tick;
             const catch_at = trip_time - trip_fall;
-            if (f.state == .fallen and f.timer <= catch_at and f.timer + tick > catch_at) effects.burst(.dust, f.pos, f.face, 7, 0.4);
+            if (f.state == .fallen and f.timer <= catch_at and f.timer + tick > catch_at) {
+                if (!fx.splashAt(effects, f.pos, area, 7, 0.72)) effects.burst(.dust, f.pos, f.face, 7, 0.4);
+            }
             if (f.timer <= 0) f.state = .chase;
         },
         .stunned => {},
@@ -113,9 +115,9 @@ fn hop(f: *Foe, goal: V, area: *arena.Arena, effects: *fx.Effects) void {
     if (f.stride == 0) {
         const distance = calc.distXZ(f.pos, goal);
         const chasing = f.state == .chase;
-        f.face = calc.faceToward(f.pos, goal, f.face);
         if (chasing and distance <= f.blowFor(Move, .leap).trigger and combat.clearLevelTorso(f.pos, goal, area)) {
             const close = distance <= f.blowFor(Move, .bonk).trigger;
+            if ((close or f.ready(Move, .leap)) and !f.alignTo(goal)) return;
             if (close and f.ready(Move, .bonk)) return f.windUpMove(Move, .bonk);
             if (f.ready(Move, .leap)) {
                 f.leap_distance = @max(0.8, distance);
@@ -124,7 +126,7 @@ fn hop(f: *Foe, goal: V, area: *arena.Arena, effects: *fx.Effects) void {
             if (close) return;
         }
     }
-    if (stride.advance(f, goal, area)) effects.burst(.dust, f.pos, f.face, 4, 0.32);
+    if (stride.advance(f, goal, area) and !fx.splashAt(effects, f.pos, area, 4, 0.54)) effects.burst(.dust, f.pos, f.face, 4, 0.32);
 }
 
 fn advanceLeap(f: *Foe, prey: ai.Prey, area: *arena.Arena, random: std.Random, effects: *fx.Effects) Outcome {
@@ -171,6 +173,7 @@ pub const Pose = struct {
     squash: f32 = 1,
     pitch: f32 = 0,
     lag: f32 = 0,
+    cock: f32 = 0,
     arms: f32 = 0,
     kick: f32 = 0,
     lift: f32 = 0,
@@ -190,17 +193,20 @@ pub const Pose = struct {
                 p.pitch = crouch_pitch * k;
                 p.arms = crouch_arms * k;
                 p.lag = 0.04 * k * @sin(clock * 44);
+                p.calm = 1 - k;
             } else p.air(1 - f.timer / flight, true),
             .recover => if (!leaping(f)) {
                 p.bonk(f.attackElapsed() - f.attack().tell);
             } else {
-                const t = recovery - f.timer;
+                const t = recovery - f.recoverLeft();
+                const impact = calc.ease(t, 0, 0.055);
                 const bounce = calc.ease(t, land, 0.76);
                 const settle = calc.ease(t, 0.76, recovery);
-                p.squash = 0.55 + 0.19 * calc.ease(t, 0, land) + 0.33 * bounce - 0.07 * settle;
-                p.pitch = 0.59 - 0.69 * bounce + 0.1 * settle;
+                p.squash = 1 - 0.45 * impact + 0.19 * calc.ease(t, 0.055, land) + 0.33 * bounce - 0.07 * settle;
+                p.pitch = 0.73 - 0.14 * impact - 0.69 * bounce + 0.1 * settle;
                 p.arms = 1 - calc.ease(t, 0, 0.42);
                 p.lag = -0.18 * @sin(t * 15) * (1 - bounce);
+                p.calm = settle;
             },
             .fallen => {
                 const t = trip_time - f.timer;
@@ -208,28 +214,52 @@ pub const Pose = struct {
                 const up = calc.ease(f.timer, 0, stand);
                 p.pitch = (crouch_pitch + 1.61 * down + 0.25 * calc.window(t, 0, 0.17, 0.18, trip_fall)) * up;
                 p.squash = 1 - (crouch_depth - 0.24 * down) * up;
-                p.arms = down * up;
-                p.kick = @sin(clock * 16) * p.arms;
+                p.arms = lerp(crouch_arms, 1, down) * up;
+                p.kick = @sin(clock * 16) * down * up;
+                p.calm = 1 - up;
                 p.lag = -0.36 * calc.arch(down);
             },
-            .stunned, .stagger => {
-                const recoil = f.flashLevel();
-                p.pitch = -0.65 * recoil + 0.13 * @sin(clock * 5);
-                p.squash = 0.91 - 0.12 * recoil;
+            .stagger => p.calm = 1 - f.recoil().kick,
+            .stunned => {
+                const recoil = f.hitFlinch();
+                const sag = f.stunWeight();
+                p.pitch = -0.65 * recoil + 0.13 * sag * @sin(clock * 5);
+                p.squash = 1 - 0.09 * sag - 0.12 * recoil;
+                p.lag = 0.22 * (f.stunDrag() - sag);
+                p.calm = 1 - sag;
                 p.arms = recoil;
             },
             else => if (f.stride == 0) {
                 p.calm = 1;
             } else if (f.stride < coil) {
                 p.squash = 1 - coil_depth * calc.ease(f.stride, 0, coil);
+                p.calm = 1 - calc.ease(f.stride, 0, coil);
             } else if (f.stride < coil + hop_flight) {
                 p.air((f.stride - coil) / hop_flight, false);
             } else {
                 const t = f.stride - coil - hop_flight;
-                p.squash = 0.60 + 0.4 * calc.ease(t, 0, hop_settle);
+                const phase = t / hop_settle;
+                p.squash = 1 - 0.40 * calc.window(phase, 0, 0.19, 0.20, 1);
                 p.pitch = hop_pitch * (1 - calc.ease(t, 0, hop_land));
+                p.lag = -0.16 * calc.window(phase, 0, 0.28, 0.32, 0.74) + 0.07 * calc.window(phase, 0.51, 0.78, 0.80, 1);
+                p.arms = 0.4 * (1 - calc.ease(t, 0, hop_land));
+                p.calm = calc.ease(t, hop_land, hop_settle);
             },
         }
+        const idle = p.calm * f.fidgetWeight();
+        if (idle > 0) {
+            const t = @mod(clock, 4.9);
+            const tip = calc.window(t, 0.72, 0.96, 1.12, 1.33);
+            const flick = calc.window(t, 1.19, 1.32, 1.35, 1.58);
+            p.cock += idle * (0.28 * tip - 0.17 * flick);
+            p.arms += 0.26 * idle * calc.window(t, 1.07, 1.25, 1.28, 1.50);
+        }
+        const hit = f.recoil();
+        p.pitch += 0.12 * hit.rebound - 0.41 * hit.kick;
+        p.squash *= 1 - 0.18 * hit.kick + 0.06 * hit.follow;
+        p.lag += 0.22 * (hit.kick - hit.follow) + 0.09 * hit.rebound;
+        p.cock -= 0.39 * hit.side;
+        p.arms = @max(p.arms, 0.72 * hit.follow);
         if (f.slain != null) {
             const t = calc.ease(age, 0, settle_time);
             p.pitch = lerp(p.pitch, 1.47, t);
@@ -237,6 +267,7 @@ pub const Pose = struct {
             p.arms *= 1 - t;
             p.kick *= 1 - t;
             p.lag *= 1 - t;
+            p.cock *= 1 - t;
             p.calm *= 1 - t;
             p.thrust *= 1 - t;
         }
@@ -251,7 +282,12 @@ pub const Pose = struct {
         p.pitch = -0.44 * pull + 0.53 * drive - 0.17 * recoil;
         p.thrust = bonk_thrust * drive;
         p.lag = -0.17 * pull + 0.38 * calc.window(t, -0.09, 0.025, 0.07, 0.3) - 0.23 * recoil;
+        const spring = calc.window(t, 0.06, 0.19, 0.21, 0.34);
+        p.pitch -= 0.32 * spring;
+        p.lag += 0.26 * spring - 0.28 * calc.window(t, 0.21, 0.30, 0.32, 0.45);
+        p.cock = 0.48 * calc.window(t, 0.09, 0.23, 0.25, 0.40) - 0.21 * calc.window(t, 0.33, 0.43, 0.45, bonk_recovery);
         p.arms = 0.47 * pull + 0.91 * drive + 0.16 * recoil;
+        p.arms += 0.48 * calc.window(t, 0.18, 0.28, 0.31, 0.51);
         p.calm = 1 - calc.window(t, -bonk_tell, -0.23, 0.32, bonk_recovery);
     }
 
@@ -259,7 +295,7 @@ pub const Pose = struct {
         const arc = calc.arch(t);
         const push = calc.ease(t, 0, 0.14);
         p.squash = lerp(1 - (if (big) crouch_depth else coil_depth), 1 + (if (big) @as(f32, 0.18) else 0.1) * arc, push);
-        p.pitch = if (big) lerp(crouch_pitch, 0.73, t) else lerp(-0.1, hop_pitch, t);
+        p.pitch = if (big) lerp(crouch_pitch, 0.73, t) else hop_pitch * t;
         p.arms = if (big) lerp(crouch_arms, 1, push) else 0.4 * push;
         p.kick = @sin(p.clock * 22) * 0.7 * arc;
         p.lag = -0.17 * arc;
@@ -344,7 +380,7 @@ pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
     }, v(0, 0, 1), 10, flesh, 21, 0.045);
     mustache(stem.plain());
     const crown = model.framed(stem, pitchFrame(v(0, 0.515, 0.02 + p.thrust), p.lag - 0.14 * p.calm));
-    cap(model.framed(crown, rollFrame(v(0, 0, 0), 0.042 * @sin(2.35 * p.clock))));
+    cap(model.framed(crown, rollFrame(v(0, 0, 0), p.cock + 0.042 * @sin(2.35 * p.clock))));
     for ([_]f32{ -1, 1 }) |side| {
         const spread = 0.21 + 1.26 * (p.arms + p.calm * (0.06 + 0.05 * breath));
         const arm = model.framed(stem, rollFrame(v(0.207 * side, 0.315, 0.03), spread * side));
@@ -358,6 +394,45 @@ pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
     var low: f32 = std.math.inf(f32);
     for (mesh.vertices.items) |vertex| low = @min(low, vertex.p.y);
     for (mesh.vertices.items) |*vertex| vertex.p.y += p.pos.y + p.lift - low;
+}
+
+test "sporeling feet land before the stem compresses and the cap catches up last" {
+    for ([_]bool{ false, true }) |big| {
+        var f = Foe.spawn(.sporeling, calc.zero);
+        f.state = .chase;
+        if (big) f.windUpMove(Move, .leap);
+        var lowest: usize = 0;
+        var lagged: usize = 0;
+        var low: f32 = 1;
+        var lag: f32 = 0;
+        var previous: Pose = undefined;
+        const duration = if (big) recovery else hop_settle;
+        for (0..sim_time.ticksOf(duration) + 2) |i| {
+            const t = (@as(f32, @floatFromInt(i)) - 1) * tick;
+            if (big) {
+                if (i == 1) f.finishWindup();
+                f.timer = if (i == 0) tick else @max(0, recovery - t);
+            } else f.stride = coil + hop_flight + t;
+            const p = Pose.of(&f, t);
+            if (i > 0) {
+                try std.testing.expect(@abs(p.squash - previous.squash) < 0.12);
+                try std.testing.expect(@abs(p.pitch - previous.pitch) < 0.05);
+                try std.testing.expect(@abs(p.arms - previous.arms) < 0.05);
+            }
+            if (p.squash < low) {
+                low = p.squash;
+                lowest = i;
+            }
+            if (p.lag < lag) {
+                lag = p.lag;
+                lagged = i;
+            }
+            previous = p;
+        }
+        try std.testing.expect(low < 0.62 and lag < -0.15 and lowest > 1 and lagged > lowest);
+        try std.testing.expectApproxEqAbs(@as(f32, 1), previous.squash, 0.001);
+        try std.testing.expectApproxEqAbs(@as(f32, 1), previous.calm, 0.001);
+    }
 }
 
 test "a sporeling landing releases spores once even when the hero evades the hit" {
@@ -404,6 +479,23 @@ test "a tripped sporeling raises dust once and resumes pursuit without a landing
     }
     try std.testing.expectEqual(@as(usize, 1), bursts);
     try std.testing.expect(f.state == .chase and f.timer <= 0);
+}
+
+test "a sporeling gathers from rest, trips from its crouch and stands back at rest" {
+    var f = Foe.spawn(.sporeling, calc.zero);
+    f.state = .chase;
+    const resting = Pose.of(&f, 0);
+    f.windUpMove(Move, .leap);
+    try std.testing.expectEqual(resting.calm, Pose.of(&f, 0).calm);
+    f.timer = flight;
+    const crouched = Pose.of(&f, 0);
+    f.state = .fallen;
+    f.timer = trip_time;
+    const tripping = Pose.of(&f, 0);
+    try std.testing.expectApproxEqAbs(crouched.arms, tripping.arms, 0.001);
+    try std.testing.expectApproxEqAbs(crouched.calm, tripping.calm, 0.001);
+    f.timer = 0;
+    try std.testing.expectEqual(resting.calm, Pose.of(&f, 0).calm);
 }
 
 test "sporeling plants its feet and drives the cap forward through the bonk" {

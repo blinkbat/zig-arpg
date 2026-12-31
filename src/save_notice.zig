@@ -42,9 +42,11 @@ pub const SaveNotice = struct {
         return .{ v2(-side, 0), v2(front, (side - @abs(front)) * 0.36), v2(side, 0) };
     }
 
+    const half_height = 26.0;
+
     fn wire(n: SaveNotice, at: rl.Vector2, scale: f32, stroke: f32, tint: rl.Color) void {
-        const top = at.add(v2(0, -26 * scale));
-        const bottom = at.add(v2(0, 26 * scale));
+        const top = at.add(v2(0, -half_height * scale));
+        const bottom = at.add(v2(0, half_height * scale));
         var prev: ?rl.Vector2 = null;
         for (rim(n.spin)) |offset| {
             const point = at.add(offset.scale(scale));
@@ -98,7 +100,8 @@ pub const SaveNotice = struct {
         const pos = layout(view, box, loot_model.LootNotices.shown(&g.traveler.loot_notices.toasts).len, hud.width(art.data, caption, size, spacing), hud.width(art.data, word, size, spacing));
         const tint = col(163, 225, 255, 255).fade(alpha);
         const at = pos.crystal;
-        const scale: f32 = if (pos.compact) 18.0 / 52.0 else 26.0 / 52.0;
+        const shown_height: f32 = if (pos.compact) 18 else 26;
+        const scale = shown_height / (2 * half_height);
         n.wire(at, scale, 4 * @sqrt(scale), col(11, 35, 59, 255).fade(alpha));
         n.wire(at, scale, 2 * @sqrt(scale), tint);
         if (!pos.compact) {

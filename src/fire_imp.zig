@@ -217,6 +217,8 @@ pub const Pose = struct {
     exhaled: ?Exhaled = null,
     quench: ?Quench = null,
     jet: ?Jet = null,
+    flinch: @import("foe.zig").Recoil = .{},
+    droop: f32 = 0,
 
     pub fn of(f: *const Foe, time: f32, area: *arena.Arena) Pose {
         var p = withoutJet(f, time);
@@ -236,6 +238,8 @@ pub const Pose = struct {
             .idle = calc.ease(f.idleBlend(), 0, 1),
             .fall = calc.ease(age, 0, settle_time),
             .quench = f.quench,
+            .flinch = f.recoil(),
+            .droop = f.stunWeight(),
         };
         if (f.quench) |quench| if (quench.exhaled) |exhaled| {
             p.exhaled = .{ .elapsed = exhaled.elapsed, .age = exhaled.age + quench.age };
@@ -259,6 +263,8 @@ pub const Pose = struct {
         source.clock -= exhaled.age;
         source.elapsed = exhaled.elapsed;
         source.fall = 0;
+        source.flinch = .{};
+        source.droop = 0;
         const start = source.bodyFrame().nested(source.head()).point(lip);
         const extension = calc.ease(exhaled.elapsed, inhale, inhale + 0.24);
         var jet = Jet{ .start = start, .dir = p.face.add(v(0, -0.034 + 0.12 * spent * spent, 0)), .length = (reach - calc.dotXZ(start.subtract(p.pos), p.face)) * extension, .spent = spent };
@@ -412,7 +418,8 @@ pub const Pose = struct {
     fn torso(p: Pose) paper.Frame {
         const cast = p.throwWeight() * (2 * p.release() - 1);
         const sway = 0.093 * @sin(p.stride) * p.pace + 0.032 * @sin(breath_rate * p.clock) + 0.061 * cast + 0.063 * p.rake() * p.arc();
-        const shift = v(sway, p.breath(), 0.085 * p.pace + 0.088 * p.rake() + 0.135 * cast - 0.066 * p.drawIn() + 0.053 * p.blow());
+        const kick = (p.flinch.kick - 0.31 * p.flinch.rebound) * (1 - p.fall);
+        const shift = v(sway + 0.11 * p.flinch.side * (1 - p.fall), p.breath() - 0.055 * kick, 0.085 * p.pace + 0.088 * p.rake() + 0.135 * cast - 0.066 * p.drawIn() + 0.053 * p.blow() - 0.12 * kick);
         const yaw = 0.17 * p.pace * @cos(p.stride) + 0.18 * p.tend() + 0.089 * @sin(breath_rate * p.clock - 0.37) + 0.32 * p.arc() * p.rake() + 0.31 * cast;
         return model.frameOf(shift, calc.frame(yaw, 0).forward);
     }
@@ -566,14 +573,10 @@ pub const Pose = struct {
 
 const lip = v(0.01, -0.098, 0.194);
 
-fn joint(at: V, radius: f32) model.Slice {
-    return .{ .at = at, .w = radius, .h = radius };
-}
+const joint = model.Slice.round;
 
 fn spike(p: Figure, root: V, tip: V, radius: f32, color: u24) void {
-    const axes = paper.basis(tip.subtract(root).normalize(), up, 0.93);
-    const rim = paper.section(3, root, axes.x, axes.y, radius, radius);
-    p.fan(tip, &rim, color);
+    const rim = model.spike(p, root, tip, radius, radius, color);
     p.tri(rim[0], rim[2], rim[1], color);
 }
 
@@ -651,7 +654,13 @@ fn wing(body: Figure, s: f32, pose: Pose) void {
     const twitch = @mod(t + 0.11 * s, 2.79 + s * 0.38);
     const kick = calc.window(twitch, 0.38, 0.46, 0.48, 0.64) - 0.48 * calc.window(twitch, 0.54, 0.61, 0.64, 0.78);
     const flap = 0.64 * @sin(3.2 * t + s * 0.38) + 1.52 * kick + 0.58 * pose.pace * @sin(pose.stride - 0.6 * s) + 0.81 * pose.drawIn() - 0.49 * pose.rake() * pose.arc() + pose.throwWeight() * (1.6 - 3.1 * pose.release());
-    const beat = pose.airborne() * @cos((flight(pose.elapsed) - 0.11) * 4 * std.math.pi);
+    const brake = if (pose.move == .retreat) calc.window(pose.elapsed - leap, 0, 0.06, 0.08, 0.23) else 0;
+    const since = pose.elapsed - cast_time - (1 + s) * 0.034;
+    const fan = if (pose.move == .throw) calc.window(since, 0, 0.13, 0.17, 0.36) - 0.55 * calc.window(since, 0.26, 0.40, 0.42, 0.62) else 0;
+    const flutter = (0.56 + 0.16 * s) * pose.flinch.follow - (0.28 - 0.10 * s) * pose.flinch.rebound;
+    const catch_time = if (s > 0) @as(f32, 1.42) else 2.49;
+    const catch_beat = if (pose.move == null) pose.idle * calc.window(pose.cycle() - catch_time, 0, 0.1, 0.13, 0.37) else 0;
+    const beat = pose.airborne() * @cos((flight(pose.elapsed) - 0.11) * 4 * std.math.pi) + (flutter + 0.44 * brake + 0.84 * fan - 0.95 * pose.droop - 0.42 * catch_beat) * (1 - pose.fall);
     const wing_frame = paper.Frame{
         .origin = v(-0.146 + s * 0.116, 0.79, -0.163),
         .x = v(s * (0.9 - 0.115 * s + 0.24 * pose.airborne()), 0.12 * flap + 0.17 * s + 0.73 * beat, -0.48 + 0.18 * flap + 0.3 * beat),
@@ -700,7 +709,9 @@ fn wing(body: Figure, s: f32, pose: Pose) void {
 fn tail(body: Figure, pose: Pose) void {
     const t = pose.clock;
     const wag = 0.09 * @sin(breath_rate * t - 1.2) + 0.082 * pose.pace * @sin(pose.stride - 1.1) + 0.14 * pose.airborne();
-    const curl = 0.143 * @sin(2.22 * t) - 0.118 * pose.rake() * @sin(pose.elapsed * 10 - 1.3) - 0.19 * pose.airborne();
+    const since = pose.elapsed - cast_time;
+    const lash = if (pose.move == .throw) calc.window(since, 0.02, 0.18, 0.23, 0.42) - 0.51 * calc.window(since, 0.32, 0.48, 0.51, 0.69) else 0;
+    const curl = 0.143 * @sin(2.22 * t) - 0.118 * pose.rake() * @sin(pose.elapsed * 10 - 1.3) - 0.19 * pose.airborne() - 0.35 * lash * (1 - pose.fall);
     const tip = v(-0.59 + 0.046 * @sin(3.86 * t), 0.39 + wag, -0.24 + curl);
     model.loft(body, &.{
         joint(v(-0.076, 0.36, -0.09), 0.059),

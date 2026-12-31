@@ -73,7 +73,7 @@ pub const Map = struct {
         return m.window.rows();
     }
 
-    fn bake(m: *Map, w: *const world.World, cells: []const terrain.Cell) !void {
+    fn bake(m: *Map, w: *const world.World, cells: *const terrain.Cells(terrain.Cell, .{})) !void {
         const pixels = try allocator.alloc(rl.Color, m.columns() * m.rows());
         defer allocator.free(pixels);
         for (m.window.j0..m.window.j1 + 1) |j| for (m.window.i0..m.window.i1 + 1) |i| {
@@ -95,9 +95,9 @@ pub const Map = struct {
     }
 };
 
-fn overviewColor(w: *const world.World, cells: []const terrain.Cell, cell: usize) rl.Color {
-    const sample = &cells[cell];
-    return cellColor(w.terrain.levels[cell], if (sample.wet) sample.water_kind else null);
+fn overviewColor(w: *const world.World, cells: *const terrain.Cells(terrain.Cell, .{}), cell: usize) rl.Color {
+    const sample = cells.ref(cell);
+    return cellColor(w.terrain.levels.at(cell), if (sample.wet) sample.water_kind else null);
 }
 
 pub const Lens = struct {
@@ -148,7 +148,7 @@ pub const Warp = struct {
         const names = try store.listDestinations(allocator, false);
         defer map_files.freeNames(allocator, names);
         var scratch_ground: ?*terrain.Ground = null;
-        defer if (scratch_ground) |scratch| allocator.destroy(scratch);
+        defer if (scratch_ground) |scratch| scratch.destroy();
         for (names) |name| {
             if (map_files.sameName(name, current)) continue;
             var loaded = store.load(name) catch |err| {
@@ -158,14 +158,14 @@ pub const Warp = struct {
             defer loaded.deinit();
             const overview = Map.of(name, &loaded);
             if (overview.crystals.len == 0) continue;
-            if (scratch_ground == null) scratch_ground = try allocator.create(terrain.Ground);
+            if (scratch_ground == null) scratch_ground = try terrain.Ground.create();
             const scratch = scratch_ground.?;
             try w.add(overview, &loaded, scratch.overviewCells(&loaded));
         }
         return w;
     }
 
-    fn add(w: *Warp, overview: Map, source: *const world.World, cells: []const terrain.Cell) !void {
+    fn add(w: *Warp, overview: Map, source: *const world.World, cells: *const terrain.Cells(terrain.Cell, .{})) !void {
         var m = overview;
         try m.bake(source, cells);
         errdefer m.deinit();
@@ -368,13 +368,13 @@ test "the warp overview shows water only where the resolved ground holds it" {
     defer map.deinit();
     const draining = terrain.cellAt(2.25, 2.25).?;
     const shallow = terrain.cellAt(-2.25, -2.25).?;
-    map.terrain.water[draining] = terrain.WaterKind.clear.store(0);
-    map.terrain.water[shallow] = terrain.WaterKind.murkwater.storeShallow();
+    map.terrain.water.put(draining, terrain.WaterKind.clear.store(0));
+    map.terrain.water.put(shallow, terrain.WaterKind.murkwater.storeShallow());
     const ramp = terrain.cellAt(4.25, 0.25).?;
-    map.terrain.water[ramp] = terrain.WaterKind.clear.storeShallow();
+    map.terrain.water.put(ramp, terrain.WaterKind.clear.storeShallow());
     _ = try map.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 1.5, .d = 1 } });
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     const cells = ground.overviewCells(&map);
     try std.testing.expectEqual(cellColor(0, null), overviewColor(&map, cells, draining));
     try std.testing.expectEqual(cellColor(0, .murkwater), overviewColor(&map, cells, shallow));

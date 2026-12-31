@@ -2,7 +2,7 @@ const std = @import("std");
 const map_format = @import("map_format.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
-const ground_art = @import("ground_art.zig");
+const water_art = @import("water_art.zig");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const vision = @import("vision.zig");
@@ -11,8 +11,7 @@ const v = V.init;
 
 const fade_from = 8.0;
 const reach = 12.5;
-const max_group = 4;
-pub const capacity = arena.PlacementCap.fireflies.drawn() * max_group;
+pub const max_group = 4;
 pub const light_radius = 1.15;
 pub const light_power = 0.20;
 pub const light_color = [3]f32{ 0.75, 1.0, 0.34 };
@@ -28,7 +27,7 @@ fn flightReach(extent: f32) f32 {
 
 const preview_floor: f32 = 0.22;
 const glow_color = rl.Color{ .r = 234, .g = 255, .b = 147, .a = 255 };
-pub const Flies = std.BoundedArray(rl.Vector4, capacity);
+pub const Flies = @import("list.zig").List(rl.Vector4);
 
 const Fly = struct {
     phase: V,
@@ -67,9 +66,9 @@ pub const Observer = struct {
     blindness: f32 = 0,
 };
 
-pub fn gather(groups: []const arena.FireflyGroup, observer: ?Observer, time: f32, hour: f32, area: *arena.Arena, view: ground_art.LightView) Flies {
-    var flies = Flies{};
-    if (groups.len == 0) return flies;
+pub fn gather(flies: *Flies, groups: []const arena.FireflyGroup, observer: ?Observer, time: f32, hour: f32, area: *arena.Arena, view: water_art.LightView) []const rl.Vector4 {
+    flies.clear();
+    if (groups.len == 0) return &.{};
     const observer_eye = if (observer) |o| o.eye else null;
     const blindness = if (observer) |o| o.blindness else 0;
     const far = std.math.lerp(reach, vision.blind_radius, blindness);
@@ -100,10 +99,10 @@ pub fn gather(groups: []const arena.FireflyGroup, observer: ?Observer, time: f32
                 fly.w *= distance * clearance * sight.?.transmission(pos, at).object;
             }
             fly.w *= active * edge;
-            if (fly.w > 0) flies.appendAssumeCapacity(fly.*);
+            if (fly.w > 0) flies.add(fly.*);
         }
     }
-    return flies;
+    return flies.constSlice();
 }
 
 fn animate(group: arena.FireflyGroup, time: f32, minimum: f32) std.BoundedArray(rl.Vector4, max_group) {
@@ -170,14 +169,16 @@ test "a bank outside the screen keeps its firefly light in visible water" {
     defer area.destroy();
     const groups = [_]arena.FireflyGroup{ .{ .pos = v(0, 3.2, 0) }, .{ .pos = v(6, 3.2, 0) } };
     const screen = @import("scene_view.zig").View{ .ortho = .init(rl.math.matrixOrtho(-2, 2, -5, 0.5, -10, 10)) };
-    const direct = gather(&groups, null, 0, 0, area, .{ .screen = &screen });
+    var lists: [3]Flies = @splat(.{});
+    defer for (&lists) |*l| l.deinit();
+    const direct = gather(&lists[0], &groups, null, 0, 0, area, .{ .screen = &screen });
     try std.testing.expectEqual(@as(usize, 0), direct.len);
-    var water = ground_art.VisibleWater{};
-    water.reflective.set(ground_art.waterPlane(0, true));
-    const reflected = gather(&groups, null, 0, 0, area, .{ .screen = &screen, .reflections = &water });
-    const expected = gather(groups[0..1], null, 0, 0, area, .{});
+    var water = water_art.VisibleWater{};
+    water.reflective.set(water_art.waterPlane(0, true));
+    const reflected = gather(&lists[1], &groups, null, 0, 0, area, .{ .screen = &screen, .reflections = &water });
+    const expected = gather(&lists[2], groups[0..1], null, 0, 0, area, .{});
     try std.testing.expect(expected.len > 0);
-    try std.testing.expectEqualSlices(rl.Vector4, expected.constSlice(), reflected.constSlice());
+    try std.testing.expectEqualSlices(rl.Vector4, expected, reflected);
 }
 
 test "placed fireflies fade at dusk and stay visible beyond ordinary night sight" {
@@ -189,29 +190,31 @@ test "placed fireflies fade at dusk and stay visible beyond ordinary night sight
     const time = 3.2;
     try std.testing.expectEqual(@as(usize, 1), area.fireflies().len);
     const sight_uses = area.sight_uses;
-    try std.testing.expectEqual(@as(usize, 0), gather(area.fireflies(), .{ .eye = at }, time, 12, area, .{}).len);
+    var lists: [3]Flies = @splat(.{});
+    defer for (&lists) |*l| l.deinit();
+    try std.testing.expectEqual(@as(usize, 0), gather(&lists[0], area.fireflies(), .{ .eye = at }, time, 12, area, .{}).len);
     try std.testing.expectEqual(sight_uses, area.sight_uses);
-    const night = gather(area.fireflies(), .{ .eye = at }, time, 0, area, .{});
+    const night = gather(&lists[0], area.fireflies(), .{ .eye = at }, time, 0, area, .{});
     try std.testing.expect(night.len > 0);
     try std.testing.expectEqual(sight_uses + 1, area.sight_uses);
-    try std.testing.expectEqualSlices(rl.Vector4, night.constSlice(), gather(area.fireflies(), .{ .eye = at }, time, 0, area, .{}).constSlice());
-    const twilight = gather(area.fireflies(), .{ .eye = at }, time, 17.175, area, .{});
+    try std.testing.expectEqualSlices(rl.Vector4, night, gather(&lists[1], area.fireflies(), .{ .eye = at }, time, 0, area, .{}));
+    const twilight = gather(&lists[1], area.fireflies(), .{ .eye = at }, time, 17.175, area, .{});
     try std.testing.expectEqual(night.len, twilight.len);
     var distant = false;
     const lantern_reach = vision.sightReach(vision.midnight);
-    for (night.constSlice(), twilight.constSlice()) |full, partial| {
+    for (night, twilight) |full, partial| {
         const pos = v(full.x, full.y, full.z);
         try std.testing.expectEqual(pos, v(partial.x, partial.y, partial.z));
         try std.testing.expectApproxEqAbs(full.w * 0.5, partial.w, 1e-5);
         distant = distant or (full.w > 0.1 and calc.distSquaredXZ(at, pos) > lantern_reach * lantern_reach);
     }
     try std.testing.expect(distant);
-    const blinded = gather(area.fireflies(), .{ .eye = at, .blindness = 1 }, time, 0, area, .{});
+    const blinded = gather(&lists[1], area.fireflies(), .{ .eye = at, .blindness = 1 }, time, 0, area, .{});
     try std.testing.expectEqual(@as(usize, 0), blinded.len);
-    const fly = night.constSlice()[0];
-    const close = gather(area.fireflies(), .{ .eye = v(fly.x, at.y, fly.z), .blindness = 1 }, time, 0, area, .{});
+    const fly = night[0];
+    const close = gather(&lists[1], area.fireflies(), .{ .eye = v(fly.x, at.y, fly.z), .blindness = 1 }, time, 0, area, .{});
     try std.testing.expect(close.len > 0);
-    try std.testing.expect(gather(area.fireflies(), null, time, 12, area, .{}).len >= 2);
+    try std.testing.expect(gather(&lists[1], area.fireflies(), null, time, 12, area, .{}).len >= 2);
 }
 
 test "fireflies above a cliff come into view at the climbing hero's eye height" {
@@ -226,6 +229,8 @@ test "fireflies above a cliff come into view at the climbing hero's eye height" 
     const walking = v(foot.x, fog.eyeHeight(foot, area), foot.z);
     fog.climbing = true;
     const climbing = v(foot.x, fog.eyeHeight(foot, area), foot.z);
-    try std.testing.expectEqual(@as(usize, 0), gather(area.fireflies(), .{ .eye = walking }, 3.2, 0, area, .{}).len);
-    try std.testing.expect(gather(area.fireflies(), .{ .eye = climbing }, 3.2, 0, area, .{}).len > 0);
+    var flies = Flies{};
+    defer flies.deinit();
+    try std.testing.expectEqual(@as(usize, 0), gather(&flies, area.fireflies(), .{ .eye = walking }, 3.2, 0, area, .{}).len);
+    try std.testing.expect(gather(&flies, area.fireflies(), .{ .eye = climbing }, 3.2, 0, area, .{}).len > 0);
 }

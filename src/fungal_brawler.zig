@@ -89,6 +89,7 @@ pub fn frameOf(f: *const Foe) Physique {
 
 pub const rise_time: f32 = 1.7;
 pub const rise_lag: f32 = 0.3;
+const emerge: f32 = 0.04;
 pub const corpse_hold: f32 = 2.4;
 pub const swipe_tint = @import("fungal_warden.zig").swipe_tint;
 const settle_time: f32 = 1.1;
@@ -179,7 +180,11 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
         if (f.timer > 0) return .{};
         const at = area.walkingPoint(calc.offsetXZ(f.pos, f.face, Pound.out * scale));
         if (@import("game_props.zig").blockedSlam(effects, area, f.pos, at)) return .{};
-        if (!fx.splashAt(effects, at, area, 12, scale)) effects.burstScaled(.landing_dust, at, calc.zero, 10, scale, scale);
+        const thump = ai.Dust{ .count = 6, .splash = 1, .speed = 0.9, .size = 1 };
+        for (Pose.of(f, 0).fists()) |fist| {
+            const foot = area.walkingPoint(fist);
+            if (combat.clearLevelTorso(f.pos, foot, area)) thump.kick(foot, calc.dirXZ(at, foot), scale, effects, area);
+        }
         const caught = prey.vulnerable and combat.radialReach(at, prey.pos, Pound.reach * scale + prey.radius, area);
         @import("game_props.zig").blast(effects, area, at, Pound.reach * scale);
         return .{
@@ -200,11 +205,16 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
 const breaks_at = 0.08;
 const steps_out_at = 0.86;
 
-pub fn shedRising(f: *const Foe, before: f32, after: f32, effects: *fx.Effects) void {
+pub fn shedRising(f: *const Foe, before: f32, after: f32, effects: *fx.Effects, area: *arena.Arena) void {
     const scale = frameOf(f).scale;
-    if (before < breaks_at and after >= breaks_at) effects.burstScaled(.landing_dust, f.pos, calc.zero, 12, scale, scale);
+    if (before < breaks_at and after >= breaks_at and !fx.splashAt(effects, f.pos, area, 12, scale))
+        effects.burstScaled(.landing_dust, f.pos, calc.zero, 12, scale, scale);
     for ([_]f32{ 0.2, 0.36, 0.52 }, 0..) |at, i| {
-        if (before < at and after >= at) effects.burst(.mud, f.pos, calc.heading(2.1 * number(i), 0), 7, 1.1);
+        if (before >= at or after < at) continue;
+        const fist = Pose.of(f, 0).fists()[i % 2];
+        const foot = if (i == 0) f.pos else area.walkingPoint(v(fist.x, f.pos.y, fist.z));
+        if (combat.clearLevelTorso(f.pos, foot, area) and !fx.splashAt(effects, foot, area, 7, 0.94))
+            effects.burst(.mud, foot, calc.heading(2.1 * number(i), 0), 7, 1.1);
     }
     if (before < steps_out_at and after >= steps_out_at) effects.burst(.spore, f.pos.add(up.scale(1.8 * scale)), calc.zero, 9, 0.8);
 }
@@ -324,7 +334,24 @@ pub const Pose = struct {
         var p = Pose{ .pos = f.pos, .face = f.face, .breed = Breed.of(f.kind).?, .fitting = f.fitting, .build = f.brawler_build, .stride = f.stride, .pace = f.pace, .fate = f.fate, .risen = 1 - f.sink() };
         p.clock = f.lifeClock(time);
         const guard = Rig.guard(p.clock);
-        p.rig = Rig.hang(p.clock).mix(guard, if (f.state == .returning) 0 else 1 - f.idleBlend());
+        p.rig = Rig.hang(p.clock).mix(guard, 1 - f.calmBlend());
+        const hit = f.recoil();
+        const heavy = p.breed == .fungal_oaf;
+        const idle = f.fidgetWeight();
+        if (idle > 0) {
+            const t = @mod(p.clock, if (heavy) @as(f32, 6.7) else 4.4);
+            if (heavy) {
+                p.rig.roll -= 0.12 * idle * calc.window(t, 0.70, 1.06, 1.14, 1.58);
+                p.rig.hands[0].y += 0.22 * idle * calc.window(t, 0.88, 1.17, 1.26, 1.68);
+            } else {
+                const left = calc.window(t, 0.75, 0.95, 1.00, 1.25);
+                const right = calc.window(t, 1.03, 1.23, 1.30, 1.59);
+                p.rig.twist += 0.17 * idle * (left - right);
+                p.rig.roll += 0.08 * idle * (right - left);
+                p.rig.hands[0] = p.rig.hands[0].add(v(-0.13, 0.19, 0).scale(idle * left));
+                p.rig.hands[1] = p.rig.hands[1].add(v(0.13, 0.19, 0).scale(idle * right));
+            }
+        }
         switch (f.state) {
             .windup => p.rig.attack(f.currentMove(Move), f.attackProgress()),
             .recover => {
@@ -337,22 +364,56 @@ pub const Pose = struct {
                 } else {
                     p.rig = spent.mix(p.rig, calc.ease(t, if (move == .pound) 0.29 else 0.08, 1));
                     p.rig.nod += 0.12 * calc.window(t, 0, 0.12, 0.18, 0.55);
+                    if (move == .pound and heavy) {
+                        const push = calc.window(t, 0.12, 0.34, 0.37, 0.67);
+                        p.rig.roll += 0.18 * push;
+                        p.rig.hands[1] = p.rig.hands[1].add(v(0.30, 0.44, -0.34).scale(push));
+                        p.rig.hands[0] = spent.hands[0].lerp(p.rig.hands[0], calc.ease(t, 0.38, 0.64));
+                        const heave = calc.window(t, 0.36, 0.57, 0.61, 0.94);
+                        p.rig.roll -= 0.22 * heave;
+                        p.rig.nod -= 0.27 * heave;
+                    } else if (move == .second_cross and !heavy) {
+                        const tuck = calc.window(t, 0.09, 0.38, 0.46, 0.83);
+                        p.rig.twist -= 0.42 * tuck;
+                        p.rig.hands[1] = p.rig.hands[1].lerp(v(0.26, 1.37, 0.60), tuck);
+                        p.rig.hands[0].y += 0.28 * calc.window(t, 0.30, 0.60, 0.67, 0.94);
+                        const duck = calc.window(t, 0.27, 0.48, 0.55, 0.9);
+                        p.rig.roll += 0.30 * duck;
+                        p.rig.drop += 0.14 * duck;
+                    }
                 }
             },
-            .stagger => p.rig = Rig{ .lean = -0.20, .nod = -0.18, .drop = 0.06, .twist = 0.2, .hands = .{ v(-0.72, 0.95, 0.30), v(0.68, 1.08, 0.22) } },
+            .stagger => {
+                p.rig = p.rig.mix(.{
+                    .lean = -0.18,
+                    .drop = if (heavy) 0.085 else 0.04,
+                    .twist = if (heavy) 0.08 else 0.26,
+                    .hands = .{ v(-0.72, 0.95, 0.30), v(0.68, 1.08, 0.22) },
+                }, hit.kick);
+            },
             .stunned => {
                 const sway = f.stunSway();
-                p.rig = Rig{ .lean = 0.34, .nod = 0.30, .drop = 0.12, .roll = 0.16 * sway, .hands = .{ v(-0.44 + 0.1 * sway, 0.52, 0.52), v(0.44 + 0.1 * sway, 0.52, 0.52) } };
+                const slump = Rig{ .lean = 0.34, .nod = 0.30, .drop = 0.12, .roll = 0.16 * sway, .hands = .{ v(-0.44 + 0.1 * sway, 0.52, 0.52), v(0.44 + 0.1 * sway, 0.52, 0.52) } };
+                const hands = p.rig.hands;
+                p.rig = p.rig.mix(slump, f.stunWeight());
+                const drag = f.stunDrag();
+                for (&p.rig.hands, hands, slump.hands) |*hand, start, end| hand.* = start.lerp(end, drag);
             },
-            .idle, .chase, .returning, .crouch, .dash, .fallen => {},
+            .idle, .chase, .fleeing, .returning, .crouch, .dash, .fallen => {},
         }
-        const recoil = f.flashLevel();
+        p.rig.nod += 0.11 * hit.rebound - 0.19 * hit.follow;
+        if (heavy) p.rig.drop += 0.055 * hit.rebound else p.rig.twist -= 0.12 * hit.rebound;
+        p.rig.roll += (if (heavy) @as(f32, 0.04) else -0.12) * hit.follow;
+        if (heavy) p.rig.roll -= 0.15 * hit.side else p.rig.twist += 0.32 * hit.side;
+        const recoil = f.hitFlinch();
         p.rig.lean -= 0.10 * recoil;
         p.rig.nod -= 0.12 * recoil;
+        const fall = if (f.slain) |age| calc.plunge(calc.ramp(age, 0, 0.62), 0) else 0;
+        if (p.risen > emerge) p.risen = std.math.lerp(p.risen, 1, fall);
         if (p.risen < 1) p.climb();
         if (f.slain) |age| {
             p.pace *= 1 - calc.ease(age, 0, 0.32);
-            p.rig = p.rig.mix(knocked(f.fate), calc.plunge(calc.ramp(age, 0, 0.62), 0));
+            p.rig = p.rig.mix(knocked(f.fate), fall);
             p.rig.drop += 0.05 * calc.window(age, 0.62, 0.68, 0.70, 0.95);
             p.rig.wilt = calc.ease(age, 0.5, settle_time + 0.6);
         }
@@ -374,7 +435,7 @@ pub const Pose = struct {
     }
 
     fn depth(p: Pose) f32 {
-        return tall * (1 - calc.ease(p.risen, 0.04, 0.90));
+        return tall * (1 - calc.ease(p.risen, emerge, 0.90));
     }
 
     pub fn preview(p: *Pose, clock: f32) void {

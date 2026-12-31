@@ -19,6 +19,20 @@ pub fn shared() ?*std.Thread.Pool {
     }
 }
 
+var background_pool: std.Thread.Pool = undefined;
+var background_state: @TypeOf(state) = .unset;
+
+// Long jobs run here so that a frame waiting on `split` or `each` never picks one up. Main-thread only.
+pub fn background() ?*std.Thread.Pool {
+    if (background_state == .unset) {
+        background_state = .ready;
+        background_pool.init(.{ .allocator = std.heap.smp_allocator, .n_jobs = 3 }) catch {
+            background_state = .failed;
+        };
+    }
+    return if (background_state == .ready) &background_pool else null;
+}
+
 pub fn split(count: usize, band: usize, context: anytype, comptime job: fn (@TypeOf(context), usize, usize) void) void {
     if (count <= band) return job(context, 0, count);
     const workers = shared() orelse return job(context, 0, count);
@@ -27,6 +41,37 @@ pub fn split(count: usize, band: usize, context: anytype, comptime job: fn (@Typ
     while (first + band < count) : (first += band) workers.spawnWg(&group, job, .{ context, first, first + band });
     job(context, first, count);
     workers.waitAndWork(&group);
+}
+
+// Runs a job over bands of indices while the main thread goes on. Its context must outlive finish.
+pub const Aside = struct {
+    group: std.Thread.WaitGroup = .{},
+
+    pub fn start(a: *Aside, count: usize, band: usize, context: anytype, comptime job: fn (@TypeOf(context), usize, usize) void) void {
+        if (count <= band) return job(context, 0, count);
+        const workers = shared() orelse return job(context, 0, count);
+        var first: usize = 0;
+        while (first < count) : (first += band) workers.spawnWg(&a.group, job, .{ context, first, @min(count, first + band) });
+    }
+
+    pub fn finish(a: *Aside) void {
+        if (shared()) |workers| workers.waitAndWork(&a.group);
+    }
+};
+
+test "work set aside covers every index once by the time it finishes" {
+    var hits: [100]std.atomic.Value(u8) = @splat(.init(0));
+    const Mark = struct {
+        fn run(marks: *[100]std.atomic.Value(u8), first: usize, end: usize) void {
+            for (marks[first..end]) |*m| _ = m.fetchAdd(1, .monotonic);
+        }
+    };
+    for ([_]usize{ 0, 1, hits.len }) |count| {
+        var aside = Aside{};
+        aside.start(count, 7, &hits, Mark.run);
+        aside.finish();
+        for (&hits, 0..) |*hit, i| try std.testing.expectEqual(@as(u8, @intFromBool(i < count)), hit.swap(0, .monotonic));
+    }
 }
 
 pub fn each(count: usize, context: anytype, comptime job: fn (@TypeOf(context), usize) void) void {

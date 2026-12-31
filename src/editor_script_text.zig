@@ -34,6 +34,18 @@ pub const Edit = struct {
         return e.press(.sample(typed.constSlice()), if (!enter) .none else if (multiline) .newline else .confirm);
     }
 
+    pub fn updateFilter(e: *Edit) void {
+        const typed = editor_input.Input.sampleTyped();
+        e.pressFilter(.sample(typed.constSlice()));
+    }
+
+    fn pressFilter(e: *Edit, keys: editor_input.TextKeys) void {
+        var kept = keys;
+        kept.up = false;
+        kept.down = false;
+        e.text.press(kept);
+    }
+
     fn press(e: *Edit, keys: editor_input.TextKeys, enter: enum { none, newline, confirm }) bool {
         e.text.press(keys);
         switch (enter) {
@@ -54,6 +66,17 @@ test "editor fields finish typing before handling Enter in the same frame" {
     try std.testing.expect(!prose.press(.{ .typed = "." }, .newline));
     try std.testing.expect(prose.press(.{ .paste = "Two." }, .confirm));
     try std.testing.expectEqualStrings("One.\nTwo.", prose.value());
+}
+
+test "stepping through a filtered list leaves the filter's caret and selection alone" {
+    var filter = Edit.init(.{ .kind = .name }, "");
+    filter.pressFilter(.{ .typed = "ga" });
+    for ([_]bool{ false, true }) |shift| {
+        filter.pressFilter(.{ .down = true, .shift = shift });
+        filter.pressFilter(.{ .up = true, .shift = shift });
+    }
+    filter.pressFilter(.{ .typed = "t" });
+    try std.testing.expectEqualStrings("gat", filter.value());
 }
 
 pub const color_format = "#{X:0>6}";

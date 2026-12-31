@@ -127,6 +127,16 @@ pub const Style = struct {
         if (fields.count() != std.enums.values(Field).len) @compileError("Every sound effect needs a control and a validation range");
     }
 
+    fn echoDelay(s: *const Style) u32 {
+        return frames(s.delay * frames_per_ms);
+    }
+    fn echoFeedback(s: *const Style) f32 {
+        return s.echo * 0.01;
+    }
+    fn roomFeedback(s: *const Style) f32 {
+        return s.room * 0.002;
+    }
+
     pub fn valid(s: *const Style) bool {
         for (knobs) |knob| if (!(knob.get(s) >= knob.low and knob.get(s) <= knob.high)) return false;
         return true;
@@ -162,9 +172,38 @@ pub const Block = struct {
     pub fn tail(b: Block) u32 {
         const s = b.style;
         if (s.bypass) return 0;
-        return @min(limit - b.end(), (if (s.echo > 0) frames(s.delay * frames_per_ms * 5) else 0) + @as(u32, if (s.room > 0) rate / 2 else 0));
+        return @min(limit - b.end(), ringing(s.echoDelay(), s.echoFeedback()) + ringing(std.mem.max(u32, &room_taps), room_taps.len * s.roomFeedback()));
     }
 };
+const room_taps = [_]u32{ 1277, 1789, 2131, 2683 };
+const tail_floor = 0.01;
+
+fn ringing(period: u32, feedback: f32) u32 {
+    if (feedback <= 0) return 0;
+    const repeats: u32 = @intFromFloat(@max(1, @ceil(@log(@as(f32, tail_floor)) / @log(feedback))));
+    return period * repeats;
+}
+
+test "every echo and room setting rings down before its tail ends" {
+    const source = [_]f32{0.5} ** 64;
+    for ([_]Style{
+        .{ .echo = 85, .delay = 20, .fade_in = 0, .fade_out = 0 },
+        .{ .echo = 36, .delay = 225, .fade_in = 0, .fade_out = 0 },
+        .{ .echo = 1, .fade_in = 0, .fade_out = 0 },
+        .{ .room = 100, .fade_in = 0, .fade_out = 0 },
+        .{ .room = 1, .fade_in = 0, .fade_out = 0 },
+    }) |style| {
+        var state = State{};
+        const block = Block{ .source = 0, .track = 0, .at = 0, .len = source.len, .style = style };
+        try state.blocks.append(block);
+        const out = try render(&state, &.{&source}, null);
+        defer alloc.free(out);
+        try std.testing.expect(block.tail() > 0);
+        const last = if (style.echo > 0) style.echoDelay() else std.mem.max(u32, &room_taps);
+        for (out[out.len -| last..]) |v| try std.testing.expect(@abs(v) <= 0.5 * 0.03);
+    }
+}
+
 pub const Track = struct { mute: bool = false, solo: bool = false, gain: f32 = 0 };
 pub const State = struct {
     name: Name = .{},
@@ -188,7 +227,7 @@ pub const State = struct {
         if (at <= b.at or at >= b.end()) return error.PlaceCursorInsideBlock;
         var second = b.*;
         second.crop(at, b.end());
-        try s.blocks.append(second);
+        s.blocks.append(second) catch return error.TooManyBlocks;
         b.crop(b.at, at);
     }
     fn equalBlocks(s: *const State, other: *const State) bool {
@@ -283,16 +322,16 @@ fn process(data: []f32, b: Block, source: Samples) void {
     }
     @memset(data[b.len..], 0);
     if (s.echo > 0) {
-        const delay = frames(s.delay * frames_per_ms);
-        for (@min(delay, data.len)..data.len) |i| data[i] += data[i - delay] * s.echo * 0.01;
+        const delay = s.echoDelay();
+        for (@min(delay, data.len)..data.len) |i| data[i] += data[i - delay] * s.echoFeedback();
     }
     if (s.room > 0) {
         for (0..data.len) |i| {
             var wet: f32 = 0;
-            for ([_]usize{ 1277, 1789, 2131, 2683 }) |tap| if (i >= tap) {
+            for (room_taps) |tap| if (i >= tap) {
                 wet += data[i - tap];
             };
-            data[i] += wet * s.room * 0.002;
+            data[i] += wet * s.roomFeedback();
         }
     }
     const tail_fade = 10 * frames_per_ms;
@@ -381,10 +420,11 @@ test "mix scratch space is only needed for blocks that can overlap earlier audio
     try state.blocks.append(.{ .source = 1, .track = 1, .at = 0, .len = rate, .style = .{ .room = 50 } });
     try std.testing.expectEqual(limit, state.duration());
     try std.testing.expectEqual(0, MixPlan.init(&state, null).scratch);
-    state.blocks.slice()[0].at = rate + rate / 2;
+    const ringing_length = rate + state.blocks.constSlice()[1].tail();
+    state.blocks.slice()[0].at = ringing_length;
     try std.testing.expectEqual(0, MixPlan.init(&state, null).scratch);
     state.blocks.slice()[0].at -= 1;
-    try std.testing.expectEqual(rate + rate / 2, MixPlan.init(&state, null).scratch);
+    try std.testing.expectEqual(ringing_length, MixPlan.init(&state, null).scratch);
     state.lanes[1].mute = true;
     try std.testing.expectEqual(0, MixPlan.init(&state, null).scratch);
     try std.testing.expectEqual(0, MixPlan.init(&state, 1).scratch);
@@ -435,6 +475,14 @@ test "normalize matches active sound across silence and protects transient peaks
     data[3000] = 1;
     try std.testing.expect(measure(&data).correction() <= -peak_room_db);
     try std.testing.expectEqual(@as(f32, 0), measure(&.{}).correction());
+}
+
+test "splitting a block in a full session is refused and leaves the block whole" {
+    const block = Block{ .source = 0, .track = 0, .at = 0, .len = 8 };
+    var state = State{};
+    for (0..capacity) |_| state.blocks.appendAssumeCapacity(block);
+    try std.testing.expectError(error.TooManyBlocks, state.split(0, 4));
+    try std.testing.expectEqual(block, state.blocks.constSlice()[0]);
 }
 
 test "reversed splits preserve the source and solo isolates an overdub" {

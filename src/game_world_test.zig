@@ -46,6 +46,7 @@ test "a bridge touchdown raises dust on its far bank and sends one jolt" {
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     const span = area.bridges()[0];
     area.fellBridge(0);
     advance(&g, ticksOf(arena.bridge.fall_time / 2), .{}, area);
@@ -289,6 +290,7 @@ test "bloat gas pulses deal immediate damage and fill the poison meter" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneSlime(.slime, area);
+    defer g.deinit();
     g.foes[0].hp = 0;
     g.gas[0] = .{ .pos = g.pos, .remaining = GasCloud.lifetime };
     for (0..GasCloud.interval) |_| game_surroundings.advanceGas(&g, area, true);
@@ -332,10 +334,11 @@ fn checkBubbles(kind: terrain.WaterKind) !void {
     defer map.deinit();
     terrain.paint(&map, -7, -1, -3, 3, -1);
     terrain.paint(&map, 1, 7, -3, 3, -1);
-    for (&map.terrain.levels, &map.terrain.water, 0..) |level, *water, c| {
-        if (level != -1) continue;
+    var painted = map.cells();
+    while (painted.next()) |c| {
+        if (map.terrain.levels.at(c) != -1) continue;
         const x, _ = terrain.center(c);
-        water.* = (if (x < 0) kind else terrain.WaterKind.clear).store(0);
+        map.terrain.water.put(c, (if (x < 0) kind else terrain.WaterKind.clear).store(0));
     }
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -366,9 +369,10 @@ test "a deep fall throws spray and mist off the water that catches it in every l
         terrain.paint(&map, -5, 5, -6, 0, 1);
         terrain.paint(&map, -3, 3, -4, 0, 0);
         terrain.paint(&map, -3, 3, 0, 3, -1);
-        for (&map.terrain.levels, &map.terrain.water, 0..) |level, *water, c| {
+        var painted = map.cells();
+        while (painted.next()) |c| {
             const x, const z = terrain.center(c);
-            if (@abs(x) < 3 and z > -4 and z < 3) water.* = kind.store(level + 1);
+            if (@abs(x) < 3 and z > -4 and z < 3) map.terrain.water.put(c, kind.store(map.terrain.levels.at(c) + 1));
         }
         const area = try loadedArena(&map);
         defer area.destroy();
@@ -396,10 +400,25 @@ test "a deep fall throws spray and mist off the water that catches it in every l
     }
 }
 
+test "fog door grace delays murkwater exposure until protection ends" {
+    var map = world_file.World{ .start = .{ .x = 0.25, .z = 0.25 } };
+    defer map.deinit();
+    map.terrain.water.put(terrain.cellAt(0.25, 0.25).?, terrain.WaterKind.murkwater.storeShallow());
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.fog_grace = 2 * tick;
+    g.update(.{}, area);
+    try std.testing.expectEqual(0, g.traveler.ailments.poison.buildup.fraction);
+    g.update(.{}, area);
+    try std.testing.expect(g.traveler.ailments.poison.buildup.fraction > 0);
+}
+
 test "lava contact hurts before ignition and only burning follows the hero onto land" {
     var map = world_file.World{ .start = .{ .x = 0.25, .z = 0.25 } };
     defer map.deinit();
-    map.terrain.water[terrain.cellAt(0.25, 0.25).?] = terrain.WaterKind.lava.storeShallow();
+    map.terrain.water.put(terrain.cellAt(0.25, 0.25).?, terrain.WaterKind.lava.storeShallow());
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.fresh(area);
@@ -426,7 +445,7 @@ test "lava contact hurts before ignition and only burning follows the hero onto 
 test "wading in fungal soup splashes and leaves the hero unharmed" {
     var map = world_file.World{ .start = .{ .x = 0.25, .z = 0.25 } };
     defer map.deinit();
-    @memset(&map.terrain.water, terrain.WaterKind.fungal_soup.storeShallow());
+    map.fill(.water, terrain.WaterKind.fungal_soup.storeShallow());
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.fresh(area);
@@ -435,7 +454,7 @@ test "wading in fungal soup splashes and leaves the hero unharmed" {
     var splashed = false;
     for (0..ticksOf(0.5)) |_| {
         advance(&g, 1, .{ .move = v(1, 0, 0) }, area);
-        for (&g.fx.particles) |*p| splashed = splashed or (p.life > 0 and p.kind == .soup_splash);
+        splashed = splashed or game_fixture.particles(&g.fx, .soup_splash) > 0;
     }
     try std.testing.expectEqual(terrain.WaterKind.fungal_soup, area.wadingAt(g.pos).?.kind);
     try std.testing.expect(splashed);
@@ -447,10 +466,11 @@ test "wading in fungal soup splashes and leaves the hero unharmed" {
 test "walking into shallows splashes and only murkwater builds poison" {
     var map = world_file.World{ .start = .{ .x = -1.7, .z = 0.25 } };
     defer map.deinit();
-    for (&map.terrain.water, 0..) |*water, c| {
+    var painted = map.cells();
+    while (painted.next()) |c| {
         const x, const z = terrain.center(c);
         if (@abs(z) > 1 or @abs(x) >= 1.5) continue;
-        water.* = (if (x < 0) terrain.WaterKind.clear else terrain.WaterKind.murkwater).storeShallow();
+        map.terrain.water.put(c, (if (x < 0) terrain.WaterKind.clear else terrain.WaterKind.murkwater).storeShallow());
     }
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -460,18 +480,14 @@ test "walking into shallows splashes and only murkwater builds poison" {
     advance(&g, ticksOf(0.15), east, area);
     try std.testing.expectApproxEqAbs(-terrain.shallow_depth, g.pos.y, 0.0001);
     try std.testing.expectEqual(@as(f32, 0), g.traveler.ailments.poison.buildup.fraction);
-    var clear_splash = false;
-    for (&g.fx.particles) |*p| clear_splash = clear_splash or (p.life > 0 and p.kind == .splash);
-    try std.testing.expect(clear_splash);
+    try std.testing.expect(game_fixture.particles(&g.fx, .splash) > 0);
     var clear_ripple = false;
     for (&g.fx.ripples) |*r| clear_ripple = clear_ripple or (r.life > 0 and @abs(r.pos.y - arena.floor_y) < 0.01);
     try std.testing.expect(clear_ripple);
 
     advance(&g, ticksOf(0.4), east, area);
     try std.testing.expectEqual(terrain.WaterKind.murkwater, area.wadingAt(g.pos).?.kind);
-    var murk_splash = false;
-    for (&g.fx.particles) |*p| murk_splash = murk_splash or (p.life > 0 and p.kind == .murk_splash);
-    try std.testing.expect(murk_splash);
+    try std.testing.expect(game_fixture.particles(&g.fx, .murk_splash) > 0);
     advance(&g, ticksOf(1), .{}, area);
     try std.testing.expect(g.traveler.ailments.poison.buildup.fraction >= ailment_model.murkwater_buildup_per_second);
     try std.testing.expect(!g.poisoned());

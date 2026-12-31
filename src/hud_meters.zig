@@ -115,7 +115,8 @@ pub const BossMeter = struct {
     slot: ?usize = null,
 
     pub fn update(m: *BossMeter, g: *const sim.Game) f32 {
-        if (g.state == .playing) for (&g.foes, 0..) |*f, i| {
+        if (m.reveal.stale(g)) m.slot = null;
+        if (g.state == .playing) for (g.foes, 0..) |*f, i| {
             if (f.hp == 0 or f.state == .idle or f.state == .returning or !f.tune().boss) continue;
             if (f.tune().gait != .anchored and calc.distXZ(g.pos, f.pos) > @import("foe_ai.zig").leash_radius) continue;
             if (m.slot != i) m.chip = .{};

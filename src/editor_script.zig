@@ -121,7 +121,7 @@ pub const Workspace = struct {
         if (s.preview) |*rt| {
             var preview = frame;
             preview.menu = frame.menu.editorList();
-            dialogue.update(rt, &w.script, s.library(), preview, size, dt, true);
+            dialogue.update(rt, w, s.library(), preview, size, dt, null);
             if (!rt.active and rt.fade == 0) s.preview = null;
             return .none;
         }
@@ -169,7 +169,7 @@ pub const Workspace = struct {
         if (s.picker) |pick| {
             if (pick.searchable()) {
                 const before = s.query.text.now.bytes;
-                _ = s.query.update(editor_input.Modifiers.sample().shortcutCtrl());
+                s.query.updateFilter();
                 if (!std.mem.eql(u8, before.constSlice(), s.query.value())) s.pick_focus = null;
             }
             const editing = pick.searchable() and s.query.value().len != 0;
@@ -627,6 +627,29 @@ fn setTrigger(w: *const World, rule: *script.Trigger, pick: script_command.Pick,
         .delay => rule.actions.values.slice()[pick.index].seconds = @intCast(value),
         inline else => |kind| script_command.PickKind.onOtherPage(kind, .triggers),
     }
+}
+
+test "dialogue preview runs line triggers before choosing a response and resets its flags" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    e.map = try @import("map_format.zig").parse(
+        \\version: 9
+        \\dialog_line: {"id":1,"choices":[{"conditions":[{"kind":"flag_on","target":1}],"next":2}]}
+        \\dialog_line: {"id":2,"dialog":1}
+        \\trigger: {"id":1,"event":"line_shown","line":1,"actions":[{"kind":"wait","seconds":1},{"kind":"set_flag","target":1}]}
+        \\script_flag: {"id":1}
+    );
+    var looks = Looks{};
+    var s = Workspace{};
+    s.show(&e);
+    try s.apply(&e, .preview);
+    _ = try s.update(&e, &looks, .{}, hud.View.reference, 0);
+    try std.testing.expectEqual(0, s.preview.?.options(&e.map.script).len);
+    _ = try s.update(&e, &looks, .{ .menu = .{ .confirm = true } }, hud.View.reference, 1);
+    try std.testing.expectEqual(2, s.preview.?.shown);
+    try s.apply(&e, .preview);
+    try std.testing.expectEqual(0, s.preview.?.options(&e.map.script).len);
+    try std.testing.expect(!e.dirty());
 }
 
 test "reselecting a script kind preserves its settings" {

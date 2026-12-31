@@ -39,6 +39,7 @@ const reloadFixture = shot_scene.reloadFixture;
 const sceneTile = shot_scene.sceneTile;
 const captureSceneAt = shot_scene.captureSceneAt;
 const saveScene = shot_scene.saveScene;
+const saveSceneAt = shot_scene.saveSceneAt;
 const Looks = wardrobe.Looks;
 const EditorSession = @import("editor_session.zig").Session;
 const playing = play_view.playing;
@@ -47,9 +48,10 @@ const pond_spot = rl.Vector3.init(1.5, 0, -3.2);
 
 pub fn paintCoverBlocks(map: *world.World) void {
     const covers = std.enums.values(arena.terrain.Cover);
-    for (&map.terrain.cover, 0..) |*cover, c| {
+    var painted = map.cells();
+    while (painted.next()) |c| {
         const at = arena.terrain.center(c);
-        cover.* = covers[@intFromFloat(@mod(@floor(at[0] / 1.5) + 3 * @floor(at[1]), @as(f32, @floatFromInt(covers.len))))];
+        map.terrain.cover.put(c, covers[@intFromFloat(@mod(@floor(at[0] / 1.5) + 3 * @floor(at[1]), @as(f32, @floatFromInt(covers.len))))]);
     }
 }
 
@@ -80,11 +82,12 @@ pub fn captureGroundExamples(renderer: *lighting.Renderer, viewer: *Viewer, font
     }) |example| {
         var map = world.World{};
         defer map.deinit();
-        for (&map.terrain.cover, 0..) |*cover, c| {
+        var painted = map.cells();
+        while (painted.next()) |c| {
             const at = arena.terrain.center(c);
             const offset = @abs(at[1] - 1.25 * @sin(at[0] * 0.58) - 0.22 * at[0]);
-            cover.* = if (offset < 0.85) example.path else if (offset < 1.65) example.shoulder else example.base;
-            if (cover.* == example.path) map.terrain.border[c] = example.border;
+            map.terrain.cover.put(c, if (offset < 0.85) example.path else if (offset < 1.65) example.shoulder else example.base);
+            if (map.terrain.cover.at(c) == example.path) map.terrain.border.put(c, example.border);
         }
         try renderer.loadMap(&map, area);
         var g = sim.Game.fresh(area);
@@ -106,8 +109,9 @@ pub fn captureGroundExamples(renderer: *lighting.Renderer, viewer: *Viewer, font
                 try session.shootFixture(renderer, viewer, font, area, folder ++ "/terrain-brush.png");
             }
             for (arena.terrain.Border.paintable) |border| {
-                for (&map.terrain.border, &map.terrain.cover) |*edge, cover| {
-                    if (cover == example.path) edge.* = border;
+                var bordered = map.cells();
+                while (bordered.next()) |c| {
+                    if (map.terrain.cover.at(c) == example.path) map.terrain.border.put(c, border);
                 }
                 try renderer.loadMap(&map, area);
                 try saveScene(renderer, &g, camera, looks, area, try std.fmt.bufPrint(&filename, folder ++ "/border-{s}.png", .{@tagName(border)}));
@@ -129,7 +133,7 @@ fn captureCavern(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
     while (cells.next()) |cell| {
         const x, const z = arena.terrain.center(cell);
         if (x < 2.5 or z > 4 + @sin(x)) continue;
-        map.terrain.water[cell] = arena.terrain.WaterKind.clear.storeShallow();
+        map.terrain.water.put(cell, arena.terrain.WaterKind.clear.storeShallow());
     }
     const chest = try map.add(.{ .kind = .chest, .x = -4, .z = 1, .loot = .{ .counts = .{ .bow = 1, .arrows = 12, .cracked_fragment = 3 } } });
     const pickup = try map.add(.{ .kind = .cracked_fragment, .x = -2, .z = 1, .loot = .one(.sword) });
@@ -192,8 +196,8 @@ fn captureFungalDirt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
         const x, const z = arena.terrain.center(c);
         const edge = x + 0.9 * @sin(z * 1.2) + 0.4 * @sin(x + z * 2);
         if (edge * edge + z * z > 51) continue;
-        map.terrain.cover[c] = if (edge < 0) .fungal_dirt else .dark_fungal_dirt;
-        map.terrain.border[c] = .natural;
+        map.terrain.cover.put(c, if (edge < 0) .fungal_dirt else .dark_fungal_dirt);
+        map.terrain.border.put(c, .natural);
     }
     defer reloadFixture(renderer, area);
     var g = try sceneOn(renderer, &map, area, true);
@@ -220,7 +224,7 @@ fn captureTerraceCorners(renderer: *lighting.Renderer, looks: Looks, area: *aren
     while (cells.next()) |c| {
         const x, const z = terrain.center(c);
         if (x < 0 or x > 2.5 or @abs(z) > 2.5) continue;
-        map.terrain.levels[c] = if (z < 0) 1 else if (x < 1.5 or z > 1) 2 else 0;
+        map.terrain.levels.put(c, if (z < 0) 1 else if (x < 1.5 or z > 1) 2 else 0);
     }
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
@@ -236,13 +240,14 @@ fn captureCliffRims(renderer: *lighting.Renderer, looks: Looks, area: *arena.Are
     defer map.deinit();
     const covers = std.enums.values(terrain.Cover);
     const width = 4;
-    for (&map.terrain.cover, &map.terrain.levels, 0..) |*cover, *level, c| {
+    var painted = map.cells();
+    while (painted.next()) |c| {
         const x, const z = terrain.center(c);
         const column = @divFloor(x + width * calc.number(covers.len) / 2, width);
         if (column < 0 or column >= calc.number(covers.len)) continue;
-        cover.* = covers[@intFromFloat(column)];
+        map.terrain.cover.put(c, covers[@intFromFloat(column)]);
         const local = x + width * calc.number(covers.len) / 2 - column * width;
-        level.* = if (z < 0.8 * @sin(local * 1.6)) 1 else 0;
+        map.terrain.levels.put(c, if (z < 0.8 * @sin(local * 1.6)) 1 else 0);
     }
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
@@ -260,11 +265,15 @@ fn captureRelief(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
     const terrain = arena.terrain;
     var map = world.World{};
     defer map.deinit();
-    for (&map.terrain.relief, 0..) |*relief, c| {
+    var painted = map.cells();
+    while (painted.next()) |c| {
         const x, const z = terrain.center(c);
-        relief.* = if (z < 0) (if (x < 0) .natural else .smooth) else if (x < 0) .rolling else .rumpled;
+        map.terrain.relief.put(c, if (z < 0) (if (x < 0) .natural else .smooth) else if (x < 0) .rolling else .rumpled);
     }
-    for (&map.terrain.cover, 0..) |*cover, c| cover.* = if (@abs(terrain.center(c)[1]) < 3.4) .loam else .light_grass;
+    painted = map.cells();
+    while (painted.next()) |c| {
+        map.terrain.cover.put(c, if (@abs(terrain.center(c)[1]) < 3.4) .loam else .light_grass);
+    }
     for ([_][2]f32{ .{ -4, -4 }, .{ 4, -4 }, .{ -4, 4 }, .{ 4, 4 } }, 0..) |at, seed| {
         _ = try map.add(.{ .kind = .pier, .x = at[0], .z = at[1], .seed = @intCast(seed), .shape = .{ .w = 0.5, .d = 0.5, .top = 2 } });
         _ = try map.add(.{ .kind = .boulder, .x = at[0] + 1.6, .z = at[1] - 1, .seed = @intCast(seed) });
@@ -351,8 +360,9 @@ pub fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     {
         var rise = world.World{};
         defer rise.deinit();
-        for (&rise.terrain.levels, 0..) |*level, c| {
-            if (arena.terrain.center(c)[0] < 0) level.* = 1;
+        var painted = rise.cells();
+        while (painted.next()) |c| {
+            if (arena.terrain.center(c)[0] < 0) rise.terrain.levels.put(c, 1);
         }
         _ = try rise.add(.{ .kind = .ramp, .x = 1.5, .z = 0, .shape = .{ .w = 1.5, .d = 1.5 } });
         rise.start = .{ .x = 2, .z = 3 };
@@ -369,7 +379,7 @@ pub fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     try capture(renderer, font, &g, vision.midnight, play, "terrain-water-night.png", area);
     try shot_scene.stockPond(&g, area);
     try capture(renderer, font, &g, vision.early_afternoon, play, "fish.png", area);
-    g.schools = .{};
+    g.schools.clear();
     inline for (.{ .{ .moderate, "weather-rain.png" }, .{ .clearing, "weather-sun.png" }, .{ .birds, "weather-birds.png" } }) |study| {
         g.weather = .{ .phase = study[0], .age = 5, .duration = 10, .seed = shot_scene.weather_seed, .anchor = g.pos };
         try capture(renderer, font, &g, vision.early_afternoon, play, study[1], area);
@@ -402,8 +412,11 @@ pub fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     defer shore.deinit();
     shot_scene.restage(&g, try sceneOn(renderer, &shore, area, false));
     try capture(renderer, font, &g, vision.early_afternoon, play, "terrain-inlet.png", area);
-    for (&shore.terrain.levels) |*level| level.* = -level.*;
-    @memset(&shore.terrain.water, arena.terrain.dry);
+    var painted = shore.cells();
+    while (painted.next()) |c| {
+        shore.terrain.levels.put(c, -shore.terrain.levels.at(c));
+    }
+    shore.fill(.water, arena.terrain.dry);
     shore.start = .{ .x = -2.25, .z = -1.25 };
     shot_scene.restage(&g, try sceneOn(renderer, &shore, area, false));
     try capture(renderer, font, &g, vision.early_afternoon, play, "terrain-headland.png", area);
@@ -421,7 +434,7 @@ fn captureCentipedeShallows(renderer: *lighting.Renderer, looks: Looks, area: *a
         defer map.deinit();
         _ = try map.add(.{ .kind = .twinned_centipede, .x = 0, .z = 0 });
         var cells = terrain.Window.around(0, 0, 5, 5).cells();
-        while (cells.next()) |cell| map.terrain.water[cell] = kind.storeShallow();
+        while (cells.next()) |cell| map.terrain.water.put(cell, kind.storeShallow());
         try renderer.loadMap(&map, area);
         var g = sim.Game.fresh(area);
         defer g.deinit();
@@ -447,10 +460,11 @@ fn captureShallows(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, ar
     const terrain = arena.terrain;
     var map = world.World{ .start = .{ .x = -3.2, .z = 0.25 } };
     defer map.deinit();
-    for (&map.terrain.water, 0..) |*water, c| {
+    var painted = map.cells();
+    while (painted.next()) |c| {
         const x, const z = terrain.center(c);
         if (@abs(z) > (if (@abs(x) > 2.5) @as(f32, 0.75) else 1.75) or @abs(x) > 3) continue;
-        water.* = (if (x < 0) terrain.WaterKind.clear else terrain.WaterKind.murkwater).storeShallow();
+        map.terrain.water.put(c, (if (x < 0) terrain.WaterKind.clear else terrain.WaterKind.murkwater).storeShallow());
     }
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
@@ -475,14 +489,15 @@ fn saveWake(renderer: *lighting.Renderer, g: *const sim.Game, looks: Looks, area
 fn steppedLiquid(kind: arena.terrain.WaterKind) world.World {
     const terrain = arena.terrain;
     var map = world.World{ .start = .{ .x = -4.25, .z = 2.75 } };
-    for (&map.terrain.levels, &map.terrain.water, 0..) |*level, *water, c| {
+    var painted = map.cells();
+    while (painted.next()) |c| {
         const x, const z = terrain.center(c);
-        if (x > 3.5 and @abs(z) < 3) level.* = 1;
+        if (x > 3.5 and @abs(z) < 3) map.terrain.levels.put(c, 1);
         if (@abs(z) > 1.5 or x < -3 or x > 5) continue;
         if (x > -0.5 and x < 2) {
-            level.* = -1;
-            water.* = kind.store(0);
-        } else water.* = kind.storeShallow();
+            map.terrain.levels.put(c, -1);
+            map.terrain.water.put(c, kind.store(0));
+        } else map.terrain.water.put(c, kind.storeShallow());
     }
     return map;
 }
@@ -508,7 +523,7 @@ pub fn captureLiquidLooks(renderer: *lighting.Renderer, looks: Looks, area: *are
         for (studies, 0..) |study, column| {
             var edited = looks;
             enum_fields.at(&edited.liquids, kind).* = study;
-            try sceneTile(&sheet, studies.len * row + column, renderer, &g, lookFrom(v(-1.5, 10, 10), v(1, -0.2, 0), 7.6), vision.noon, 0, edited, area);
+            try sceneTile(&sheet, studies.len * row + column, renderer, &g, lookFrom(v(-1.5, 10, 10), v(1, -0.2, 0), 7.6), vision.noon, g.time, edited, area);
         }
     }
     try sheet.save(folder ++ "/liquid-looks.png");
@@ -522,8 +537,8 @@ fn captureShallowEdges(renderer: *lighting.Renderer, looks: Looks, area: *arena.
         var g = try sceneOn(renderer, &map, area, true);
         defer g.deinit();
         g.time = 7.3;
-        try saveScene(renderer, &g, lookFrom(v(-1.5, 10, 10), v(0.5, -0.5, 0), 7), looks, area, folder ++ name ++ ".png");
-        try saveScene(renderer, &g, lookFrom(v(-3, 9, 7), v(3.5, 1.2, 0), 4), looks, area, folder ++ name ++ "-ledge.png");
+        try saveSceneAt(renderer, &g, lookFrom(v(-1.5, 10, 10), v(0.5, -0.5, 0), 7), vision.noon, g.time, looks, area, folder ++ name ++ ".png");
+        try saveSceneAt(renderer, &g, lookFrom(v(-3, 9, 7), v(3.5, 1.2, 0), 4), vision.noon, g.time, looks, area, folder ++ name ++ "-ledge.png");
     }
 }
 
@@ -622,12 +637,12 @@ fn captureFungalSoup(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
     var cells = terrain.Window.around(0, 0, 12, 10).cells();
     while (cells.next()) |c| {
         const x, const z = terrain.center(c);
-        map.terrain.cover[c] = if (x + 0.9 * @sin(z * 1.2) < 0) .fungal_dirt else .dark_fungal_dirt;
-        map.terrain.border[c] = .natural;
+        map.terrain.cover.put(c, if (x + 0.9 * @sin(z * 1.2) < 0) .fungal_dirt else .dark_fungal_dirt);
+        map.terrain.border.put(c, .natural);
         if (@abs(x + 3) < 2 and @abs(z) < 2) {
-            map.terrain.levels[c] = -1;
-            map.terrain.water[c] = soup.store(0);
-        } else if (@abs(x - 2.5) < 2.3 - 0.5 * @sin(z * 1.7) and @abs(z) < 2.6) map.terrain.water[c] = soup.storeShallow();
+            map.terrain.levels.put(c, -1);
+            map.terrain.water.put(c, soup.store(0));
+        } else if (@abs(x - 2.5) < 2.3 - 0.5 * @sin(z * 1.7) and @abs(z) < 2.6) map.terrain.water.put(c, soup.storeShallow());
     }
     defer reloadFixture(renderer, area);
     var g = try sceneOn(renderer, &map, area, true);
@@ -816,7 +831,7 @@ pub fn captureFoliage(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
         g.time = moment.time;
         g.pos = moment.at;
         if (moment.walk) |walk| {
-            renderer.tracks = .{};
+            renderer.tracks.reset();
             g.face = v(1, 0, 0);
             const frames: usize = @intFromFloat(@round(moment.time / frame_dt));
             for (0..frames + 1) |frame| {

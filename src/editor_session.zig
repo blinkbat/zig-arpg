@@ -17,6 +17,7 @@ const capture_image = @import("capture.zig");
 const world = @import("world.zig");
 const map_files = @import("map_files.zig");
 const arena = @import("arena.zig");
+const Chunks = @import("grove_chunks.zig").Chunks;
 const editor = @import("editor.zig");
 const editor_tool = @import("editor_tool.zig");
 const editor_input = @import("editor_input.zig");
@@ -191,9 +192,7 @@ test "a failed edit drops the gesture and keeps the unsaved map open to save" {
     const id = try e.map.add(.{ .kind = .rock, .x = 2, .z = 3 });
     e.select(id, false);
     try e.beginGesture();
-    e.dragSelection(4, 0, {}, struct {
-        fn skip(_: void, _: *const editor.Editor, _: usize, _: *const placement.Placement) void {}
-    }.skip);
+    e.dragSelection(4, 0);
     try std.testing.expect(e.map.get(id).?.x != 2);
 
     try std.testing.expect(!session.survive(error.OutOfMemory));
@@ -275,6 +274,7 @@ test "editor fight can start with every placeable enemy including bosses" {
         try area.loadPlayable(&fight.map, null);
         var g = sim.Game{};
         defer g.deinit();
+        g.holdFoes(0);
         fight.reset(&g, area);
         try std.testing.expectEqual(kind, g.foes[0].kind);
         try std.testing.expect(g.foes[0].state == .chase and g.foes[0].hp > 0);
@@ -305,12 +305,12 @@ test "editor fight retries a lone foe and returns to the same preview, selection
     const e = &s.editor;
     const id = try e.place(.{ .kind = .pib, .x = 4, .z = 0, .ai = .idle_neutral, .spawn_time = .night, .seed = 73 });
     e.select(id, false);
-    var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(&e.map, s.draft.generators, &.{}));
+    var renderer = editor_view.testRenderer(try Chunks.generate(&e.map, s.draft.generators, &.{}));
     defer renderer.grove.deinit();
     try s.view.adopt(e, &renderer, area);
     const size = rl.Vector2.init(1280, 720);
     const orbit = e.orbit;
-    const editor_scenery = renderer.grove.world.placements.items.ptr;
+    const editor_scenery = renderer.grove.source;
     const editor_cuts = area.cuts().*;
     for ([_]foe_kind.Kind{ .fire_imp, .pib }) |kind| {
         const isolated = kind == .fire_imp;
@@ -341,8 +341,7 @@ test "editor fight retries a lone foe and returns to the same preview, selection
         try std.testing.expect(!s.travel.busy());
         _ = try s.update(&renderer, undefined, undefined, undefined, size, 0, .{ .menu = .{ .pause = true } }, undefined, area);
         try std.testing.expect(s.fight == null and s.playtest == null and s.look.isolated == isolated);
-        try std.testing.expectEqual(editor_scenery, renderer.grove.world.placements.items.ptr);
-        try std.testing.expectEqual(e.map.placements.items.len, renderer.grove.world.placements.items.len);
+        try std.testing.expectEqual(editor_scenery, renderer.grove.source);
         try std.testing.expect(std.meta.eql(editor_cuts, area.cuts().*));
         try std.testing.expect(e.selected(id) and e.map.get(id).?.spawn_time == .night);
         try std.testing.expectEqual(orbit, e.orbit);
@@ -358,7 +357,7 @@ test "F5 refuses water, starts on edited ground, and Esc restores the editor and
     defer session.deinit();
     const e = &session.editor;
     e.reset(try map_bundle.loadBundled(map_bundle.terrain_fixture), map_bundle.terrain_fixture);
-    var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(&e.map, session.draft.generators, &.{}));
+    var renderer = editor_view.testRenderer(try Chunks.generate(&e.map, session.draft.generators, &.{}));
     defer renderer.grove.deinit();
     try session.view.adopt(e, &renderer, area);
     const id = e.map.placements.items[0].id;
@@ -419,7 +418,7 @@ test "F5 flushes a pending bake and Esc preserves the selected edit" {
     var session = Session.init(null);
     defer session.deinit();
     const e = &session.editor;
-    var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(&e.map, .{}, &.{}));
+    var renderer = editor_view.testRenderer(try Chunks.generate(&e.map, .{}, &.{}));
     defer renderer.grove.deinit();
     try session.view.adopt(e, &renderer, area);
     const id = try e.place(.{ .kind = .brazier, .x = 5, .z = 3 });
@@ -444,11 +443,11 @@ test "Esc from a playtest cave restores the editor's grove and selection" {
     var session = Session.init(tmp.dir);
     defer session.deinit();
     const source = &session.editor.map;
-    const id = try source.add(.{ .kind = .chest, .x = 4, .z = 0 });
+    const id = try source.add(.{ .kind = .crate, .x = 4, .z = 0 });
     session.editor.select(id, false);
     const name = map_bundle.fixtureName("editor_cave");
     try session.editor.store.save(&.{ .climate = .cave, .floor_w = 16 }, name);
-    var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(source, .{}, &.{}));
+    var renderer = editor_view.testRenderer(try Chunks.generate(source, .{}, &.{}));
     defer renderer.grove.deinit();
     try session.view.adopt(&session.editor, &renderer, area);
     session.startPlaytest(&renderer, area);
@@ -465,11 +464,11 @@ test "Esc from a playtest cave restores the editor's grove and selection" {
     session.travel.begin(g);
     for (0..2) |_| _ = session.travel.step(g, 1, editor_view.day_phase, source, "", session.editor.store, &renderer, area);
     try std.testing.expect(area.underground());
-    try std.testing.expectEqual(@as(usize, 0), renderer.grove.world.placements.items.len);
+    try std.testing.expectEqual(@as(usize, 0), renderer.grove.source.count());
     try session.endPlaytest(&renderer, 0, area);
     try std.testing.expect(!area.underground());
     try std.testing.expect(session.playtest == null and session.editor.selected(id));
-    try std.testing.expectEqual(id, renderer.grove.world.placements.items[0].id);
+    try std.testing.expectEqual(id, renderer.grove.source.picks(.of(4, 0))[0].id);
 }
 
 test "go to placement uses the live draft, protects edits and opens the matching saved chest" {
@@ -566,8 +565,8 @@ test "open and new protect pending map edits while keeping look edits in the dra
     try std.testing.expect(session.editor.dirty() and session.editor.map.floor_w == 30);
     const terrain = arena.terrain;
     const pond = terrain.cellAt(11.75, 0.25).?;
-    session.editor.map.terrain.levels[pond] = -1;
-    session.editor.map.terrain.water[pond] = 0;
+    session.editor.map.terrain.levels.put(pond, -1);
+    session.editor.map.terrain.water.put(pond, 0);
     _ = try session.handle(.{ .save = .{ .then = .open } }, c, area);
     const save_as = session.panel.prompt.?.new.save_as.?;
     try std.testing.expect(save_as.then.? == .open);
@@ -576,17 +575,17 @@ test "open and new protect pending map edits while keeping look edits in the dra
     try std.testing.expect(session.editor.dirty() and session.panel.prompt == null);
     try std.testing.expectEqual(@as(usize, 0), session.editor.name.len);
     try std.testing.expectEqual(@as(f32, 30), session.editor.map.floor_w);
-    try std.testing.expectEqual(@as(i8, 0), session.editor.map.terrain.water[pond]);
+    try std.testing.expectEqual(@as(i8, 0), session.editor.map.terrain.water.at(pond));
     _ = try session.handle(.{ .save = .{ .then = save_as.then, .copy = .{ .name = map_names.boundedName(map_bundle.fixtureName("before_open")), .w = 24, .d = 26 } } }, c, area);
     try std.testing.expect(!session.editor.dirty() and session.panel.prompt.? == .open);
     try std.testing.expect(!std.meta.eql(saved, session.draft));
     var written = try session.editor.store.load(map_bundle.fixtureName("before_open"));
     defer written.deinit();
     try std.testing.expectEqual(@as(f32, 24), written.floor_w);
-    try std.testing.expectEqual(terrain.dry, written.terrain.water[pond]);
+    try std.testing.expectEqual(terrain.dry, written.terrain.water.at(pond));
     _ = try session.editor.undo();
     try std.testing.expectEqual(@as(f32, 30), session.editor.map.floor_w);
-    try std.testing.expectEqual(@as(i8, 0), session.editor.map.terrain.water[pond]);
+    try std.testing.expectEqual(@as(i8, 0), session.editor.map.terrain.water.at(pond));
 }
 
 const Fight = struct {
@@ -595,11 +594,12 @@ const Fight = struct {
     map: world.World = .{ .floor_w = width, .floor_d = width, .start = .{ .z = distance, .yaw = 180 } },
     parked: ?Parked = null,
 
-    const Parked = struct { grove: @import("grove.zig").Mesh, cuts: wardrobe.Cuts };
+    const Parked = struct { grove: Chunks, cuts: wardrobe.Cuts };
 
-    fn park(fight: *Fight, renderer: *lighting.Renderer, area: *const arena.Arena) void {
+    fn park(fight: *Fight, renderer: *lighting.Renderer, area: *const arena.Arena) !void {
+        const bare = try Chunks.empty(renderer.grove.source.recipes);
         fight.parked = .{ .grove = renderer.grove, .cuts = area.cuts().* };
-        renderer.grove = .{ .recipes = renderer.grove.recipes, .cuts = .{}, .world = .{} };
+        renderer.grove = bare;
     }
 
     fn unpark(fight: *Fight, renderer: *lighting.Renderer, area: *arena.Arena) void {
@@ -723,6 +723,11 @@ pub const Session = struct {
         s.deinit();
     }
 
+    pub fn enterFixture(s: *Session, map: *const world.World, name: []const u8, renderer: *lighting.Renderer, saved: Looks, area: *arena.Arena) !void {
+        try renderer.loadMap(map, area);
+        try s.enter(map, name, renderer, saved, area, false);
+    }
+
     pub fn enter(s: *Session, map: *const world.World, name: []const u8, renderer: *lighting.Renderer, saved: Looks, area: *arena.Arena, from_cave: bool) !void {
         s.tip_pointer = null;
         const rebuild = from_cave or s.started;
@@ -835,7 +840,6 @@ pub const Session = struct {
             return s.editor.say("Can't playtest: {s}", .{@errorName(err)});
         };
         renderer.resetMapEffects();
-        renderer.adoptTerrain(&s.editor.map);
         area.applyTrunks(s.draft.generators);
         s.look.setIsolated(false);
         s.beginRun(renderer);
@@ -863,7 +867,7 @@ pub const Session = struct {
         else
             try Fight.create(kind, s.editor.firstPlacement());
         errdefer fight.destroy();
-        fight.park(renderer, area);
+        try fight.park(renderer, area);
         errdefer fight.unpark(renderer, area);
         _ = try lighting.Renderer.loadPlayableMap(renderer, &fight.map, .{ .recipes = s.draft.generators }, area);
         s.fight = fight;
@@ -874,7 +878,7 @@ pub const Session = struct {
     fn resetFight(s: *Session, renderer: *lighting.Renderer, area: *arena.Arena) void {
         s.beginRun(renderer);
         s.fight.?.reset(&s.playtest.?, area);
-        renderer.tracks = .{};
+        renderer.tracks.reset();
     }
 
     fn endPlaytest(s: *Session, renderer: *lighting.Renderer, dt: f32, area: *arena.Arena) !void {
@@ -975,7 +979,7 @@ pub const Session = struct {
                 try s.endPlaytest(renderer, dt, area);
                 return false;
             }
-            if (frame.restart and g.state == .dead) {
+            if (frame.restart and g.canRise()) {
                 if (s.fight != null) {
                     s.resetFight(renderer, area);
                     return false;
@@ -984,8 +988,7 @@ pub const Session = struct {
                 s.driver = .{};
                 return false;
             }
-            s.travel.run(&s.driver, g, &s.playtest_phase, dt, frame.input, frame.advance, root, area);
-            if (g.atCrystal()) renderer.tracks = .{};
+            if (s.travel.run(&s.driver, g, &s.playtest_phase, dt, frame.input, frame.advance, root, area) == .renewed) renderer.tracks.reset();
             return false;
         }
         s.editor.fadeMessage(dt);
@@ -1169,8 +1172,8 @@ pub const Session = struct {
             .menu, .favorite_menu, .item => .menu,
             else => .hidden,
         };
-        if (s.soundDesk() != null) return .script;
-        if (s.portraits.open) return if (s.portraits.modal() == null) .script else .hidden;
+        if (s.soundDesk()) |desk| return if (desk.typing == null and desk.modal == null) .script else .hidden;
+        if (s.portraits.open) return if (s.portraits.modal() == null and !s.portraits.finding) .script else .hidden;
         if (!s.script.open) return .map;
         if (s.script.edit != null) return .hidden;
         return switch (s.script.modal() orelse return .script) {
@@ -1233,6 +1236,21 @@ pub const Session = struct {
         s.panel.openPrompt(.leave);
         try std.testing.expect(s.tipLayer(false) == .hidden);
         s.panel.deinit();
+        s.portraits.open = true;
+        try std.testing.expect(s.tipLayer(false) == .script);
+        s.portraits.finding = true;
+        try std.testing.expect(s.tipLayer(false) == .hidden);
+        s.portraits.open = false;
+        s.studio = try @import("editor_sounds.zig").Desk.create(&s.sounds);
+        const desk = s.studio.?;
+        desk.open = true;
+        try std.testing.expect(s.tipLayer(false) == .script);
+        desk.typing = .library_search;
+        try std.testing.expect(s.tipLayer(false) == .hidden);
+        desk.typing = null;
+        desk.modal = .copy;
+        try std.testing.expect(s.tipLayer(false) == .hidden);
+        desk.open = false;
         s.script.open = true;
         try std.testing.expect(s.tipLayer(false) == .script);
         s.script.picker = .{ .kind = .event };

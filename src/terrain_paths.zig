@@ -1,5 +1,10 @@
 const std = @import("std");
 const terrain = @import("terrain.zig");
+const terrain_grid = @import("terrain_grid.zig");
+const map_bundle = @import("map_bundle.zig");
+const map_format = @import("map_format.zig");
+const arena = @import("arena.zig");
+const foe_ai = @import("foe_ai.zig");
 
 const coords = lattice.coords;
 const cellAt = lattice.cellAt;
@@ -8,15 +13,16 @@ const stride_reach = terrain.stride_reach;
 const onFloor = terrain.onFloor;
 const neighbor = terrain.neighbor;
 const max_ladders = terrain.max_ladders;
-const count = terrain.count;
 const lattice = terrain.lattice;
 const climb_speed = terrain.climb_speed;
 const center = terrain.center;
 const LadderId = terrain.LadderId;
 const Ladder = terrain.Ladder;
 const Ground = terrain.Ground;
-const CellSet = terrain.CellSet;
+const Extent = terrain.Extent;
 const CellId = terrain.CellId;
+const Window = terrain.Window;
+const gpa = std.heap.page_allocator;
 
 pub fn gridDistance(a: usize, b: usize) f32 {
     const p = coords(a);
@@ -26,21 +32,85 @@ pub fn gridDistance(a: usize, b: usize) f32 {
     return @max(di, dj) + (std.math.sqrt2 - 1) * @min(di, dj);
 }
 
+// How far from its goal a foe's shortest route goes on the shipped maps, at worst: under the start map's northern cliffs.
+pub const longest_detour: f32 = 200;
+const detour_cells: usize = @intFromFloat(longest_detour / terrain_grid.cell);
+const chunk_cells = terrain_grid.chunk_cells;
+pub const search_side = std.mem.alignForward(usize, 2 * (detour_cells + chunk_cells), chunk_cells);
+
+pub fn searchArea(g: *const Ground, goal: usize) Extent {
+    return areaOver(searchedFloor(g), goal);
+}
+
+fn areaOver(over: Window, goal: usize) Extent {
+    const at = coords(goal);
+    const across = searchSpan(over.i0, over.i1, at[0]);
+    const down = searchSpan(over.j0, over.j1, at[1]);
+    return .{ .i0 = across[0], .columns = across[1], .j0 = down[0], .rows = down[1] };
+}
+
+pub fn searchHolds(g: *const Ground, area: Extent, goal: usize) bool {
+    if (area.isEmpty()) return false;
+    const at = coords(goal);
+    const wanted = (Window{ .i0 = at[0], .i1 = at[0], .j0 = at[1], .j1 = at[1] }).grow(detour_cells).clip(searchedFloor(g));
+    return std.meta.eql(wanted, wanted.clip(area.window()));
+}
+
+fn searchedFloor(g: *const Ground) Window {
+    return g.floorWindow().grow(1);
+}
+
+fn searchSpan(first: usize, last: usize, at: usize) [2]usize {
+    if (last + 1 - first > search_side) return .{ terrain_grid.windowStart(first, last + 1, at, search_side, chunk_cells), search_side };
+    const start = first / chunk_cells * chunk_cells;
+    return .{ start, std.mem.alignForward(usize, last + 1, chunk_cells) - start };
+}
+
+fn hold(comptime T: type, held: *[]T, count: usize) error{OutOfMemory}!void {
+    if (held.len >= count) return;
+    gpa.free(held.*);
+    held.* = &.{};
+    held.* = try gpa.alloc(T, count);
+}
+
 pub const Paths = struct {
-    dist: [count]f32 = undefined,
-    next: [count]CellId = undefined,
-    via: [count]LadderId = undefined,
-    frontier: std.PriorityQueue(Item, void, Item.order) = .init(std.heap.page_allocator, {}),
-    touched: ?std.ArrayList(CellId) = null,
+    area: Extent = .{},
+    dist: []f32 = &.{},
+    next: []CellId = &.{},
+    via: []LadderId = &.{},
+    frontier: std.PriorityQueue(Item, void, Item.order) = .init(gpa, {}),
+    touched: std.ArrayListUnmanaged(CellId) = .{},
     ground: *const Ground = undefined,
     ladders: bool = false,
     toward: ?usize = null,
     // Cells whose `dist` no later expansion can lower.
-    final: CellSet = .empty,
+    final: std.DynamicBitSetUnmanaged = .{},
+
+    pub fn distance(paths: *const Paths, c: usize) f32 {
+        const n = paths.area.slot(c) orelse return std.math.inf(f32);
+        return paths.dist[n];
+    }
+
+    pub fn after(paths: *const Paths, c: usize) usize {
+        const n = paths.area.slot(c).?;
+        return paths.next[n];
+    }
+
+    pub fn ladderFrom(paths: *const Paths, c: usize) ?usize {
+        const n = paths.area.slot(c) orelse return null;
+        const taken = paths.via[n];
+        return if (taken < 0) null else @intCast(taken);
+    }
+
+    pub fn settled(paths: *const Paths, c: usize) bool {
+        return paths.final.isSet(paths.area.slot(c) orelse return true);
+    }
 
     pub fn deinit(paths: *Paths) void {
         paths.frontier.deinit();
-        if (paths.touched) |*t| t.deinit();
+        paths.touched.deinit(gpa);
+        paths.final.deinit(gpa);
+        inline for (.{ paths.dist, paths.next, paths.via }) |held| gpa.free(held);
     }
 
     const Item = struct {
@@ -88,7 +158,7 @@ pub const Paths = struct {
         paths.toward = target;
         var kept: usize = 0;
         for (paths.frontier.items) |item| {
-            if (item.d > paths.dist[item.c]) continue;
+            if (item.d > paths.distance(item.c)) continue;
             paths.frontier.items[kept] = .{ .c = item.c, .d = item.d, .f = item.d + paths.estimate(item.c) };
             kept += 1;
         }
@@ -97,7 +167,7 @@ pub const Paths = struct {
     }
 
     pub fn open(g: *const Ground, c: usize) bool {
-        return onFloor(c, g.hx, g.hz) and !g.cells[c].flooded() and !g.route_blocked.isSet(c);
+        return onFloor(c, g.hx, g.hz) and !g.cells.at(c).flooded() and !g.route_blocked.isSet(c);
     }
 
     // Route a closed ramp's dry strip via its level open neighbor.
@@ -109,7 +179,7 @@ pub const Paths = struct {
         for (0..grid_moves) |k| {
             const di, const dj = gridMove(k) orelse continue;
             const b = neighbor(c, di, dj) orelse continue;
-            if (!open(g, b) or @abs(g.cells[b].at(b, p[0], p[2]) - p[1]) > stride_reach) continue;
+            if (!open(g, b) or @abs(g.cells.at(b).at(b, p[0], p[2]) - p[1]) > stride_reach) continue;
             const m = center(b);
             const d = (m[0] - p[0]) * (m[0] - p[0]) + (m[1] - p[2]) * (m[1] - p[2]);
             if (d < nearest) {
@@ -125,7 +195,7 @@ pub const Paths = struct {
         const mb = center(b);
         const x = (ma[0] + mb[0]) / 2;
         const z = (ma[1] + mb[1]) / 2;
-        return g.cells[b].at(b, x, z) <= g.cells[a].at(a, x, z) + stride_reach;
+        return g.cells.at(b).at(b, x, z) <= g.cells.at(a).at(a, x, z) + stride_reach;
     }
 
     const grid_moves = 9;
@@ -158,8 +228,8 @@ pub const Paths = struct {
     }
 
     fn clearCorner(g: *const Ground, a: usize, b: usize, di: isize, dj: isize) bool {
-        if ((g.corners[a] != 0 and g.bend(a, turnOf(di, dj)) != null) or
-            (g.corners[b] != 0 and g.bend(b, turnOf(-di, -dj)) != null))
+        if ((g.corners.at(a) != 0 and g.bend(a, turnOf(di, dj)) != null) or
+            (g.corners.at(b) != 0 and g.bend(b, turnOf(-di, -dj)) != null))
         {
             const from = g.routePoint(a);
             return g.direct(.{ from[0], g.rise(from[0], from[1]), from[1] }, g.routePoint(b));
@@ -168,26 +238,42 @@ pub const Paths = struct {
     }
 
     pub fn start(paths: *Paths, g: *const Ground, goal: usize, ladders: bool) error{OutOfMemory}!void {
+        try paths.startIn(searchArea(g, goal), g, goal, ladders);
+    }
+
+    pub fn startIn(paths: *Paths, area: Extent, g: *const Ground, goal: usize, ladders: bool) error{OutOfMemory}!void {
+        try paths.clearFor(area);
         paths.ground = g;
         paths.ladders = ladders;
-        if (paths.touched) |*t| {
-            for (t.items) |c| {
-                paths.dist[c] = std.math.inf(f32);
-                paths.via[c] = -1;
-            }
-            t.clearRetainingCapacity();
-        } else {
-            @memset(&paths.dist, std.math.inf(f32));
-            @memset(&paths.via, -1);
-            paths.touched = .init(std.heap.page_allocator);
-        }
-        try paths.touched.?.append(@intCast(goal));
-        paths.dist[goal] = 0;
-        paths.next[goal] = @intCast(goal);
         paths.frontier.clearRetainingCapacity();
         paths.toward = null;
-        paths.final = .empty;
+        paths.final.unsetAll();
+        const root = area.slot(goal) orelse return;
+        try paths.touched.append(gpa, @intCast(goal));
+        paths.dist[root] = 0;
+        paths.next[root] = @intCast(goal);
         try paths.frontier.add(.{ .c = @intCast(goal), .d = 0, .f = 0 });
+    }
+
+    fn clearFor(paths: *Paths, area: Extent) error{OutOfMemory}!void {
+        for (paths.touched.items) |c| {
+            const n = paths.area.slot(c).?;
+            paths.dist[n] = std.math.inf(f32);
+            paths.via[n] = -1;
+        }
+        paths.touched.clearRetainingCapacity();
+        paths.area = .{};
+        const count = area.len();
+        if (paths.final.bit_length < count) {
+            try paths.final.resize(gpa, 0, false);
+            try hold(f32, &paths.dist, count);
+            try hold(CellId, &paths.next, count);
+            try hold(LadderId, &paths.via, count);
+            @memset(paths.dist, std.math.inf(f32));
+            @memset(paths.via, -1);
+            try paths.final.resize(gpa, count, false);
+        }
+        paths.area = area;
     }
 
     pub fn build(paths: *Paths, g: *const Ground, goal: usize, ladders: bool) error{OutOfMemory}!void {
@@ -197,41 +283,41 @@ pub const Paths = struct {
 
     // False on budget exhaustion. The next call resumes here.
     pub fn reach(paths: *Paths, c: usize, spare: ?*usize) error{OutOfMemory}!bool {
-        if (paths.final.isSet(c)) return true;
+        if (paths.settled(c)) return true;
         const top = paths.frontier.peek() orelse return true;
         if (spare) |budget| {
-            if (budget.* == 0 and std.math.isInf(paths.dist[c]) and top.d <= paths.dist[top.c]) return false;
+            if (budget.* == 0 and std.math.isInf(paths.distance(c)) and top.d <= paths.distance(top.c)) return false;
         }
         paths.aim(c);
         if (!try paths.settle(c, spare)) return false;
-        paths.final.set(c);
+        paths.final.set(paths.area.slot(c).?);
         return true;
     }
 
     fn settle(paths: *Paths, until: ?usize, spare: ?*usize) error{OutOfMemory}!bool {
         const g = paths.ground;
         while (paths.frontier.peek()) |top| {
-            if (until) |c| if (top.f >= paths.dist[c]) break;
+            if (until) |c| if (top.f >= paths.distance(c)) break;
             if (spare) |s| if (s.* == 0) return false;
             const item = paths.frontier.remove();
             const b: usize = item.c;
-            if (item.d > paths.dist[b]) continue;
+            if (item.d > paths.distance(b)) continue;
             if (spare) |s| s.* -= 1;
-            paths.final.set(b);
+            paths.final.set(paths.area.slot(b).?);
             if (open(g, b)) {
                 for (0..grid_moves) |k| {
                     const di, const dj = gridMove(k) orelse continue;
                     const a = neighbor(b, di, dj) orelse continue;
-                    if (paths.final.isSet(a) or !open(g, a)) continue;
+                    if (paths.settled(a) or !open(g, a)) continue;
                     const d = item.d + stepCost(di, dj);
-                    if (d >= paths.dist[a] or !canMoveBetween(g, a, b, -di, -dj)) continue;
+                    if (d >= paths.distance(a) or !canMoveBetween(g, a, b, -di, -dj)) continue;
                     try paths.relax(a, b, d, -1);
                 }
             }
             if (!paths.ladders or !g.ladder_cells.isSet(b)) continue;
             for (g.ladders.constSlice(), 0..) |l, n| {
                 const a = rung(g, l, b) orelse continue;
-                if (paths.final.isSet(a)) continue;
+                if (paths.settled(a)) continue;
                 try paths.relax(a, b, item.d + 2 + (l.high - l.low) / climb_speed, @intCast(n));
             }
         }
@@ -239,21 +325,23 @@ pub const Paths = struct {
     }
 
     fn relax(paths: *Paths, a: usize, b: usize, d: f32, via: LadderId) error{OutOfMemory}!void {
-        if (d >= paths.dist[a]) return;
-        if (std.math.isInf(paths.dist[a])) try paths.touched.?.append(@intCast(a));
-        paths.dist[a] = d;
-        paths.next[a] = @intCast(b);
-        paths.via[a] = via;
+        const n = paths.area.slot(a).?;
+        if (d >= paths.dist[n]) return;
+        if (std.math.isInf(paths.dist[n])) try paths.touched.append(gpa, @intCast(a));
+        paths.dist[n] = d;
+        paths.next[n] = @intCast(b);
+        paths.via[n] = via;
         try paths.frontier.add(.{ .c = @intCast(a), .d = d, .f = d + paths.estimate(a) });
     }
 };
 
 pub const Regions = struct {
-    of: [count]CellId = undefined,
-    rank: [count]CellId = undefined,
-    low: [count]CellId = undefined,
-    held: [count]CellId = undefined,
-    calls: [count]Call = undefined,
+    area: Extent = .{},
+    of: []CellId = &.{},
+    rank: []CellId = &.{},
+    low: []CellId = &.{},
+    held: []CellId = &.{},
+    calls: []Call = &.{},
     ladders: bool = false,
     // Grouped into << 32 | from pairs. into_first[r] starts incoming edges for r.
     links: std.ArrayListUnmanaged(u64) = .{},
@@ -263,7 +351,7 @@ pub const Regions = struct {
     walk: ?Walk = null,
 
     const Walk = struct {
-        roots: ?terrain.Window.Cells = null,
+        roots: ?terrain.Window.Each = null,
         top: usize = 0,
         held: usize = 0,
         next_rank: u32 = 1,
@@ -271,7 +359,7 @@ pub const Regions = struct {
         paid: usize = 0,
     };
     const Target = union(enum) { region: CellId, closed: usize };
-    const Call = struct { c: CellId, edge: u8, exits: Exits = undefined };
+    const Call = struct { c: CellId, edge: u16, exits: Exits = undefined };
     const Exits = packed struct {
         left: bool,
         right: bool,
@@ -293,23 +381,29 @@ pub const Regions = struct {
         }
     };
     comptime {
-        std.debug.assert(Paths.grid_moves + max_ladders <= std.math.maxInt(u8));
+        std.debug.assert(Paths.grid_moves + max_ladders <= std.math.maxInt(u16));
     }
     pub const none = std.math.maxInt(CellId);
     const grid_moves = Paths.grid_moves;
-    const gpa = std.heap.page_allocator;
 
     pub fn deinit(r: *Regions) void {
         r.links.deinit(gpa);
         r.into_first.deinit(gpa);
         r.reaching.deinit(gpa);
+        inline for (.{ r.of, r.rank, r.low, r.held, r.calls }) |held| gpa.free(held);
+    }
+
+    pub fn regionOf(r: *const Regions, c: usize) CellId {
+        const n = r.area.slot(c) orelse return none;
+        return r.of[n];
     }
 
     pub fn reaches(r: *Regions, g: *const Ground, start: usize, goal: usize) bool {
         if (start == goal) return true;
-        const from = r.of[start];
+        const from = r.regionOf(start);
         if (from == none) return false;
-        const target: Target = if (r.of[goal] != none) .{ .region = r.of[goal] } else .{ .closed = goal };
+        const into = r.regionOf(goal);
+        const target: Target = if (into != none) .{ .region = into } else .{ .closed = goal };
         if (r.target == null or !std.meta.eql(r.target.?, target)) r.gather(g, target);
         return r.reaching.isSet(from);
     }
@@ -323,7 +417,7 @@ pub const Regions = struct {
             // Nothing steps onto a closed cell, but a ladder still lands on it.
             .closed => |goal| if (r.ladders) for (g.ladders.constSlice()) |l| {
                 const a = Paths.rung(g, l, goal) orelse continue;
-                if (r.of[a] != none) r.mark(r.of[a], &stack);
+                if (r.regionOf(a) != none) r.mark(r.regionOf(a), &stack);
             },
         }
         const links = r.links.items;
@@ -358,14 +452,17 @@ pub const Regions = struct {
         return Paths.rung(g, g.ladders.constSlice()[k - grid_moves], a);
     }
 
-    pub fn build(r: *Regions, g: *const Ground, ladders: bool) error{OutOfMemory}!void {
-        r.begin(ladders);
+    pub fn build(r: *Regions, g: *const Ground, goal: usize, ladders: bool) error{OutOfMemory}!void {
+        try r.begin(searchArea(g, goal), ladders);
         _ = try r.advance(g, null);
     }
 
-    pub fn begin(r: *Regions, ladders: bool) void {
-        @memset(&r.rank, 0);
-        @memset(&r.of, none);
+    pub fn begin(r: *Regions, area: Extent, ladders: bool) error{OutOfMemory}!void {
+        r.area = .{};
+        inline for (.{ "of", "rank", "low", "held", "calls" }) |name| try hold(std.meta.Elem(@FieldType(Regions, name)), &@field(r, name), area.len());
+        r.area = area;
+        @memset(r.rank[0..area.len()], 0);
+        @memset(r.of[0..area.len()], none);
         r.ladders = ladders;
         r.target = null;
         r.links.clearRetainingCapacity();
@@ -375,55 +472,61 @@ pub const Regions = struct {
     // Iterative Tarjan SCC. Each spare unit funds one cell's moves.
     pub fn advance(r: *Regions, g: *const Ground, spare: ?*usize) error{OutOfMemory}!bool {
         const w = if (r.walk) |*w| w else return true;
-        if (w.roots == null) w.roots = g.floorWindow().cells();
+        if (w.roots == null) w.roots = g.floorWindow().clip(r.area.window()).cells();
         const roots = &w.roots.?;
         const span = grid_moves + if (r.ladders) g.ladders.len else 0;
         while (true) {
             if (w.top == 0) {
                 const root = roots.next() orelse break;
-                if (r.rank[root] != 0 or !Paths.open(g, root)) continue;
+                const n = r.area.slot(root).?;
+                if (r.rank[n] != 0 or !Paths.open(g, root)) continue;
                 r.enter(root, w);
             }
             while (w.top > 0) {
                 const call = &r.calls[w.top - 1];
                 const a: usize = call.c;
                 if (call.edge < span) {
+                    if (call.edge >= grid_moves and !g.ladder_cells.isSet(a)) {
+                        call.edge = @intCast(span);
+                        continue;
+                    }
                     if (w.paid == 0) {
                         if (!spend(spare)) return false;
-                        w.paid = span;
-                    }
-                    if (call.edge >= grid_moves and !g.ladder_cells.isSet(a)) {
-                        const skipped = @min(w.paid, span - call.edge);
-                        w.paid -= skipped;
-                        call.edge += @intCast(skipped);
-                        continue;
+                        w.paid = grid_moves;
                     }
                     w.paid -= 1;
                     const k = call.edge;
                     call.edge += 1;
                     const b = edge(g, call, k) orelse continue;
-                    if (r.rank[b] == 0) {
+                    const into = r.area.slot(b) orelse continue;
+                    if (r.rank[into] == 0) {
                         r.enter(b, w);
-                    } else if (r.of[b] == none) {
-                        r.low[a] = @min(r.low[a], r.rank[b]);
-                    } else try r.links.append(gpa, link(r.of[b], a));
+                    } else if (r.of[into] == none) {
+                        const own = r.area.slot(a).?;
+                        r.low[own] = @min(r.low[own], r.rank[into]);
+                    } else try r.links.append(gpa, link(r.of[into], a));
                     continue;
                 }
                 w.top -= 1;
-                if (r.low[a] == r.rank[a]) {
+                const own = r.area.slot(a).?;
+                if (r.low[own] == r.rank[own]) {
                     while (true) {
                         w.held -= 1;
                         const m = r.held[w.held];
-                        r.of[m] = w.regions;
+                        const n = r.area.slot(m).?;
+                        r.of[n] = w.regions;
                         if (m == a) break;
                     }
                     w.regions += 1;
                 }
                 if (w.top > 0) {
                     const parent = r.calls[w.top - 1].c;
-                    if (r.of[a] != none) {
-                        try r.links.append(gpa, link(r.of[a], parent));
-                    } else r.low[parent] = @min(r.low[parent], r.low[a]);
+                    if (r.of[own] != none) {
+                        try r.links.append(gpa, link(r.of[own], parent));
+                    } else {
+                        const caller = r.area.slot(parent).?;
+                        r.low[caller] = @min(r.low[caller], r.low[own]);
+                    }
                 }
             }
         }
@@ -456,7 +559,7 @@ pub const Regions = struct {
             const start = first[i];
             first[i] = kept;
             for (links[start..end]) |l| {
-                const from = r.of[@as(CellId, @truncate(l))];
+                const from = r.regionOf(@as(CellId, @truncate(l)));
                 if (seen[from] == i) continue;
                 seen[from] = @intCast(i);
                 links[kept] = link(@intCast(i), from);
@@ -475,8 +578,9 @@ pub const Regions = struct {
     }
 
     fn enter(r: *Regions, c: usize, w: *Walk) void {
-        r.rank[c] = w.next_rank;
-        r.low[c] = w.next_rank;
+        const n = r.area.slot(c).?;
+        r.rank[n] = w.next_rank;
+        r.low[n] = w.next_rank;
         w.next_rank += 1;
         r.held[w.held] = @intCast(c);
         w.held += 1;
@@ -484,3 +588,48 @@ pub const Regions = struct {
         w.top += 1;
     }
 };
+
+test "on every bundled map, the area a wider floor gives a goal holds the same shortest routes as the whole map" {
+    const wider = Window.floor(terrain_grid.max_floor / 2, terrain_grid.max_floor / 2).grow(1);
+    var whole = Paths{};
+    defer whole.deinit();
+    var part = Paths{};
+    defer part.deinit();
+    var compared: usize = 0;
+    var tried = std.ArrayListUnmanaged(usize){};
+    defer tried.deinit(gpa);
+    const reach: usize = @intFromFloat(2 * foe_ai.leash_radius / terrain_grid.cell);
+    inline for (.{ map_bundle.shipping, map_bundle.fixtures }) |maps| for (maps) |bundled| {
+        var map = try map_format.parse(bundled.text);
+        defer map.deinit();
+        const scene = try arena.Arena.loaded(&map);
+        defer scene.destroy();
+        const ground = scene.groundMap();
+        tried.clearRetainingCapacity();
+        for (scene.spawns()) |spawn| {
+            const goal = Paths.cellOf(ground, .{ spawn.pos.x, spawn.pos.y, spawn.pos.z }) orelse continue;
+            const area = areaOver(wider, goal);
+            const over = searchedFloor(ground);
+            if (std.meta.eql(over, over.clip(area.window()))) continue;
+            for (tried.items) |other| {
+                if (gridDistance(goal, other) < @as(f32, @floatFromInt(reach))) break;
+            } else try tried.append(gpa, goal);
+            if (tried.items.len == 0 or tried.getLast() != goal) continue;
+            const at = coords(goal);
+            const near = (Window{ .i0 = at[0], .i1 = at[0], .j0 = at[1], .j1 = at[1] }).grow(reach).clip(ground.floorWindow());
+            for ([_]bool{ false, true }) |ladders| {
+                try whole.start(ground, goal, ladders);
+                try part.startIn(area, ground, goal, ladders);
+                var starts = near.cells();
+                while (starts.next()) |c| {
+                    if ((c % terrain_grid.side + c / terrain_grid.side) % 16 != 0) continue;
+                    _ = try whole.reach(c, null);
+                    _ = try part.reach(c, null);
+                    try std.testing.expectEqual(whole.distance(c), part.distance(c));
+                    compared += @intFromBool(!std.math.isInf(whole.distance(c)));
+                }
+            }
+        }
+    };
+    try std.testing.expect(compared > 0);
+}

@@ -3,9 +3,12 @@ const V = @import("raylib").Vector3;
 const v = V.init;
 const paper = @import("paper.zig");
 const model = @import("creature_figure.zig");
+const broken_wagon = @import("broken_wagon.zig");
 const calc = @import("calc.zig");
+const candles = @import("candles.zig");
 const gen = @import("generation.zig");
 const goods = @import("goods.zig");
+const graves = @import("graves.zig");
 const hook_pole = @import("hook_pole.zig");
 const masonry = @import("masonry.zig");
 const placement = @import("placement.zig");
@@ -18,7 +21,7 @@ const lerp = std.math.lerp;
 const tau = std.math.tau;
 const sides = [_]f32{ -1, 1 };
 
-pub const Piece = enum { luido, wunda, wolf, wagon, tent, campfire, lantern_post, log_seat, sack, weapon_rack, goods_table, bedroll, hook_pole };
+pub const Piece = enum { luido, wunda, wolf, wagon, tent, campfire, smoldering_campfire, lantern_post, log_seat, sack, weapon_rack, goods_table, bedroll, hook_pole, large_tombstone, small_tombstone, crumbled_tombstone, broken_wagon, candles, melting_candles, candelabra, ritual_stand };
 
 pub fn pieceOf(kind: placement.Kind) ?Piece {
     return placement.sameTag(Piece, kind);
@@ -32,6 +35,7 @@ pub fn extents(piece: Piece) scenery.Extents {
         .wagon => .{ .height = 2.45, .reach = 1.75 },
         .tent => .{ .height = 2.2, .reach = 1.65 },
         .campfire => .{ .height = 1.5, .reach = 0.8 },
+        .smoldering_campfire => .{ .height = 0.32, .reach = 0.8 },
         .lantern_post => .{ .height = 1.85, .reach = 0.45 },
         .log_seat => .{ .height = 0.6, .reach = 0.4 },
         .sack => .{ .height = 0.8, .reach = 0.7 },
@@ -39,6 +43,14 @@ pub fn extents(piece: Piece) scenery.Extents {
         .goods_table => .{ .height = 1.4, .reach = 0.95 },
         .bedroll => .{ .height = 0.45, .reach = 0.95 },
         .hook_pole => .{ .height = 1.85, .reach = 0.42 },
+        .large_tombstone => .{ .height = 1.5, .reach = 0.62 },
+        .small_tombstone => .{ .height = 0.8, .reach = 0.42 },
+        .crumbled_tombstone => .{ .height = 0.75, .reach = 0.85 },
+        .broken_wagon => .{ .height = 1.75, .reach = 1.55 },
+        .candles => .{ .height = 0.72, .reach = 0.48 },
+        .melting_candles => .{ .height = 0.42, .reach = 0.52 },
+        .candelabra => .{ .height = 1.45, .reach = 0.42 },
+        .ritual_stand => .{ .height = 1.2, .reach = 0.78 },
     };
 }
 
@@ -49,14 +61,20 @@ pub fn solid(piece: Piece) ?scenery.Solid {
         .wolf => .{ .half = 0.27, .depth = 0.88, .height = 1.4 },
         .wagon => .{ .half = 0.7, .depth = 0.92, .height = 1.8 },
         .tent => .{ .half = 0.42, .depth = tent_depth, .height = 1.45 },
-        .campfire => .{ .half = 0.44, .height = 0.3 },
+        .campfire, .smoldering_campfire => .{ .half = 0.44, .height = 0.3 },
         .lantern_post => .{ .half = 0.06, .height = 1.6 },
         .log_seat => .{ .half = 0.16, .height = 0.28 },
         .sack => .{ .half = 0.19, .height = 0.4 },
         .weapon_rack => .{ .half = 0.72, .depth = 0.22, .height = 1.15 },
         .goods_table => .{ .half = 0.7, .depth = 0.34, .height = 0.75 },
         .hook_pole => .{ .half = hook_pole.post_half, .height = 1.38 },
-        .bedroll => null,
+        .large_tombstone => .{ .half = 0.44, .depth = 0.2, .height = 1.2 },
+        .small_tombstone => .{ .half = 0.24, .depth = 0.1, .height = 0.62 },
+        .crumbled_tombstone => .{ .half = 0.36, .depth = 0.34, .height = 0.34 },
+        .broken_wagon => .{ .half = 0.72, .depth = 0.86, .height = 0.95 },
+        .candelabra => .{ .half = 0.14, .height = 1.1 },
+        .ritual_stand => .{ .half = 0.6, .depth = 0.35, .height = 0.78 },
+        .bedroll, .candles, .melting_candles => null,
     };
 }
 
@@ -104,6 +122,7 @@ pub fn build(piece: Piece, seed: u64, recipes: gen.Recipes, sink: anytype) void 
                 .wagon => @import("wagon.zig").Pose.of(recipe, salt).dress(&mesh),
                 .tent => tent(p, recipe),
                 .campfire => campfire(p, recipe),
+                .smoldering_campfire => smolderingCampfire(p, recipe),
                 .lantern_post => lanternPost(p, recipe),
                 .log_seat => logSeat(p, recipe),
                 .sack => sacks(p, recipe),
@@ -111,6 +130,14 @@ pub fn build(piece: Piece, seed: u64, recipes: gen.Recipes, sink: anytype) void 
                 .goods_table => goods.goodsTable(p, recipe),
                 .bedroll => bedroll(p, recipe),
                 .hook_pole => hook_pole.build(p, recipe),
+                .large_tombstone => graves.large(p, recipe),
+                .small_tombstone => graves.small(p, recipe),
+                .crumbled_tombstone => graves.crumbled(p, recipe),
+                .broken_wagon => broken_wagon.build(p, recipe),
+                .candles => candles.candles(p, recipe, salt),
+                .melting_candles => candles.meltingCandles(p, recipe, salt),
+                .candelabra => candles.candelabra(p, recipe),
+                .ritual_stand => candles.ritualStand(p, recipe, salt),
             }
         },
     }
@@ -437,14 +464,14 @@ fn bedroll(p: Figure, r: gen.Bedroll) void {
 pub const hearth_y: f32 = 0.13;
 const hook_y: f32 = 1.32;
 
-fn campfire(p: Figure, r: gen.Campfire) void {
-    const rock = ink(p, .campfire_stones);
-    const count: usize = switch (r.stones) {
+fn fireRing(p: Figure, stones: gen.FireRing, part: Part) void {
+    const rock = ink(p, part);
+    const count: usize = switch (stones) {
         .sparse => 6,
         .ring => 8,
         .heavy => 9,
     };
-    const bulk: f32 = if (r.stones == .heavy) 1.3 else 1;
+    const bulk: f32 = if (stones == .heavy) 1.3 else 1;
     for (0..count) |i| {
         const angle = tau * (@as(f32, @floatFromInt(i)) + 0.3 * p.map.noise(i)) / @as(f32, @floatFromInt(count));
         const size = (0.115 + 0.045 * p.map.noise(i + 20)) * bulk;
@@ -457,8 +484,46 @@ fn campfire(p: Figure, r: gen.Campfire) void {
         stone.join(&waist, &crown, shade);
         stone.cap(&crown, 1.08 * shade);
     }
+}
+
+fn smolderingCampfire(p: Figure, r: gen.SmolderingCampfire) void {
+    fireRing(p, r.stones, .smoldering_stones);
+    const ash = ink(p, .smoldering_ash);
+    const wood = ink(p, .smoldering_logs);
+    const ember = ink(p, .smoldering_embers);
+    const rim = paper.ring(9, v(0, 0.018, 0), 0.45, 0.44);
+    ash.fan(v(0, 0.075, 0), &rim, 0.85);
+    for (0..9) |i| {
+        const angle = calc.golden_angle * @as(f32, @floatFromInt(i));
+        const at = paper.circlePoint(v(0, 0.06, 0), 0.074 * @sqrt(@as(f32, @floatFromInt(i))), angle);
+        const coal = paper.ring(5, at, 0.087, 0.072);
+        const peak = at.add(v(0.025 * @cos(angle), 0.05 + 0.025 * p.map.noise(50 + i), 0.025 * @sin(angle)));
+        for (coal, 0..) |a, j| {
+            const hot = (i + j) % 3 == 0;
+            const face = if (hot) ember else wood;
+            face.tri(a, peak, coal[(j + 1) % coal.len], p.map.worn(60 + 5 * i + j, 0.45));
+        }
+    }
+    const count: usize = switch (r.logs) {
+        .three => 3,
+        .four => 4,
+        .five => 5,
+    };
+    for (0..count) |i| {
+        const angle = tau * (@as(f32, @floatFromInt(i)) + 0.32 * p.map.noise(110 + i)) / @as(f32, @floatFromInt(count));
+        const outer = paper.circlePoint(v(0, 0.07, 0), 0.34 + 0.06 * p.map.noise(120 + i), angle);
+        const inner = paper.circlePoint(v(0, 0.115, 0), 0.13 + 0.05 * p.map.noise(130 + i), angle + 0.45);
+        const ends = openEnds(5, outer, inner, 0.065, 0.052);
+        wood.join(&ends[0], &ends[1], p.map.worn(140 + i, 0.4));
+        ash.cap(&ends[0], 0.7);
+        ember.fan(inner.add(inner.subtract(outer).scale(0.16)), &ends[1], p.map.worn(150 + i, 0.32));
+    }
+}
+
+fn campfire(p: Figure, r: gen.Campfire) void {
+    fireRing(p, r.stones, .campfire_stones);
     const ash = paper.ring(7, v(0, 0.03, 0), 0.44, 0.44);
-    rock.cap(&ash, 0.62);
+    ink(p, .campfire_stones).cap(&ash, 0.62);
     const log = ink(p, .campfire_logs);
     switch (r.logs) {
         .leaning => for (0..5) |i| {
@@ -553,7 +618,7 @@ fn logSeat(p: Figure, r: gen.LogSeat) void {
     ink(p, wood).cap(&face, 1);
     if (r.seat == .split) for ([_]f32{ 0.4, 2.3, 4.5 }) |angle| {
         const out = v(@cos(angle), 0, @sin(angle));
-        const side = v(-out.z, 0, out.x).scale(0.014);
+        const side = calc.leftXZ(out).scale(0.014);
         const y = v(0, h + 0.006, 0);
         ink(p, wood).tri(y, out.scale(w * 0.85).add(side).add(y), out.scale(w * 0.85).subtract(side).add(y), 0.5);
     };
@@ -592,22 +657,6 @@ pub fn sack(p: Figure, r: gen.Sack, cloth: Part, cord: Part, size: f32) void {
     spun(p, 6, rows[0 .. body.len + mouth.len], 13, 0.2);
 }
 
-const Reach = struct {
-    lo: f32 = 1,
-    hi: f32 = 0,
-    out: f32 = 0,
-    faces: usize = 0,
-
-    pub fn face(r: *Reach, _: Part, a: V, b: V, c: V, _: @import("raylib").Color) void {
-        r.faces += 1;
-        for ([_]V{ a, b, c }) |at| {
-            r.lo = @min(r.lo, at.y);
-            r.hi = @max(r.hi, at.y);
-            r.out = @max(r.out, calc.lengthXZ(at));
-        }
-    }
-};
-
 test "every generator choice of a camp piece stands on the ground inside its extents" {
     for (std.enums.values(Piece)) |piece| {
         const kind = std.meta.stringToEnum(gen.Kind, @tagName(piece)).?;
@@ -615,10 +664,10 @@ test "every generator choice of a camp piece stands on the ground inside its ext
         for (gen.rows(kind), 0..) |_, row| {
             var recipes = gen.Recipes{};
             for (0..12) |seed| {
-                var r = Reach{};
+                var r = scenery.Bounds{};
                 build(piece, seed, recipes, &r);
-                if (r.faces == 0 or r.lo < -0.06 or r.lo > 0.03 or r.hi > size.height or r.out > 2 * size.reach) {
-                    std.debug.print("{s} row {d}: lo {d:.3} hi {d:.3} reach {d:.3}\n", .{ @tagName(piece), row, r.lo, r.hi, r.out });
+                if (r.faces == 0 or r.lo.y < -0.06 or r.lo.y > 0.03 or r.hi.y > size.height or r.reach > 2 * size.reach) {
+                    std.debug.print("{s} row {d}: lo {d:.3} hi {d:.3} reach {d:.3}\n", .{ @tagName(piece), row, r.lo.y, r.hi.y, r.reach });
                     return error.TestUnexpectedResult;
                 }
                 recipes.step(kind, row, true);
@@ -651,11 +700,19 @@ pub fn triangleLimit(piece: Piece) usize {
         .wolf => 900,
         .wagon => 1024,
         .tent => 360,
-        .campfire => 280,
+        .campfire, .smoldering_campfire => 280,
         .lantern_post => 200,
         .sack => 200,
         .weapon_rack, .goods_table, .hook_pole => 320,
         .log_seat, .bedroll => 96,
+        .large_tombstone => 320,
+        .small_tombstone => 280,
+        .crumbled_tombstone => 480,
+        .broken_wagon => 1024,
+        .candles => 320,
+        .melting_candles => 440,
+        .candelabra => 760,
+        .ritual_stand => 780,
     };
 }
 
@@ -668,7 +725,7 @@ test "every camp model stays within its triangle limit at its most detailed" {
         for (gen.rows(kind), 0..) |_, row| {
             var trial = worst;
             for (0..8) |_| {
-                var r = Reach{};
+                var r = scenery.Bounds{};
                 build(piece, 3, trial, &r);
                 if (r.faces > most) {
                     most = r.faces;

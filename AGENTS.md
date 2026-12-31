@@ -12,6 +12,7 @@ Reuse existing helpers and prefer code without comments. Ask before making produ
 
 ## Build and verify
 
+- If [cache cleanup](docs/VERIFY.md#local-cache) is needed, run `python -B tools/build_cache.py --prune` while builds and tests are idle, before final verification. Pruning clears Zig’s build records even when it removes nothing. After verification, omit `--prune` so `run.cmd` can reuse the verified build.
 - Keep `watch.cmd` running in the background while editing and read its latest output after each edit. Then check, test and install. Before ending the turn, stop the watcher you started and its child processes with `taskkill /T /F /PID <root>`. Verify CPU-only on David's desktop unless he requests GPU use. Leave interactive play to the owner. [Verification](docs/VERIFY.md)
 - Assert measurable behavior and list each new file with tests in `main.zig`'s `test {}` block. Use fixtures for experiments and reserve captures for new visuals. Never build an autoplay bot to judge balance or difficulty.
 - Preserve `.gitattributes` line endings. Keep raylib audio disabled.

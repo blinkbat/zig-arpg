@@ -8,5 +8,6 @@ if not "%result%"=="0" (
     echo Wanderer launch log: "%run_log%"
 ) else (
     del "%run_log%"
+    start "" /b /belownormal cmd /c ""%~dp0build.cmd" -Doptimize=ReleaseFast" <nul >nul 2>&1
 )
 exit /b %result%

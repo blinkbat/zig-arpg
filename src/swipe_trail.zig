@@ -21,7 +21,9 @@ const v = V.init;
 const toad = @import("great_twinned_toad.zig");
 const fungal = @import("fungal_warden.zig");
 const brawler = @import("fungal_brawler.zig");
+const devourer = @import("fungal_devourer.zig");
 const shambler = @import("fungal_shambler.zig");
+const bandit = @import("bandit.zig");
 const rgb = canvas.rgb;
 const f = calc.number;
 
@@ -36,7 +38,7 @@ const trail_alpha: f32 = 145;
 
 // Newest first, inner then outer world point.
 const TrailEdges = [trail_segments + 1][2]V;
-pub const max_foe_trails: usize = @max(toad.head_order.len, @typeInfo(centipede.Pincers).array.len, fungal.sides.len, brawler.Pose.edge_capacity);
+pub const max_foe_trails: usize = @max(toad.head_order.len, @typeInfo(centipede.Pincers).array.len, fungal.sides.len, brawler.Pose.edge_capacity, bandit.Pose.edge_capacity);
 
 fn appendTrail(edges: *const TrailEdges, color: u24, opacity: f32, forward: V, layers: *std.ArrayListUnmanaged(Layer)) void {
     if (opacity <= 0) return;
@@ -92,6 +94,7 @@ pub fn foeSwing(foe: *const foe_model.Foe) ?FoeSwing {
     const trail = game.trail_fraction * blow.tell;
     const fast_from: f32 = switch (family) {
         .fire_imp => return cutSwing(foe, .fire_imp, &imp.cuts, imp.slash_half),
+        .fungal_devourer => return cutSwing(foe, family, devourer.cuts(foe.currentMove(devourer.Move)), devourer.swipe_trail),
         .fungal_shambler => return cutSwing(foe, .fungal_shambler, &shambler.Flail.cuts, shambler.Flail.half),
         .great_twinned_toad => fast: {
             if (foe.long_lash) return lashSwing(foe, swipe.phase);
@@ -106,6 +109,7 @@ pub fn foeSwing(foe: *const foe_model.Foe) ?FoeSwing {
             break :fast fungal.Whip.lash;
         },
         .fungal_oaf, .fungal_ravager => foe.currentMove(brawler.Move).commit(),
+        .bandit_lord, .bandit_cutthroat => bandit.commitOf(foe),
         .skeleton_warrior => warrior.Move.of(foe).commit(),
         .golem => foe_model.golemCommit(foe.golemBlow().?),
         .twinned_centipede => centipede.snapStart(blow.lunge > 0),
@@ -183,6 +187,7 @@ pub fn foeEdges(family: foe_kind.SwipeFamily, past: *const foe_model.Foe, anchor
     var edges = std.BoundedArray([2]V, max_foe_trails){};
     switch (family) {
         .fire_imp => edges.appendAssumeCapacity(imp.Pose.of(past, time, area).edge()),
+        .fungal_devourer => edges.appendAssumeCapacity(devourer.Pose.of(past, time).edge(devourer.swingSide(past))),
         .fungal_shambler => edges.appendAssumeCapacity(shambler.Pose.of(past, time).edge(shambler.Flail.swinging(past.attackElapsed()))),
         .mimic => {
             const pose = mimic.Pose.of(past, time);
@@ -217,6 +222,7 @@ pub fn foeEdges(family: foe_kind.SwipeFamily, past: *const foe_model.Foe, anchor
             for (0..fungal.sides.len) |side| if (swung == null or swung.? == side) edges.appendAssumeCapacity(pose.lashEdge(side));
         },
         .fungal_oaf, .fungal_ravager => for (brawler.Pose.of(past, time).edges(past.currentMove(brawler.Move)).constSlice()) |edge| edges.appendAssumeCapacity(edge),
+        .bandit_lord, .bandit_cutthroat => for (bandit.Pose.of(past, time).swinging(past).constSlice()) |edge| edges.appendAssumeCapacity(edge),
         .mother_lantern => {
             const pose = past.lanternPose();
             const stabbing = past.lanternMove() == .stab;
@@ -232,9 +238,11 @@ pub fn foeEdges(family: foe_kind.SwipeFamily, past: *const foe_model.Foe, anchor
     return edges;
 }
 
-pub fn appendFoeSwooshes(g: *const game.Game, visibility: *const [foe_kind.slots]f32, forward: V, layers: *std.ArrayListUnmanaged(Layer), area: *arena.Arena) void {
-    for (&g.foes, visibility, &g.foe_trails) |*foe, shown, *motion| {
-        if (shown == 0) continue;
+pub fn appendFoeSwooshes(g: *const game.Game, visible: []const usize, visibility: []const f32, forward: V, layers: *std.ArrayListUnmanaged(Layer), area: *arena.Arena) void {
+    for (visible) |slot| {
+        const foe = &g.foes[slot];
+        const shown = visibility[slot];
+        const motion = &g.foe_trails[slot];
         const swing = foeSwing(foe) orelse continue;
         var edges: [max_foe_trails]TrailEdges = undefined;
         var count: usize = max_foe_trails;
@@ -256,12 +264,13 @@ pub fn appendFoeSwooshes(g: *const game.Game, visibility: *const [foe_kind.slots
             .mother_lantern => mother_lantern.flash_tint,
             .great_twinned_toad => toad.swipe_tint,
             .fire_imp => imp.swipe_tint,
+            .fungal_devourer => devourer.swipe_tint,
             .fungal_shambler => shambler.swipe_tint,
             .mimic => mimic.swipe_tint,
             .quayside_scavenger => scavenger.swipe_tint,
             .fungal_warden => fungal.swipe_tint,
             .fungal_oaf, .fungal_ravager => brawler.swipe_tint,
-            .skeleton_warrior, .pib, .golem, .twinned_centipede, .larva => trail_glint,
+            .skeleton_warrior, .pib, .golem, .twinned_centipede, .larva, .bandit_lord, .bandit_cutthroat => trail_glint,
         };
         for (edges[0..count]) |*edge| appendTrail(edge, color, shown * opacity, forward, layers);
     }

@@ -37,7 +37,7 @@ pub const Pass = board.Pass(script_command.Command);
 
 const Item = struct { value: u32, label: []const u8 };
 
-const action_buttons_width = 81;
+const action_buttons_width = move_width + remove_reserve;
 const edit_portrait_width = 120;
 
 pub fn paint(s: *editor_script.Workspace, w: *const World, p: *Pass, portrait: ?rl.Texture2D) void {
@@ -109,24 +109,19 @@ pub fn paint(s: *editor_script.Workspace, w: *const World, p: *Pass, portrait: ?
             .speakers => s.selectedSpeaker().name.constSlice(),
             .flags => flagName(data, s.selected, untitled_flag),
         };
-        p.panel(panel);
-        p.text(switch (s.page) {
+        const title = switch (s.page) {
             .dialogue => if (s.deletion == s.selected) "Delete conversation?" else "Delete line?",
             .triggers => "Delete trigger?",
             .speakers => "Delete speaker?",
             .flags => "Delete flag?",
-        }, modalRow(panel, 20, 42), Size.title, ui.pen);
-        p.text(item, modalRow(panel, 63, 30), Size.subject, ui.chosen);
+        };
         const warning = switch (s.page) {
             .speakers => "Lines go back to their own name and portrait. You can’t undo this.",
             .triggers => "You can undo this change.",
             .dialogue => if (s.deletion == s.selected) "All lines and links will be removed. You can undo this." else "Links to this item will be cleared. You can undo this.",
             .flags => "Links to this item will be cleared. You can undo this.",
         };
-        p.text(warning, modalRow(panel, 102, 28), Size.button, ui.muted);
-        const row = modalRow(panel, 151, row_height);
-        p.button(cell(row, 2, 0), "Cancel", .cancel_delete, true);
-        p.button(cell(row, 2, 1), "Delete", .confirm_delete, false);
+        board.paintDelete(p, panel, title, item, warning, .cancel_delete);
         if (p.font != null) hud.CommandRow.single(modalRow(panel, 194, row_height), control.bindings.back.with(p.pad, "Cancel"), ui.muted);
     }
 }
@@ -282,7 +277,7 @@ fn paintLine(s: *const editor_script.Workspace, data: *const script.Script, p: *
         p.button(names, speaker.name.constSlice(), .{ .pick = .{ .kind = .speaker } }, false);
         p.button(side, "Edit speaker", .edit_speaker, false);
     } else {
-        p.input(cell(names, 2, 0), line.speaker.items(), "No name", .{ .text = .{ .kind = .speaker } });
+        p.fieldInput(cell(names, 2, 0), null, line.speaker.items(), "No name", .{ .text = .{ .kind = .speaker } });
         p.button(cell(names, 2, 1), "Saved speakers", .{ .pick = .{ .kind = .speaker } }, false);
         p.button(side, "Save speaker", if (line.speaker.items().len == 0) null else .save_speaker, false);
     }
@@ -295,22 +290,22 @@ fn paintLine(s: *const editor_script.Workspace, data: *const script.Script, p: *
     p.button(R(looks.x + chooser_width + gutter, looks.y, edit_portrait_width, looks.height), "Edit portrait", .edit_portrait, false);
     paintProse(s, line, p, col);
     if (line.canRunOut()) {
-        col.field(p, continue_to, lineName(data, line.next), .{ .pick = .{ .kind = .branch } });
+        col.field(p, continue_to, lineName(data, line.next, end_conversation), .{ .pick = .{ .kind = .branch } });
     }
     const choices_title = col.row();
     p.text("Responses", cell(choices_title, 2, 0), Size.subheading, ui.pen);
     p.button(cell(choices_title, 3, 2), "+ Response", if (line.choices.full()) null else .add_choice, false);
     for (line.choices.items(), 0..) |*choice, i| {
-        const row = col.row();
+        const row = col.floatingRow();
         const fields_width = row.width - remove_reserve;
-        p.input(R(row.x, row.y, fields_width, row.height), choice.text.items(), "Write response", .{ .text = .{ .kind = .choice, .index = i } });
+        p.fieldInput(R(row.x, row.y, fields_width, row.height), "Response", choice.text.items(), "Write response", .{ .text = .{ .kind = .choice, .index = i } });
         removeButton(p, row, .{ .remove_choice = i });
         const links = col.row();
         const target_text = text_format.Format("Go to  /  {s}", .{script.Label.max});
         const flag_text = text_format.Format("Set flag  /  {s}", .{script.Label.max});
         var target: target_text.Buffer = undefined;
         var flag: flag_text.Buffer = undefined;
-        const target_label = target_text.print(&target, .{lineName(data, choice.next)});
+        const target_label = target_text.print(&target, .{lineName(data, choice.next, end_conversation)});
         const flag_label = flag_text.print(&flag, .{flagName(data, choice.set_flag, "None")});
         p.button(cell(links, 3, 0), target_label, .{ .pick = .{ .kind = .choice_branch, .index = i } }, false);
         p.button(cell(links, 3, 1), flag_label, .{ .pick = .{ .kind = .choice_flag, .index = i } }, false);
@@ -347,10 +342,11 @@ const min_prose_rows = 3;
 const max_prose_rows = 8;
 
 fn conditionRow(p: *Pass, col: *Column, data: *const script.Script, condition: script.Condition, kind: script_command.Pick, target: script_command.Pick, remove: script_command.Command) void {
-    const row = col.row();
+    const row = col.floatingRow();
     const fields = R(row.x, row.y, row.width - remove_reserve, row.height);
-    p.button(cell(fields, 2, 0), condition_names.get(condition.kind), .{ .pick = kind }, false);
-    p.button(cell(fields, 2, 1), targetName(data, condition.kind.targetKind(), condition.target), .{ .pick = target }, false);
+    const subject = condition.kind.targetKind();
+    p.fieldInput(cell(fields, 2, 0), "Condition", condition_names.get(condition.kind), "", .{ .pick = kind });
+    p.fieldInput(cell(fields, 2, 1), if (subject == .flag) "Flag" else "Conversation", targetName(data, subject, condition.target), "", .{ .pick = target });
     removeButton(p, row, remove);
 }
 
@@ -411,35 +407,27 @@ fn paintTrigger(s: *const editor_script.Workspace, w: *const World, p: *Pass, co
     if (rule.conditions.items().len == 0 and rule.event == .conditions_match) p.text("Add a condition for this event to fire.", col.row(), Size.small, ui.warn);
     col.section(p, "Then do", "+ Action", if (rule.actions.full()) null else .add_action);
     for (rule.actions.items(), 0..) |action, i| {
-        const row = col.row();
+        const row = col.floatingRow();
         const fields = R(row.x, row.y, row.width - (action_buttons_width + gutter), row.height);
-        p.button(cell(fields, 2, 0), action_names.get(action.kind), .{ .pick = .{ .kind = .action_kind, .index = i } }, false);
+        p.fieldInput(cell(fields, 2, 0), "Action", action_names.get(action.kind), "", .{ .pick = .{ .kind = .action_kind, .index = i } });
         p.help(cell(fields, 2, 0), script_command.actionTip(action.kind));
         var seconds: seconds_text.Buffer = undefined;
-        const parameter: ?struct { label: []const u8, command: script_command.Command } = switch (action.kind.parameter()) {
-            .delay => .{
-                .label = secondsLabel(&seconds, action.seconds),
-                .command = .{ .pick = .{ .kind = .delay, .index = i } },
+        const value = cell(fields, 2, 1);
+        switch (action.kind.parameter()) {
+            .delay => p.fieldInput(value, "Duration", secondsLabel(&seconds, action.seconds), "", .{ .pick = .{ .kind = .delay, .index = i } }),
+            .line, .flag => {
+                const subject = action.kind.targetKind();
+                p.help(value, if (subject == .line) "Start at any line in a conversation, including a later reply." else "Choose an existing flag or type a new name to create one.");
+                p.fieldInput(value, if (subject == .line) "Line" else "Flag", targetName(data, subject, action.target), "", .{ .pick = .{ .kind = .action_target, .index = i } });
             },
-            .line, .flag => .{
-                .label = targetName(data, action.kind.targetKind(), action.target),
-                .command = .{ .pick = .{ .kind = .action_target, .index = i } },
+            .shop => p.fieldInput(value, "Shop", if (action.shop) |shop| shop_view.title(shop) else "", "Choose a shop", .{ .pick = .{ .kind = .action_shop, .index = i } }),
+            .boulder_location => {
+                const name = if (p.font == null) "" else if (w.namedLocation(action.boulderLocation(rule))) |loc| loc.location_name.constSlice() else "";
+                p.fieldInput(value, "Location", name, "Choose a location", .{ .pick = .{ .kind = .action_location, .index = i } });
             },
-            .shop => .{
-                .label = if (action.shop) |shop| shop_view.title(shop) else "Choose a shop",
-                .command = .{ .pick = .{ .kind = .action_shop, .index = i } },
-            },
-            .boulder_location => .{
-                .label = if (p.font == null) "" else if (w.namedLocation(action.boulderLocation(rule))) |loc| loc.location_name.constSlice() else "Choose a location",
-                .command = .{ .pick = .{ .kind = .action_location, .index = i } },
-            },
-            .title => title: {
-                p.input(cell(fields, 2, 1), action.text.items(), "Enter title", .{ .text = .{ .kind = .title, .index = i } });
-                break :title null;
-            },
-            .none => null,
-        };
-        if (parameter) |field| p.button(cell(fields, 2, 1), field.label, field.command, false);
+            .title => p.fieldInput(value, "Title", action.text.items(), "Enter title", .{ .text = .{ .kind = .title, .index = i } }),
+            .none => {},
+        }
         p.button(R(row.x + row.width - action_buttons_width, row.y, move_width, row.height), "↑", if (i == 0) null else .{ .move_action = i }, false);
         removeButton(p, row, .{ .remove_action = i });
     }
@@ -482,9 +470,8 @@ pub fn paintPicker(s: *editor_script.Workspace, w: *const World, p: *Pass, l: La
             options.addEnum(script.LocationEdge, edge_names);
         },
         .settle_time => options.addTimes(settle_times, current.?, &settle_labels, settleLabel),
-        .condition_kind => options.addEnum(script.ConditionKind, condition_names),
+        .condition_kind, .choice_condition_kind => options.addEnum(script.ConditionKind, condition_names),
         .action_kind => options.addEnum(script.ActionKind, action_names),
-        .choice_condition_kind => options.addEnum(script.ConditionKind, condition_names),
         .choice_condition_target => options.addTargets(data, data.line(s.line_id).?.choices.items()[pick.index].conditions.items()[pick.part].kind.targetKind(), &line_names),
         .event_line => options.addTargets(data, .line, &line_names),
         .action_shop => for (std.enums.values(script.Shop)) |shop| options.add(@intFromEnum(shop), shop_view.title(shop)),
@@ -579,6 +566,7 @@ pub fn paintPicker(s: *editor_script.Workspace, w: *const World, p: *Pass, l: La
         p.help(row, switch (pick.kind) {
             .event => script_command.eventTip(@enumFromInt(item.value)),
             .action_kind => script_command.actionTip(@enumFromInt(item.value)),
+            .condition_kind, .choice_condition_kind => script_command.conditionTip(@enumFromInt(item.value)),
             else => null,
         });
         const colors = ui.rowColors(focused);
@@ -685,17 +673,14 @@ fn flagLabel(flag: *const script.Flag) []const u8 {
     return named(flag.name.items(), untitled_flag);
 }
 
+const choose_conversation = "Choose conversation";
+
 fn triggerLabel(rule: *const script.Trigger) []const u8 {
     return named(rule.name.items(), event_names.get(rule.event));
 }
 
-fn lineName(data: *const script.Script, id: Id) []const u8 {
-    const line = data.line(id) orelse return end_conversation;
-    return lineLabel(line);
-}
-
-fn dialogName(data: *const script.Script, id: Id) []const u8 {
-    const line = data.line(id) orelse return "Choose conversation";
+fn lineName(data: *const script.Script, id: Id, fallback: []const u8) []const u8 {
+    const line = data.line(id) orelse return fallback;
     return lineLabel(line);
 }
 
@@ -706,8 +691,8 @@ fn flagName(data: *const script.Script, id: Id, fallback: []const u8) []const u8
 
 fn targetName(data: *const script.Script, kind: script.TargetKind, id: Id) []const u8 {
     return switch (kind) {
-        .dialog => dialogName(data, id),
-        .line => if (data.line(id)) |line| lineLabel(line) else "Choose line",
+        .dialog => lineName(data, id, choose_conversation),
+        .line => lineName(data, id, "Choose line"),
         .flag => flagName(data, id, "Choose flag"),
         .none => "",
     };
@@ -761,7 +746,7 @@ const ChoiceList = struct {
         switch (kind) {
             .dialog => list.dialogs(data),
             .line => for (data.lines.items, 0..) |*line, i| {
-                list.add(line.id, if (line.opens()) lineLabel(line) else line_path.print(&names[i], .{ dialogName(data, line.dialog), lineLabel(line) }));
+                list.add(line.id, if (line.opens()) lineLabel(line) else line_path.print(&names[i], .{ lineName(data, line.dialog, choose_conversation), lineLabel(line) }));
             },
             .flag => list.flags(data),
             .none => {},

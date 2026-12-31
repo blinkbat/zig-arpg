@@ -3,6 +3,7 @@ const World = @import("world.zig").World;
 const std = @import("std");
 const map_bundle = @import("map_bundle.zig");
 const map_format = @import("map_format.zig");
+const pixels_per_unit = @import("mesh_study.zig").pixels_per_unit;
 const placement = @import("placement.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
@@ -24,6 +25,7 @@ const effect_layer = @import("effect_layer.zig");
 const swipe_trail = @import("swipe_trail.zig");
 const effect_visibility = @import("effect_visibility.zig");
 const fungal_art = @import("fungal_hazard_art.zig");
+const fissure_art = @import("fissure_art.zig");
 const hero_action = @import("hero_action.zig");
 const wardrobe = @import("wardrobe.zig");
 const foe_model = @import("foe.zig");
@@ -42,11 +44,11 @@ const v = V.init;
 
 const tau: f32 = std.math.tau;
 const canvas = @import("canvas.zig");
-const rgb = canvas.rgb;
 const height = canvas.height;
 const f = calc.number;
 
 const grove_mesh = @import("grove.zig");
+const Scenery = @import("grove_chunks.zig").Chunks;
 const ground_art = @import("ground_art.zig");
 
 pub const Pass = enum { view, sun };
@@ -56,16 +58,433 @@ pub fn passView(scene: Props) SceneView {
     return .of(rl.gl.rlGetMatrixProjection().m15 == 1, render_target.activeViewProjection());
 }
 
-pub fn world(grove: *const grove_mesh.Mesh, view: SceneView, pass: Pass, shader: rl.Shader, scene: Props) void {
+pub fn world(grove: *const Scenery, view: SceneView, pass: Pass, shader: rl.Shader, scene: Props) void {
     // Raylib's untextured triangles inherit the last UV, including during shadow passes.
     rl.gl.rlTexCoord2f(0, 0);
     drawWorldCasters(grove, view, pass == .sun, shader, scene);
 }
 
-fn drawWorldCasters(grove: *const grove_mesh.Mesh, view: SceneView, casting: bool, shader: rl.Shader, scene: Props) void {
+fn drawWorldCasters(grove: *const Scenery, view: SceneView, casting: bool, shader: rl.Shader, scene: Props) void {
     ground_art.ground(scene.ground, view, shader);
     stone_art.drawGateway(view, shader, scene);
     grove.draw(shader, view, if (casting) .static_shadows else .scene);
+}
+
+fn playOutline(bounds: paper.Bounds, body: *const paper.Mesh, membrane: *const paper.Mesh) ![4]f32 {
+    const up = v(play_camera.offset.y, play_camera.offset.z, 0).normalize();
+    var edge: [4]f32 = @splat(-std.math.inf(f32));
+    try std.testing.expect(body.vertices.items.len > 0 and !body.out_of_memory and !membrane.out_of_memory);
+    for ([_]*const paper.Mesh{ body, membrane }) |mesh| {
+        for (mesh.vertices.items) |vertex| {
+            try std.testing.expect(bounds.contains(vertex.p));
+            const y = vertex.p.dotProduct(up);
+            const x = vertex.p.z;
+            for (&edge, [_]f32{ x, -x, y, -y }) |*limit, value| limit.* = @max(limit.*, value);
+        }
+    }
+    return edge;
+}
+
+test "every foe finishes a signature move within its posed bounds" {
+    const Study = @import("mesh_study.zig").SizedStudy("finishes", 640, 576);
+    var frames = try Study.open("WANDERER_FINISH_FRAMES", calc.zero);
+    defer if (frames) |*s| s.deinit();
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.everything = true;
+    var actors: Actors = .none;
+    defer actors.deinit();
+    var body = paper.Mesh{};
+    defer body.deinit();
+    var membrane = paper.Mesh{};
+    defer membrane.deinit();
+    const kinds = std.enums.values(foe_kind.Kind);
+    for (kinds) |kind| {
+        errdefer std.debug.print("finishing {s}\n", .{@tagName(kind)});
+        const foe = &g.foes[0];
+        foe.* = .spawn(kind, calc.zero);
+        foe.face = v(-0.6, 0, 0.8);
+        foe.initMotion(area);
+        if (foe.centipede_motion) |*motion| motion.enter(.surface);
+        if (kind == .skeleton_warrior) foe.shield_hp = 0;
+        foe.blow = switch (kind) {
+            .golem => foe_model.GolemBlow.slam.index(),
+            .mother_lantern => foe_model.blowIndex(@import("mother_lantern.zig").Move, .spit),
+            .great_twinned_toad => foe_model.blowIndex(@import("great_twinned_toad.zig").Move, .slam),
+            .sporeling => foe_model.blowIndex(@import("sporeling.zig").Move, .bonk),
+            .skeleton_warrior => foe_model.blowIndex(@import("skeleton_warrior.zig").Move, .smash),
+            .fire_imp => foe_model.blowIndex(@import("fire_imp.zig").Move, .throw),
+            .mimic => foe_model.blowIndex(@import("mimic.zig").Move, .bite),
+            .quayside_scavenger => foe_model.blowIndex(@import("quayside_scavenger.zig").Move, .swallow),
+            .fungal_oaf => foe_model.blowIndex(@import("fungal_brawler.zig").Move, .pound),
+            .fungal_ravager => foe_model.blowIndex(@import("fungal_brawler.zig").Move, .second_cross),
+            .fungal_devourer => foe_model.blowIndex(@import("fungal_devourer.zig").Move, .headbutt),
+            .bandit_lord => foe_model.blowIndex(@import("bandit.zig").LordMove, .fissure),
+            .bandit_cutthroat => foe_model.blowIndex(@import("bandit.zig").KnifeMove, .cross),
+            .pib, .slime, .slime_half, .slime_quarter, .regal_slime, .bloat, .spine_spitter, .twinned_centipede, .larva, .corruptor, .split_morel, .fungal_warden, .fungal_shambler, .bandit_crossbowman => 0,
+        };
+        foe.state = .windup;
+        foe.setWindupProgress(1);
+        if (foe.fungal_motion) |*m| m.follow(foe);
+        if (foe.lantern_motion) |*m| m.follow(foe);
+        if (kind != .bloat) foe.finishWindup();
+        var first: [4]f32 = undefined;
+        var travel: f32 = 0;
+        for ([_]f32{ 0, 0.15, 0.30, 0.47, 0.68, 1 }) |t| {
+            if (kind == .bloat) foe.setWindupProgress(t) else foe.setRecoverProgress(t);
+            if (foe.fungal_motion) |*m| m.follow(foe);
+            if (foe.lantern_motion) |*m| m.follow(foe);
+            actors.prepare(&g, .{}, area);
+            const actor = actors.foes[0].?;
+            actor.pose.dress(.{}, &body, &membrane);
+            const edge = try playOutline(actor.bounds, &body, &membrane);
+            if (t == 0) first = edge;
+            for (first, edge) |a, b| travel = @max(travel, @abs(a - b));
+            if (frames) |*s| {
+                if (t == 0) {
+                    const lead: f32 = switch (kind) {
+                        .golem, .mother_lantern => 1.55,
+                        else => 0,
+                    };
+                    s.frame(actor.bounds.center.add(v(0, 0, lead)));
+                }
+                try s.add(&.{ &body, &membrane }, kind == kinds[kinds.len - 1] and t == 1);
+            }
+        }
+        try std.testing.expect(travel * pixels_per_unit > 3);
+    }
+}
+
+test "fungal fidgets move the outline at rest and leave the attack alone" {
+    const Study = @import("mesh_study.zig").SizedStudy("fidgets", 320, 288);
+    var frames = try Study.open("WANDERER_FIDGET_FRAMES", calc.zero);
+    defer if (frames) |*s| s.deinit();
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.everything = true;
+    var actors: Actors = .none;
+    defer actors.deinit();
+    var body = paper.Mesh{};
+    defer body.deinit();
+    var membrane = paper.Mesh{};
+    defer membrane.deinit();
+    const kinds = [_]foe_kind.Kind{ .sporeling, .split_morel, .fungal_devourer, .fungal_oaf, .fungal_ravager };
+    for (kinds) |kind| {
+        errdefer std.debug.print("idle {s}\n", .{@tagName(kind)});
+        const foe = &g.foes[0];
+        foe.* = .spawn(kind, calc.zero);
+        foe.face = v(-0.8, 0, 0.6);
+        foe.initMotion(area);
+        foe.calm_weight = 1;
+        var peak: f32 = 0;
+        for (0..6) |i| {
+            g.time = 0.7 + 0.2 * f(i);
+            foe.idle_weight = 0;
+            actors.prepare(&g, .{}, area);
+            const still = actors.foes[0].?;
+            still.pose.dress(.{}, &body, &membrane);
+            const rest = try playOutline(still.bounds, &body, &membrane);
+            foe.idle_weight = 1;
+            actors.prepare(&g, .{}, area);
+            const actor = actors.foes[0].?;
+            actor.pose.dress(.{}, &body, &membrane);
+            const edge = try playOutline(actor.bounds, &body, &membrane);
+            var delta: f32 = 0;
+            for (rest, edge) |a, b| delta = @max(delta, @abs(a - b));
+            if (i == 0 or i == 5) try std.testing.expect(delta < 0.001);
+            peak = @max(peak, delta);
+            if (frames) |*s| {
+                if (i == 0) s.frame(actor.bounds.center);
+                try s.add(&.{ &body, &membrane }, kind == kinds[kinds.len - 1] and i == 5);
+            }
+        }
+        try std.testing.expect(peak * pixels_per_unit > 2);
+        foe.pace = 0.5;
+        try std.testing.expectEqual(@as(f32, 0.5), foe.fidgetWeight());
+        foe.state = .windup;
+        try std.testing.expectEqual(@as(f32, 0), foe.fidgetWeight());
+    }
+}
+
+test "resting gestures stay within bounds and leave sleeping ears and shells still" {
+    const Study = @import("mesh_study.zig").SizedStudy("resting", 240, 240);
+    var frames = try Study.open("WANDERER_RESTING_FRAMES", calc.zero);
+    defer if (frames) |*s| s.deinit();
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.everything = true;
+    var actors: Actors = .none;
+    defer actors.deinit();
+    var body = paper.Mesh{};
+    defer body.deinit();
+    var membrane = paper.Mesh{};
+    defer membrane.deinit();
+    const foe = &g.foes[0];
+    const kinds = [_]foe_kind.Kind{ .pib, .bloat, .spine_spitter, .larva, .fire_imp, .quayside_scavenger };
+    for (kinds) |kind| {
+        errdefer std.debug.print("resting {s}\n", .{@tagName(kind)});
+        foe.* = .spawn(kind, calc.zero);
+        foe.face = v(-0.8, 0, 0.6);
+        var first: [4]f32 = undefined;
+        var travel: f32 = 0;
+        for (0..6) |i| {
+            g.time = (if (kind == .fire_imp) @as(f32, 1.1) else 0.7) + 0.2 * f(i);
+            actors.prepare(&g, .{}, area);
+            const actor = actors.foes[0].?;
+            actor.pose.dress(.{}, &body, &membrane);
+            const edge = try playOutline(actor.bounds, &body, &membrane);
+            if (i == 0) first = edge;
+            for (first, edge) |a, b| travel = @max(travel, @abs(a - b));
+            if (frames) |*s| {
+                if (i == 0) s.frame(actor.bounds.center);
+                try s.add(&.{ &body, &membrane }, kind == kinds[kinds.len - 1] and i == 5);
+            }
+        }
+        try std.testing.expect(travel * pixels_per_unit > 1);
+    }
+    foe.* = .spawn(.pib, calc.zero);
+    const first = figure_pose.pibPose(foe.*, 0.93, area).ears;
+    const second = figure_pose.pibPose(foe.*, 1.09, area).ears;
+    try std.testing.expect(first[0] > 0.9 and first[1] == 0 and second[1] > 0.9 and second[0] < 0.3);
+    foe.sleep_weight = 1;
+    try std.testing.expectEqual([2]f32{ 0, 0 }, figure_pose.pibPose(foe.*, 0.93, area).ears);
+    foe.* = .spawn(.spine_spitter, calc.zero);
+    try std.testing.expect(foe.spitterPose(1.04).fidget > 0.5 and foe.spitterPose(1.42).fidget < 0);
+    foe.sleep_weight = 1;
+    try std.testing.expectEqual(@as(f32, 0), foe.spitterPose(1.04).fidget);
+}
+
+test "every foe drops into a full stun and rises within its bounds" {
+    const sim = @import("sim_time.zig");
+    const Study = @import("mesh_study.zig").SizedStudy("stun", 640, 576);
+    var frames = try Study.open("WANDERER_STUN_FRAMES", calc.zero);
+    defer if (frames) |*s| s.deinit();
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.everything = true;
+    var actors: Actors = .none;
+    defer actors.deinit();
+    var body = paper.Mesh{};
+    defer body.deinit();
+    var membrane = paper.Mesh{};
+    defer membrane.deinit();
+    const kinds = std.enums.values(foe_kind.Kind);
+    for (kinds) |kind| {
+        errdefer std.debug.print("stunned {s}\n", .{@tagName(kind)});
+        const foe = &g.foes[0];
+        foe.* = .spawn(kind, calc.zero);
+        foe.face = v(-0.6, 0, 0.8);
+        foe.state = .chase;
+        foe.initMotion(area);
+        if (foe.centipede_motion) |*motion| motion.enter(.surface);
+        foe.daze(foe.stunThreshold());
+        const ticks = sim.ticksOf(foe.stunDuration(1));
+        var first: [4]f32 = undefined;
+        var travel: f32 = 0;
+        for (0..ticks + 1) |i| {
+            if (foe.fungal_motion) |*m| m.follow(foe);
+            if (foe.lantern_motion) |*m| m.follow(foe);
+            const sample = i == 0 or i == 8 or i == 24 or i == ticks / 2 or i == ticks - 16 or i == ticks;
+            if (sample or i == ticks - 1) {
+                actors.prepare(&g, .{}, area);
+                const actor = actors.foes[0].?;
+                actor.pose.dress(.{}, &body, &membrane);
+                const edge = try playOutline(actor.bounds, &body, &membrane);
+                if (i == 0) first = edge;
+                var delta: f32 = 0;
+                for (first, edge) |a, b| delta = @max(delta, @abs(a - b));
+                travel = @max(travel, delta);
+                if (i == ticks - 1 and !foe.towering()) try std.testing.expect(delta < 0.02);
+                if (sample) if (frames) |*s| {
+                    if (i == 0) s.frame(actor.bounds.center);
+                    try s.add(&.{ &body, &membrane }, kind == kinds[kinds.len - 1] and i == ticks);
+                };
+            }
+            foe.settleStun();
+        }
+        try std.testing.expect(foe.state == .chase and foe.stuns == 1);
+        try std.testing.expect(travel * pixels_per_unit > 1);
+    }
+}
+
+test "every foe recoils and settles through a light stagger" {
+    try checkRecoil(false);
+}
+
+test "every foe takes a side hit through its own rig and settles in place" {
+    const sim = @import("sim_time.zig");
+    const ticks = sim.ticksOf(@import("combat.zig").stagger_time);
+    const Study = @import("mesh_study.zig").SizedStudy("side-hits", 640, 576);
+    var frames = try Study.open("WANDERER_SIDE_HIT_FRAMES", calc.zero);
+    defer if (frames) |*s| s.deinit();
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.everything = true;
+    var actors: Actors = .none;
+    defer actors.deinit();
+    var body = paper.Mesh{};
+    defer body.deinit();
+    var membrane = paper.Mesh{};
+    defer membrane.deinit();
+    var opposite = paper.Mesh{};
+    defer opposite.deinit();
+    const kinds = std.enums.values(foe_kind.Kind);
+    for (kinds) |kind| {
+        errdefer std.debug.print("side hit on {s}\n", .{@tagName(kind)});
+        const foe = &g.foes[0];
+        foe.* = .spawn(kind, calc.zero);
+        foe.face = v(-1, 0, 0);
+        foe.state = .chase;
+        foe.initMotion(area);
+        if (foe.centipede_motion) |*m| m.enter(.surface);
+        const origin = foe.pos;
+        const face = foe.face;
+        const across = calc.rightXZ(face);
+        const damage = (foe.max_hp + 4) / 5;
+        foe.wound(@floatFromInt(damage));
+        g.foes[1] = foe.*;
+        foe.reactToHit(damage, across);
+        g.foes[1].reactToHit(damage, across.negate());
+        if (foe.lantern_motion) |*motion| {
+            try std.testing.expectEqual(motion.rig.claws, foe.lanternPose().rig.?.claws);
+        }
+        var peak: f32 = 0;
+        for (0..ticks + 1) |i| {
+            actors.prepare(&g, .{}, area);
+            const other = actors.foes[1].?;
+            other.pose.dress(.{}, &opposite, &membrane);
+            _ = try playOutline(other.bounds, &opposite, &membrane);
+            const actor = actors.foes[0].?;
+            actor.pose.dress(.{}, &body, &membrane);
+            _ = try playOutline(actor.bounds, &body, &membrane);
+            try std.testing.expectEqual(opposite.vertices.items.len, body.vertices.items.len);
+            var travel: f32 = 0;
+            var sum: f32 = 0;
+            for (opposite.vertices.items, body.vertices.items) |a, b| {
+                const displacement = b.p.subtract(a.p).dotProduct(across);
+                travel = @max(travel, @abs(displacement));
+                sum += displacement;
+            }
+            if (i == 4) switch (foe.family()) {
+                .pib, .slime, .golem => try std.testing.expect(sum > 0),
+                else => {},
+            };
+            if (i == 0 or i == ticks) try std.testing.expect(travel < 0.001);
+            peak = @max(peak, travel);
+            if (frames) |*s| {
+                if (i == 0) s.frame(actor.bounds.center);
+                if (i % 3 == 0 or i == ticks) try s.add(&.{ &body, &membrane }, kind == kinds[kinds.len - 1] and i == ticks);
+            }
+            for (g.foes[0..2]) |*target| {
+                sim.countDown(&target.timer);
+                sim.countDown(&target.flash);
+                if (target.lantern_motion) |*m| m.follow(target);
+                if (target.fungal_motion) |*m| m.follow(target);
+            }
+        }
+        try std.testing.expect(peak * pixels_per_unit > 2);
+        try std.testing.expectEqual(origin, foe.pos);
+        try std.testing.expectEqual(face, foe.face);
+    }
+}
+
+test "every foe with an attack recovery flinches without losing its finishing pose" {
+    try checkRecoil(true);
+}
+
+fn checkRecoil(comptime recovering: bool) !void {
+    const sim = @import("sim_time.zig");
+    const ticks = sim.ticksOf(@import("combat.zig").stagger_time);
+    const Study = @import("mesh_study.zig").SizedStudy(if (recovering) "recovery-hit" else "recoil", 448, 576);
+    var frames = try Study.open(if (recovering) "WANDERER_RECOVERY_FRAMES" else "WANDERER_RECOIL_FRAMES", calc.zero);
+    defer if (frames) |*s| s.deinit();
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.everything = true;
+    var actors: Actors = .none;
+    defer actors.deinit();
+    var body = paper.Mesh{};
+    defer body.deinit();
+    var baseline = paper.Mesh{};
+    defer baseline.deinit();
+    var membrane = paper.Mesh{};
+    defer membrane.deinit();
+    const kinds = std.enums.values(foe_kind.Kind);
+    for (kinds) |kind| {
+        errdefer std.debug.print("recoiling {s}\n", .{@tagName(kind)});
+        const foe = &g.foes[0];
+        foe.* = .spawn(kind, calc.zero);
+        const origin = foe.pos;
+        foe.state = .chase;
+        if (recovering) {
+            foe.blow = switch (kind) {
+                .mimic => foe_model.blowIndex(@import("mimic.zig").Move, .bite),
+                .fire_imp => foe_model.blowIndex(@import("fire_imp.zig").Move, .retreat),
+                .skeleton_warrior => foe_model.blowIndex(@import("skeleton_warrior.zig").Move, .smash),
+                .fungal_oaf => foe_model.blowIndex(@import("fungal_brawler.zig").Move, .pound),
+                .fungal_ravager => foe_model.blowIndex(@import("fungal_brawler.zig").Move, .second_cross),
+                .bandit_lord => foe_model.blowIndex(@import("bandit.zig").LordMove, .fissure),
+                .bandit_cutthroat => foe_model.blowIndex(@import("bandit.zig").KnifeMove, .cross),
+                else => 0,
+            };
+            if (foe.attack().recover == 0) continue;
+            if (kind == .skeleton_warrior) foe.shield_hp = 0;
+            if (kind == .fungal_warden) {
+                foe.initMotion(area);
+                foe.state = .windup;
+                foe.fungal_motion.?.follow(foe);
+            }
+            foe.state = .recover;
+            foe.setRecoverProgress(0.12);
+            if (foe.fungal_motion) |*motion| motion.follow(foe);
+        }
+        foe.staggerFromHit(foe.max_hp);
+        try std.testing.expectEqual(if (recovering) .recover else .stagger, foe.state);
+        if (recovering) try std.testing.expectApproxEqAbs(@as(f32, 0.12), foe.recoverProgress(), 0.0001);
+        var peak: f32 = 0;
+        for (0..ticks + 1) |i| {
+            if (recovering or i == 0) {
+                const span = foe.reel_span;
+                foe.reel_span = 0;
+                actors.prepare(&g, .{}, area);
+                actors.foes[0].?.pose.dress(.{}, &baseline, &membrane);
+                foe.reel_span = span;
+            }
+            actors.prepare(&g, .{}, area);
+            const actor = actors.foes[0].?;
+            actor.pose.dress(.{}, &body, &membrane);
+            try std.testing.expect(!body.out_of_memory and !baseline.out_of_memory and !membrane.out_of_memory);
+            try std.testing.expectEqual(baseline.vertices.items.len, body.vertices.items.len);
+            var travel: f32 = 0;
+            for (baseline.vertices.items, body.vertices.items) |a, b| {
+                try std.testing.expect(actor.bounds.contains(b.p));
+                travel = @max(travel, a.p.distance(b.p));
+            }
+            for (membrane.vertices.items) |vertex| try std.testing.expect(actor.bounds.contains(vertex.p));
+            if (i == 0 or i == ticks) try std.testing.expect(travel < 0.001);
+            peak = @max(peak, travel);
+            if (frames) |*s| {
+                if (i == 0) s.frame(actor.bounds.center);
+                if (i % 3 == 0 or i == ticks) try s.add(&.{ &body, &membrane }, kind == kinds[kinds.len - 1] and i == ticks);
+            }
+            sim.countDown(&foe.timer);
+        }
+        try std.testing.expect(peak > (if (recovering) @as(f32, 0.01) else 0.03));
+        try std.testing.expectEqual(origin, foe.pos);
+        if (recovering) try std.testing.expect(foe.recoverProgress() > 0.12);
+    }
 }
 
 test "the regal slime's meshes stay within bounds through movement, a lunge, healing and death" {
@@ -144,11 +563,12 @@ pub fn solidShadows(shader: rl.Shader, uniforms: ShadowUniforms) void {
 const bird = @import("bird.zig");
 const BirdPose = bird.Pose;
 const dragonfly = @import("dragonfly.zig");
+const list = @import("list.zig");
+const List = list.List;
 const RatPose = @import("rat.zig").Pose;
 const ChestPose = @import("chest.zig").Pose;
 const camper = @import("camper.zig");
 const BridgePose = arena.bridge.Pose;
-const bridge_capacity = arena.PlacementCap.bridges.drawn();
 const weather = @import("weather.zig");
 
 fn gateFixture(at: arena.Gate) paper.Fixture {
@@ -351,6 +771,7 @@ test "fog door shows a moving veil on its own sight blocker and fades its shadow
     defer g.deinit();
     g.vision.reveal(g.pos, area);
     var actors = Actors.init(&g, area);
+    defer actors.deinit();
     var pose = actors.fog_doors[0].?;
     try std.testing.expectEqual(@as(f32, 1), pose.opacity);
     var mesh = paper.Mesh{};
@@ -451,9 +872,10 @@ test "the crystal close-up hides fog doors and the bosses they guard, but not ot
     for ([_]bool{ false, true }) |resting| {
         g.resting = if (resting) .{ .crystal = 0, .from = g.pos, .seat = g.pos, .face_from = g.face, .face_to = g.face, .age = 8 } else null;
         try std.testing.expectEqual(resting, g.crystalCloseUp());
-        const actors = Actors.init(&g, area);
+        var actors = Actors.init(&g, area);
+        defer actors.deinit();
         try std.testing.expectEqual(resting, actors.fog_doors[0] == null);
-        for (&g.foes, actors.visibility) |*foe, shown| {
+        for (g.foes, actors.visibility) |*foe, shown| {
             if (foe.kind == .mother_lantern) try std.testing.expectEqual(resting, shown == 0);
             if (foe.kind == .great_twinned_toad) try std.testing.expect(shown > 0);
         }
@@ -517,29 +939,34 @@ fn distantGolemEye(g: *const game.Game, foe: *const foe_model.Foe, body_opacity:
 pub const Actors = struct {
     hero: figure_pose.Pose,
     rig: hero_model.Rig,
-    birds: [game.flock_capacity]?BirdPose = @splat(null),
-    rats: [game.pack_capacity]?RatPose = @splat(null),
+    birds: []?BirdPose = &.{},
+    rats: []?RatPose = &.{},
     shrooms: fungal_art.ShroomPoses = @splat(null),
-    campers: [game.camper_capacity]?camper.Pose = @splat(null),
-    chests: [game.chest_capacity]?ChestPose = @splat(null),
+    fissures: fissure_art.Poses = @splat(null),
+    campers: []?camper.Pose = &.{},
+    chests: []?ChestPose = &.{},
     chest_shadows: bool = false,
-    bridges: [bridge_capacity]?BridgePose = @splat(null),
-    iron_gates: [arena.max_drawn_gates]?IronGate = @splat(null),
-    fog_doors: [arena.max_drawn_gates]?FogDoor = @splat(null),
-    loose: std.BoundedArray(grove_mesh.Mesh.LoosePose, arena.max_props) = .{},
+    bridges: []?BridgePose = &.{},
+    iron_gates: []?IronGate = &.{},
+    fog_doors: []?FogDoor = &.{},
+    loose: []grove_mesh.Mesh.LoosePose = &.{},
     boulder_count: usize = 0,
     fragile_start: usize = 0,
-    blasts: std.BoundedArray(effect_visibility.ShownBlast, effect_visibility.ShownBlast.capacity) = .{},
+    blasts: std.ArrayListUnmanaged(effect_visibility.ShownBlast) = .{},
     ladders: ground_art.Hanging = .{},
-    mouths: [game.cave_capacity]?cave.Pose = @splat(null),
-    vines: [game.cave_capacity]?cave.Pose = @splat(null),
+    mouths: []?cave.Pose = &.{},
+    vines: []?cave.Pose = &.{},
     mouth_shadows: bool = false,
     vine_shadows: bool = false,
-    foes: [foe_kind.slots]?Foe,
-    visibility: [foe_kind.slots]f32,
+    foes: []?Foe = &.{},
+    visibility: []f32 = &.{},
     fireballs: std.BoundedArray(effect_visibility.ShownFire, game.fireball_slots) = .{},
     fade: ?*const @import("vision.zig").TerrainFade = null,
-    dragonflies: dragonfly.Swarm = @splat(null),
+    lantern_scale: f32 = 0,
+    dragonflies: []?dragonfly.Pose = &.{},
+    memory: std.heap.ArenaAllocator = .init(list.allocator),
+
+    pub const none = Actors{ .hero = undefined, .rig = undefined };
 
     pub const Foe = struct {
         pose: FoePose,
@@ -555,12 +982,24 @@ pub const Actors = struct {
     }
 
     pub fn init(g: *const game.Game, area: *arena.Arena) Actors {
-        var result: Actors = undefined;
+        var result: Actors = .none;
         result.prepare(g, .{}, area);
         return result;
     }
 
-    pub const Preview = struct { bridges: []const arena.bridge.Span, gates: []const arena.Gate, ground: ?*const arena.terrain.Ground = null };
+    pub fn deinit(a: *Actors) void {
+        a.memory.deinit();
+        a.* = undefined;
+    }
+
+    pub fn room(a: *Actors, comptime name: []const u8, count: usize) void {
+        const held = &@field(a, name);
+        const T = std.meta.Elem(@TypeOf(held.*));
+        held.* = a.memory.allocator().alloc(T, count) catch @panic("Out of memory for drawn figures");
+        @memset(held.*, if (@typeInfo(T) == .optional) null else if (T == f32) 0 else undefined);
+    }
+
+    pub const Preview = struct { bridges: []const arena.bridge.Span, gates: []const arena.Gate, dragonflies: []const arena.Perch = &.{}, ground: ?*const arena.terrain.Ground = null };
 
     pub const Options = struct {
         fade: ?*const @import("vision.zig").TerrainFade = null,
@@ -574,14 +1013,28 @@ pub const Actors = struct {
         const preview = options.preview;
         const hero = figure_pose.prepareHero(g, area);
         const ground = if (preview) |edit| edit.ground orelse area.groundMap() else area.groundMap();
-        result.* = .{ .hero = hero.pose, .rig = hero.rig, .foes = undefined, .visibility = undefined, .fade = fade };
+        var memory = result.memory;
+        _ = memory.reset(.retain_capacity);
+        result.* = .{ .hero = hero.pose, .rig = hero.rig, .fade = fade, .lantern_scale = lanternScale(g), .memory = memory };
+        const gates = if (preview) |edit| edit.gates else area.gates();
+        const bridges = if (preview) |edit| edit.bridges else area.bridges();
+        result.room("foes", g.foes.len);
+        result.room("visibility", g.foes.len);
+        result.room("birds", g.birds.len);
+        result.room("rats", g.rats.len);
+        result.room("campers", g.campers.len);
+        result.room("chests", g.chests.len);
+        result.room("iron_gates", gates.len);
+        result.room("fog_doors", gates.len);
+        result.room("bridges", bridges.len);
+        result.room("mouths", g.caves.len);
+        result.room("vines", g.caves.len);
+        result.room("dragonflies", if (preview) |edit| edit.dragonflies.len else area.dragonflies().len);
         for (g.fireballs.constSlice(), 0..) |ball, i| {
             const shown = effect_visibility.visibleOpacity(g, ball.flight.tip, ball.opacity(), fade, area);
             if (shown > 0) result.fireballs.appendAssumeCapacity(.{ .index = i, .shown = shown });
         }
-        for (&result.foes, &result.visibility, &g.foes, 0..) |*actor, *opacity, *foe, slot| {
-            actor.* = null;
-            opacity.* = 0;
+        for (result.foes, result.visibility, g.foes, 0..) |*actor, *opacity, *foe, slot| {
             const shown = foe.bodyShown();
             if (shown == 0 or (preview == null and g.veiledInCloseUp(slot, area))) continue;
             const seen = if (g.vision.everything) shown else effect_visibility.visibleOpacity(g, g.nearestPart(foe), shown, fade, area);
@@ -594,6 +1047,7 @@ pub const Actors = struct {
                 .sporeling => .{ .sporeling = @import("sporeling.zig").Pose.of(foe, g.time) },
                 .corruptor => .{ .corruptor = @import("corruptor.zig").Pose.of(foe, g.time, preview != null).onGround(ground) },
                 .fungal_shambler => .{ .fungal_shambler = @import("fungal_shambler.zig").Pose.of(foe, g.time) },
+                inline .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => |family| @unionInit(FoePose, @tagName(family), @import("bandit.zig").Pose.of(foe, g.time)),
                 .fungal_devourer => .{ .fungal_devourer = @import("fungal_devourer.zig").Pose.of(foe, g.time) },
                 .split_morel => .{ .split_morel = @import("split_morel.zig").Pose.of(foe, g.time) },
                 .fungal_warden => .{ .fungal_warden = @import("fungal_warden.zig").Pose.of(foe, preview != null, g.time) },
@@ -633,12 +1087,13 @@ pub const Actors = struct {
             pose.shadow_opacity = opacity;
             result.rats[i] = pose;
         }
-        if (preview == null) {
+        if (preview) |edit| dragonfly.rest(result.dragonflies, edit.dragonflies) else {
             const vision = @import("vision.zig");
             const rain = g.local_weather.mix(g.weather).landing().strength;
-            dragonfly.gather(&result.dragonflies, .{ .pos = g.pos, .vision = &g.vision, .fade = fade }, g.time, vision.hourOf(options.phase), rain, area);
+            dragonfly.gather(result.dragonflies, .{ .pos = g.pos, .vision = &g.vision, .fade = fade }, g.time, vision.hourOf(options.phase), rain, area);
         }
         result.shrooms = fungal_art.shroomPoses(g, fade, area);
+        result.fissures = fissure_art.posesOf(g, fade, area);
         if (options.looks) |looks| for (&result.shrooms) |*optional| {
             if (optional.*) |*pose| pose.glow = area.cuts().dyed(pose.fitting, pose.strain.crystal(), looks);
         };
@@ -662,7 +1117,7 @@ pub const Actors = struct {
                 .shadow_opacity = shadow_opacity,
             };
         }
-        for (if (preview) |edit| edit.gates else area.gates(), 0..) |at, i| {
+        for (gates, 0..) |at, i| {
             if (!at.iron and at.fog == null) continue;
             if (at.fog != null and preview == null and g.crystalCloseUp()) continue;
             const opacity = if (preview != null) 1 else g.vision.renderOpacity(g.pos, v(at.x, at.y, at.z), fade, area);
@@ -671,7 +1126,7 @@ pub const Actors = struct {
                 if (door.mist.opacity > 0) result.fog_doors[i] = .{ .at = at, .opacity = opacity, .time = g.time };
             } else result.iron_gates[i] = .{ .at = at, .opacity = opacity };
         }
-        for (if (preview) |edit| edit.bridges else area.bridges(), 0..) |span, i| {
+        for (bridges, 0..) |span, i| {
             if (preview == null and span.planks != null and !span.usable) continue;
             var pose = BridgePose.of(span, if (preview != null or span.landed()) 1 else span.fall orelse 0);
             if (preview != null) {
@@ -690,8 +1145,8 @@ pub const Actors = struct {
         const kegs = area.kegs();
         result.boulder_count = boulders.len;
         result.fragile_start = boulders.len + kegs.len;
-        result.loose.resize(result.fragile_start + area.fragile().len) catch unreachable;
-        for (boulders, result.loose.slice()[0..boulders.len]) |*b, *pose| {
+        result.room("loose", result.fragile_start + area.fragile().len);
+        for (boulders, result.loose[0..boulders.len]) |*b, *pose| {
             const motion = b.pose(area.groundMap());
             var sight = b.impactPoint();
             if (b.roll != null) {
@@ -711,11 +1166,11 @@ pub const Actors = struct {
                 .opacity = b.presence * if (preview == null) g.vision.renderOpacity(g.pos, sight.subtract(v(0, arena.floor_y, 0)), fade, area) else 1,
             };
         }
-        for (area.fragile(), result.loose.slice()[result.fragile_start..]) |*prop, *pose| {
+        for (area.fragile(), result.loose[result.fragile_start..]) |*prop, *pose| {
             const opacity = if (preview != null) 1 else if (prop.opacity == 0) 0 else prop.opacity * g.vision.renderOpacity(g.pos, prop.center(), fade, area);
             pose.* = .{ .id = prop.id, .rolling = preview == null and prop.opacity < 1, .opacity = opacity };
         }
-        for (kegs, result.loose.slice()[boulders.len..result.fragile_start]) |*k, *pose| {
+        for (kegs, result.loose[boulders.len..result.fragile_start]) |*k, *pose| {
             const seen = if (preview == null) g.vision.renderOpacity(g.pos, k.foot(), fade, area) else 1;
             pose.* = .{
                 .id = k.id,
@@ -725,7 +1180,7 @@ pub const Actors = struct {
                 .opacity = k.presence() * seen,
             };
             const spent = k.flare() orelse continue;
-            if (seen > 0) result.blasts.appendAssumeCapacity(.{ .at = k.heart(), .ground = k.box.bottom, .spent = spent, .seed = k.seed, .shown = seen });
+            if (seen > 0) result.blasts.append(result.memory.allocator(), .{ .at = k.heart(), .ground = k.box.bottom, .spent = spent, .seed = k.seed, .shown = seen }) catch @panic("Out of memory for blasts");
         }
         for (g.caves.constSlice(), 0..) |c, i| {
             const sight = g.vision.renderOpacity(g.pos, c.at.target(), fade, area);
@@ -759,28 +1214,39 @@ pub const Actors = struct {
         } else pose.recipe = looks.generators.with(pose.build.style).great_twinned_toad;
     }
 
+    fn lanternScale(g: *const game.Game) f32 {
+        const base: f32 = if (g.traveler.lantern) 1 else 0;
+        const moth: f32 = if (g.held_off.item == .moth_lantern) g.held_off.opacity else 0;
+        return std.math.lerp(base, @import("vision.zig").moth_scale, moth);
+    }
+
     pub fn lantern(a: *const Actors) V {
         return a.rig.lampCenter();
     }
 
     pub fn boulderPoses(a: *const Actors) []const grove_mesh.Mesh.LoosePose {
-        return a.loose.constSlice()[0..a.boulder_count];
+        return a.loose[0..a.boulder_count];
     }
 
     pub fn loosePoses(a: *const Actors) grove_mesh.Mesh.LoosePoses {
         return .{
             .boulders = a.boulderPoses(),
-            .kegs = a.loose.constSlice()[a.boulder_count..a.fragile_start],
-            .fragile = a.loose.constSlice()[a.fragile_start..],
+            .kegs = a.loose[a.boulder_count..a.fragile_start],
+            .fragile = a.loose[a.fragile_start..],
         };
     }
 
     pub fn sameCasters(a: *const Actors, b: *const Actors) bool {
         inline for (std.meta.fields(Actors)) |field| {
-            if (comptime std.mem.eql(u8, field.name, "loose") or std.mem.eql(u8, field.name, "fireballs") or std.mem.eql(u8, field.name, "blasts") or std.mem.eql(u8, field.name, "dragonflies")) continue;
-            if (!std.meta.eql(@field(a, field.name), @field(b, field.name))) return false;
+            if (comptime std.mem.eql(u8, field.name, "loose") or std.mem.eql(u8, field.name, "fireballs") or std.mem.eql(u8, field.name, "blasts") or std.mem.eql(u8, field.name, "dragonflies") or std.mem.eql(u8, field.name, "memory")) continue;
+            const before = @field(a, field.name);
+            const after = @field(b, field.name);
+            if (comptime @typeInfo(field.type) == .pointer and @typeInfo(field.type).pointer.size == .slice) {
+                if (before.len != after.len) return false;
+                for (before, after) |*x, *y| if (!std.meta.eql(x.*, y.*)) return false;
+            } else if (!std.meta.eql(before, after)) return false;
         }
-        return calc.sameItems(grove_mesh.Mesh.LoosePose, a.loose.constSlice(), b.loose.constSlice());
+        return calc.sameItems(grove_mesh.Mesh.LoosePose, a.loose, b.loose);
     }
 
     pub fn castShadows(a: *const Actors, figures: *const Figures, view: SceneView, shader: rl.Shader, uniforms: ShadowUniforms) void {
@@ -824,7 +1290,7 @@ pub const Actors = struct {
         if (a.foes[i] != null) figures.membranes[i].draw(shader, texture);
     }
 
-    pub fn castLamp(a: *const Actors, grove: *const grove_mesh.Mesh, figures: *const Figures, face: LampFace, shader: rl.Shader, uniforms: ShadowUniforms, scene: Props) void {
+    pub fn castLamp(a: *const Actors, grove: *const Scenery, figures: *const Figures, face: LampFace, shader: rl.Shader, uniforms: ShadowUniforms, scene: Props) void {
         const view: SceneView = .{ .lamp = face };
         drawWorldCasters(grove, view, true, shader, scene);
         grove.drawMovingShadows(shader, view, a.loosePoses(), uniforms);
@@ -850,77 +1316,95 @@ fn shadowBounds(mesh: *const paper.Mesh) ?paper.Bounds {
     return paper.Bounds.ofBox(box.min, box.max);
 }
 
-fn Cached(comptime Figure: type, comptime slots: usize, comptime append: fn (*const [slots]?Figure, ?*const [slots]?Figure, *paper.Mesh) void) type {
+fn Cached(comptime Figure: type, comptime append: fn ([]const ?Figure, ?[]const ?Figure, *paper.Mesh) void) type {
     return struct {
         mesh: paper.Mesh = .{},
         bounds: ?paper.Bounds = null,
-        poses: ?[slots]?Figure = null,
+        poses: ?[]?Figure = null,
 
-        pub fn build(crowd: *@This(), poses: *const [slots]?Figure) !void {
+        pub fn build(crowd: *@This(), poses: []const ?Figure) !void {
             try crowd.rebuild(poses, false);
         }
 
-        fn rebuild(crowd: *@This(), poses: *const [slots]?Figure, comptime shadow_bounds: bool) !void {
-            if (crowd.poses) |*prior| if (std.meta.eql(prior.*, poses.*)) return;
-            errdefer crowd.poses = null;
+        fn rebuild(crowd: *@This(), poses: []const ?Figure, comptime shadow_bounds: bool) !void {
+            const prior = if (crowd.poses) |held| if (held.len == poses.len) held else null else null;
+            if (prior) |held| if (calc.sameItems(?Figure, held, poses)) return;
+            errdefer crowd.forget();
             const mesh = crowd.mesh.start();
-            append(poses, if (crowd.poses) |*prior| prior else null, mesh);
+            append(poses, prior, mesh);
             try mesh.upload();
             if (shadow_bounds) crowd.bounds = shadowBounds(mesh);
-            crowd.poses = poses.*;
+            if (prior == null) {
+                crowd.forget();
+                crowd.poses = try list.allocator.alloc(?Figure, poses.len);
+            }
+            @memcpy(crowd.poses.?, poses);
+        }
+
+        fn forget(crowd: *@This()) void {
+            if (crowd.poses) |held| list.allocator.free(held);
+            crowd.poses = null;
+        }
+
+        pub fn deinit(crowd: *@This()) void {
+            crowd.mesh.deinit();
+            crowd.forget();
         }
     };
 }
 
-fn Crowd(comptime Figure: type, comptime slots: usize) type {
-    return Cached(Figure, slots, struct {
-        fn append(poses: *const [slots]?Figure, prior: ?*const [slots]?Figure, mesh: *paper.Mesh) void {
-            paper.appendCrowd(Figure, poses, if (prior) |p| p else null, mesh);
+fn Crowd(comptime Figure: type) type {
+    return Cached(Figure, struct {
+        fn append(poses: []const ?Figure, prior: ?[]const ?Figure, mesh: *paper.Mesh) void {
+            paper.appendCrowd(Figure, poses, prior, mesh);
         }
     }.append);
 }
 
-pub fn Fixtures(comptime Figure: type, comptime slots: usize, comptime emit: fn (Figure, *paper.Mesh) void) type {
-    return Cached(Figure, slots, struct {
-        fn append(poses: *const [slots]?Figure, _: ?*const [slots]?Figure, mesh: *paper.Mesh) void {
+pub fn Fixtures(comptime Figure: type, comptime emit: fn (Figure, *paper.Mesh) void) type {
+    return Cached(Figure, struct {
+        fn append(poses: []const ?Figure, _: ?[]const ?Figure, mesh: *paper.Mesh) void {
             for (poses) |pose| emit(pose orelse continue, mesh);
         }
     }.append);
 }
 
 pub const Figures = struct {
-    birds: Crowd(BirdPose, game.flock_capacity) = .{},
-    flyers: Crowd(BirdPose, weather.mixed_flyers) = .{},
-    dragonflies: Crowd(dragonfly.Pose, dragonfly.capacity) = .{},
-    rats: Crowd(RatPose, game.pack_capacity) = .{},
-    shrooms: Fixtures(fungal_art.ShroomPose, @import("fungal_hazards.zig").Fungi.shroom_capacity, fungal_art.ShroomPose.append) = .{},
-    campers: Cached(camper.Pose, game.camper_capacity, struct {
-        fn append(poses: *const [game.camper_capacity]?camper.Pose, prior: ?*const [game.camper_capacity]?camper.Pose, mesh: *paper.Mesh) void {
-            camper.appendAll(poses, if (prior) |last| last else null, mesh);
-        }
-    }.append) = .{},
+    birds: Crowd(BirdPose) = .{},
+    flyers: Crowd(BirdPose) = .{},
+    dragonflies: Crowd(dragonfly.Pose) = .{},
+    rats: Crowd(RatPose) = .{},
+    shrooms: Fixtures(fungal_art.ShroomPose, fungal_art.ShroomPose.append) = .{},
+    fissures: Fixtures(fissure_art.Pose, fissure_art.Pose.append) = .{},
+    campers: Cached(camper.Pose, camper.appendAll) = .{},
     fish: paper.Mesh = .{},
-    chests: Fixtures(ChestPose, game.chest_capacity, ChestPose.append) = .{},
-    bridges: Fixtures(BridgePose, bridge_capacity, BridgePose.append) = .{},
-    iron_gates: Fixtures(IronGate, arena.max_drawn_gates, IronGate.append) = .{},
-    fog_doors: Fixtures(FogDoor, arena.max_drawn_gates, FogDoor.append) = .{},
+    chests: Fixtures(ChestPose, ChestPose.append) = .{},
+    bridges: Fixtures(BridgePose, BridgePose.append) = .{},
+    iron_gates: Fixtures(IronGate, IronGate.append) = .{},
+    fog_doors: Fixtures(FogDoor, FogDoor.append) = .{},
     golem_eyes: paper.Mesh = .{},
-    mouths: Fixtures(cave.Pose, game.cave_capacity, cave.mouth) = .{},
-    vines: Fixtures(cave.Pose, game.cave_capacity, cave.vines) = .{},
+    mouths: Fixtures(cave.Pose, cave.mouth) = .{},
+    vines: Fixtures(cave.Pose, cave.vines) = .{},
     hero: paper.Mesh = .{},
     hero_bounds: ?rl.BoundingBox = null,
-    foes: [foe_kind.slots]paper.Mesh = @splat(.{}),
-    membranes: [foe_kind.slots]paper.Mesh = @splat(.{}),
+    foes: []paper.Mesh = &.{},
+    membranes: []paper.Mesh = &.{},
     built: Built = .{},
 
     const Hero = struct { rig: hero_model.Rig, flash: bool };
     const Foe = struct { pose: FoePose, flash: bool, tell: bool };
-    const Slot = std.math.IntFittingRange(0, foe_kind.slots - 1);
-    const Slots = std.BoundedArray(Slot, foe_kind.slots);
+    const Slots = List(usize);
     const Built = struct {
         hero: ?Hero = null,
-        foes: [foe_kind.slots]?Foe = @splat(null),
+        foes: []?Foe = &.{},
         casters: Slots = .{},
+        changed: Changed = .{},
+
+        fn deinit(cache: *Built) void {
+            list.allocator.free(cache.foes);
+            cache.casters.deinit();
+            cache.changed.deinit();
+        }
 
         fn update(cache: *Built, models: anytype, a: *const Actors, g: *const game.Game) !void {
             const hero = Hero{ .rig = a.rig, .flash = g.flashing() };
@@ -929,31 +1413,29 @@ pub const Figures = struct {
                 try models.buildHero(&hero);
                 cache.hero = hero;
             }
-            var changed: Changed = .{};
-            cache.casters.len = 0;
-            for (&a.foes, &cache.foes, 0..) |*optional, *last, i| {
+            const changed = &cache.changed;
+            changed.clear();
+            list.hold(?Foe, &cache.foes, a.foes.len, null);
+            cache.casters.clear();
+            for (a.foes, cache.foes[0..a.foes.len], 0..) |*optional, *last, i| {
                 const pose = if (optional.*) |*actor| actor.pose else continue;
-                cache.casters.appendAssumeCapacity(@intCast(i));
+                cache.casters.add(i);
                 const look = pose.meshLook(Actors.look(g, i));
                 const foe = Foe{ .pose = pose, .flash = look.flash, .tell = look.tell };
                 if (last.*) |previous| if (std.meta.eql(previous, foe)) continue;
                 last.* = null;
-                changed.foes[i] = foe;
-                changed.slots.appendAssumeCapacity(@intCast(i));
+                changed.add(.{ .slot = i, .foe = foe });
             }
-            models.dressFoes(&changed);
-            frame_watch.count(.foe_meshes, changed.slots.len);
-            for (changed.slots.constSlice()) |i| {
-                try models.uploadFoe(i);
-                cache.foes[i] = changed.foes[i];
+            models.dressFoes(changed);
+            frame_watch.count(.foe_meshes, changed.len);
+            for (changed.constSlice()) |*change| {
+                try models.uploadFoe(change.slot);
+                cache.foes[change.slot] = change.foe;
             }
         }
     };
 
-    const Changed = struct {
-        slots: Slots = .{},
-        foes: [foe_kind.slots]Foe = undefined,
-    };
+    const Changed = List(struct { slot: usize, foe: Foe });
 
     fn dressFoes(figures: *Figures, changed: *const Changed) void {
         const Dress = struct {
@@ -961,15 +1443,16 @@ pub const Figures = struct {
             changed: *const Changed,
 
             fn run(d: *const @This(), index: usize) void {
-                const i = d.changed.slots.constSlice()[index];
-                const foe = d.changed.foes[i];
+                const change = &d.changed.constSlice()[index];
+                const i = change.slot;
+                const foe = &change.foe;
                 foe.pose.dress(.{ .flash = foe.flash, .tell = foe.tell }, &d.figures.foes[i], &d.figures.membranes[i]);
             }
         };
-        workers.each(changed.slots.len, &Dress{ .figures = figures, .changed = changed }, Dress.run);
+        workers.each(changed.len, &Dress{ .figures = figures, .changed = changed }, Dress.run);
     }
 
-    const shadow_batches = .{ "birds", "rats", "shrooms", "campers", "bridges", "iron_gates", "fog_doors", "mouths", "vines", "chests" };
+    const shadow_batches = .{ "birds", "rats", "shrooms", "fissures", "campers", "bridges", "iron_gates", "fog_doors", "mouths", "vines", "chests" };
     const ShadowMeshes = std.BoundedArray(*const paper.Mesh, shadow_batches.len);
 
     fn shadowMeshes(figures: *const Figures, a: *const Actors, view: SceneView) ShadowMeshes {
@@ -986,9 +1469,11 @@ pub const Figures = struct {
     }
 
     pub fn build(figures: *Figures, a: *const Actors, g: *const game.Game) !void {
-        inline for (shadow_batches) |name| try @field(figures, name).rebuild(&@field(a, name), true);
+        list.hold(paper.Mesh, &figures.foes, a.foes.len, .{});
+        list.hold(paper.Mesh, &figures.membranes, a.foes.len, .{});
+        inline for (shadow_batches) |name| try @field(figures, name).rebuild(slices(&@field(a, name)), true);
         try figures.flyers.build(&g.local_weather.mix(g.weather).flyers());
-        try figures.dragonflies.build(&a.dragonflies);
+        try figures.dragonflies.build(a.dragonflies);
         try figures.built.update(figures, a, g);
     }
 
@@ -1005,10 +1490,14 @@ pub const Figures = struct {
 
     pub fn buildGolemEyes(figures: *Figures, g: *const game.Game, actors: *const Actors, area: *arena.Arena) !void {
         const mesh = figures.golem_eyes.start();
-        for (&g.foes, &actors.visibility) |*foe, opacity| {
+        for (g.foes, actors.visibility) |*foe, opacity| {
             if (distantGolemEye(g, foe, opacity, area)) |glow| glow.append(mesh);
         }
         try mesh.upload();
+    }
+
+    fn slices(poses: anytype) []const std.meta.Elem(std.meta.Child(@TypeOf(poses))) {
+        return poses.*[0..];
     }
 
     fn uploadFoe(figures: *Figures, i: usize) !void {
@@ -1016,14 +1505,16 @@ pub const Figures = struct {
     }
 
     pub fn deinit(figures: *Figures) void {
+        figures.built.deinit();
         inline for (std.meta.fields(Figures)) |field| {
             const member = &@field(figures, field.name);
             if (field.type == paper.Mesh) {
                 member.deinit();
-            } else if (field.type == [foe_kind.slots]paper.Mesh) {
-                for (member) |*mesh| mesh.deinit();
+            } else if (field.type == []paper.Mesh) {
+                for (member.*) |*mesh| mesh.deinit();
+                list.allocator.free(member.*);
             } else if (@typeInfo(field.type) == .@"struct" and @hasField(field.type, "mesh")) {
-                member.mesh.deinit();
+                member.deinit();
             }
         }
     }
@@ -1035,6 +1526,7 @@ test "a golem eye glows beyond the lantern when the observer can see its face" {
     const area = try arena.Arena.loaded(&map);
     defer area.destroy();
     var g = game.Game.fresh(area);
+    defer g.deinit();
     g.vision.setPhase(@import("vision.zig").midnight, null);
     const foe = foe_model.Foe.spawn(.golem, v(0, 0, -8));
     try std.testing.expectEqual(@as(f32, 0), g.vision.renderOpacity(g.pos, foe.pos, null, area));
@@ -1076,7 +1568,8 @@ test "chest vertices fade their shadow with sight and keep their surface color" 
     var fade = vision.TerrainFade{};
     defer fade.deinit();
     _ = fade.update(&g.vision, 0, area.version());
-    var actors: Actors = undefined;
+    var actors: Actors = .none;
+    defer actors.deinit();
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     var time: f32 = 0;
@@ -1119,7 +1612,8 @@ test "a cave door and its vines stay whole out of sight and take their fog from 
     const nearby = g.pos;
     g.pos = site.point(0, 0, 14);
     try std.testing.expectEqual(@as(f32, 0), g.vision.renderOpacity(g.pos, site.target(), null, area));
-    var actors: Actors = undefined;
+    var actors: Actors = .none;
+    defer actors.deinit();
     actors.prepare(&g, .{}, area);
     try std.testing.expect(!actors.mouth_shadows and !actors.vine_shadows);
     var found: usize = 0;
@@ -1183,7 +1677,8 @@ test "a felled bridge keeps its terrain coverage beyond the lantern" {
 
     g.pos = v(10, 0, -8);
     g.vision.reveal(g.pos, area);
-    var actors: Actors = undefined;
+    var actors: Actors = .none;
+    defer actors.deinit();
     for ([_]f32{ vision.TerrainFade.seconds / 2, vision.TerrainFade.seconds * 2 }) |time| {
         _ = fade.update(&g.vision, time, area.version());
         actors.prepare(&g, .{ .fade = &fade }, area);
@@ -1215,10 +1710,13 @@ test "a passing flock leaves the shadow casters untouched" {
     var g = game.Game.with(.{}, area);
     defer g.deinit();
     g.vision.revealAll();
-    const clear = Actors.init(&g, area);
+    var clear = Actors.init(&g, area);
+    defer clear.deinit();
     g.weather = .{ .phase = .birds, .age = 5, .duration = 10, .anchor = g.pos };
     try std.testing.expect(weather.flyover(g.weather)[0] != null);
-    try std.testing.expect(clear.sameCasters(&Actors.init(&g, area)));
+    var flock = Actors.init(&g, area);
+    defer flock.deinit();
+    try std.testing.expect(clear.sameCasters(&flock));
 }
 
 test "shadow casters compare only active loose poses" {
@@ -1227,14 +1725,17 @@ test "shadow casters compare only active loose poses" {
     var g = game.Game.with(.{}, area);
     defer g.deinit();
     var a = Actors.init(&g, area);
-    a.loose = .{};
-    try a.loose.append(.{ .id = 1 });
+    defer a.deinit();
+    const Pose = grove_mesh.Mesh.LoosePose;
+    var held = [_]Pose{.{ .id = 1 }};
+    var other = [_]Pose{ .{ .id = 1 }, .{ .id = 2 } };
+    a.loose = &held;
     var b = a;
-    try b.loose.append(.{ .id = 2 });
+    b.loose = &other;
     try std.testing.expect(!a.sameCasters(&b));
-    _ = b.loose.pop();
+    b.loose = other[0..1];
     try std.testing.expect(a.sameCasters(&b));
-    b.loose.slice()[0].opacity = 0.5;
+    other[0].opacity = 0.5;
     try std.testing.expect(!a.sameCasters(&b));
 }
 
@@ -1251,7 +1752,8 @@ test "foe mesh cache keys preserve body and membrane vertices for every kind" {
         foe.initMotion(area);
         if (foe.centipede_motion) |*motion| motion.enter(.surface);
     }
-    const actors = Actors.init(&g, area);
+    var actors = Actors.init(&g, area);
+    defer actors.deinit();
     const looks = [_]paper.FoeLook{ .{ .flash = true }, .{ .tell = true }, .{ .flash = true, .tell = true } };
     for (actors.foes[0..kinds.len]) |actor| {
         const pose = (actor orelse return error.MissingActor).pose;
@@ -1296,15 +1798,18 @@ test "figure uploads follow individual poses and retry only unfinished meshes" {
     g.vision.revealAll();
     for (g.foes[0..2], 0..) |*foe, i| foe.* = .spawn(.pib, v(@floatFromInt(i), 0, 2));
     var actors = Actors.init(&g, area);
+    defer actors.deinit();
     var uploads = Uploads{};
     var cache = Figures.Built{};
+    defer cache.deinit();
     try cache.update(&uploads, &actors, &g);
+    try std.testing.expect(cache.changed.buffer.len < actors.foes.len);
     actors.rig.breath += 1;
     actors.visibility[0] = 0.5;
     try cache.update(&uploads, &actors, &g);
     try std.testing.expectEqual(@as(usize, 2), uploads.hero);
     try std.testing.expectEqual([2]usize{ 1, 1 }, uploads.foes);
-    try std.testing.expectEqualSlices(Figures.Slot, &.{ 0, 1 }, cache.casters.constSlice());
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, cache.casters.constSlice());
 
     g.foes[0].flash = 1;
     var moved = actors.foes[1].?.pose;
@@ -1315,16 +1820,18 @@ test "figure uploads follow individual poses and retry only unfinished meshes" {
     try std.testing.expect(cache.foes[1] == null);
     uploads.fail = false;
     try cache.update(&uploads, &actors, &g);
+    try std.testing.expectEqual(1, cache.changed.len);
+    try std.testing.expectEqual(1, cache.changed.constSlice()[0].slot);
     try std.testing.expectEqual([2]usize{ 2, 3 }, uploads.foes);
 
     actors.foes[0] = null;
     try cache.update(&uploads, &actors, &g);
-    try std.testing.expectEqualSlices(Figures.Slot, &.{1}, cache.casters.constSlice());
+    try std.testing.expectEqualSlices(usize, &.{1}, cache.casters.constSlice());
     g.foes[0] = .spawn(.slime, v(0, 0, 2));
-    actors = Actors.init(&g, area);
+    actors.prepare(&g, .{}, area);
     try cache.update(&uploads, &actors, &g);
     try std.testing.expectEqual([2]usize{ 3, 4 }, uploads.foes);
-    try std.testing.expectEqualSlices(Figures.Slot, &.{ 0, 1 }, cache.casters.constSlice());
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, cache.casters.constSlice());
 }
 
 test "lamp face culling respects cave and chest shadow flags and draw order" {
@@ -1334,7 +1841,7 @@ test "lamp face culling respects cave and chest shadow flags and draw order" {
     figures.mouths.bounds = .{ .center = v(0, 0, 6), .radius = 1 };
     figures.vines.bounds = figures.mouths.bounds;
     figures.chests.bounds = .{ .center = v(0, 0, -6), .radius = 1 };
-    var actors: Actors = undefined;
+    var actors: Actors = .none;
     actors.mouth_shadows = true;
     actors.vine_shadows = false;
     actors.chest_shadows = true;
@@ -1355,21 +1862,22 @@ test "lamp face culling keeps straddling geometry, rolled swords and fallen figu
     try std.testing.expect(view.sees(v(0, 0, 8.3), 0.31));
     try std.testing.expect(!view.sees(v(0, 0, -1), 0.30));
     var g = game.Game.fresh(area);
+    defer g.deinit();
     for ([_]hero_action.Action{ .swing, .heavy, .roll, .stagger }) |action| {
         g.current.action = action;
         g.current.duration = 1;
         for (0..25) |i| {
             g.current.timer = 1 - f(i) / 24;
             g.pos = v(0, 0, 0);
-            var hero = Actors.init(&g, area).hero;
+            var hero = figure_pose.prepareHero(&g, area).pose;
             const tip = hero.body.pt(hero.stroke.localEdge(1));
             g.pos = v(4 - tip.x, 0, 4 - tip.z);
-            hero = Actors.init(&g, area).hero;
+            hero = figure_pose.prepareHero(&g, area).pose;
             try std.testing.expect(hero.inView(view));
         }
     }
     g.state = .dead;
-    const fallen = Actors.init(&g, area).hero;
+    const fallen = figure_pose.prepareHero(&g, area).pose;
     const hand = fallen.body.pt(fallen.stroke.grip());
     const from_hand = LampFace{ .origin = height(hand, hand.y + 0.4), .direction = v(0, -1, 0), .near = 0.24, .far = 8 };
     try std.testing.expect(fallen.inView(from_hand));
@@ -1384,16 +1892,18 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     const foe = &g.foes[0];
     foe.* = .spawn(.twinned_centipede, g.pos);
     foe.state = .windup;
-    var visibility: [foe_kind.slots]f32 = @splat(0);
+    const visibility = try std.testing.allocator.alloc(f32, g.foes.len);
+    defer std.testing.allocator.free(visibility);
+    @memset(visibility, 0);
     var buffer: [2 * trail_segments]Layer = undefined;
     var layers = std.ArrayListUnmanaged(Layer).initBuffer(&buffer);
     const forward = v(0, 0, 1);
     foe.setWindupProgress(centipede.snapStart(false));
     visibility[0] = 1;
-    appendFoeSwooshes(&g, &visibility, forward, &layers, area);
+    appendFoeSwooshes(&g, &.{0}, visibility, forward, &layers, area);
     try std.testing.expectEqual(@as(usize, 0), layers.items.len);
     foe.setWindupProgress(0.96);
-    appendFoeSwooshes(&g, &visibility, forward, &layers, area);
+    appendFoeSwooshes(&g, &.{0}, visibility, forward, &layers, area);
     try std.testing.expectEqual(2 * trail_segments, layers.items.len);
     const alpha = layers.items[0].color.a;
     try std.testing.expect(alpha > 0);
@@ -1403,17 +1913,18 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     }
     layers.clearRetainingCapacity();
     visibility[0] = 0.5;
-    appendFoeSwooshes(&g, &visibility, forward, &layers, area);
+    appendFoeSwooshes(&g, &.{0}, visibility, forward, &layers, area);
     try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(alpha)) / 2, @as(f32, @floatFromInt(layers.items[0].color.a)), 1);
     layers.clearRetainingCapacity();
     foe.state = .recover;
     foe.setRecoverProgress(1);
-    appendFoeSwooshes(&g, &visibility, forward, &layers, area);
+    appendFoeSwooshes(&g, &.{0}, visibility, forward, &layers, area);
     try std.testing.expectEqual(@as(usize, 0), layers.items.len);
     const vision = @import("vision.zig");
     var fade = vision.TerrainFade{};
     defer fade.deinit();
-    var actors: Actors = undefined;
+    var actors: Actors = .none;
+    defer actors.deinit();
     g.vision.fillRows(0, vision.side, .blank);
     _ = fade.update(&g.vision, 0, 1);
     actors.prepare(&g, .{ .fade = &fade }, area);
@@ -1431,15 +1942,18 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     g.vision.revealAll();
     foe.hp = 0;
     foe.slain = centipede.corpse_hold + centipede.fade_time / 2;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), Actors.init(&g, area).visibility[0], 0.001);
+    actors.prepare(&g, .{}, area);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), actors.visibility[0], 0.001);
     foe.slain = centipede.corpse_hold + centipede.fade_time;
-    try std.testing.expect(Actors.init(&g, area).foes[0] == null);
+    actors.prepare(&g, .{}, area);
+    try std.testing.expect(actors.foes[0] == null);
 }
 
 test "the textured heavy blade agrees with gameplay contact geometry through impact" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = game.Game.with(.{ .face = v(0.6, 0, 0.8) }, area);
+    defer g.deinit();
     g.clearFoes();
     for ([_]progression.Loadout{ .{}, .{ .right = .{ .buckler, .bow }, .left = .{ .sword, .wand } } }, [_]bool{ false, true }) |loadout, left| {
         g.restoreCharacter(.{ .loadout = loadout });
@@ -1448,7 +1962,7 @@ test "the textured heavy blade agrees with gameplay contact geometry through imp
         try std.testing.expect(g.current.action == .heavy and g.current.left == left);
         for ([_]f32{ 0.47, 0.58, 0.72 }) |t| {
             g.current.timer = g.current.duration * (1 - t);
-            const rig = Actors.init(&g, area).rig;
+            const rig = figure_pose.heroRig(&g, area);
             const contact = melee.CuttingEdge.forAttack(g.pos, g.face, g.current.weapon, t, .{ .strong = true, .left = left }, g.motion.breathLift()).?;
             try std.testing.expect(rl.math.vector3Distance(rig.point(rig.bladePoint(0)), contact.from) < 0.0001);
             try std.testing.expect(rl.math.vector3Distance(rig.point(rig.bladePoint(1)), contact.to) < 0.0001);
@@ -1463,13 +1977,14 @@ test "spear thrusts keep the model, trail and hit segment together at contact" {
         .face = v(0.6, 0, 0.8),
         .loadout = progression.Loadout{ .right = .{ .spear, .sword } },
     }, area);
+    defer g.deinit();
     g.clearFoes();
     for ([_]bool{ false, true }) |strong| {
         g.start(if (strong) .heavy else .swing);
         g.motion.breath = 0.85;
         const t = melee.thrustContact(strong);
         g.current.timer = g.current.duration * (1 - t);
-        const rig = Actors.init(&g, area).rig;
+        const rig = figure_pose.heroRig(&g, area);
         const impact = melee.CuttingEdge.forAttack(g.pos, g.face, g.current.weapon, g.actionProgress(), .{ .strong = strong, .left = g.current.left }, g.motion.breathLift()).?;
         const tip = rig.point(rig.bladePoint(1));
         try std.testing.expect(rl.math.vector3Distance(rig.point(rig.bladePoint(0)), impact.from) < 0.0001);

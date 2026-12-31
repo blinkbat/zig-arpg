@@ -101,6 +101,14 @@ fn showerBounds(phase: Phase) ?[2]Shower {
     };
 }
 
+pub const ripple_max = blk: {
+    var most: f32 = 0;
+    for (std.enums.values(Phase)) |phase| if (showerBounds(phase)) |bounds| {
+        most = @max(most, bounds[1].ripple);
+    };
+    break :blk most;
+};
+
 const Beams = struct { count: f32, brightness: f32, drift: f32, spread: f32 };
 const max_beams = 4;
 const beam_bounds = [2]Beams{

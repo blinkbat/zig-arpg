@@ -35,8 +35,8 @@ pub const Outcome = enum { use_shared_ai, handled, burst };
 
 pub fn advance(f: *Foe, hero: V, hero_face: V, area: *arena.Arena, random: std.Random, effects: *fx.Effects) Outcome {
     switch (f.state) {
-        .chase, .returning => {
-            if (ai.pursuitGoal(f, hero)) |goal| fly(f, goal, hero_face, area, random, effects);
+        .chase, .fleeing, .returning => {
+            if (ai.pursuitGoal(f, hero, area)) |goal| fly(f, goal, hero_face, area, random, effects);
         },
         .windup => {
             f.timer -= tick;
@@ -79,8 +79,8 @@ pub const Flyover = struct {
         f.pos.y = calc.approach(f.pos.y, pass.rear.y + height, climb, climb);
         if (ai.bodiesOverlap(f.pos, pass.rear)) return false;
         const distance = calc.distXZ(f.pos, pass.rear);
-        f.face = calc.faceToward(f.pos, pass.rear, f.face);
-        const next = ai.displace(f.pos, f.face, @min(distance, glide), f.tune().gait, area);
+        const heading = f.steerToward(pass.rear);
+        const next = ai.displace(f.pos, heading, @min(distance, glide), f.tune().gait, area);
         if (calc.distSquaredXZ(next, f.pos) == 0) return true;
         f.pos = next;
         pass.descending = distance <= glide;
@@ -91,7 +91,6 @@ pub const Flyover = struct {
 fn fly(f: *Foe, goal: V, hero_face: V, area: *arena.Arena, random: std.Random, effects: *fx.Effects) void {
     const distance = calc.distXZ(f.pos, goal);
     const t = f.tune();
-    f.face = calc.faceToward(f.pos, goal, f.face);
     time.countDown(&f.flight_choice);
     if (f.state == .chase and distance < 3 and f.flight_choice == 0) {
         if (random.float(f32) < 0.35) f.flyover = Flyover.plan(f.pos, goal, hero_face, area);
@@ -101,15 +100,16 @@ fn fly(f: *Foe, goal: V, hero_face: V, area: *arena.Arena, random: std.Random, e
     if (f.flyover) |*pass| {
         if (pass.advance(f, area)) f.flyover = null;
     } else {
+        const heading = f.steerToward(goal);
         const approach = calc.ease(distance, 1.5, 3.5);
         const cruise = @max(f.home.y, goal.y) + cruise_height;
         const desired = if (f.state == .returning) cruise else std.math.lerp(goal.y, cruise, approach);
         const stride = @min(distance, t.speed * tick);
-        const ahead = area.flightFloor(calc.offsetXZ(f.pos, f.face, stride));
-        const nose = calc.offsetXZ(f.pos, f.face, @min(distance, arena.actor_radius));
+        const ahead = area.flightFloor(calc.offsetXZ(f.pos, heading, stride));
+        const nose = calc.offsetXZ(f.pos, heading, @min(distance, arena.actor_radius));
         const altitude = @max(desired, ahead, area.rise(nose.x, nose.z));
         f.pos.y = calc.approach(f.pos.y, altitude, 1.5 * tick, 2.4 * tick);
-        f.pos = ai.displace(f.pos, f.face, stride, f.tune().gait, area);
+        f.pos = ai.displace(f.pos, heading, stride, f.tune().gait, area);
     }
     f.stride += tick * t.cadence;
     if (f.state == .chase and f.flyover == null and combat.sameLevel(f.pos, goal)) {
@@ -193,14 +193,18 @@ pub const Pose = struct {
     phase: f32 = 0,
     swell: f32 = 0,
     shut: f32 = 0,
+    whip: f32 = 0,
+    bank: f32 = 0,
     fitting: wardrobe.Fitting = .{},
 
     fn bob(p: Pose) f32 {
-        return lift + 0.07 * scale * @sin(p.phase);
+        const dip = calc.window(p.swell, 0, 0.26, 0.29, 0.52);
+        const surge = calc.window(p.swell, 0.34, 0.62, 0.69, 0.96);
+        return lift + scale * (0.07 * @sin(p.phase) - 0.21 * dip + 0.19 * surge);
     }
 
     pub fn bounds(p: Pose) paper.Bounds {
-        return .{ .center = v(p.pos.x, p.pos.y + lift + 1.06 * scale, p.pos.z), .radius = (1.28 + 0.32 * p.swell) * scale };
+        return .{ .center = v(p.pos.x, p.pos.y + p.bob() + 1.06 * scale, p.pos.z), .radius = (1.28 + 0.32 * p.swell) * scale };
     }
 };
 
@@ -209,16 +213,19 @@ pub const marks = paper.Marks{ .bar = lift + 2.0 * scale, .lock = lift + 1.18 * 
 const Map = struct {
     pose: Pose,
     bob: f32,
+    roll: calc.Rotation,
 
     pub fn point(m: Map, a: V) V {
-        return melee.worldPoint(m.pose.pos, m.pose.face, m.bob, vm.vector3Scale(a, scale));
+        const tilted = m.roll.rollAbout(a, 1.06);
+        return melee.worldPoint(m.pose.pos, m.pose.face, m.bob, vm.vector3Scale(tilted, scale));
     }
 };
 
 const Paper = paper.Figure(Map);
 
 fn start(pose: Pose, mesh: *paper.Mesh) Paper {
-    return .{ .map = .{ .pose = pose, .bob = pose.bob() }, .mesh = mesh.start(), .fitting = pose.fitting };
+    const list = calc.window(pose.swell, 0, 0.28, 0.32, 0.58) - 0.76 * calc.window(pose.swell, 0.45, 0.67, 0.70, 0.94);
+    return .{ .map = .{ .pose = pose, .bob = pose.bob(), .roll = .of(0.39 * list + pose.bank) }, .mesh = mesh.start(), .fitting = pose.fitting };
 }
 
 fn lobe(p: Paper, center: V, size: V, color: u24) void {
@@ -240,8 +247,10 @@ fn tendril(p: Paper, angle: f32, index: usize) void {
     for (0..tendril_rings) |j| {
         const t = @as(f32, @floatFromInt(j)) / (tendril_rings - 1);
         const bend = angle + 1.55 * t + 0.48 * @sin(p.map.pose.phase + angle + 6 * t);
-        const drift = 0.15 + 0.19 * @sin(t * 4.5) + 0.24 * t * p.map.pose.swell;
-        const center = v(0.16 * @cos(angle) + drift * @cos(bend), 0.91 - (0.77 + 0.08 * @sin(angle)) * t, 0.16 * @sin(angle) + drift * @sin(bend));
+        const flare = calc.window(p.map.pose.swell - 0.12 * t, 0.38, 0.64, 0.69, 0.88);
+        const drift = 0.15 + 0.19 * @sin(t * 4.5) + t * (0.24 * p.map.pose.swell + 0.49 * flare);
+        const drag = t * t * (0.22 * p.map.pose.whip - 0.18 * calc.window(p.map.pose.swell, 0.08, 0.34, 0.44, 0.77));
+        const center = v(0.16 * @cos(angle) + drift * @cos(bend), 0.91 - (0.77 + 0.08 * @sin(angle) - 0.28 * flare) * t, 0.16 * @sin(angle) + drift * @sin(bend) + drag);
         const width = 0.069 * (1 - t) + 0.005;
         const ring = paper.ringFrom(tendril_sides, center, width, width, 0);
         if (j > 0) {

@@ -29,7 +29,10 @@ const centipede = @import("twinned_centipede.zig");
 const lantern = @import("mother_lantern.zig");
 const toad = @import("great_twinned_toad.zig");
 const larva_model = @import("larva.zig");
+const bandit = @import("bandit.zig");
+const bandit_ai = @import("bandit_ai.zig");
 const foe_ai = @import("foe_ai.zig");
+const foe_rest = @import("foe_rest.zig");
 const toad_ai = @import("toad_ai.zig");
 const rl = @import("raylib");
 
@@ -59,6 +62,7 @@ pub const boss_fade: f32 = 2.5;
 pub const FoeState = enum {
     idle,
     chase,
+    fleeing,
     returning,
     windup,
     recover,
@@ -71,12 +75,20 @@ pub const FoeState = enum {
     pub fn disrupted(s: FoeState) bool {
         return switch (s) {
             .stagger, .stunned, .fallen => true,
-            .idle, .chase, .returning, .windup, .recover, .crouch, .dash => false,
+            .idle, .chase, .fleeing, .returning, .windup, .recover, .crouch, .dash => false,
         };
     }
 
     pub fn downtime(s: FoeState) bool {
         return s == .recover or s.disrupted();
+    }
+
+    pub fn walking(s: FoeState) bool {
+        return s == .idle or s.traveling();
+    }
+
+    pub fn traveling(s: FoeState) bool {
+        return s == .chase or s == .fleeing or s == .returning;
     }
 };
 pub const FoeKind = foe_kind.Kind;
@@ -215,13 +227,11 @@ pub const Gait = enum {
 };
 
 pub const Steer = union(enum) {
-    instant,
     turn: f32,
     square_up: f32,
 
-    pub fn rate(s: Steer) ?f32 {
+    pub fn rate(s: Steer) f32 {
         return switch (s) {
-            .instant => null,
             .turn, .square_up => |r| r,
         };
     }
@@ -234,7 +244,7 @@ pub const Tuning = struct {
     blows: []const Blow,
     fragments: u16,
     gait: Gait = .walk,
-    steer: Steer = .instant,
+    steer: Steer = .{ .square_up = 10 },
     girth: f32 = arena.actor_radius,
     berth: f32 = 0,
     dash: ?Dash = null,
@@ -300,6 +310,43 @@ fn brawlerTuning(breed: brawler.Breed) Tuning {
         .hatch = brawler.rise_time,
         .blows = &brawler_blows.getPtrConst(breed).values,
     };
+}
+
+fn banditTuning(breed: bandit.Breed) Tuning {
+    const build = bandit.physique(breed);
+    var t = Tuning{
+        .hp = 45,
+        .speed = build.jog,
+        .cadence = build.cadence(),
+        .girth = build.girth(),
+        .fragments = 40,
+        .gait = .pace,
+        .pace_rate = 8,
+        .steer = .{ .square_up = 9 },
+        .aggro = 7,
+        .blows = &knife_blows.values,
+    };
+    switch (breed) {
+        .bandit_cutthroat => {},
+        .bandit_crossbowman => {
+            t.hp = 55;
+            t.aggro = 9;
+            t.blows = &bow_blows.values;
+        },
+        .bandit_lord => {
+            t.hp = 800;
+            t.fragments = 250;
+            t.aggro = 8;
+            t.poise = 3;
+            t.stun_drain = 0.08;
+            t.knockback_scale = 0;
+            t.wound_scale = 1.6;
+            t.boss = true;
+            t.keeps_corpse = true;
+            t.blows = &lord_blows.values;
+        },
+    }
+    return t;
 }
 
 const mold_fragments = 20;
@@ -371,7 +418,7 @@ fn tuningOf(kind: FoeKind) Tuning {
             .blows = &.{corruptor.pulse},
         },
         .fungal_devourer => .{
-            .hp = 100,
+            .hp = 500,
             .speed = devourer.speed,
             .cadence = devourer.cadence,
             .girth = 0.65,
@@ -383,7 +430,7 @@ fn tuningOf(kind: FoeKind) Tuning {
             .blows = &devourer_blows.values,
         },
         .split_morel => .{
-            .hp = 70,
+            .hp = 350,
             .speed = morel.speed,
             .cadence = morel.cadence,
             .girth = morel.girth,
@@ -449,6 +496,7 @@ fn tuningOf(kind: FoeKind) Tuning {
             .blows = &fungal_blows.values,
         },
         .fungal_oaf, .fungal_ravager => brawlerTuning(brawler.Breed.of(kind).?),
+        .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => banditTuning(bandit.Breed.of(kind).?),
         .fungal_shambler => .{
             .hp = 120,
             .speed = shambler.speed,
@@ -479,6 +527,41 @@ pub const warrior_blows = std.EnumArray(warrior.Move, Blow).init(.{
     .smash = .{ .trigger = 4.85, .near = 1.25 * warrior.size, .reach = 1.639 * warrior.size, .zone = .{ .arc = 0.79 }, .tell = 0.72, .recover = 0.95, .lunge = 0, .damage = 200, .cooldown = 3.8, .shove = .{ .force = warrior.slam_shove, .through_guard = true } },
 });
 
+pub const lord_blows = blows: {
+    const size = bandit.physique(.bandit_lord).scale;
+    break :blows std.EnumArray(bandit.LordMove, Blow).init(.{
+        .cleave = .{ .trigger = 2.1 * size, .reach = 2.46 * size, .zone = .{ .arc = 0.5 }, .tell = 0.92, .recover = 0.80, .lunge = 0, .damage = 130, .shove = .{ .force = 2.4 } },
+        .second_cleave = .{ .trigger = 0, .reach = 2.46 * size, .zone = .{ .arc = 0.5 }, .tell = 0.70, .recover = 0.95, .lunge = 0, .damage = 120, .shove = .{ .force = 2.4 } },
+        .stride_cleave = .{ .near = 2.4 * size, .trigger = 4.05 * size, .reach = 2.46 * size, .zone = .{ .arc = 0.5 }, .tell = 1.05, .recover = 1.05, .lunge = 0, .damage = 150, .cooldown = 4.5, .shove = .{ .force = 3 } },
+        .sweep = .{ .trigger = 1.8 * size, .reach = 2.32 * size, .zone = .{ .arc = -0.3 }, .tell = 0.88, .recover = 0.75, .lunge = 0, .damage = 105, .cooldown = 3.4, .shove = .{ .force = 2.8 } },
+        .fissure = .{ .near = size, .trigger = 7.2, .reach = 2.46 * size, .zone = .{ .arc = 0.5 }, .tell = 1.30, .recover = 1.90, .lunge = 0, .damage = 180, .cooldown = 9, .crushing = true, .shove = .{ .force = 3.4 } },
+    });
+};
+
+pub const knife_blows = blows: {
+    const size = bandit.physique(.bandit_cutthroat).scale;
+    const slash = Blow{ .trigger = 0, .reach = 1.79 * size, .zone = .{ .arc = 0.2 }, .tell = 0.34, .recover = 0.12, .lunge = 0, .damage = 45, .shove = .{ .force = 0.7 }, .hurt_flash = 0.2 };
+    var first = slash;
+    first.trigger = 1.73 * size;
+    first.tell = 0.66;
+    var last = slash;
+    last.tell = 0.46;
+    last.recover = 0.80;
+    last.damage = 65;
+    last.shove = .{ .force = 1.8 };
+    last.hurt_flash = null;
+    break :blows std.EnumArray(bandit.KnifeMove, Blow).init(.{
+        .right = first,
+        .left = slash,
+        .cross = last,
+        .dart = .{ .near = 2.35 * size, .trigger = 4.39 * size, .reach = 1.94 * size, .zone = .{ .arc = 0.5 }, .tell = 0.78, .recover = 0.75, .lunge = 0, .damage = 70, .cooldown = 4.5, .shove = .{ .force = 1.6 } },
+    });
+};
+
+pub const bow_blows = std.EnumArray(bandit.BowMove, Blow).init(.{
+    .shoot = .{ .trigger = 9.5, .reach = 13, .tell = 0.95, .recover = 0.45, .lunge = 0, .damage = 80, .cooldown = 2.5, .swipe = false },
+});
+
 pub const shambler_blows = std.EnumArray(shambler.Move, Blow).init(.{
     .volley = .{ .trigger = 8, .near = 2.6, .reach = 9, .tell = shambler.Volley.tell, .recover = 1.1, .lunge = 0, .damage_type = .fire, .damage = 55, .chaos_percent = 40, .cooldown = 4.6, .swipe = false, .shove = .{ .force = 1.2 }, .hurt_flash = 0.15 },
     .flail = .{ .trigger = 1.8, .reach = 2.15, .zone = .{ .arc = 0 }, .tell = shambler.Flail.tell, .recover = 1.05, .lunge = 0, .damage = 48, .chaos_percent = 15, .shove = .{ .force = 0.9 }, .hurt_flash = 0.2 },
@@ -498,14 +581,25 @@ pub const mimic_blows = std.EnumArray(mimic.Move, Blow).init(.{
 });
 
 pub const devourer_blows = std.EnumArray(devourer.Move, Blow).init(.{
-    .inhale = .{ .trigger = 3.85, .reach = 1.75, .zone = .{ .arc = 0.72 }, .tell = 1.22, .recover = 0.88, .lunge = 0, .damage = 95, .cooldown = 4.3, .swipe = false, .shove = .{ .force = 2.4 } },
-    .swallow = .{ .trigger = 2.65, .reach = 1.77, .zone = .{ .arc = 0.85 }, .tell = 0.85, .recover = 2.4, .lunge = 1.12, .damage = 170, .cooldown = 6.4, .crushing = true, .swipe = false },
+    .headbutt = .{ .trigger = 1.83, .reach = 2.01, .zone = .{ .arc = 0.84 }, .tell = 0.74, .recover = 0.88, .lunge = 0, .damage = 95, .cooldown = 2.8, .swipe = false, .shove = .{ .force = 2.4 } },
+    .charge = .{ .near = 2.40, .trigger = 6.2, .reach = 1.97, .zone = .{ .arc = 0.78 }, .tell = 1.61, .recover = 1.26, .lunge = 5.2, .damage = 123, .cooldown = 5.7, .swipe = false, .crushing = true, .shove = .{ .force = 3.1 } },
+    .sweep = .{ .trigger = 1.94, .reach = 2.27, .zone = .{ .arc = -0.15 }, .tell = devourer.sweep[0].close, .recover = 0.98, .lunge = 0, .damage = 76, .cooldown = 4.5, .shove = .{ .force = 1.8 } },
+    .rake = .{ .trigger = 2.14, .reach = 2.40, .zone = .{ .arc = 0.25 }, .tell = devourer.rake[1].close, .recover = 1.1, .lunge = 0, .damage = 51, .cooldown = 6.3, .shove = .{ .force = 0.75 }, .hurt_flash = 0.23 },
 });
 
 pub const morel_blows = std.EnumArray(morel.Move, Blow).init(.{
     .screech = .{ .trigger = 3.1, .reach = morel.Wail.reach, .tell = 0.95, .recover = 1.75, .lunge = 0, .damage_type = .chaos, .damage = 75, .cooldown = 5.5, .crushing = true, .swipe = false, .shove = .{ .force = 5, .through_guard = true } },
     .sprout = .{ .trigger = 7, .reach = 2.7, .tell = 1.05, .recover = 0.65, .lunge = 0, .damage_type = .cold, .damage = 60, .chaos_percent = 55, .cooldown = 5, .swipe = false },
+    .fan = morelBed(2.1, 5.5, 0.91, 1.15, 8),
+    .ring = morelBed(3.4, 6.4, 1.36, 1.55, 12),
+    .line = morelBed(3.1, 7.8, 1.08, 1.3, 8),
+    .puffs = .{ .trigger = 7.9, .reach = 0.88, .tell = 1.48, .recover = 1.32, .lunge = 0, .damage_type = .chaos, .damage = 9, .cooldown = 13, .swipe = false },
+    .echo = .{ .trigger = 4.3, .reach = morel.Wail.reach, .tell = 1.32, .recover = morel.encore + 1.75, .lunge = 0, .damage_type = .chaos, .damage = 52, .cooldown = 10, .crushing = true, .swipe = false },
 });
+
+fn morelBed(near: f32, trigger: f32, tell: f32, recover: f32, cooldown: f32) Blow {
+    return .{ .near = near, .trigger = trigger, .reach = trigger, .tell = tell, .recover = recover, .lunge = 0, .damage_type = .cold, .damage = 60, .chaos_percent = 55, .cooldown = cooldown, .swipe = false };
+}
 
 pub const scavenger_blows = blows: {
     const bill_range = 2.45;
@@ -639,6 +733,7 @@ pub const Lantern = struct {
     last: ?Move = null,
     pause: f32 = 0,
     jolt: f32 = 0,
+    shown_jolt: f32 = 0,
     fury: bool = false,
     roused: bool = false,
     can_chain_flash: bool = false,
@@ -687,7 +782,7 @@ pub const Lantern = struct {
             .recover => .{ .recover = .{ .move = f.lanternMove(), .t = f.recoverProgress() } },
             .stagger, .fallen => .reeling,
             .stunned => .stunned,
-            .idle, .chase, .returning, .crouch, .dash => .rest,
+            .idle, .chase, .fleeing, .returning, .crouch, .dash => .rest,
         };
     }
 
@@ -705,6 +800,7 @@ pub const Lantern = struct {
 
     fn posed(m: *const Lantern, f: *const Foe) Rig {
         if (f.slain != null and m.key.beat != .slain) return m.rig;
+        if (f.state == .stagger and f.slain == null and f.lantern_motion != null and m.key.beat != .reeling) return m.rig;
         const target = lantern.posed(.{
             .beat = beat(f),
             .tail = m.tail,
@@ -715,14 +811,23 @@ pub const Lantern = struct {
             .toil = m.toil,
         }, m.from);
         var r = m.from.mix(target, if (m.blend == 0) 1 else calc.ease(m.since, 0, m.blend));
-        const kick = m.jolt * m.jolt;
+        jar(&r, m.jolt, 1);
+        const hit = f.recoil();
+        r.head = r.head.add(v(0.17 * hit.side, 0, 0)).add(v(0, 0.09, -0.16).scale(hit.kick));
+        r.roll -= 0.12 * hit.side;
+        r.pitch += 0.09 * hit.rebound;
+        for (&r.feelers) |*at| at.* = at.add(v(0, 0.24, -0.36).scale(hit.follow - 0.42 * hit.rebound));
+        return r;
+    }
+
+    fn jar(r: *Rig, jolt: f32, by: f32) void {
+        const kick = by * jolt * jolt;
         r.glow += 0.9 * kick;
         r.eyes += 0.8 * kick;
         r.flare += 0.5 * kick;
-        for (&r.feelers) |*at| at.* = at.add(v(0.2, -0.4, -0.8).scale(m.jolt));
-        r.head = r.head.add(v(0, 0.12 * kick, -0.22 * kick));
+        for (&r.feelers) |*at| at.* = at.add(v(0.2, -0.4, -0.8).scale(by * jolt));
+        r.head = r.head.add(v(0, 0.12, -0.22).scale(kick));
         r.tail[2].y += 0.2 * kick;
-        return r;
     }
 
     fn blendInto(from: Key, to: Key) f32 {
@@ -751,16 +856,20 @@ pub const Lantern = struct {
         } else {
             m.blend = blendInto(m.key, key);
             m.from = m.rig;
+            jar(&m.from, m.shown_jolt, -1);
             m.since = 0;
             m.key = key;
             if (key.beat == .recover and key.move == .flash) m.tail = if (m.lay < 0) -1 else 1;
         }
         m.rig = m.posed(f);
+        m.shown_jolt = m.jolt;
     }
 
     pub fn rest(m: *Lantern, f: *Foe) void {
         f.hp = f.max_hp;
         f.wound_damage = .{};
+        f.weapon_ailments = .{};
+        f.indicators = .{};
         f.poise = .{};
         f.stun = 0;
         f.stuns = 0;
@@ -831,6 +940,16 @@ pub const Contacts = struct {
         last: ?*const Foe = null,
         mode: Mode = .all,
         bodies: Contacts = undefined,
+        lantern_pose: ?*const Lantern = null,
+        lantern_reach: f32 = undefined,
+
+        fn reach(c: *Cache, motion: *const Lantern) f32 {
+            if (c.lantern_pose != motion) {
+                c.lantern_pose = motion;
+                c.lantern_reach = motion.rig.contactReach();
+            }
+            return c.lantern_reach;
+        }
 
         pub fn forFoe(c: *Cache, foe: *const Foe, mode: Mode) *Contacts {
             if (c.last != foe or c.mode != mode) {
@@ -956,7 +1075,7 @@ pub const Centipede = struct {
     pub fn wantsToMend(c: *const Centipede, f: *const Foe) bool {
         const free = switch (f.state) {
             .chase, .recover, .stagger => true,
-            .idle, .returning, .windup, .stunned, .crouch, .dash, .fallen => false,
+            .idle, .fleeing, .returning, .windup, .stunned, .crouch, .dash, .fallen => false,
         };
         const wounded = @as(u16, f.hp) * 100 < @as(u16, f.max_hp) * mend_health_percent;
         return free and wounded and c.burrow_wait == 0 and c.mends_left != 0;
@@ -1041,6 +1160,181 @@ pub const empty_slot = blk: {
     break :blk foe;
 };
 
+pub const Recoil = struct {
+    kick: f32 = 0,
+    follow: f32 = 0,
+    rebound: f32 = 0,
+    side: f32 = 0,
+
+    fn sample(kind: FoeKind, elapsed: f32, left: f32, weight: f32, across: f32) Recoil {
+        if (elapsed <= 0 or left <= 0) return .{};
+        const apex = peak(kind);
+        const settle = calc.ease(elapsed, 0.35, 1.1);
+        const kick = weight * calc.ease(elapsed, 0, apex) * (1 - 0.46 * settle) * calc.ease(left, 0.21, 0.96 - apex);
+        const follow = weight * calc.ease(elapsed, apex * 0.6, apex + 0.23) * (1 - 0.34 * settle) * calc.ease(left, 0, 0.49);
+        const rebound = weight * calc.window(left, 0, 0.35 - 0.4 * apex, 0.36 - 0.4 * apex, 0.66 - 0.5 * apex);
+        return .{
+            .kick = kick,
+            .follow = follow,
+            .rebound = rebound,
+            .side = across * (0.75 * kick + 0.25 * follow - 0.37 * rebound),
+        };
+    }
+
+    fn peak(kind: FoeKind) f32 {
+        return switch (kind) {
+            .slime_quarter, .larva, .sporeling, .fire_imp => 0.16,
+            .pib, .slime_half, .fungal_ravager, .skeleton_warrior, .twinned_centipede, .bandit_cutthroat, .bandit_crossbowman => 0.21,
+            .slime, .regal_slime, .bloat, .mimic, .quayside_scavenger, .fungal_shambler, .split_morel => 0.25,
+            .spine_spitter, .corruptor, .fungal_devourer, .fungal_oaf => 0.28,
+            .golem, .mother_lantern, .great_twinned_toad, .fungal_warden, .bandit_lord => 0.32,
+        };
+    }
+};
+
+test "every foe catches a light stagger after the body and loose parts peak" {
+    for (std.enums.values(FoeKind)) |kind| {
+        errdefer std.debug.print("recoil timing for {s}\n", .{@tagName(kind)});
+        var foe = Foe.spawn(kind, zero);
+        foe.state = .chase;
+        foe.staggerFromHit(foe.max_hp);
+        var peak = Recoil{};
+        var at = Recoil{};
+        while (foe.timer > 0) : (countDown(&foe.timer)) {
+            const hit = foe.recoil();
+            inline for (std.meta.fields(Recoil)) |field| {
+                const value = @field(hit, field.name);
+                if (value > @field(peak, field.name)) {
+                    @field(peak, field.name) = value;
+                    @field(at, field.name) = combat.stagger_time - foe.timer;
+                }
+            }
+        }
+        try std.testing.expect(peak.kick > 0.9 and peak.follow > 0.85 and peak.rebound > 0.9);
+        try std.testing.expect(at.kick < at.follow and at.follow < at.rebound);
+        try std.testing.expectEqual(Recoil{}, foe.recoil());
+        foe.daze(foe.stunThreshold());
+        try std.testing.expect(foe.stunWeight() == 0 and foe.stunDrag() == 0);
+        foe.stun *= 1 - 0.09 / foe.stunDuration(1);
+        try std.testing.expect(foe.stunWeight() > 0.8 and foe.stunDrag() < 0.2);
+        foe.stun = foe.stunThreshold() * 0.13 / foe.stunDuration(1);
+        try std.testing.expect(foe.stunWeight() < 0.51 and foe.stunDrag() > 0.9);
+    }
+}
+
+test "light stagger leads with the body, settles the extremities last and yields to stun" {
+    var foe = Foe.spawn(.pib, zero);
+    for ([_]f32{ combat.stagger_time, @import("hero_action.zig").parry_reel }) |duration| {
+        foe.state = .windup;
+        foe.staggerFromHit(foe.max_hp);
+        foe.reel(duration);
+        try std.testing.expectEqual(duration, foe.timer);
+        try std.testing.expectEqual(Recoil{}, foe.recoil());
+        foe.timer -= 3 * tick;
+        const first = foe.recoil();
+        try std.testing.expect(first.kick > 0.9 and first.follow < 0.25);
+        foe.timer -= 4 * tick;
+        try std.testing.expect(foe.recoil().follow > 0.9);
+        foe.timer = 4 * tick;
+        try std.testing.expect(foe.recoil().kick < 0.15 and foe.recoil().follow > 0.35);
+        foe.timer = 0;
+        try std.testing.expectEqual(Recoil{}, foe.recoil());
+    }
+    foe.state = .recover;
+    foe.setRecoverProgress(0.95);
+    foe.staggerFromHit(foe.max_hp);
+    try std.testing.expectEqual(.recover, foe.state);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.95), foe.recoverProgress(), 0.001);
+    try std.testing.expectEqual(Recoil{}, foe.recoil());
+    foe.timer -= 3 * tick;
+    try std.testing.expect(foe.recoil().kick > 0.4 and foe.recoil().kick < 0.6);
+    try std.testing.expect(foe.recoverProgress() > 0.95);
+    foe.timer = 0;
+    try std.testing.expectEqual(Recoil{}, foe.recoil());
+    foe.dash_recovery = true;
+    foe.setRecoverProgress(1);
+    foe.timer = 2 * tick;
+    const settling = foe.recoverLeft();
+    foe.staggerFromHit(foe.max_hp);
+    try std.testing.expect(foe.timer > settling);
+    try std.testing.expectApproxEqAbs(settling, foe.recoverLeft(), 0.0001);
+    foe.dash_recovery = false;
+    foe.windUp(0);
+    foe.finishWindup();
+    foe.timer = combat.stagger_time - 3 * tick;
+    try std.testing.expectEqual(Recoil{}, foe.recoil());
+    foe.state = .chase;
+    foe.staggerFromHit(foe.max_hp);
+    foe.timer -= 3 * tick;
+    foe.dazeFor(foe.stunThreshold(), 1);
+    try std.testing.expectEqual(.stunned, foe.state);
+    try std.testing.expectEqual(Recoil{}, foe.recoil());
+}
+
+test "ordinary hit, interrupted attack and full stun use separate poses" {
+    var foe = Foe.spawn(.fungal_ravager, zero);
+    foe.windUp(0);
+    foe.flash = hit_flash;
+    foe.staggerFromHit(1);
+    try std.testing.expect(foe.state == .windup and foe.hitFlinch() == 1);
+    try std.testing.expectEqual(Recoil{}, foe.recoil());
+    foe.staggerFromHit(foe.max_hp);
+    foe.timer -= 3 * tick;
+    try std.testing.expect(foe.flashing() and foe.hitFlinch() == 0 and foe.recoil().kick > 0.9);
+    foe.daze(foe.stunThreshold());
+    try std.testing.expectEqual(Recoil{}, foe.recoil());
+    foe.stun *= 0.5;
+    try std.testing.expectEqual(@as(f32, 1), foe.stunWeight());
+    foe.stun = 0;
+    try std.testing.expectEqual(@as(f32, 0), foe.stunWeight());
+}
+
+test "a glancing blow moves the body without stopping pursuit or swinging the next attack" {
+    var f = Foe.spawn(.fire_imp, zero);
+    f.face = v(0.8, 0, 0.6);
+    f.state = .chase;
+    f.wound(1);
+    f.reactToHit(1, calc.rightXZ(f.face));
+    try std.testing.expectEqual(Recoil{}, f.recoil());
+    f.flash -= 3 * tick;
+    const tap = f.recoil();
+    try std.testing.expect(f.state == .chase and f.timer == 0 and f.hitFlinch() > 0);
+    try std.testing.expect(tap.kick > 0.2 and tap.kick < 0.4 and tap.side > 0);
+    f.windUp(0);
+    try std.testing.expectEqual(Recoil{}, f.recoil());
+    f.wound(1);
+    f.reactToHit(1, calc.leftXZ(f.face));
+    f.flash -= 3 * tick;
+    try std.testing.expectEqual(Recoil{}, f.recoil());
+    f.wound(10);
+    f.reactToHit(10, calc.leftXZ(f.face));
+    f.timer -= 3 * tick;
+    const interrupt = f.recoil();
+    try std.testing.expect(interrupt.side < -0.6 and interrupt.kick > 2 * tap.kick);
+    f.wound(1);
+    f.reactToHit(1, calc.rightXZ(f.face));
+    try std.testing.expectEqual(interrupt, f.recoil());
+    f.daze(f.stunThreshold());
+    try std.testing.expectEqual(Recoil{}, f.recoil());
+}
+
+test "a poise break owns its damage flash until the next ordinary hit" {
+    var f = Foe.spawn(.fungal_oaf, zero);
+    f.state = .recover;
+    f.setRecoverProgress(0.3);
+    f.wound(1);
+    f.staggerFromHit(f.max_hp);
+    try std.testing.expect(f.flashing() and f.hitFlinch() == 0);
+    f.timer -= 3 * tick;
+    f.flash -= 3 * tick;
+    try std.testing.expect(f.recoil().kick > 0.4 and f.wince() == 0);
+    f.timer -= combat.stagger_time;
+    f.flash = tick;
+    try std.testing.expect(f.hitFlinch() == 0);
+    f.wound(1);
+    try std.testing.expectEqual(@as(f32, 1), f.hitFlinch());
+}
+
 pub const Foe = struct {
     pos: V,
     home: V,
@@ -1055,12 +1349,17 @@ pub const Foe = struct {
     max_hp: u16,
     state: FoeState = .idle,
     timer: f32 = 0,
+    reel_span: f32 = 0,
+    impact_side: f32 = 0,
     flash: f32 = 0,
+    flash_motion: enum { wound, glance, recoil } = .wound,
     stride: f32 = 0,
     splash_distance: f32 = 0,
     // 0 standing, 1 in full stride.
     pace: f32 = 0,
     idle_weight: ?f32 = null,
+    calm_weight: ?f32 = null,
+    patrol_weight: ?f32 = null,
     sleep_weight: f32 = 0,
     // Current or last index into tuning.blows.
     blow: u8 = 0,
@@ -1069,6 +1368,7 @@ pub const Foe = struct {
     wound_damage: combat.DamageRemainder = .{},
     shield_impact: f32 = 0,
     shield_origin: V = zero,
+    shield_pull: ?V = null,
     return_sweep: bool = false,
     dash_recovery: bool = false,
     recover_rate: f32 = 1,
@@ -1088,6 +1388,7 @@ pub const Foe = struct {
     centipede_motion: ?Centipede = null,
     lantern_motion: ?Lantern = null,
     fungal_motion: ?fungal.Motion = null,
+    bandit_motion: ?bandit.Motion = null,
     toad_build: toad.Build = .{},
     fungal_build: fungal.Build = .{},
     brawler_build: brawler.Build = .{},
@@ -1098,6 +1399,7 @@ pub const Foe = struct {
     swarm_cut: ?toad.Swarm.Cut = null,
     pulse_cut: ?corruptor.Cut = null,
     wail_cut: ?morel.Cut = null,
+    devourer_cut: ?devourer.Interrupted = null,
     reopening: ?mimic.Reopening = null,
     quench: ?imp.Quench = null,
     slam_target: ?V = null,
@@ -1111,9 +1413,11 @@ pub const Foe = struct {
     leap_distance: f32 = 0,
     hop_height: f32 = 0,
     indicators: @import("ailments.zig").Indicators = .{},
+    weapon_ailments: @import("ailments.zig").WeaponAilments = .{},
     fall: f32 = 0,
     climb: ?arena.Climb = null,
     pursuit: arena.Pursuit = .{},
+    sniped: bool = false,
     poise: combat.Poise = .{},
     stun: f32 = 0,
     stun_duration_scale: f32 = 1,
@@ -1127,6 +1431,7 @@ pub const Foe = struct {
     hatch: f32 = 0,
     // A foe slot.
     summoner: ?usize = null,
+    rest: foe_rest.Rest = .{},
 
     pub fn liveEnd(slots: []const Foe) usize {
         var n = slots.len;
@@ -1162,6 +1467,7 @@ pub const Foe = struct {
                 f.fungal_motion = .init(f);
                 f.fungal_motion.?.recipe = area.trunkRecipes().with(f.fungal_build.style).fungal_warden;
             },
+            .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => f.bandit_motion = .init(f),
             .pib, .skeleton_warrior, .slime, .slime_half, .slime_quarter, .regal_slime, .bloat, .sporeling, .mimic, .fire_imp, .golem, .spine_spitter, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .larva, .fungal_shambler => {},
         }
     }
@@ -1172,6 +1478,10 @@ pub const Foe = struct {
 
     pub fn single(f: *const Foe) bool {
         return if (f.kind == .twinned_centipede) f.centipede_motion == null else !f.towering();
+    }
+
+    pub fn jointed(f: *const Foe) bool {
+        return !f.single() or f.tune().gait == .anchored;
     }
 
     pub fn towering(f: *const Foe) bool {
@@ -1196,10 +1506,11 @@ pub const Foe = struct {
             .fungal_devourer => devourer.corpse_hold,
             .spine_spitter => spitter.crumble_hold,
             .twinned_centipede => centipede.corpse_hold,
-            .mother_lantern, .great_twinned_toad => boss_hold,
+            .mother_lantern, .great_twinned_toad, .bandit_lord => boss_hold,
             .fungal_warden => fungal.corpse_hold,
             .fungal_oaf, .fungal_ravager => brawler.corpse_hold,
             .fungal_shambler => shambler.Demise.burst,
+            .bandit_cutthroat, .bandit_crossbowman => bandit.corpse_hold,
             .larva => larva_model.corpse_hold,
             .slime => slime_model.shudder_time,
             .bloat => 0,
@@ -1214,10 +1525,10 @@ pub const Foe = struct {
         return switch (f.family()) {
             .slime => slime_model.sink_time,
             .twinned_centipede => centipede.fade_time,
-            .mother_lantern, .great_twinned_toad => boss_fade,
+            .mother_lantern, .great_twinned_toad, .bandit_lord => boss_fade,
             .fungal_warden => fungal.corpse_fade,
             .fungal_shambler => shambler.Demise.scatter,
-            .pib, .skeleton_warrior, .golem, .spine_spitter, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .larva, .bloat, .sporeling, .mimic, .fire_imp, .fungal_oaf, .fungal_ravager => corpse_fade,
+            .pib, .skeleton_warrior, .golem, .spine_spitter, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .larva, .bloat, .sporeling, .mimic, .fire_imp, .fungal_oaf, .fungal_ravager, .bandit_cutthroat, .bandit_crossbowman => corpse_fade,
         };
     }
 
@@ -1265,16 +1576,15 @@ pub const Foe = struct {
     pub fn disguised(f: *const Foe) bool {
         return switch (f.behavior()) {
             .mimic => f.state == .idle and f.hp > 0,
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => false,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => false,
         };
     }
 
     pub fn holdOf(f: *const Foe) ?*const grab.Hold {
         return switch (f.behavior()) {
             .mimic => &mimic.hold,
-            .fungal_devourer => &devourer.hold,
             .quayside_scavenger => &scavenger.hold,
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .split_morel, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => null,
+            .fungal_devourer, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .split_morel, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => null,
         };
     }
 
@@ -1305,14 +1615,14 @@ pub const Foe = struct {
         const age = f.slain orelse return false;
         return switch (f.behavior()) {
             .mother_lantern => age < lantern.settle_time,
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => true,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => true,
         };
     }
 
     pub fn head(f: *const Foe) centipede.Head {
         return switch (f.behavior()) {
             .twinned_centipede => f.centipedeHead(),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => .{ .pos = f.pos, .face = f.face },
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => .{ .pos = f.pos, .face = f.face },
         };
     }
 
@@ -1326,6 +1636,29 @@ pub const Foe = struct {
 
     pub fn idleBlend(f: Foe) f32 {
         return f.idle_weight orelse if (f.state == .idle) 1 else 0;
+    }
+
+    pub fn fidgetWeight(f: *const Foe) f32 {
+        return if (f.state.walking()) f.idleBlend() * (1 - f.pace) else 0;
+    }
+
+    pub fn calmBlend(f: Foe) f32 {
+        return f.calm_weight orelse if (f.state == .returning) 1 else f.idleBlend();
+    }
+
+    pub fn patrolBlend(f: Foe) f32 {
+        return f.patrol_weight orelse if (f.state == .idle) 1 else 0;
+    }
+
+    pub fn easeRest(f: *Foe, idle: f32, calm: f32, patrol: f32) void {
+        const resting = f.state == .idle and !f.wander.active();
+        f.idle_weight = easeWeight(idle, resting);
+        f.calm_weight = easeWeight(calm, resting or f.state == .returning);
+        f.patrol_weight = easeWeight(patrol, f.state == .idle);
+    }
+
+    fn easeWeight(weight: f32, on: bool) f32 {
+        return calc.approach(weight, if (on) 1 else 0, 5 * tick, 2.5 * tick);
     }
 
     pub fn idleClock(f: Foe, clock: f32) f32 {
@@ -1370,6 +1703,7 @@ pub const Foe = struct {
             .fungal_warden => fungal.marks.scaled(f.fungal_build.size),
             .fungal_oaf, .fungal_ravager => brawler.frameOf(&f).marks(),
             .fungal_shambler => shambler.marks,
+            .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => bandit.physique(bandit.Breed.of(f.kind).?).marks(),
             .spine_spitter => spitter.marks,
             .twinned_centipede => centipede.marks,
             .mother_lantern => lantern.marks,
@@ -1384,23 +1718,33 @@ pub const Foe = struct {
     }
 
     pub fn contactsNear(f: *const Foe, from: V, to: V, padding: f32) bool {
+        return f.contactsNearCached(from, to, padding, null);
+    }
+
+    pub fn contactsNearCached(f: *const Foe, from: V, to: V, padding: f32, cache: ?*Contacts.Cache) bool {
         if (f.fungal_motion != null) return arena.segmentNear(from, to, f.pos.x, f.pos.z, fungal.span * f.fungal_build.size + padding, fungal.span * f.fungal_build.size + padding);
         const m = if (f.lantern_motion) |*motion| motion else {
             const roundoff = 0.001;
             const radius = f.girth() + f.meleePadding() + padding + roundoff;
             const c = if (f.centipede_motion) |*c| c else return arena.segmentNear(from, to, f.pos.x, f.pos.z, radius, radius);
-            var lo = c.body[0];
-            var hi = lo;
-            for (c.body[1..]) |joint| {
-                lo = lo.min(joint);
-                hi = hi.max(joint);
-            }
-            return arena.segmentNear(from, to, (lo.x + hi.x) / 2, (lo.z + hi.z) / 2, (hi.x - lo.x) / 2 + radius, (hi.z - lo.z) / 2 + radius);
+            var bounds = arena.terrain.Rect.spanning(c.body[0], c.body[1]);
+            for (c.body[2..]) |joint| bounds = bounds.covering(.spanning(joint, joint));
+            return arena.segmentNear(from, to, (bounds.x0 + bounds.x1) / 2, (bounds.z0 + bounds.z1) / 2, (bounds.x1 - bounds.x0) / 2 + radius, (bounds.z1 - bounds.z0) / 2 + radius);
         };
         const span = Lantern.span + padding;
         if (arena.segmentNear(from, to, f.pos.x, f.pos.z, span, span)) return true;
-        const reach = m.rig.contactReach() + padding;
+        const reach = (if (cache) |c| c.reach(m) else m.rig.contactReach()) + padding;
         return arena.segmentNear(from, to, f.pos.x, f.pos.z, reach, reach);
+    }
+
+    pub fn contactReach(f: *const Foe) f32 {
+        if (f.fungal_motion != null) return fungal.span * f.fungal_build.size;
+        if (f.lantern_motion) |*motion| return @max(Lantern.span, motion.rig.contactReach());
+        var farthest: f32 = 0;
+        if (f.centipede_motion) |*c| for (c.body) |joint| {
+            farthest = @max(farthest, @max(@abs(joint.x - f.pos.x), @abs(joint.z - f.pos.z)));
+        };
+        return farthest + f.girth() + f.meleePadding();
     }
 
     pub fn contacts(f: *const Foe) Contacts {
@@ -1417,7 +1761,7 @@ pub const Foe = struct {
     fn meleePadding(f: *const Foe) f32 {
         return switch (f.behavior()) {
             .great_twinned_toad => 0.45 * f.toad_build.size,
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => 0,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => 0,
         };
     }
 
@@ -1428,7 +1772,11 @@ pub const Foe = struct {
     }
 
     pub fn contactsFor(f: *const Foe, mode: Contacts.Mode) Contacts {
-        return f.collectContacts(mode, f.buried() or (mode == .all and f.disguised()));
+        return f.collectContacts(mode, f.buried() or (mode == .all and (f.disguised() or f.evading())));
+    }
+
+    pub fn evading(f: *const Foe) bool {
+        return if (f.bandit_motion) |*m| m.evading(f) else false;
     }
 
     pub fn placementContacts(f: *const Foe) Contacts {
@@ -1459,7 +1807,7 @@ pub const Foe = struct {
             .great_twinned_toad => f.toad_build.size,
             .fungal_warden => f.fungal_build.size,
             .mimic => mimic.size(f),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_oaf, .fungal_ravager, .fungal_shambler => null,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => null,
         };
     }
 
@@ -1498,6 +1846,8 @@ pub const Foe = struct {
             .face = f.face,
             .body = if (motion) |c| c.body else null,
             .lead = if (motion) |c| c.lead else .front,
+            .recoil = f.recoil(),
+            .slack = f.stunWeight(),
             .stride = f.stride,
             .pace = f.pace,
             .snap = f.strike(),
@@ -1528,6 +1878,7 @@ pub const Foe = struct {
     }
 
     pub fn larvaPose(f: *const Foe, clock: f32) larva_model.Pose {
+        const hit = f.recoil();
         return .{
             .pos = f.pos,
             .face = f.face,
@@ -1538,8 +1889,9 @@ pub const Foe = struct {
             .idle = f.idleBlend(),
             .clock = f.idleClock(clock - std.math.clamp(f.slain orelse 0, 0, larva_model.settle_time)),
             .shot = f.strike(),
-            .reel = if (f.state.disrupted()) 1 else 0,
-            .sway = if (f.state == .stunned) f.stunSway() else 0,
+            .reel = if (f.state == .fallen) 1 else hit.kick + f.stunWeight(),
+            .flick = hit.follow - 0.38 * hit.rebound + f.stunDrag(),
+            .sway = if (f.state == .stunned) f.stunSway() * f.stunDrag() else hit.side,
             .slain = f.slain,
             .fate = f.fate,
             .hatch = 1 - f.sink(),
@@ -1554,6 +1906,7 @@ pub const Foe = struct {
         ageCut(&f.swarm_cut, toad.Swarm.vanish, dt);
         ageCut(&f.pulse_cut, corruptor.Cut.vanish, dt);
         ageCut(&f.wail_cut, morel.Cut.vanish, dt);
+        ageCut(&f.devourer_cut, devourer.Interrupted.vanish, dt);
         ageCut(&f.reopening, mimic.Reopening.time, dt);
         ageCut(&f.quench, imp.Quench.vanish, dt);
     }
@@ -1575,7 +1928,7 @@ pub const Foe = struct {
             .sporeling => sporeling.airborne(f),
             .quayside_scavenger => scavenger.airborne(f),
             .great_twinned_toad => toad_ai.airborne(f),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .mimic, .split_morel, .fungal_devourer, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => false,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .mimic, .split_morel, .fungal_devourer, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => false,
         };
     }
 
@@ -1586,7 +1939,7 @@ pub const Foe = struct {
             .skeleton_warrior => warrior.touchingDown(f),
             .sporeling => sporeling.touchingDown(f),
             .great_twinned_toad => toad_ai.touchingDown(f),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => false,
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => false,
         };
     }
 
@@ -1599,21 +1952,36 @@ pub const Foe = struct {
             .idle => .{ .idle = f.idleBlend() },
             .windup => .attack(f.toadMove(), f.toadProgress(f.attackProgress()), 0),
             .recover => .attack(f.toadMove(), 1, f.recoverProgress()),
-            .stunned, .stagger => .{ .squat = 0.69, .lean = 0.3 },
-            .chase, .returning => .hop(f.stride),
-            .crouch, .dash, .fallen => .{},
+            .stunned => blk: {
+                const sag = f.stunWeight();
+                const drag = f.stunDrag();
+                const breath = f.stunSway();
+                break :blk .{
+                    .squat = 1 - (0.31 - 0.04 * breath) * sag,
+                    .lean = 0.3 * sag,
+                    .nod = 0.16 * breath * drag + 0.21 * (sag - drag),
+                };
+            },
+            .chase, .fleeing, .returning => .hop(f.stride),
+            .stagger, .crouch, .dash, .fallen => .{},
         };
+        const hit = f.recoil();
+        held.squat *= 1 - 0.16 * hit.kick;
+        held.lean += 0.07 * hit.rebound - 0.14 * hit.kick;
+        held.twist += 0.095 * hit.side;
+        held.nod -= 0.22 * hit.follow;
+        held.blink = @max(held.blink, hit.kick);
         f.toad_scuttle.apply(&held);
         return if (f.slain) |age| held.slain(age, f.fate) else held;
     }
 
     pub fn toadPose(f: *const Foe, preview: bool) toad.Pose {
         var action = f.toadAction();
-        if (f.flash > 0 and f.slain == null and !(f.state == .windup and f.toadMove() == .lash)) {
-            const t = 1 - f.flashLevel();
-            const recoil = calc.window(t, 0, 0.15, 0.2, 0.56) - 0.42 * calc.window(t, 0.5, 0.72, 0.75, 1);
-            action.squat *= 1 - 0.14 * recoil;
-            action.nod += 0.18 * recoil;
+        if (f.hitFlinch() > 0 and f.slain == null and !(f.state == .windup and f.toadMove() == .lash)) {
+            const t = 1 - f.hitFlinch();
+            const jolt = calc.window(t, 0, 0.15, 0.2, 0.56) - 0.42 * calc.window(t, 0.5, 0.72, 0.75, 1);
+            action.squat *= 1 - 0.14 * jolt;
+            action.nod += 0.18 * jolt;
         }
         return .{ .pos = f.pos, .face = f.face, .recipe = f.toad_recipe, .build = f.toad_build, .aim = f.lash_aim, .fitting = f.fitting, .action = if (preview) null else action };
     }
@@ -1632,8 +2000,30 @@ pub const Foe = struct {
         return calc.ramp(f.flash, 0, hit_flash);
     }
 
+    pub fn hitFlinch(f: *const Foe) f32 {
+        return if (f.state == .stagger or f.flash_motion == .recoil) 0 else f.flashLevel();
+    }
+
     pub fn wince(f: Foe) f32 {
-        return if (f.state.disrupted()) 1 else f.flashLevel();
+        if (f.state == .stagger) return calc.ease(f.recoil().kick, 0, 0.7);
+        if (f.state == .stunned) return @max(f.stunWeight(), f.hitFlinch());
+        return if (f.state == .fallen) 1 else f.hitFlinch();
+    }
+
+    pub fn recoil(f: *const Foe) Recoil {
+        if (f.flash_motion == .glance and f.flash > 0 and f.hp > 0 and f.state.walking()) {
+            const left = f.flashLevel();
+            return .sample(f.kind, 1 - left, left, 0.32, f.impact_side);
+        }
+        if (f.reel_span == 0 or (f.state != .stagger and f.state != .recover)) return .{};
+        const elapsed = (f.reel_span - f.timer) / combat.stagger_time;
+        const finishing = f.state == .recover;
+        const left = if (finishing) 1 - elapsed else f.timer / combat.stagger_time;
+        return .sample(f.kind, elapsed, left, if (finishing) 0.5 else 1, f.impact_side);
+    }
+
+    pub fn bounding(f: *const Foe) bool {
+        return f.tune().gait == .bound and f.stride > 0;
     }
 
     pub fn hop(f: Foe) f32 {
@@ -1666,6 +2056,7 @@ pub const Foe = struct {
     pub fn hitOf(f: *const Foe, blow: Blow, away: V) foe_ai.Hit {
         var hit = blow.hit(away);
         hit.afflictions.poison = f.tune().poison;
+        hit.dealt_by = f.kind;
         return hit;
     }
 
@@ -1723,6 +2114,18 @@ pub const Foe = struct {
         return @sin(f.stunDuration(f.stunLevel()) * stun_sway_rate);
     }
 
+    pub fn stunWeight(f: *const Foe) f32 {
+        if (f.state != .stunned) return 0;
+        const left = f.stunDuration(f.stunLevel());
+        return calc.ease(f.stunDuration(1) - left, 0, 0.12) * calc.ease(left, 0, 0.26);
+    }
+
+    pub fn stunDrag(f: *const Foe) f32 {
+        if (f.state != .stunned) return 0;
+        const left = f.stunDuration(f.stunLevel());
+        return calc.ease(f.stunDuration(1) - left, 0.05, 0.24) * calc.ease(left, 0, 0.15);
+    }
+
     pub fn daze(f: *Foe, amount: f32) void {
         f.dazeFor(amount, 1);
     }
@@ -1738,15 +2141,33 @@ pub const Foe = struct {
     }
 
     pub fn staggerFromHit(f: *Foe, damage: u16) void {
+        f.reactToHit(damage, zero);
+    }
+
+    pub fn reactToHit(f: *Foe, damage: u16, direction: V) void {
         if (f.flight) |flight| {
             if (damage > 0 and flight.gathering()) f.flight = null;
         }
         if (f.hp == 0 or f.state == .stunned or f.state == .fallen) return;
-        if (!combat.breaksPoise(&f.poise, damage, f.max_hp)) return;
+        const side = calc.dotXZ(calc.rightXZ(f.face), direction);
+        if (!combat.breaksPoise(&f.poise, damage, f.max_hp)) {
+            if (damage > 0 and f.state.walking()) {
+                f.flash_motion = .glance;
+                f.impact_side = side;
+            }
+            return;
+        }
         const reeling = f.reelTime(combat.stagger_time);
         f.releaseGrip();
         if (f.state != .recover) f.stagger();
-        f.drawOut(reeling);
+        f.setDowntime(reeling);
+        f.impact_side = side;
+    }
+
+    pub fn staggerFor(f: *Foe, seconds: f32, direction: V) void {
+        f.interrupt(.stagger);
+        f.setDowntime(seconds);
+        f.impact_side = calc.dotXZ(calc.rightXZ(f.face), direction);
     }
 
     pub fn stagger(f: *Foe) void {
@@ -1761,7 +2182,9 @@ pub const Foe = struct {
             .split_morel => morel.breakOff(f),
             .mimic => mimic.reopen(f),
             .fire_imp => imp.breakOff(f),
-            .fungal_warden, .fungal_shambler, .fungal_devourer => if (f.state == .windup) f.cutShort(f.blow, f.attack().cooldown),
+            .fungal_devourer => devourer.breakOff(f),
+            .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => bandit_ai.breakOff(f),
+            .fungal_warden, .fungal_shambler => if (f.state == .windup) f.cutShort(f.blow, f.attack().cooldown),
             .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .quayside_scavenger, .larva, .sporeling, .skeleton_warrior, .fungal_oaf, .fungal_ravager => {},
         }
         if (f.state == .idle) if (f.lantern_motion) |*m| {
@@ -1777,9 +2200,16 @@ pub const Foe = struct {
     }
 
     pub fn resisted(f: *const Foe, element: ?arena.Element, damage: f64) f64 {
-        const percent = switch (element orelse return damage) {
+        return f.resistedDamage(switch (element orelse return damage) {
+            .fire => .fire,
+            .frost => .cold,
+        }, damage);
+    }
+
+    pub fn resistedDamage(f: *const Foe, kind: DamageType, damage: f64) f64 {
+        const percent = switch (kind) {
             .fire => f.tune().fire_resist_percent,
-            .frost => 0,
+            .lightning, .cold, .physical, .chaos => 0,
         };
         return damage * (1 - percent / 100);
     }
@@ -1790,21 +2220,29 @@ pub const Foe = struct {
         return before - f.hp;
     }
 
-    pub fn wound(f: *Foe, damage: f64) void {
-        const prior = f.hp;
+    pub fn loseHealth(f: *Foe, damage: f64) void {
         f.hp -|= f.wound_damage.take(if (f.state == .stunned) damage * stun_damage else damage);
-        if (f.hp > 0 and f.hp < prior) @import("sound_bank.zig").foe(f.kind, .hurt, f.pos);
         if (f.hp == 0) f.wound_damage = .{};
-        f.flash = hit_flash;
         f.heal_charge = 0;
     }
 
-    pub fn reel(f: *Foe, duration: f32) void {
-        f.drawOut(f.reelTime(duration));
+    pub fn wound(f: *Foe, damage: f64) void {
+        const prior = f.hp;
+        f.loseHealth(damage);
+        if (f.hp > 0 and f.hp < prior) @import("sound_bank.zig").foe(f.kind, .hurt, f.pos);
+        f.flash = hit_flash;
+        f.flash_motion = if (f.state == .stagger) .recoil else .wound;
     }
 
-    fn drawOut(f: *Foe, left: f32) void {
+    pub fn reel(f: *Foe, duration: f32) void {
+        f.setDowntime(f.reelTime(duration));
+    }
+
+    pub fn setDowntime(f: *Foe, left: f32) void {
+        f.impact_side = 0;
+        if (f.flash == hit_flash) f.flash_motion = .recoil;
         if (f.state == .recover and left > 0) f.recover_rate *= f.timer / left;
+        f.reel_span = left;
         f.timer = left;
     }
 
@@ -1831,6 +2269,7 @@ pub const Foe = struct {
         f.pursuit = .{};
         f.flyover = null;
         f.heal_charge = 0;
+        f.sniped = false;
     }
 
     pub fn restartPursuit(f: *Foe, state: FoeState) void {
@@ -1847,7 +2286,7 @@ pub const Foe = struct {
         if (!settled and f.return_left == 0) return;
         switch (f.behavior()) {
             .mimic => mimic.reopen(f),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler => {},
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => {},
         }
         f.restartPursuit(if (settled) .chase else f.state);
         if (f.centipede_motion) |*c| {
@@ -1856,11 +2295,12 @@ pub const Foe = struct {
     }
 
     pub fn windUp(f: *Foe, blow: u8) void {
+        if (f.flash_motion == .glance) f.flash_motion = .wound;
         f.flame_debt = .{};
         switch (f.behavior()) {
             .great_twinned_toad => toad_ai.gather(f, blow),
             .fungal_warden => fungal_ai.gather(f, blow),
-            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_oaf, .fungal_ravager, .fungal_shambler => {},
+            .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => {},
         }
         f.return_sweep = false;
         f.dash_recovery = false;
@@ -1882,6 +2322,7 @@ pub const Foe = struct {
         if (f.state != .windup) return;
         f.state = .recover;
         f.timer = blow.recover;
+        f.reel_span = 0;
         f.recover_rate = 1;
     }
 
@@ -1899,7 +2340,7 @@ pub const Foe = struct {
             .windup => 1 - calc.ramp(timer, 0, f.attack().tell),
             .crouch => 1 - calc.ramp(timer, 0, f.tune().dash.?.tell),
             .recover, .dash => 1,
-            .idle, .chase, .returning, .stagger, .stunned, .fallen => 0,
+            .idle, .chase, .fleeing, .returning, .stagger, .stunned, .fallen => 0,
         };
     }
 
@@ -1914,11 +2355,38 @@ pub const Foe = struct {
     }
 
     pub fn recoverProgress(f: Foe) f32 {
-        return 1 - calc.ramp(f.timer * f.recover_rate, 0, f.attack().recover);
+        return 1 - calc.ramp(f.recoverLeft(), 0, f.attack().recover);
+    }
+
+    pub fn recoverLeft(f: *const Foe) f32 {
+        return f.timer * f.recover_rate;
     }
 
     pub fn turnTo(f: *Foe, target: V, rate: f32) void {
         f.face = calc.turnToward(f.face, calc.faceToward(f.pos, target, f.face), rate * tick);
+    }
+
+    pub fn steerToward(f: *Foe, target: V) V {
+        const heading = calc.faceToward(f.pos, target, f.face);
+        f.steerAlong(heading);
+        return heading;
+    }
+
+    pub fn steerAlong(f: *Foe, heading: V) void {
+        f.face = calc.turnToward(f.face, heading, f.tune().steer.rate() * tick);
+    }
+
+    pub fn squaredUp(f: *const Foe, heading: V) bool {
+        return calc.dotXZ(f.face, heading) > 0.96;
+    }
+
+    pub fn hopInPlace(f: *Foe) void {
+        if (f.tune().gait == .hop) f.stride += f.strideOver(0, 1);
+    }
+
+    pub fn alignTo(f: *Foe, target: V) bool {
+        const heading = f.steerToward(target);
+        return std.meta.eql(f.face, heading);
     }
 
     pub fn attackElapsed(f: Foe) f32 {
@@ -1927,6 +2395,9 @@ pub const Foe = struct {
     }
 
     pub fn spitterPose(f: Foe, clock: f32) spitter.Pose {
+        const phase = @mod(f.lifeClock(clock), 6.3);
+        const shift = calc.window(phase, 0.75, 1.02, 1.1, 1.39);
+        const catch_up = calc.window(phase, 1.24, 1.41, 1.44, 1.67);
         return .{
             .pos = f.pos,
             .face = f.face,
@@ -1934,7 +2405,9 @@ pub const Foe = struct {
             .stride = f.stride,
             .pace = f.pace,
             .clock = if (f.slain) |age| (if (age < spitter.settle_time) clock else 0) else clock,
-            .retract = f.idleBlend(),
+            .retract = @max(f.idleBlend(), 0.90 * f.stunWeight()),
+            .fidget = f.fidgetWeight() * (1 - f.sleep_weight) * (0.55 * shift - 0.27 * catch_up),
+            .flinch = f.recoil(),
             .sleep = f.sleep_weight,
             .pitch = f.spine_pitch,
             .shot = f.strike(),
@@ -1947,7 +2420,7 @@ pub const Foe = struct {
         return switch (f.state) {
             .windup => .{ .windup = f.attackProgress() },
             .recover => .{ .recover = f.recoverProgress() },
-            .idle, .chase, .returning, .stagger, .stunned, .fallen, .crouch, .dash => .idle,
+            .idle, .chase, .fleeing, .returning, .stagger, .stunned, .fallen, .crouch, .dash => .idle,
         };
     }
 

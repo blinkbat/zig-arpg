@@ -508,7 +508,7 @@ pub fn stageLantern(g: *sim.Game, scene: LanternScene, area: *arena.Arena) !void
             for (0..sim_time.ticksOf(scene.wait)) |_| g.update(.{}, area);
         },
         .pooled, .fading => {
-            const source = @import("game_foes.zig").hazardSource(&g.foes, foe);
+            const source = @import("game_foes.zig").hazardSource(g.foes, foe);
             h.pool(g.pos.add(v(1.5, 0, 0.6)), 1.3, source);
             h.pool(g.pos.add(v(-0.4, 0, 0.1)), 4.1, source);
             for (h.puddles.slice()) |*puddle| puddle.age = if (scene.stage == .fading) hazards.Puddle.life - 0.45 * hazards.Puddle.fade else 1;
@@ -623,7 +623,7 @@ pub fn captureHatching(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks,
     for ([_]bool{ true, false }, 0..) |close, half| {
         try stageLantern(g, .{ .move = .brood, .at = 0, .after = true, .hero = v(0.4, 0, 6.2) }, area);
         g.vision.revealAll();
-        const first = for (&g.foes) |*foe| {
+        const first = for (g.foes) |*foe| {
             if (foe.kind == .larva and foe.hp != 0) break foe;
         } else return error.MissingLarva;
         for (shares, 0..) |share, i| {

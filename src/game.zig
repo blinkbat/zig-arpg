@@ -5,6 +5,9 @@ const rl = @import("raylib");
 const bow = @import("bow.zig");
 const fx = @import("fx.zig");
 const arena = @import("arena.zig");
+const list = @import("list.zig");
+const List = list.List;
+const Flags = list.Flags;
 const foe_kind = @import("foe_kind.zig");
 const foe_model = @import("foe.zig");
 const hazard_model = @import("lantern_hazards.zig");
@@ -40,6 +43,7 @@ const hookshot = @import("hookshot.zig");
 const game_projectiles = @import("game_projectiles.zig");
 const game_rest = @import("game_rest.zig");
 const game_surroundings = @import("game_surroundings.zig");
+const tick_watch = @import("tick_watch.zig");
 
 const starting_life_flasks = hero_action.starting_life_flasks;
 const starting_mana_flasks = hero_action.starting_mana_flasks;
@@ -96,7 +100,7 @@ pub const stamina_flash_time: f32 = 0.24;
 
 pub const EvergreenRecovery = combat.DamageWindow(Capstone.evergreen_seconds, u32);
 pub const roll_turn_start: f32 = 0.65;
-pub const roll_exit_end: f32 = 0.96;
+pub const roll_exit_end = hero_action.roll_exit_end;
 pub const shake_decay: f32 = 4.2;
 pub const hurt_flash: f32 = 0.45;
 const dazzle_time: f32 = 2.4;
@@ -112,25 +116,11 @@ pub const gas_slots = foe_slots * clouds: {
     break :clouds sim_time.overlap(lifetime, spacing);
 };
 
-pub const flock_capacity = arena.PlacementCap.birds.drawn();
-pub const chest_capacity = arena.PlacementCap.chests.drawn();
-pub const item_capacity = arena.max_items + arena.max_spawns;
-comptime {
-    for (std.enums.values(FoeKind)) |kind| {
-        if (tuning(kind).drop_odds != null and (!kind.canPlace() or kind.split() != null)) @compileError("item_capacity allows one drop per spawn, but " ++ @tagName(kind) ++ " belongs to a split family");
-    }
-}
-pub const Flock = std.BoundedArray(Bird, flock_capacity);
-pub const pack_capacity = arena.PlacementCap.rats.drawn();
-pub const Pack = std.BoundedArray(Rat, pack_capacity);
+pub const Flock = List(Bird);
+pub const Pack = List(Rat);
 const Camper = @import("camper.zig").Camper;
-pub const camper_capacity = arena.PlacementCap.campers.drawn();
-pub const school_capacity = arena.PlacementCap.schools.drawn();
-pub const Schools = std.BoundedArray(School, school_capacity);
-
-pub const crystal_capacity = arena.PlacementCap.crystals.drawn();
-
-pub const cave_capacity = arena.PlacementCap.caves.drawn();
+pub const Schools = List(School);
+const max_caves = arena.PlacementCap.caves.drawn();
 
 pub const FoeTrail = struct {
     const capacity = blk: {
@@ -254,6 +244,7 @@ pub const Tips = struct {
 };
 
 pub const CurrentAction = struct {
+    lightning: u8 = 0,
     action: Action = .idle,
     grabbed_by: ?usize = null,
     held_lift: f32 = 0,
@@ -262,14 +253,19 @@ pub const CurrentAction = struct {
     weapon: Weapon = .sword,
     left: bool = false,
     charge: ?Charge = null,
+    cast_origin: ?V = null,
+    step_distance: f32 = 0,
+    step_plant: f32 = 0,
     chain: f32 = 0,
+    strike_link: f32 = 0,
+    hook_catch: f32 = 0,
     cut: melee.Cut = .fore,
     roll_heading: V = v(0, 0, -1),
     roots: ?[trail_ticks]V = null,
     parry_spent: bool = false,
     riposte: bool = false,
-    struck: std.StaticBitSet(foe_slots) = .initEmpty(),
-    struck_vines: std.StaticBitSet(cave_capacity) = .initEmpty(),
+    struck: std.StaticBitSet(foe_kind.max_slots) = .initEmpty(),
+    struck_vines: std.StaticBitSet(max_caves) = .initEmpty(),
     bridge_chop: ?usize = null,
     hook_pole: ?usize = null,
     borrowed: bool = false,
@@ -323,10 +319,10 @@ pub const Traveler = struct {
 
 pub const Game = struct {
     traveler: Traveler = .{},
-    items: std.BoundedArray(loot_model.GroundPickup, item_capacity) = .{},
-    chests: std.BoundedArray(loot_model.Chest, chest_capacity) = .{},
-    crystals: std.BoundedArray(rest_model.Crystal, crystal_capacity) = .{},
-    caves: std.BoundedArray(Cave, cave_capacity) = .{},
+    items: List(loot_model.GroundPickup) = .{},
+    chests: List(loot_model.Chest) = .{},
+    crystals: List(rest_model.Crystal) = .{},
+    caves: List(Cave) = .{},
     cave_request: ?usize = null,
     crossing: ?struct { gate: usize, from: V, to: V, age: f32 = 0 } = null,
     fog_grace: f32 = 0,
@@ -339,24 +335,28 @@ pub const Game = struct {
     drop_luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0),
     birds: Flock = .{},
     rats: Pack = .{},
-    campers: std.BoundedArray(Camper, camper_capacity) = .{},
+    campers: List(Camper) = .{},
     schools: Schools = .{},
     pos: V = zero,
     face: V = v(0, 0, -1),
+    turn_goal: ?V = null,
     velocity: V = zero,
-    foes: [foe_slots]Foe = @splat(empty_slot),
-    pending_foes: std.StaticBitSet(foe_slots) = .initEmpty(),
+    foes: []Foe = &.{},
+    pending_foes: Flags = .{},
     defeated_bosses: arena.DefeatedBosses = .initEmpty(),
-    pending_birds: std.StaticBitSet(arena.max_birds) = .initEmpty(),
-    pending_rats: std.StaticBitSet(arena.max_rats) = .initEmpty(),
-    pending_schools: std.StaticBitSet(arena.max_schools) = .initEmpty(),
-    foe_trails: [foe_slots]FoeTrail = @splat(.{}),
+    pending_birds: Flags = .{},
+    pending_rats: Flags = .{},
+    pending_schools: Flags = .{},
+    foe_trails: []FoeTrail = &.{},
+    foe_watch: @import("foe_rest.zig").Watch = .{},
     gas: [gas_slots]GasCloud = @splat(.{}),
     hazards: hazard_model.Hazards = .{},
     fungi: @import("fungal_hazards.zig").Fungi = .{},
     pods: @import("volatile_spores.zig").Pods = .{},
-    spines: std.BoundedArray(Spine, foe_slots * Spine.slots_per_spitter) = .{},
+    spines: std.BoundedArray(Spine, foe_slots * Spine.slots_per_shooter) = .{},
     fireballs: std.BoundedArray(projectiles.Fireball, fireball_slots) = .{},
+    quarrels: std.BoundedArray(projectiles.Quarrel, foe_slots * projectiles.Quarrel.slots_per_shooter) = .{},
+    fissures: std.BoundedArray(@import("fissure.zig").Fissure, @import("fissure.zig").capacity) = .{},
     shots: std.BoundedArray(Arrow, Arrow.capacity) = .{},
     luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x7069622d74726970),
     lava_damage: sim_time.Debt = .{},
@@ -380,6 +380,7 @@ pub const Game = struct {
     firebolts: std.BoundedArray(Firebolt, Firebolt.capacity) = .{},
     state: enum { playing, dead } = .playing,
     death_age: f32 = 0,
+    robbery: @import("game_robbery.zig").Robbery = .{},
     borrowed: struct { item: Weapon = .sword, weight: f32 = 0 } = .{},
     compact_body: bool = false,
     time: f32 = 0,
@@ -390,6 +391,8 @@ pub const Game = struct {
     local_weather: @import("weather.zig").Locations = .{},
     fall: f32 = 0,
     climb: ?arena.Climb = null,
+    climb_shift: V = zero,
+    climb_mount: V = zero,
     queue: Queue = .{},
     feel: Feel = .{},
     current: CurrentAction = .{},
@@ -446,18 +449,19 @@ pub const Game = struct {
             .chests = g.chests.constSlice(),
             .crystals = g.crystals.constSlice(),
             .caves = g.caves.constSlice(),
-            .foes = &g.foes,
+            .foes = g.foes,
             .pending_foes = &g.pending_foes,
             .bud = game_rest.localBud(g),
             .action = g.current.action,
-            .hook_left = if (g.current.action == .hook) g.current.left else g.traveler.loadout.handHolding(.hookshot) == .left,
+            .has_hookshot = g.traveler.gear_access.allows(.hookshot) or g.traveler.gear_access.allows(.barbed_hookshot),
+            .hook_left = if (g.current.action == .hook) g.current.left else g.traveler.loadout.handHolding(g.traveler.loadout.hook(g.traveler.gear_access)) == .left,
             .fall = g.fall,
             .vision = &g.vision,
         };
     }
 
     pub fn sight(g: *const Game) targeting.View {
-        return .{ .pos = g.pos, .foes = &g.foes, .vision = &g.vision, .sight_loss = g.traveler.ailments.sightLoss() };
+        return .{ .pos = g.pos, .foes = g.foes, .vision = &g.vision, .sight_loss = g.traveler.ailments.sightLoss() };
     }
 
     pub fn lockedFoe(g: *const Game) ?usize {
@@ -480,6 +484,21 @@ pub const Game = struct {
         const lock = g.sight().refresh(g.target orelse return, g.target_hidden_since, g.time, area);
         g.target = lock.target;
         g.target_hidden_since = lock.hidden_since;
+    }
+
+    pub fn aimFacing(g: *const Game) V {
+        return g.turn_goal orelse g.face;
+    }
+
+    pub fn aimAt(g: *Game, direction: V) void {
+        const goal = calc.directionOrFacing(direction, g.aimFacing());
+        g.turn_goal = if (std.meta.eql(goal, g.face)) null else goal;
+    }
+
+    pub fn advanceTurn(g: *Game) void {
+        const goal = g.turn_goal orelse return;
+        g.face = calc.turnToward(g.face, goal, hero_motion.turn_rate * tick);
+        if (std.meta.eql(g.face, goal)) g.turn_goal = null;
     }
 
     pub fn lockedFacing(g: *const Game, fallback: V) ?V {
@@ -543,7 +562,7 @@ pub const Game = struct {
     pub fn loadoutLocked(g: *const Game) bool {
         if (g.state != .playing or g.current.action != .idle or g.crossing != null or g.guard or
             g.hazards.rooted() or g.feel.feedback_time > 0) return true;
-        for (&g.foes, 0..) |*f, i| {
+        for (g.foes, 0..) |*f, i| {
             if (f.hp == 0 or g.pending_foes.isSet(i)) continue;
             if (g.sealed_boss == i) return true;
             if (f.state != .idle and f.state != .returning and f.behavior() != .corruptor) return true;
@@ -648,7 +667,7 @@ pub const Game = struct {
         g.pending_loadout = null;
         g.traveler.gear_access = .unarmed;
         g.traveler.outfit = .{};
-        g.traveler.editRings(.{});
+        g.traveler.editRings(.{ .unlocked = g.traveler.rings.unlocked });
         g.traveler.tips.sword = .{};
         g.traveler.tips.bow = .{};
         g.traveler.tips.buckler = .{};
@@ -667,6 +686,7 @@ pub const Game = struct {
         g.drinking = null;
         g.current.bridge_chop = null;
         g.current.hook_pole = null;
+        g.current.cast_origin = null;
         g.current.borrowed = false;
         g.current.charge = null;
     }
@@ -696,11 +716,41 @@ pub const Game = struct {
 
     pub fn deinit(g: *Game) void {
         g.vision.deinit();
+        list.allocator.free(g.foes);
+        list.allocator.free(g.foe_trails);
+        inline for (map_lists) |name| @field(g, @tagName(name)).deinit();
+    }
+
+    pub fn disown(g: *Game) void {
+        g.vision = .{};
+        g.foes = &.{};
+        g.foe_trails = &.{};
+        inline for (map_lists) |name| @field(g, @tagName(name)) = .{};
+    }
+
+    pub const map_lists = [_]game_rest.FieldOf(Game){ .items, .chests, .crystals, .caves, .birds, .rats, .campers, .schools, .pending_foes, .pending_birds, .pending_rats, .pending_schools };
+
+    pub fn holdFoes(g: *Game, spawns: usize) void {
+        g.holdSlots(foe_kind.slotsFor(spawns));
+    }
+
+    fn holdSpawns(g: *Game, spawns: []const arena.Spawn) void {
+        g.holdSlots(@max(foe_kind.slotsFor(spawns.len), arena.spawnSlotsNeeded(spawns)));
+    }
+
+    fn holdSlots(g: *Game, count: usize) void {
+        list.hold(Foe, &g.foes, count, empty_slot);
+        list.hold(FoeTrail, &g.foe_trails, count, .{});
     }
 
     pub fn clone(g: *const Game) !Game {
         var copy = g.*;
+        copy.disown();
+        errdefer copy.deinit();
         copy.vision = try g.vision.clone();
+        copy.foes = try list.allocator.dupe(Foe, g.foes);
+        copy.foe_trails = try list.allocator.dupe(FoeTrail, g.foe_trails);
+        inline for (map_lists) |name| @field(copy, @tagName(name)) = @field(g, @tagName(name)).clone();
         return copy;
     }
 
@@ -723,14 +773,15 @@ pub const Game = struct {
         const spot = Respawn.start(area);
         g.deinit();
         g.* = .{ .pos = spot.pos, .face = spot.face, .vision = .{ .bounds = .forGround(area.groundMap()) } };
+        g.holdSpawns(area.spawns());
         g.defeated_bosses = defeated;
         if (!area.underground()) g.weather = .forArea(area, std.crypto.random.int(u32));
         g.drop_luck = std.Random.DefaultPrng.init(std.crypto.random.int(u64));
-        for (area.items()) |pickup| g.items.appendAssumeCapacity(.fromPlacement(pickup, g.time));
-        for (area.chests()) |c| g.chests.appendAssumeCapacity(.{ .at = c });
-        for (area.campers()) |p| g.campers.appendAssumeCapacity(.spawn(p, area.cuts().fitting(p)));
-        for (area.crystals()) |c| g.crystals.appendAssumeCapacity(.{ .at = c });
-        for (area.caves()) |c| g.caves.appendAssumeCapacity(.init(c));
+        for (area.items()) |pickup| g.items.add(.fromPlacement(pickup, g.time));
+        for (area.chests()) |c| g.chests.add(.{ .at = c });
+        for (area.campers()) |p| g.campers.add(.spawn(p, area.cuts().fitting(p)));
+        for (area.crystals()) |c| g.crystals.add(.{ .at = c });
+        for (area.caves()) |c| g.caves.add(.init(c));
         g.placeLiveFoes(area);
         inline for (comptime std.enums.values(Wildlife)) |kind| {
             const name = @tagName(kind);
@@ -746,12 +797,13 @@ pub const Game = struct {
 
     // Reserve trailing slots for split halves.
     pub fn placeFoes(g: *Game, spawns: []const arena.Spawn, area: *const arena.Arena) void {
+        g.holdSpawns(spawns);
         g.resetEncounter();
-        const n = @min(spawns.len, foe_slots);
-        for (spawns[0..n], 0..) |spawn, i| g.placeLiveFoe(i, spawn, area);
+        for (spawns, 0..) |spawn, i| g.placeLiveFoe(i, spawn, area);
     }
 
     pub fn placePreviewFoe(g: *Game, i: usize, spawn: ?arena.Spawn, area: *const arena.Arena) void {
+        if (i >= g.foes.len) g.holdFoes(i + 1);
         if (spawn) |at| g.placeLiveFoe(i, at, area) else g.foes[i] = empty_slot;
         if (g.foes[i].centipede_motion) |*c| c.enter(.surface);
         g.foe_trails[i].len = 0;
@@ -779,9 +831,9 @@ pub const Game = struct {
 
     fn placeWildlife(g: *Game, comptime kind: Wildlife, p: placement.Placement, area: *const arena.Arena) void {
         switch (kind) {
-            .birds => g.birds.appendAssumeCapacity(Bird.spawn(p, area.cuts().fitting(p))),
-            .rats => g.rats.appendAssumeCapacity(Rat.spawn(p, area.cuts().fitting(p))),
-            .schools => if (School.spawn(p, area.groundMap())) |school| g.schools.appendAssumeCapacity(school),
+            .birds => g.birds.add(Bird.spawn(p, area.cuts().fitting(p))),
+            .rats => g.rats.add(Rat.spawn(p, area.cuts().fitting(p))),
+            .schools => if (School.spawn(p, area.groundMap())) |school| g.schools.add(school),
         }
     }
 
@@ -793,7 +845,7 @@ pub const Game = struct {
     pub fn advanceTimedUnits(g: *Game, phase: f32, area: *const arena.Arena) void {
         if (g.state != .playing) return;
         const hour = vision.hourOf(phase);
-        var pending = g.pending_foes.iterator(.{});
+        var pending = g.pending_foes.iterator();
         var placed = false;
         while (pending.next()) |i| {
             const spawn = area.spawns()[i];
@@ -807,7 +859,7 @@ pub const Game = struct {
             const name = @tagName(kind);
             const waiting = &@field(g, "pending_" ++ name);
             const placements = @field(arena.Arena, name)(area);
-            var wildlife = waiting.iterator(.{});
+            var wildlife = waiting.iterator();
             while (wildlife.next()) |i| {
                 const p = placements[i];
                 if (p.spawnTime().weight(hour) == 0 or !g.spawnOutsideView(p.x, p.z)) continue;
@@ -839,14 +891,34 @@ pub const Game = struct {
     pub fn bowRaise(g: *const Game) f32 {
         const shot = g.current.action.shot() orelse return 0;
         const contact = shot.weight.contact;
-        return calc.window(g.actionProgress(), 0, contact * hero_action.bow_ready_share, contact + 0.03, 1);
+        return calc.window(g.actionProgress(), 0, contact * hero_action.bow_ready_share, contact + 0.105, 1);
+    }
+
+    pub fn hookLoad(g: *const Game) struct { kick: f32 = 0, pull: f32 = 0 } {
+        const hook = if (g.hook) |*hook| hook else {
+            if (g.current.action != .hook) return .{};
+            const since = g.actionProgress() - hero_action.hook_shot.contact;
+            return .{ .pull = g.current.hook_catch * calc.window(since, 0, 0.076, 0.104, 0.38) };
+        };
+        if (hook.phase == .pulling) return .{};
+        if (hook.phase == .reeling) return .{ .pull = 1 };
+        if (hook.phase == .snagged) return .{ .pull = @import("skeleton_warrior.zig").tension(&g.foes[hook.phase.snagged]) };
+        const d = hook.flight.distance;
+        const returning = if (hook.phase == .back) blk: {
+            const away = hookshot.grip(g.pos, g.face, hook.left).distance(hook.flight.tip) - hookshot.loaded_length;
+            break :blk 1 - calc.ease(away, 0, @max(0.001, d));
+        } else 0;
+        return .{
+            .kick = calc.window(d, 0, 0.83, 1.36, 4.05) * (1 - returning),
+            .pull = calc.ease(d, 0.28, 4.36) * 0.79 * calc.arch(returning),
+        };
     }
 
     pub fn hookRaise(g: *const Game) f32 {
         if (g.pull() != null) return 1;
         if (g.current.action != .hook) return 0;
         const contact = hero_action.hook_shot.contact;
-        return calc.window(g.actionProgress(), 0, contact * hero_action.bow_ready_share, contact + 0.05, 1);
+        return calc.window(g.actionProgress(), 0, contact * hero_action.hook_raise_share, contact + 0.18, 1);
     }
 
     pub fn pullWeight(g: *const Game) f32 {
@@ -861,19 +933,20 @@ pub const Game = struct {
     pub fn bowGlint(g: *const Game) f32 {
         if (g.current.action != .charged_shot) return 0;
         const release = charged_shot.weight.contact;
-        return calc.window(g.actionProgress(), release - 0.22, release - 0.09, release - 0.055, release + 0.04);
+        return calc.window(g.actionProgress(), release - 0.25, release - 0.08, release, release + 0.11);
     }
 
     pub fn bowShelf(g: *const Game) V {
-        return melee.bodyFrame(g.pos, g.face, 0, 0).point(bow.shelfAt(bow.hand));
+        return melee.bodyFrame(g.pos, g.aimFacing(), 0, 0).point(bow.shelfAt(bow.hand));
     }
 
     pub fn aimProjectile(g: *const Game, origin: V, fallback_pitch: f32) V {
+        const aim = g.aimFacing();
         const dir = if (g.target) |target| switch (target) {
             .foe => |i| g.foes[i].aimPoint(g.target_tail),
             .keg => |mark| mark.heart,
-        }.subtract(origin) else v(g.face.x, fallback_pitch, g.face.z);
-        return if (rl.math.vector3LengthSqr(dir) == 0) g.face else rl.math.vector3Normalize(dir);
+        }.subtract(origin) else v(aim.x, fallback_pitch, aim.z);
+        return if (rl.math.vector3LengthSqr(dir) == 0) aim else rl.math.vector3Normalize(dir);
     }
 
     pub fn aimBow(g: *Game, shot: *const projectiles.BowShot, area: *arena.Arena) void {
@@ -881,7 +954,7 @@ pub const Game = struct {
         g.bow_direction = if (g.target != null)
             g.aimProjectile(shelf, 0)
         else
-            projectiles.loft(shelf, g.face, shot.reach * g.traveler.stats.factor(.bow_reach), .{ .arrow = null }, &g.foes, area);
+            projectiles.loft(shelf, g.aimFacing(), shot.reach * g.traveler.stats.factor(.bow_reach), .{ .arrow = Arrow.initialCharge(g.current.weapon) }, g.foes, area);
     }
 
     pub fn nearestPart(g: *const Game, foe: *const Foe) V {
@@ -915,10 +988,12 @@ pub const Game = struct {
         if (g.current.grabbed_by != null) g.endAction();
         g.spines.len = 0;
         g.fireballs.len = 0;
+        g.quarrels.len = 0;
+        g.fissures.len = 0;
         g.fungi = .{};
         g.pods = .{};
-        g.pending_foes = .initEmpty();
-        for (&g.foes, &g.foe_trails) |*f, *trail| {
+        g.pending_foes.clear();
+        for (g.foes, g.foe_trails) |*f, *trail| {
             f.hp = 0;
             f.slain = null;
             f.climb = null;
@@ -926,8 +1001,12 @@ pub const Game = struct {
         }
     }
 
+    pub fn figurePosition(g: *const Game) V {
+        return if (g.climb != null) g.pos.add(g.climb_shift) else g.pos;
+    }
+
     pub fn focusPoint(g: *const Game) V {
-        return v(g.pos.x, g.pos.y + play_camera.focus_y, g.pos.z);
+        return g.figurePosition().add(v(0, play_camera.focus_y, 0));
     }
 
     pub fn fallProgress(g: *const Game) f32 {
@@ -935,11 +1014,19 @@ pub const Game = struct {
     }
 
     pub fn readyToRise(g: *const Game) bool {
-        return g.state == .dead and g.death_age >= fall_time + death_hold;
+        return g.canRise() and g.death_age >= fall_time + death_hold;
+    }
+
+    pub fn canRise(g: *const Game) bool {
+        return g.state == .dead and g.robbery.stage == .none;
+    }
+
+    pub fn collapse(g: *const Game) f32 {
+        return calc.ramp(g.death_age + g.robbery.age, 0, fall_time);
     }
 
     pub fn slump(g: *const Game) f32 {
-        return calc.ease(g.fallProgress(), 0, 0.5);
+        return calc.ease(g.collapse(), 0, 0.5);
     }
 
     pub fn staggerArc(g: *const Game) f32 {
@@ -973,6 +1060,7 @@ pub const Game = struct {
     pub fn standAt(g: *Game, pos: V, face: V, compact_body: bool) void {
         g.pos = pos;
         g.face = face;
+        g.turn_goal = null;
         g.script.resetLocationTracking();
         g.vision.climbing = false;
         g.compact_body = compact_body;
@@ -1014,18 +1102,25 @@ pub const Game = struct {
             g.camera_lift.follow(g.pos.y - step.before.y, tick);
             g.finishLock(&step, area);
             g.vision.climbing = g.climb != null or g.pull() != null;
+            tick_watch.lap(.finish);
         }
+        var shoal = School.Shoal{ .schools = g.schools.slice(), .ground = area.groundMap() };
+        shoal.start();
+        defer shoal.finish();
         if (g.climb != null) g.velocity = zero;
         g.time += tick;
         const landings = game_surroundings.advanceSurroundings(g, area);
+        tick_watch.lap(.surroundings);
         g.fadeReactions(held);
         if (g.canSwapEquipment()) if (g.pending_loadout) |loadout| g.editLoadout(loadout);
         game_surroundings.landImpacts(g, landings, area);
         g.feel.expireFeedback();
         if (!g.carried()) drift(&g.pos, &g.velocity, 10, area, g);
         game_foes.settleFoes(g, area);
+        tick_watch.lap(.bodies);
         countDown(&g.fog_grace);
         if (g.crossing) |*pass| {
+            g.advanceTurn();
             pass.age += tick;
             const duration = distXZ(pass.from, pass.to) / 2.65;
             g.pos = rl.math.vector3Lerp(pass.from, pass.to, calc.ease(pass.age, 0, duration));
@@ -1080,8 +1175,11 @@ pub const Game = struct {
     }
 
     fn advanceThreats(g: *Game, step: *const Step, area: *arena.Arena) void {
+        tick_watch.lap(.hero);
         game_projectiles.advanceProjectiles(g, step.before, area, true);
+        tick_watch.lap(.projectiles);
         if (g.state == .playing) game_foes.advanceFoes(g, area);
+        tick_watch.lap(.foes);
     }
 
     fn recordAttackRoot(g: *Game) void {
@@ -1099,7 +1197,7 @@ pub const Game = struct {
         }
         const gait_before = g.motion.gait;
         const roll_arch = if (g.current.action == .roll) calc.arch(g.actionProgress()) else 0;
-        g.motion.step(v(g.pos.x - step.before.x, 0, g.pos.z - step.before.z), g.face, step.heading, .{ .walking = step.walking, .guarding = g.guard }, roll_arch, g.time, tick);
+        g.motion.step(v(g.pos.x - step.before.x, 0, g.pos.z - step.before.z), g.face, step.heading, .{ .walking = step.walking, .guarding = g.guard, .pivot = g.current.action.shot() != null or g.current.action == .cast or g.guard }, roll_arch, g.time, tick);
         if (g.climb == null and g.pull() == null and g.state == .playing and g.resting == null) {
             if (g.motion.footfall(gait_before) != null) area.bridgeFootfall(g.pos);
             game_surroundings.heroWade(g, step.before, gait_before, area);

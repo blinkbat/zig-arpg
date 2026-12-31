@@ -190,10 +190,18 @@ pub const Tent = struct {
     seed_variation: u16 = 0,
 };
 
+pub const FireRing = enum { sparse, ring, heavy };
+
 pub const Campfire = struct {
-    stones: enum { sparse, ring, heavy } = .ring,
+    stones: FireRing = .ring,
     logs: enum { crossed, leaning, stacked } = .leaning,
     cooking: enum { bare, tripod, kettle } = .kettle,
+    seed_variation: u16 = 0,
+};
+
+pub const SmolderingCampfire = struct {
+    stones: FireRing = .ring,
+    logs: enum { three, four, five } = .four,
     seed_variation: u16 = 0,
 };
 
@@ -249,11 +257,91 @@ pub const HookPole = struct {
     seed_variation: u16 = 0,
 };
 
+pub const SmallSnag = struct {
+    trunk: @FieldType(Snag, "trunk") = .twisted,
+    limbs: @FieldType(Snag, "limbs") = .jagged,
+    crown: @FieldType(Snag, "crown") = .splintered,
+    roots: @FieldType(Snag, "roots") = .natural,
+    seed_variation: u16 = 0,
+};
+
+pub const Moss = enum { bare, patchy, overgrown };
+pub const StoneWear = enum { sound, chipped, broken };
+const Carving = enum { blank, lettered, emblem };
+
+pub const LargeTombstone = struct {
+    shape: enum { rounded, pointed, cross } = .rounded,
+    face: Carving = .lettered,
+    wear: StoneWear = .chipped,
+    moss: Moss = .patchy,
+    seed_variation: u16 = 0,
+};
+
+pub const SmallTombstone = struct {
+    shape: enum { rounded, square, notched } = .rounded,
+    face: Carving = .lettered,
+    wear: StoneWear = .chipped,
+    moss: Moss = .patchy,
+    seed_variation: u16 = 0,
+};
+
+pub const CrumbledTombstone = struct {
+    stump: enum { low, slanted, split } = .slanted,
+    fallen: enum { flat, leaning, on_edge } = .leaning,
+    rubble: enum { sparse, scattered, heaped } = .scattered,
+    moss: Moss = .patchy,
+    seed_variation: u16 = 0,
+};
+
+pub const BrokenWagon = struct {
+    boards: enum { few, some, most } = .some,
+    wheel: enum { gone, leaning, lying } = .lying,
+    canopy: enum { bare, hoops, tattered } = .tattered,
+    load: enum { empty, spilled } = .spilled,
+    seed_variation: u16 = 0,
+};
+
+const CandleCount = enum { three, five, seven };
+
+pub fn candleCount(choice: CandleCount) usize {
+    return 3 + 2 * @as(usize, @intFromEnum(choice));
+}
+
+pub const Candles = struct {
+    count: CandleCount = .five,
+    height: enum { short, medium, tall } = .medium,
+    girth: enum { slender, medium, thick } = .medium,
+    seed_variation: u16 = 0,
+};
+
+pub const MeltingCandles = struct {
+    count: CandleCount = .five,
+    melt: enum { dripping, slumped, pooled } = .slumped,
+    seed_variation: u16 = 0,
+};
+
+pub const Candelabra = struct {
+    count: CandleCount = .five,
+    branches: enum { curved, angular, tiered } = .curved,
+    foot: enum { tripod, round } = .tripod,
+    wax: enum { clean, dripping } = .dripping,
+    seed_variation: u16 = 0,
+};
+
+pub const RitualStand = struct {
+    cloth: enum { bare, short, long } = .short,
+    cups: enum { one, two, three } = .two,
+    candles: enum { two, four, six } = .four,
+    papers: enum { few, scattered, strewn } = .scattered,
+    herbs: enum { sprig, bundles, plenty } = .bundles,
+    seed_variation: u16 = 0,
+};
+
 pub const Kind = std.meta.FieldEnum(Recipes);
 
 pub fn specimen(kind: Kind) bool {
     return switch (kind) {
-        .tree, .bush, .snag, .fungal_snag, .grass, .flowers, .mushroom_cluster, .puffballs, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .hook_pole => true,
+        .tree, .bush, .snag, .fungal_snag, .grass, .flowers, .mushroom_cluster, .puffballs, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .smoldering_campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll, .hook_pole, .small_snag, .large_tombstone, .small_tombstone, .crumbled_tombstone, .broken_wagon, .candles, .melting_candles, .candelabra, .ritual_stand => true,
         .mother_lantern, .fungal_warden, .fungal_oaf, .fungal_ravager => false,
     };
 }
@@ -300,6 +388,7 @@ pub const Style = union(enum) {
     wagon: Override(Wagon),
     tent: Override(Tent),
     campfire: Override(Campfire),
+    smoldering_campfire: Override(SmolderingCampfire),
     lantern_post: Override(LanternPost),
     log_seat: Override(LogSeat),
     sack: Override(Sack),
@@ -307,6 +396,15 @@ pub const Style = union(enum) {
     goods_table: Override(GoodsTable),
     bedroll: Override(Bedroll),
     hook_pole: Override(HookPole),
+    small_snag: Override(SmallSnag),
+    large_tombstone: Override(LargeTombstone),
+    small_tombstone: Override(SmallTombstone),
+    crumbled_tombstone: Override(CrumbledTombstone),
+    broken_wagon: Override(BrokenWagon),
+    candles: Override(Candles),
+    melting_candles: Override(MeltingCandles),
+    candelabra: Override(Candelabra),
+    ritual_stand: Override(RitualStand),
 
     pub const Model = std.meta.Tag(Style);
 
@@ -432,6 +530,7 @@ pub const Recipes = struct {
     wagon: Wagon = .{},
     tent: Tent = .{},
     campfire: Campfire = .{},
+    smoldering_campfire: SmolderingCampfire = .{},
     lantern_post: LanternPost = .{},
     log_seat: LogSeat = .{},
     sack: Sack = .{},
@@ -439,6 +538,15 @@ pub const Recipes = struct {
     goods_table: GoodsTable = .{},
     bedroll: Bedroll = .{},
     hook_pole: HookPole = .{},
+    small_snag: SmallSnag = .{},
+    large_tombstone: LargeTombstone = .{},
+    small_tombstone: SmallTombstone = .{},
+    crumbled_tombstone: CrumbledTombstone = .{},
+    broken_wagon: BrokenWagon = .{},
+    candles: Candles = .{},
+    melting_candles: MeltingCandles = .{},
+    candelabra: Candelabra = .{},
+    ritual_stand: RitualStand = .{},
 
     pub fn with(recipes: Recipes, style: ?Style) Recipes {
         var out = recipes;
@@ -649,6 +757,11 @@ pub const Recipes = struct {
                 .cooking => "Hang a kettle over the fire\nor clear the tripod.",
                 .seed_variation => "Vary the stones and logs.",
             },
+            .smoldering_campfire => switch (rowField(SmolderingCampfire, row)) {
+                .stones => "Change the ring of stones.",
+                .logs => "Set the number of charred logs.",
+                .seed_variation => "Vary the stones and logs.",
+            },
             .lantern_post => switch (rowField(LanternPost, row)) {
                 .post => "Shape the post.",
                 .brace => "Add a brace below the arm\nor bind it with cord.",
@@ -693,6 +806,67 @@ pub const Recipes = struct {
                 .wrap => "Bind the post with cord\nor a strip of cloth.",
                 .footing => "Set stones around the base.",
                 .seed_variation => "Vary the wood and stones.",
+            },
+            .small_snag => switch (rowField(SmallSnag, row)) {
+                .trunk => "Change the path of\nthe broken trunk.",
+                .limbs => limbs,
+                .crown => crown,
+                .roots => roots,
+                .seed_variation => seed,
+            },
+            .large_tombstone => switch (rowField(LargeTombstone, row)) {
+                .shape => "Shape the stone or\ncarve it into a cross.",
+                .face => "Leave the face plain or\ncarve letters or a sun.",
+                .wear => "Chip the edges or break off\na corner.",
+                .moss => "Set how much moss grows\non the stone.",
+                .seed_variation => "Vary the chips, carving\nand moss.",
+            },
+            .small_tombstone => switch (rowField(SmallTombstone, row)) {
+                .shape => "Shape the top of the stone.",
+                .face => "Leave the face plain or\ncarve letters or a sun.",
+                .wear => "Chip the edges or break off\na corner.",
+                .moss => "Set how much moss grows\non the stone.",
+                .seed_variation => "Vary the chips, carving,\nmoss and tilt.",
+            },
+            .crumbled_tombstone => switch (rowField(CrumbledTombstone, row)) {
+                .stump => "Shape the piece still\nstanding.",
+                .fallen => "Lay the broken top flat, lean it\nor stand it on edge.",
+                .rubble => "Set how many pieces lie\naround the stone.",
+                .moss => "Set how much moss grows\non the stone.",
+                .seed_variation => "Vary the breaks, rubble\nand moss.",
+            },
+            .broken_wagon => switch (rowField(BrokenWagon, row)) {
+                .boards => "Set how many boards are left.",
+                .wheel => "Lean the lost wheel, lay it flat\nor take it away.",
+                .canopy => "Leave torn canvas on the hoops,\nstrip it or clear them.",
+                .load => "Spill a sack and a keg\nbeside the wagon.",
+                .seed_variation => "Vary the breaks and wood.",
+            },
+            .candles => switch (rowField(Candles, row)) {
+                .count => "Set the number of candles.",
+                .height => "Set how tall the\ncandles stand.",
+                .girth => "Change the thickness of\nthe candles.",
+                .seed_variation => "Vary the heights, places\nand drips.",
+            },
+            .melting_candles => switch (rowField(MeltingCandles, row)) {
+                .count => "Set the number of candles.",
+                .melt => "Set how far the candles\nhave melted.",
+                .seed_variation => "Vary the stubs and\nthe spilled wax.",
+            },
+            .candelabra => switch (rowField(Candelabra, row)) {
+                .count => "Set the number of candles.",
+                .branches => "Shape the arms that hold\nthe candles.",
+                .foot => "Stand it on three legs or\na round base.",
+                .wax => "Run wax down the candles.",
+                .seed_variation => "Vary the drips.",
+            },
+            .ritual_stand => switch (rowField(RitualStand, row)) {
+                .cloth => "Set how far the cloth hangs\nor take it off.",
+                .cups => "Set the number of gold cups.",
+                .candles => "Set the number of candles.",
+                .papers => "Set how many papers lie\non the table.",
+                .herbs => "Set how many bundles of\nherbs lie and hang.",
+                .seed_variation => "Vary the candles, papers\nand herbs.",
             },
             .mother_lantern => switch (rowField(MotherLantern, row)) {
                 .neck => "Set how far the head\nstrains from the body.",

@@ -17,6 +17,7 @@ const slime = @import("slime.zig");
 const golem = @import("golem.zig");
 const corruptor = @import("corruptor.zig");
 const shambler = @import("fungal_shambler.zig");
+const bandit = @import("bandit.zig");
 const devourer = @import("fungal_devourer.zig");
 const morel = @import("split_morel.zig");
 const fungal = @import("fungal_warden.zig");
@@ -54,28 +55,39 @@ fn rollLanding(t: f32) f32 {
 }
 
 pub fn heroBody(g: *const game.Game, t: f32, stroke: Stroke) Body {
-    var b: Body = .{ .pos = g.pos, .face = g.face };
+    var b: Body = .{ .pos = g.figurePosition(), .face = g.face };
     if (g.state == .dead) {
-        b.tilt = 0.384 * g.slump() + 0.349 * calc.ease(g.fallProgress(), 0.5, 0.85);
+        b.tilt = 0.384 * g.slump() + 0.349 * calc.ease(g.collapse(), 0.5, 0.85);
         b.bob = -0.51 * g.slump();
     } else if (g.current.action == .roll) {
         const landing = rollLanding(t);
         const shoulder_contact = calc.window(t, 0.10, 0.20, 0.24, 0.34);
-        b.tilt = hero_model.rollPitch(t) + landing * g.motion.runLean();
-        b.bob = 0.28 * calc.arch(t) * (1 - landing) + 0.034 * shoulder_contact + landing * g.motion.bob();
-    } else if (g.current.action == .stagger) {
-        const grip = g.squeezed();
-        const recoil = g.staggerArc();
-        b.tilt = -0.21 * recoil - 0.13 * grip.hold + 0.24 * grip.pressure + grip.pitch;
-        b.bob = -0.09 * recoil + grip.lift;
-    } else if (g.current.action == .idle) {
-        b.tilt = g.motion.runLean() + 0.10 * g.motion.guard - 0.19 * g.startled;
-        b.bob = g.motion.bob() - 0.055 * g.startled;
-    } else if (g.current.action == .drink) {
-        b.bob = hero_model.Draught.at(t).bob();
-    } else if (g.current.action.shot() == null) {
-        b.tilt = stroke.tilt;
-        b.bob = -stroke.dip;
+        const stance = @max(landing, hero_model.stanceShare(g, t));
+        b.tilt = hero_model.rollPitch(t) + stance * hero_model.stanceTilt(g);
+        b.bob = 0.28 * calc.arch(t) * (1 - landing) + 0.034 * shoulder_contact + stance * hero_model.stanceBob(g);
+    } else {
+        const stance = hero_model.stanceShare(g, t);
+        b.tilt = stance * hero_model.stanceTilt(g);
+        b.bob = stance * hero_model.stanceBob(g);
+        if (g.current.action == .stagger) {
+            const grip = g.squeezed();
+            const recoil = g.staggerArc();
+            b.tilt += -0.21 * recoil - 0.13 * grip.hold + 0.24 * grip.pressure + grip.pitch;
+            b.bob += -0.09 * recoil + grip.lift;
+        } else if (g.current.action == .drink) {
+            b.bob += hero_model.Draught.at(t).bob();
+        } else if (g.current.action == .parry) {
+            b.bob -= 0.134 * calc.window(t, 0, 0.20, 0.37, 0.94);
+        } else if (g.current.action == .hook) {
+            const load = g.hookLoad();
+            b.bob -= 0.087 * calc.window(t, 0, 0.21, 0.25, @import("hero_action.zig").hook_shot.contact) + 0.088 * load.kick + 0.113 * load.pull;
+        } else if (g.current.action.shot()) |shot| {
+            const contact = shot.weight.contact;
+            b.bob -= 0.062 * calc.window(t, 0, contact * 0.29, contact * 0.35, contact * 0.79) + 0.032 * calc.window(t, contact, contact + 0.1, contact + 0.14, 1);
+        } else {
+            b.tilt += stroke.tilt;
+            b.bob -= stroke.dip;
+        }
     }
     b.tilt += 0.52 * g.pullWeight();
     const seat = g.seated();
@@ -125,6 +137,12 @@ pub fn heroStroke(g: *const game.Game, t: f32) Stroke {
     var carry = melee.carry;
     carry.hand = rl.math.vector3Add(carry.grip(), v(0, 0.055 * run, (0.048 + 0.085 * run) * swing));
     carry.pitch += (0.085 + 0.16 * run) * swing + (0.36 + 0.45 * run) * g.motion.moving;
+    const shaft = if (g.held_main.item) |item| item.twoHanded() and !item.isBow() else false;
+    if (shaft) {
+        carry = melee.carryFor(g.held_main.item.?);
+        carry.hand = carry.grip().add(v(0, 0.04 * run, 0.035 * swing));
+        if (g.held_main.item != .staff) carry.pitch += 0.09 * swing;
+    }
     if (g.state == .dead) return melee.blend(carry, melee.heroPose(v(0.45, 0.82, 0.16), 1.65, -0.08, 0.28), g.slump());
     if (g.current.action == .stagger) {
         const grip = g.squeezed();
@@ -138,32 +156,29 @@ pub fn heroStroke(g: *const game.Game, t: f32) Stroke {
         const sweep = calc.ease(t, 0, 0.11) * (1 - rollLanding(t));
         return melee.blend(carry, melee.heroPose(v(0.46, 0.96, 0.16), 1.92, -0.13, 0.30), sweep);
     }
-    const ready = melee.blend(carry, melee.heroPose(v(0.41, 0.75, -0.10), 1.76, -0.34, 0.18), g.motion.guard);
+    const ready = melee.blend(carry, melee.heroPose(v(0.45, 0.73, -0.065), 1.19, -0.41, 0.18), g.motion.guard);
     if (g.seated() > 0) return melee.blend(ready, hero_model.Rig.Seat.stroke, g.seated());
+    const weapon = g.current.weapon;
+    if (g.current.action == .idle and g.current.chain > 0) {
+        const held = if (g.current.left) g.held_off else g.held_main;
+        const link = melee.strikeLink(g.current.chain) * (1 - g.motion.guard);
+        if (held.item == weapon and link > 0) return melee.followThrough(weapon, ready, g.current.cut, link);
+    }
+    if (g.current.action.strike() != null) {
+        if (melee.linkedStroke(weapon, ready, t, g.current.action == .heavy, g.current.cut, g.current.strike_link)) |stroke| return stroke;
+    }
     const attack = switch (g.current.action) {
         .heavy, .swing => melee.attackStroke(g.current.weapon, t, g.current.action == .heavy, g.current.cut),
-        .cast => return melee.blend(ready, melee.heroPose(v(0.34, 1.10, 0.42), 0.13, 0.26, 0), calc.arch(t)),
+        .cast => return melee.casting(ready, g.current.weapon == .staff, t),
         .idle, .quick_shot, .charged_shot, .hook, .parry, .roll, .drink, .stagger => return ready,
     };
     var posed = attack;
-    const entry = 1 - calc.ease(t, 0, 0.12);
-    posed.hand = paper.along(attack.grip(), rl.math.vector3Subtract(ready.grip(), melee.carry.grip()), entry);
-    posed.pitch += (ready.pitch - melee.carry.pitch) * entry;
-    posed.yaw += (ready.yaw - melee.carry.yaw) * entry;
-    posed.roll += (ready.roll - melee.carry.roll) * entry;
-    const swing_weight = calc.arch(t);
-    switch (g.current.weapon) {
-        .mace => {
-            posed.hand = posed.grip().add(v(-0.08 * swing_weight, 0.14 * swing_weight, 0));
-            posed.pitch += 0.32 * swing_weight;
-        },
-        .poleaxe => {
-            posed.hand = posed.grip().add(v(-0.11 * swing_weight, 0.04 * swing_weight, 0));
-            posed.yaw *= 1 + 0.22 * swing_weight;
-            posed.pitch -= 0.16 * swing_weight;
-        },
-        .sword, .bow, .wand, .staff, .buckler, .spear, .hookshot, .empty => {},
-    }
+    const base = melee.carryFor(g.current.weapon);
+    const at_rest = 1 - calc.window(t, 0, 0.12, 0.76, 1);
+    posed.hand = paper.along(attack.grip(), ready.grip().subtract(base.grip()), at_rest);
+    posed.pitch += (ready.pitch - base.pitch) * at_rest;
+    posed.yaw += (ready.yaw - base.yaw) * at_rest;
+    posed.roll += (ready.roll - base.roll) * at_rest;
     return posed;
 }
 
@@ -182,38 +197,69 @@ pub fn slimePose(foe: foe_model.Foe, time: f32) slime.Pose {
         .drain = foe.warp.depth,
     };
     const t = foe.attackProgress();
+    const hopping: f32 = if (foe.state.walking()) 1 else if (foe.state == .windup) 1 - calc.ease(t, 0, 0.2) else 0;
+    if (hopping > 0) {
+        const pacing = hopping * if (pose.regal) foe.pace else std.math.lerp(1, foe.pace, foe.patrolBlend());
+        pose.hop = foe.hop() * pacing;
+        pose.stretch = 1 + 0.2 * @sin(foe.stride) * pacing;
+        pose.lean = 0.14 * pose.hop;
+    }
     switch (foe.state) {
-        .idle, .chase, .returning => {
-            const pacing = if (pose.regal or foe.state == .idle) foe.pace else 1;
-            pose.hop = foe.hop() * pacing;
-            pose.stretch = 1 + 0.2 * @sin(foe.stride) * pacing;
-            pose.lean = 0.14 * pose.hop;
-        },
+        .idle, .chase, .fleeing, .returning => {},
         .windup => {
             const swell = calc.ease(t, 0, 0.8);
             const throw = calc.ease(t, 0.85, 1);
-            pose.stretch = 1 + 0.3 * swell - 0.62 * throw;
-            pose.lean = -0.2 * swell + 0.55 * throw;
+            pose.stretch += 0.3 * swell - 0.62 * throw;
+            pose.lean += -0.2 * swell + 0.55 * throw;
             pose.reach = 1 - 0.1 * swell + 0.75 * throw;
         },
         .recover => {
-            const k = 1 - foe.recoverProgress();
+            const progress = foe.recoverProgress();
+            const k = 1 - progress;
             const settle = k * k;
-            pose.stretch = 1 - 0.32 * settle;
-            pose.lean = 0.35 * settle;
+            const spring = calc.window(progress, 0.16, 0.54, 0.54, 0.94);
+            pose.stretch = 1 - 0.32 * settle + 0.16 * spring;
+            pose.lean = 0.35 * settle - 0.14 * spring;
             pose.reach = 1 + 0.65 * settle;
             pose.jiggle = 0.4 * k;
+            const snap = calc.window(progress, 0.06, 0.30, 0.32, 0.54);
+            const wobble = calc.window(progress, 0.53, 0.72, 0.74, 1);
+            switch (foe.kind) {
+                .slime => {
+                    pose.slosh = 0.28 * calc.window(progress, 0.04, 0.23, 0.30, 0.61) - 0.12 * wobble;
+                    pose.stretch -= 0.14 * snap;
+                    pose.reach -= 0.29 * snap;
+                    pose.lean -= 0.23 * spring;
+                },
+                .slime_half => {
+                    pose.slosh = -0.36 * spring + 0.19 * wobble;
+                    pose.lean += 0.30 * snap - 0.38 * spring;
+                    pose.stretch += 0.16 * spring - 0.16 * wobble;
+                },
+                .slime_quarter => {
+                    pose.slosh = 0.44 * snap - 0.25 * wobble;
+                    pose.stretch += 0.45 * snap - 0.24 * wobble;
+                    pose.lean -= 0.52 * snap - 0.31 * wobble;
+                },
+                .regal_slime => {
+                    pose.slosh = 0.18 * spring - 0.12 * wobble;
+                    pose.lean -= 0.22 * snap;
+                    pose.crown_pitch = 0.56 * snap - 0.36 * spring + 0.19 * wobble;
+                },
+                else => unreachable,
+            }
         },
-        .stagger => {
-            pose.stretch = 0.88;
-            pose.jiggle = 1;
-        },
+        .stagger => {},
         .stunned => {
             const sway = foe.stunSway();
-            pose.stretch = 0.74 + 0.06 * sway * sway;
-            pose.lean = 0.24 * sway;
-            pose.reach = 1.2;
-            pose.jiggle = 0.35;
+            const sink = foe.stunWeight();
+            const drag = foe.stunDrag();
+            pose.stretch = 1 - (0.26 - 0.06 * sway * sway) * sink;
+            pose.lean = 0.24 * sway * drag;
+            pose.reach = 1 + 0.2 * sink;
+            pose.jiggle = 0.35 * drag;
+            pose.slosh = 0.21 * (sink - drag);
+            if (pose.regal) pose.crown_pitch = 0.34 * sway * drag;
         },
         .crouch, .dash, .fallen => {},
     }
@@ -223,6 +269,24 @@ pub fn slimePose(foe: foe_model.Foe, time: f32) slime.Pose {
         const recoil = calc.arch(calc.ramp(release, 0.08, 0.43));
         pose.stretch *= 1 - 0.28 * pose.crown_glow * (1 - spread) + 0.15 * recoil;
         pose.jiggle = @max(pose.jiggle, 0.46 * recoil);
+    }
+    const hit = foe.recoil();
+    pose.stretch *= 1 - 0.23 * hit.kick + 0.10 * hit.follow;
+    pose.lean += -0.21 * hit.kick + 0.07 * hit.follow;
+    pose.jiggle = @max(pose.jiggle, hit.follow);
+    const ripple = hit.follow - 0.65 * hit.rebound;
+    switch (foe.kind) {
+        .slime => pose.slosh += 0.16 * ripple - 0.23 * hit.side,
+        .slime_half => pose.slosh -= 0.33 * hit.side + 0.22 * ripple,
+        .slime_quarter => {
+            pose.slosh -= 0.46 * hit.side;
+            pose.stretch += 0.20 * hit.rebound;
+        },
+        .regal_slime => {
+            pose.slosh -= 0.16 * hit.side;
+            pose.crown_pitch += 0.43 * ripple;
+        },
+        else => unreachable,
     }
     const wound = pose.coil * (1 - pose.drain);
     pose.stretch *= 1 + 0.42 * wound;
@@ -237,7 +301,7 @@ pub fn slimePose(foe: foe_model.Foe, time: f32) slime.Pose {
         pose.jiggle = @max(pose.jiggle, idle * blubber * 0.62);
         if (pose.regal) pose.crown_glow = @max(pose.crown_glow, idle * (0.39 + 0.08 * @sin(clock * 1.6)));
     }
-    pose.jiggle = @max(pose.jiggle, foe.flashLevel());
+    pose.jiggle = @max(pose.jiggle, foe.hitFlinch());
     pose.shut = foe.wince();
     if (foe.slain) |seconds| {
         pose.crown_glow *= 1 - calc.ease(seconds, 0, slime.shudder_time);
@@ -245,6 +309,59 @@ pub fn slimePose(foe: foe_model.Foe, time: f32) slime.Pose {
     }
     if (pose.jiggle == 0) pose.clock = 0;
     return pose;
+}
+
+test "a slime winds up from the hop it was in" {
+    for ([_]foe_kind.Kind{ .slime, .slime_half, .slime_quarter, .regal_slime }) |kind| {
+        var foe = foe_model.Foe.spawn(kind, calc.zero);
+        foe.state = .chase;
+        foe.pace = 1;
+        foe.stride = std.math.pi / 2.0;
+        var last = slimePose(foe, 0);
+        try std.testing.expectEqual(1, last.hop);
+        foe.windUp(0);
+        const started = slimePose(foe, 0);
+        try std.testing.expect(started.stretch == last.stretch and started.lean == last.lean);
+        while (foe.timer > 0) : (foe.timer -= sim_time.tick) {
+            const next = slimePose(foe, 0);
+            try std.testing.expect(last.hop >= next.hop and last.hop - next.hop < 0.2);
+            last = next;
+        }
+        try std.testing.expectEqual(0, last.hop);
+    }
+}
+
+test "slimes rebound past upright after the lunge and settle before the next hop" {
+    for ([_]foe_kind.Kind{ .slime, .slime_half, .slime_quarter, .regal_slime }) |kind| {
+        var foe = foe_model.Foe.spawn(kind, calc.zero);
+        foe.state = .recover;
+        foe.setRecoverProgress(0);
+        const landed = slimePose(foe, 0);
+        foe.setRecoverProgress(0.54);
+        const spring = slimePose(foe, 0);
+        foe.setRecoverProgress(1);
+        const rest = slimePose(foe, 0);
+        try std.testing.expect(landed.stretch < 0.7 and landed.lean > 0);
+        try std.testing.expect(spring.stretch > 1.08 and spring.lean < 0);
+        try std.testing.expect(rest.stretch == 1 and rest.lean == 0);
+    }
+}
+
+test "smaller slime splits spring up sooner and the regal crown rocks back" {
+    var heights: [3]f32 = undefined;
+    for ([_]foe_kind.Kind{ .slime, .slime_half, .slime_quarter }, &heights) |kind, *high| {
+        var foe = foe_model.Foe.spawn(kind, calc.zero);
+        foe.state = .recover;
+        foe.setRecoverProgress(0.30);
+        high.* = slimePose(foe, 0).stretch;
+    }
+    try std.testing.expect(heights[0] + 0.15 < heights[1] and heights[1] + 0.30 < heights[2]);
+    var king = foe_model.Foe.spawn(.regal_slime, calc.zero);
+    king.state = .recover;
+    king.setRecoverProgress(0.30);
+    try std.testing.expect(slimePose(king, 0).crown_pitch > 0.36);
+    king.setRecoverProgress(0.58);
+    try std.testing.expect(slimePose(king, 0).crown_pitch < -0.25);
 }
 
 test "a slain slime shudders before it sinks during the fade" {
@@ -280,6 +397,21 @@ test "a regal slime scrunches through its cast and springs back after the pulse"
     try std.testing.expect(rest.stretch > charge.stretch and charge.stretch > pulse.stretch);
     try std.testing.expect(spring.stretch > rest.stretch and spring.jiggle > 0);
     try std.testing.expect(pulse.crownGlowCenter().y < charge.crownGlowCenter().y);
+}
+
+test "a slime noticing the hero mid-hop eases into its bounce" {
+    for ([_]foe_model.FoeKind{ .slime, .slime_half, .slime_quarter }) |kind| {
+        var foe = foe_model.Foe.spawn(kind, calc.zero);
+        foe.stride = std.math.pi / 2.0;
+        foe.easeRest(1, 1, 1);
+        const still = slimePose(foe, 0);
+        try std.testing.expectEqual(0, still.hop);
+        foe.state = .chase;
+        const noticed = slimePose(foe, 0);
+        try std.testing.expect(noticed.hop == still.hop and noticed.stretch == still.stretch);
+        for (0..sim_time.ticksOf(0.6)) |_| foe.easeRest(foe.idleBlend(), foe.calmBlend(), foe.patrolBlend());
+        try std.testing.expectEqual(1, slimePose(foe, 0).hop);
+    }
 }
 
 test "both slime families flatten at every size and the regal crystal glows through the idle ripple" {
@@ -329,18 +461,25 @@ pub fn pibPose(foe: foe_model.Foe, time: f32, area: *arena.Arena) pib.Pose {
             pose.drop = 0.03 * heave * (1 - slam) + 0.08 * slam;
         },
         .recover => if (foe.dash_recovery) {
-            pibLunge(&pose, calc.ease(foe.timer, 0, pib_lunge_settle));
+            pibLunge(&pose, calc.ease(foe.recoverLeft(), 0, pib_lunge_settle));
         } else {
-            const lift = calc.ease(foe.recoverProgress(), 0.35, 1);
+            const recovery = foe.recoverProgress();
+            const lift = calc.ease(recovery, 0.35, 1);
+            const catch_weight = calc.window(recovery, 0, 0.12, 0.12, 0.38);
             pose.chop = 1 - lift;
-            pose.tilt = 0.06 * (1 - lift);
-            pose.drop = 0.08 * (1 - lift);
+            pose.tilt = 0.06 * (1 - lift) + 0.045 * catch_weight;
+            pose.drop = 0.08 * (1 - lift) + 0.025 * catch_weight;
+            const straighten = calc.window(recovery, 0.24, 0.54, 0.58, 0.9);
+            pose.tilt -= 0.16 * straighten;
+            pose.knife_check = 0.85 * calc.window(recovery, 0.45, 0.72, 0.79, 1);
+            pose.knife_turn = -0.54 * pose.knife_check;
+            const peek = calc.window(recovery, 0.26, 0.48, 0.60, 0.88);
+            pose.shiver -= 0.21 * peek;
+            pose.head_turn += 0.62 * pose.knife_check;
         },
         .crouch => {
             const set = calc.ease(t, 0, 0.6);
-            pose.lunge = set;
-            pose.tilt = 0.3 * set;
-            pose.drop = 0.08 * set;
+            pibLunge(&pose, set);
             pibShiver(&pose, foe.timer, set);
         },
         .dash => {
@@ -351,18 +490,24 @@ pub fn pibPose(foe: foe_model.Foe, time: f32, area: *arena.Arena) pib.Pose {
             pose.lunge = pib_lunge.lunge * calc.ease(foe.timer, 0, pib_lunge_settle);
             pose.fall = foe.fallProgress();
         },
-        .stagger => {
-            pose.tilt = -0.32;
-            pose.raise = 0.35;
-        },
+        .stagger => {},
         .stunned => {
             const sway = foe.stunSway();
-            pose.tilt = 0.26 + 0.05 * sway * sway;
-            pose.shiver = 0.16 * sway;
-            pose.drop = 0.07;
+            const sag = foe.stunWeight();
+            pose.tilt = (0.26 + 0.05 * sway * sway) * sag;
+            pose.shiver = 0.16 * sway * sag;
+            pose.drop = 0.07 * sag;
+            pose.head_turn = -0.42 * sway * foe.stunDrag();
         },
-        .idle, .chase, .returning => {},
+        .idle, .chase, .fleeing, .returning => {},
     }
+    const hit = foe.recoil();
+    pose.tilt += -0.32 * hit.kick + 0.07 * hit.rebound;
+    pose.head_turn += 0.24 * hit.follow - 0.13 * hit.rebound;
+    pose.drop += 0.045 * hit.kick;
+    pose.raise += 0.34 * hit.follow * (1 - pose.chop);
+    pose.shiver += 0.11 * hit.kick + 0.22 * hit.side;
+    pose.ears = @splat(0.64 * hit.follow - 0.22 * hit.rebound);
     const resting = foe.idleBlend() * (1 - pose.climb.weight);
     pose.pace = 1 - resting;
     if (resting > 0) {
@@ -374,15 +519,46 @@ pub fn pibPose(foe: foe_model.Foe, time: f32, area: *arena.Arena) pib.Pose {
         pose.tilt += pose.sleep * (0.31 - 0.042 * breath);
         pose.shiver += pose.sleep * 0.13;
         const phase = @mod(clock, 8.6);
-        pose.knife_check = idle * calc.window(phase, 5.25, 5.95, 6.85, 7.50);
-        pose.knife_turn = 0.29 * pose.knife_check * @sin((phase - 5.9) * 6);
+        for (&pose.ears, [_]f32{ 0, 0.16 }) |*ear, delay| {
+            const flick = phase - delay;
+            ear.* += idle * (calc.window(flick, 0.8, 0.92, 0.95, 1.15) - 0.26 * calc.window(flick, 1.08, 1.19, 1.22, 1.38));
+        }
+        const check = idle * calc.window(phase, 5.25, 5.95, 6.85, 7.50);
+        pose.knife_check += check;
+        pose.knife_turn += 0.29 * check * @sin((phase - 5.9) * 6);
         pose.shiver += idle * (0.084 * @sin(clock * 1.45) + 0.027 * @sin(clock * 2.43));
         pose.drop += idle * (0.014 + 0.016 * @cos(clock * 2.9));
-        pose.head_turn = idle * 0.54 * @sin(clock * 0.92) * (1 - pose.knife_check);
-        pose.tilt += 0.12 * pose.knife_check;
+        pose.head_turn += idle * 0.54 * @sin(clock * 0.92) * (1 - check);
+        pose.tilt += 0.12 * check;
     }
     if (foe.slain) |seconds| pose.slay(seconds, foe.fate);
     return pose;
+}
+
+test "a pib sinks behind the chop without burying its knife" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var foe = foe_model.Foe.spawn(.pib, calc.zero);
+    foe.state = .windup;
+    foe.setWindupProgress(1);
+    const landed = pibPose(foe, 0, area).bladePoints(.{ 0, 1 })[1];
+    foe.finishWindup();
+    try std.testing.expect(landed.distance(pibPose(foe, 0, area).bladePoints(.{ 0, 1 })[1]) < 0.001);
+    var low = landed.y;
+    while (foe.timer > 0) : (foe.timer -= sim_time.tick) {
+        low = @min(low, pibPose(foe, 0, area).bladePoints(.{ 0, 1 })[1].y);
+    }
+    try std.testing.expect(low > 0 and low < landed.y - 0.04);
+}
+
+test "a pib springs into its lunge from the crouch it settled in" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var foe = foe_model.Foe.spawn(.pib, calc.zero);
+    foe.state = .crouch;
+    const crouched = pibPose(foe, 0, area);
+    foe.state = .dash;
+    try std.testing.expectEqual(crouched, pibPose(foe, 0, area));
 }
 
 test "a pib eases out of a finished lunge from the pose it landed in" {
@@ -476,16 +652,22 @@ test "a pib shivers through its lunge and keeps its feet planted while handling 
 }
 
 pub fn bloatPose(foe: foe_model.Foe, time: f32) bloat.Pose {
+    const hit = foe.recoil();
+    const slack = foe.stunWeight();
     const idle = foe.idleBlend();
     const clock = foe.idleClock(time);
     const sway = idle * @sin(clock * 0.82);
+    const phase = @mod(clock, 5.6);
+    const twitch = idle * (calc.window(phase, 0.74, 0.94, 1.04, 1.32) - 0.52 * calc.window(phase, 1.13, 1.34, 1.37, 1.69));
     const drift = calc.leftXZ(foe.face).scale(0.17 * sway).add(foe.face.scale(0.10 * idle * @sin(clock * 1.08)));
     return .{
-        .pos = foe.pos.add(drift),
-        .face = calc.Rotation.of(0.42 * sway).yaw(foe.face),
+        .pos = foe.pos.add(drift).add(foe.face.scale(-0.13 * hit.kick + 0.05 * hit.rebound)).add(v(0, 0.09 * hit.follow - 0.34 * slack, 0)),
+        .face = calc.Rotation.of(0.42 * sway + 0.28 * twitch).yaw(foe.face),
+        .bank = 0.32 * twitch - 0.29 * hit.side,
         .phase = 2.6 * time + 0.4 * foe.stride,
         .swell = foe.attackProgress(),
-        .shut = idle,
+        .shut = @max(idle, hit.kick, slack),
+        .whip = hit.kick - hit.follow + 0.38 * hit.rebound + slack - foe.stunDrag() + idle * calc.window(phase, 0.95, 1.19, 1.21, 1.59),
         .fitting = foe.fitting,
     };
 }
@@ -512,12 +694,16 @@ pub const FoePose = union(foe_kind.Family) {
     fungal_ravager: brawler.Pose,
     fungal_shambler: shambler.Pose,
     fungal_devourer: devourer.Pose,
+    bandit_lord: bandit.Pose,
+    bandit_cutthroat: bandit.Pose,
+    bandit_crossbowman: bandit.Pose,
 
     pub fn wear(foe: *FoePose, looks: *const wardrobe.Looks, cuts: *const wardrobe.Cuts) void {
         switch (foe.*) {
             .mother_lantern => |*pose| pose.look = .of(looks, cuts, pose.fitting),
             .fungal_warden => |*pose| pose.wear(cuts, looks),
             .fungal_oaf, .fungal_ravager => |*pose| pose.wear(looks),
+            .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => |*pose| pose.wear(cuts, looks),
             .corruptor => |*pose| pose.bulbs = cuts.dyed(pose.fitting, .corruptor_bulbs, looks),
             .fungal_shambler => |*pose| pose.glow = cuts.dyed(pose.fitting, .shambler_spores, looks),
             .split_morel => |*pose| pose.wear(cuts, looks),
@@ -535,7 +721,7 @@ pub const FoePose = union(foe_kind.Family) {
     pub fn meshLook(p: FoePose, look: paper.FoeLook) paper.FoeLook {
         return switch (p) {
             .bloat => .{},
-            .fire_imp, .skeleton_warrior, .sporeling, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
+            .fire_imp, .skeleton_warrior, .sporeling, .mimic, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => .{ .flash = look.flash },
             .pib, .golem, .slime, .twinned_centipede => look,
         };
     }
@@ -548,6 +734,7 @@ pub const FoePose = union(foe_kind.Family) {
             .sporeling => |pose| sporeling.dress(pose, look.flash, body),
             .corruptor => |pose| corruptor.dress(pose, look.flash, body),
             .fungal_shambler => |pose| shambler.dress(pose, look.flash, body),
+            .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => |pose| bandit.dress(pose, look.flash, body),
             .fungal_devourer => |pose| devourer.dress(pose, look.flash, body),
             .split_morel => |pose| morel.dress(pose, look.flash, body),
             .fungal_warden => |pose| fungal.dress(pose, look.flash, body),

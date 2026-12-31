@@ -293,7 +293,7 @@ pub const Flight = struct {
         return true;
     }
 
-    fn beside(f: *const Foe, goal: V, area: *arena.Arena) ?Flight {
+    pub fn beside(f: *const Foe, goal: V, area: *arena.Arena) ?Flight {
         const near = calc.yawOf(calc.dirXZ(goal, f.pos));
         const turns = [_]f32{ 0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9, pi };
         for (turns) |turn| {
@@ -316,7 +316,6 @@ pub fn touchingDown(f: *const Foe) bool {
 
 fn takeOff(f: *Foe, flight: Flight) void {
     f.flight = flight;
-    f.stride = 0;
     f.pursuit = .{};
     f.velocity = calc.zero;
 }
@@ -568,12 +567,17 @@ pub const Pose = struct {
             .pace = ease(f.pace, 0, 1),
             .idle = ease(f.idleBlend(), 0, 1),
             .flight = f.flight,
-            .recoil = f.flashLevel() * @as(f32, if (f.gripping()) 0.2 else 1),
+            .recoil = f.hitFlinch() * @as(f32, if (f.gripping()) 0.2 else 1),
             .death = ease(f.slain orelse 0, 0, collapse_time),
         };
-        if (f.state.disrupted()) {
-            p.reel = 1;
-            p.sway = if (f.state == .stunned) f.stunSway() else 0;
+        if (f.state != .stunned and f.state != .fallen) {
+            const hit = f.recoil();
+            p.reel = 0.44 * hit.kick;
+            p.recoil = @max(p.recoil, 1.25 * hit.follow);
+            p.sway = 0.29 * hit.follow - 0.21 * hit.rebound + 0.51 * hit.side;
+        } else {
+            p.reel = if (f.state == .fallen) 1 else f.stunWeight();
+            p.sway = f.stunSway() * f.stunDrag();
         }
         if (f.state != .windup and f.state != .recover) return p;
         p.move = f.currentMove(Move);
@@ -611,6 +615,10 @@ pub const Pose = struct {
         s.head.x += 0.16 * p.idle * @sin(gaze.turn);
         s.look += p.idle * gaze.dip;
         s.gape += p.idle * gaze.clap;
+        const shake = p.idle * calc.window(@mod(p.clock, Gaze.cycle), 0.74, 0.94, 1.37, 1.68);
+        s.open += 0.14 * shake;
+        s.beat += shake * (0.4 + 0.36 * @sin(24 * p.clock));
+        s.ruff += 0.65 * shake;
         return s;
     }
 
@@ -637,7 +645,10 @@ pub const Pose = struct {
         return switch (move) {
             .peck => pecking: {
                 const snap = calc.ramp(t, move.commit(), 1);
-                const struck = base.toward(.cocked, gathered).toward(.jabbed, snap * snap);
+                var struck = base.toward(.cocked, gathered).toward(.jabbed, snap * snap);
+                const pluck = calc.window(p.recovery, 0, 0.16, 0.19, 0.47);
+                struck.head = struck.head.add(v(0, 0.10, -0.15).scale(pluck));
+                struck.look += 0.10 * pluck;
                 break :pecking struck.toward(base, ease(p.recovery, 0.16, 0.92));
             },
             .swipe_left, .swipe_right => swiping: {
@@ -653,6 +664,15 @@ pub const Pose = struct {
                 var shut = struck;
                 shut.gape *= 1 - ease(p.recovery, 0, 0.07);
                 shut.bow *= 1 - ease(p.recovery, 0, 0.12);
+                const clack = calc.window(p.recovery, 0.07, 0.19, 0.21, 0.40);
+                shut.head = shut.head.add(v(0, 0.17, -0.17).scale(clack));
+                shut.look += 0.20 * clack;
+                shut.turn -= 0.37 * calc.window(p.recovery, 0.18, 0.37, 0.41, 0.70);
+                shut.sag += 0.42 * calc.window(p.recovery, 0.13, 0.31, 0.33, 0.54);
+                const balance = calc.window(p.recovery, 0, 0.15, 0.20, 0.55);
+                shut.open += (1 - shut.open) * 0.54 * balance;
+                shut.beat += 0.84 * balance;
+                shut.ruff += 0.62 * calc.window(p.recovery, 0.13, 0.30, 0.36, 0.61);
                 break :engulf shut.toward(base, ease(p.recovery, 0.30, let_go));
             },
         };
@@ -806,13 +826,10 @@ const bill_clearance: f32 = 0.06;
 const jaw_tip = v(0, -0.004, bill_length - 0.09);
 const bill_tip = v(0, -0.105, bill_length + 0.02);
 
-fn joint(at: V, radius: f32) Slice {
-    return .{ .at = at, .w = radius, .h = radius };
-}
+const joint = Slice.round;
 
 fn spike(p: Figure, root: V, tip: V, width: f32, depth: f32, color: u24) void {
-    const axes = paper.basis(tip.subtract(root).normalize(), up, 0.93);
-    p.fan(tip, &paper.section(3, root, axes.x, axes.y, width, depth), color);
+    _ = model.spike(p, root, tip, width, depth, color);
 }
 
 fn feather(p: Figure, root: V, tip: V, across: V, width: f32, color: u24, salt: usize) void {

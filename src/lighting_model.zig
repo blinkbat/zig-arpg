@@ -13,11 +13,13 @@ pub const sun_near = 0.1;
 pub const sun_distance = 40.0;
 pub const sun_far = 2 * sun_distance;
 pub const sun_extent = 46.0;
+pub const sun_reach = @sqrt(sun_distance * sun_distance + 0.5 * sun_extent * sun_extent) + sun_snap;
 pub const lamp_near = 0.24;
-pub const lamp_far = 8.0;
+const lamp_margin = 0.5;
+pub const lamp_far = lampReach(vision.moth_scale);
 
-comptime {
-    std.debug.assert(fire_range <= lamp_far);
+pub fn lampReach(scale: f32) f32 {
+    return fire_range * scale + lamp_margin;
 }
 
 pub const Air = struct {
@@ -66,6 +68,7 @@ pub fn environment(phase: f32) Air {
 
 // Snap to whole shadow texels to stabilize edges and reuse casters across short pans.
 const sun_snap_texels = 89;
+const sun_snap: f32 = sun_snap_texels * sun_extent / @as(f32, sun_size);
 pub const sun_steps = 8192;
 pub fn sunBasis(direction: V) paper.Basis {
     return paper.basis(direction, v(0, 1, 0), null);
@@ -75,7 +78,7 @@ pub fn sunTarget(direction: V, focus: V) V {
     const frame = sunBasis(direction);
     const right = frame.x;
     const up = frame.y;
-    const step: f32 = sun_snap_texels * sun_extent / @as(f32, sun_size);
+    const step = sun_snap;
     const x = @round(rl.math.vector3DotProduct(focus, right) / step) * step;
     const y = @round(rl.math.vector3DotProduct(focus, up) / step) * step;
     const depth = @round(rl.math.vector3DotProduct(focus, direction) / step) * step;
@@ -89,9 +92,22 @@ pub fn lampProjection() rl.Matrix {
     return rl.math.matrixPerspective(lamp_fov, 1, lamp_near, lamp_far);
 }
 
-pub fn lampReaches(lamp: V, pos: V, radius: f32) bool {
+pub fn lampReaches(lamp: V, reach: f32, pos: V, radius: f32) bool {
     const delta = pos.subtract(lamp);
-    return @max(@abs(delta.x), @abs(delta.y), @abs(delta.z)) <= lamp_far + radius;
+    return @max(@abs(delta.x), @abs(delta.y), @abs(delta.z)) <= reach + radius;
+}
+
+test "every point inside the sun's shadow box lies within its reach of the focus" {
+    const focus = v(37.3, 1.2, -58.9);
+    for (0..24) |hour| {
+        const direction = environment(@as(f32, @floatFromInt(hour)) / 24).direction;
+        const target = sunTarget(direction, focus);
+        const frame = sunBasis(direction);
+        for ([_]f32{ -1, 1 }) |x| for ([_]f32{ -1, 1 }) |y| for ([_]f32{ -1, 1 }) |z| {
+            const corner = target.add(frame.x.scale(x * sun_extent / 2)).add(frame.y.scale(y * sun_extent / 2)).add(direction.scale(z * sun_distance));
+            try std.testing.expect(corner.distance(focus) <= sun_reach);
+        };
+    }
 }
 
 test "day and night wrap at dawn and the horizon handoff fades the directional source" {
@@ -116,7 +132,7 @@ test "each lantern atlas view maps receiver distance to the depth used for compa
     for (lighting_shaders.cube_faces) |face| {
         const view = rl.math.matrixLookAt(center, rl.math.vector3Add(center, face.direction), face.up);
         const vp = rl.math.matrixMultiply(view, projection);
-        for ([_]f32{ 0.26, 1.0, 7.5 }) |distance| {
+        for ([_]f32{ 0.26, 1.0, fire_range, fire_range * vision.moth_scale }) |distance| {
             const p = paper.along(center, face.direction, distance);
             const clip = rl.math.quaternionTransform(.{ .x = p.x, .y = p.y, .z = p.z, .w = 1.0 }, vp);
             try std.testing.expectApproxEqAbs(@as(f32, 0), clip.x / clip.w, 0.00001);

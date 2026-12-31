@@ -407,7 +407,15 @@ fn slamRecovery(end: Pose, base: Pose, u: f32) Pose {
     var p = mix(end, base, settle);
     p.drop += 0.12 * compress;
     p.tilt += 0.09 * compress;
+    const heave = calc.window(u, 0.16, 0.39, 0.42, 0.67);
+    p.roll -= 0.21 * heave;
+    p.hand = p.hand.add(v(0.32, 0.47, -0.24).scale(heave));
+    p.look_roll += 0.22 * calc.window(u, 0.33, 0.52, 0.54, 0.79);
     const pull = calc.ease(u, 0.4, 1);
+    const counter = calc.window(u, 0.44, 0.65, 0.68, 0.96);
+    p.twist += 0.27 * counter;
+    p.hand = p.hand.add(v(-0.22, 0.21, 0.50).scale(counter));
+    p.look_yaw -= 0.34 * counter;
     var fist = vm.vector3Lerp(slamLanding(), base.fist(), pull);
     const lift = calc.parabola(pull);
     fist.x -= 0.38 * lift;
@@ -447,7 +455,7 @@ pub fn of(foe: foes.Foe, time: f32) Pose {
         },
         .recover => blk: {
             if (foe.dash_recovery) {
-                const settle = calc.ease(1 - foe.timer / foe.tune().dash.?.skid_time, 0, 1);
+                const settle = calc.ease(1 - foe.recoverLeft() / foe.tune().dash.?.skid_time, 0, 1);
                 var p = mix(cocked(base, blow), base, settle);
                 p.grit = 1 - settle;
                 break :blk p;
@@ -460,11 +468,12 @@ pub fn of(foe: foes.Foe, time: f32) Pose {
             break :blk p;
         },
         .stagger => blk: {
+            const hit = foe.recoil();
             var p = base;
-            p.tilt = -0.2;
-            p.twist = 0.12;
-            p.rise = -0.9;
-            p.hand = v(0.9, 1.3, -0.05);
+            p.tilt += 0.055 * hit.rebound - 0.18 * hit.kick;
+            p.twist += 0.12 * hit.kick;
+            p.rise += 0.14 * hit.follow;
+            p.hand = base.hand.lerp(v(0.95, 1.12, 0.02), hit.follow);
             break :blk p;
         },
         .stunned => blk: {
@@ -475,19 +484,24 @@ pub fn of(foe: foes.Foe, time: f32) Pose {
             p.twist = 0.08 * sway;
             p.drop = 0.1;
             p.rise = -0.9;
-            p.hand = v(0.9, 0.62, 0.12);
+            p = mix(base, p, foe.stunWeight());
+            p.hand = base.hand.lerp(v(0.9, 0.62, 0.12), foe.stunDrag());
             break :blk p;
         },
-        .idle, .chase, .returning, .fallen => base,
+        .idle, .chase, .fleeing, .returning, .fallen => base,
     };
     pose.wince = foe.wince();
+    const flinch = foe.recoil();
+    pose.look_roll -= 0.18 * flinch.follow;
+    pose.look_yaw += 0.14 * flinch.kick - 0.27 * flinch.side;
+    if (foe.state != .recover) pose.roll += 0.095 * flinch.side;
     const idle = foe.idleBlend() * (1 - foe.pace) * (1 - calc.ease(foe.slain orelse 0, 0, 0.4));
     if (idle > 0) {
         const clock = foe.idleClock(time);
         const phase = @mod(clock, 7.5);
         const double_take = calc.window(phase, 3.7, 4.15, 4.37, 5.1);
-        pose.look_yaw = idle * (0.62 * @sin(clock * 0.91) - 0.30 * double_take);
-        pose.look_roll = idle * (0.12 * @cos(clock * 0.91) + 0.18 * double_take);
+        pose.look_yaw += idle * (0.62 * @sin(clock * 0.91) - 0.30 * double_take);
+        pose.look_roll += idle * (0.12 * @cos(clock * 0.91) + 0.18 * double_take);
         pose.roll += idle * 0.10 * @sin(clock * 0.91 - 0.5);
         pose.hand.y += idle * 0.15 * double_take;
         pose.wince = @max(pose.wince, idle * calc.window(phase, 4.42, 4.53, 4.57, 4.76));
@@ -1079,14 +1093,17 @@ pub fn slamImpact(foe: foes.Foe, time: f32, effects: *@import("fx.zig").Effects,
         const side: f32 = if (i % 2 == 0) 1 else -1;
         const outward = rl.math.vector3Scale(calc.leftXZ(foe.face), -side);
         const at = pose.world(point);
-        effects.burstScaled(.dust, area.walkingPoint(v(at.x, foe.pos.y, at.z)), outward, 11, 1.2, 2.4);
+        const foot = area.walkingPoint(v(at.x, foe.pos.y, at.z));
+        if (!@import("fx.zig").splashAt(effects, foot, area, 6, 1.2)) effects.burstScaled(.dust, foot, outward, 11, 1.2, 2.4);
     }
     const fist = pose.worldFist();
     const ground = area.walkingPoint(fist);
-    effects.burstScaled(.dust, ground, v(0, 0, 0), 48, 1.8, 3.2);
-    const fluid = foe.tune().fluid;
-    effects.burst(@import("fx.zig").fluidKind(fluid), ground, foe.face, 18, 1.25);
-    effects.slamStain(ground, foe.face, slam_stain, fluid, area);
+    if (!@import("fx.zig").splashAt(effects, ground, area, 32, 2.1)) {
+        effects.burstScaled(.dust, ground, v(0, 0, 0), 48, 1.8, 3.2);
+        const fluid = foe.tune().fluid;
+        effects.burst(@import("fx.zig").fluidKind(fluid), ground, foe.face, 18, 1.25);
+        effects.slamStain(ground, foe.face, slam_stain, fluid, area);
+    }
     return .{ .pose = pose, .arm = arm };
 }
 
@@ -1431,6 +1448,38 @@ test "the slam hits along the posed arm and kicks up dust even on a miss" {
     }
 }
 
+test "slam samples the dry bank and the submerged fist on a shore" {
+    var yard = @import("world.zig").World{};
+    defer yard.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var foe = golemAt(.recover, .slam, 0);
+    foe.face = v(0, 0, 1);
+    const fist = of(foe, 0).worldFist();
+    for (std.enums.values(arena.terrain.WaterKind)) |kind| {
+        var cells = arena.terrain.Window.around(fist.x, fist.z, 1, 1).cells();
+        while (cells.next()) |cell| yard.terrain.water.put(cell, kind.storeShallow());
+        try area.load(&yard);
+        var effects = @import("fx.zig").Effects{};
+        const impact = slamImpact(foe, 0, &effects, area);
+        try std.testing.expectEqual(fist, impact.pose.worldFist());
+        try std.testing.expectEqual(@as(usize, 0), effects.next_stain);
+        var dry = false;
+        var wet = false;
+        for (effects.particles[0..effects.next_particle]) |piece| {
+            if (piece.kind == .dust) {
+                dry = true;
+            } else {
+                if (kind == .clear) {
+                    try std.testing.expectEqual(.splash, piece.kind);
+                } else try std.testing.expectEqual(kind, @import("fx.zig").Effects.dyedLiquid(piece.kind).?);
+                if (calc.distXZ(fist, piece.source) < 0.01) wet = true;
+            }
+        }
+        try std.testing.expect(dry and wet);
+    }
+}
+
 test "a slam on a landed bridge raises its dust from the deck" {
     const area = try @import("game_fixture.zig").landedBridge();
     defer area.destroy();
@@ -1518,7 +1567,14 @@ test "the golem's jaw hangs open, grits through a blow and drops agape with the 
         try std.testing.expectEqual(@as(f32, 1), of(golemAt(.recover, blow, 0), 0).grit);
         try std.testing.expectEqual(@as(f32, 0), of(golemAt(.recover, blow, 1), 0).grit);
     }
-    const hit = of(golemAt(.stagger, .whack, 0), 0);
+    var foe = foes.Foe.spawn(.golem, calc.zero);
+    foe.state = .chase;
+    foe.staggerFromHit(foe.max_hp);
+    try std.testing.expectEqual(0, of(foe, 0).wince);
+    foe.timer -= 4 * @import("sim_time.zig").tick;
+    const hit = of(foe, 0);
+    foe.timer = 0;
+    try std.testing.expectEqual(0, of(foe, 0).wince);
     try std.testing.expectEqual(@as(f32, 1), hit.wince);
     const open = mouthOf(rest);
     const agape = mouthOf(hit);

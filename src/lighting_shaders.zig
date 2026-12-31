@@ -4,6 +4,7 @@ const lighting = @import("lighting.zig");
 const lighting_model = @import("lighting_model.zig");
 const lighting_lights = @import("lighting_lights.zig");
 const lighting_map = @import("lighting_map.zig");
+const ground_texels = @import("ground_texels.zig");
 const weather = @import("weather.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
@@ -20,14 +21,12 @@ const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");
 
 const BinTable = lighting_map.BinTable;
-const CoverTexel = lighting_map.CoverTexel;
-const GroundPlane = lighting_map.GroundPlane;
+const CoverTexel = ground_texels.CoverTexel;
 const MapRow = lighting_map.MapRow;
 const Rain = weather.Weather.Landing;
-const ShapeTexel = lighting_map.ShapeTexel;
+const ShapeTexel = ground_texels.ShapeTexel;
 const V = rl.Vector3;
 const atlas_columns = lighting.atlas_columns;
-const bin_tiles = lighting_map.bin_tiles;
 const fire_range = lighting_map.fire_range;
 const liquids = @import("liquids.zig");
 const lamp_far = lighting_model.lamp_far;
@@ -100,28 +99,46 @@ pub const surface_fragment = blk: {
     }
     const sight_geometry = std.fmt.comptimePrint(
         \\uniform sampler2D mapData;
-        \\uniform int {s};
-        \\vec4 stoneFootprint(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0); }}
-        \\vec2 stoneSpan(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0).xy; }}
+        \\uniform int {[counts]s};
+        \\vec4 mapAt(int row, int i) {{ return texelFetch(mapData, ivec2(i & {[wrap_mask]d}, row * rowLines + (i >> {[wrap_shift]d})), 0); }}
+        \\vec4 stoneFootprint(int i) {{ return mapAt({[footprint]d}, i); }}
+        \\vec2 stoneSpan(int i) {{ return mapAt({[span]d}, i).xy; }}
         \\mat2 blockFrame(vec2 a) {{ return mat2(a.x, a.y, -a.y, a.x); }}
-        \\vec4 stoneAxisInset(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0); }}
-        \\vec4 sightFootprint(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0); }}
-        \\mat2 sightFrame(int i) {{ return blockFrame(texelFetch(mapData, ivec2(i, {d}), 0).xy); }}
-        \\vec3 trunkAt(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0).xyz; }}
-        \\vec4 brazierAt(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0); }}
-        \\const float binTile = {d};
-        \\const int binTiles = {d}, runTexels = {d};
-        \\ivec2 binTexel(int i) {{ int w = textureSize(mapData, 0).x; return ivec2(i % w, {d} + i / w); }}
-        \\ivec2 binTileAt(vec2 p) {{ return clamp(ivec2(floor(p / binTile)) + binTiles / 2, ivec2(0), ivec2(binTiles - 1)); }}
-        \\ivec2 tileRun(int table, ivec2 t) {{ int i = t.y * binTiles + t.x; vec4 pair = texelFetch(mapData, binTexel(table * runTexels + i / 2), 0); return ivec2(i % 2 == 0 ? pair.xy : pair.zw); }}
-        \\ivec2 tileStones(ivec2 t) {{ return tileRun({d}, t); }}
-        \\ivec2 tileFires(vec2 p) {{ if (brazierCount == 0) return ivec2(0); return tileRun({d}, binTileAt(p)); }}
-        \\ivec2 tileShadows(ivec2 t) {{ return tileRun({d}, t); }}
-        \\int binnedEntry(int k) {{ return int(texelFetch(mapData, binTexel({d} * runTexels + k / 4), 0)[k % 4]); }}
+        \\vec4 stoneAxisInset(int i) {{ return mapAt({[axis]d}, i); }}
+        \\vec4 sightFootprint(int i) {{ return mapAt({[sight_footprint]d}, i); }}
+        \\mat2 sightFrame(int i) {{ return blockFrame(mapAt({[sight_axis]d}, i).xy); }}
+        \\vec3 trunkAt(int i) {{ return mapAt({[trunk]d}, i).xyz; }}
+        \\vec4 brazierAt(int i) {{ return mapAt({[brazier]d}, i); }}
+        \\const float binTile = {[tile]d};
+        \\int runTexels() {{ return (binColumns * binRows + 1) / 2; }}
+        \\ivec2 binTexel(int i) {{ int w = textureSize(mapData, 0).x; return ivec2(i % w, {[map_rows]d} * rowLines + i / w); }}
+        \\ivec2 binTileAt(vec2 p) {{ return clamp(ivec2(floor(p / binTile)) - ivec2(binLeft, binTop), ivec2(0), ivec2(binColumns, binRows) - 1); }}
+        \\ivec2 tileRun(int table, ivec2 t) {{ int i = t.y * binColumns + t.x; vec4 pair = texelFetch(mapData, binTexel(table * runTexels() + i / 2), 0); return ivec2(i % 2 == 0 ? pair.xy : pair.zw); }}
+        \\ivec2 tileStones(ivec2 t) {{ return tileRun({[stones]d}, t); }}
+        \\ivec2 tileFires(vec2 p) {{ if (brazierCount == 0) return ivec2(0); return tileRun({[fires]d}, binTileAt(p)); }}
+        \\ivec2 tileShadows(ivec2 t) {{ return tileRun({[shadows]d}, t); }}
+        \\int binnedEntry(int k) {{ return int(texelFetch(mapData, binTexel({[tables]d} * runTexels() + k / 4), 0)[k % 4]); }}
         \\
-    , .{ lighting_map.map_count_names, @intFromEnum(MapRow.footprint), @intFromEnum(MapRow.span), @intFromEnum(MapRow.axis), @intFromEnum(MapRow.sight_footprint), @intFromEnum(MapRow.sight_axis), @intFromEnum(MapRow.trunk), @intFromEnum(MapRow.brazier), lighting_map.bin_tile, bin_tiles, lighting_map.run_texels, lighting_map.map_rows, @intFromEnum(BinTable.stones), @intFromEnum(BinTable.fires), @intFromEnum(BinTable.shadows), lighting_map.bin_tables }) ++
-        std.fmt.comptimePrint("const float sightSourceRadius = {d}, groundFeather = {d}, featherRatio = {d}, featherCap = {d}, dayReach = {d}, lanternReach = {d}, blindReach = {d}, fireReach = {d}, dimmestFire = {d}, falloffFraction = {d}, murkReach = {d};\n", .{
-            arena.visibility.sight_source_radius, arena.visibility.ground_feather, arena.visibility.feather_ratio, arena.visibility.feather_cap, vision.day_radius, vision.lantern_radius, vision.blind_radius, vision.fire_reach, arena.Brazier.dimmest_light, vision.falloff_fraction, vision.murk_reach,
+    , .{
+        .counts = lighting_map.map_count_names,
+        .footprint = @intFromEnum(MapRow.footprint),
+        .span = @intFromEnum(MapRow.span),
+        .axis = @intFromEnum(MapRow.axis),
+        .sight_footprint = @intFromEnum(MapRow.sight_footprint),
+        .sight_axis = @intFromEnum(MapRow.sight_axis),
+        .trunk = @intFromEnum(MapRow.trunk),
+        .brazier = @intFromEnum(MapRow.brazier),
+        .tile = lighting_map.bin_tile,
+        .map_rows = lighting_map.map_rows,
+        .wrap_mask = lighting_map.map_wrap - 1,
+        .wrap_shift = std.math.log2_int(u32, lighting_map.map_wrap),
+        .stones = @intFromEnum(BinTable.stones),
+        .fires = @intFromEnum(BinTable.fires),
+        .shadows = @intFromEnum(BinTable.shadows),
+        .tables = lighting_map.bin_tables,
+    }) ++
+        std.fmt.comptimePrint("const float sightSourceRadius = {d}, groundFeather = {d}, featherRatio = {d}, featherCap = {d}, dayReach = {d}, lanternReach = {d}, blindReach = {d}, fireReach = {d}, fullSightLight = {d}, falloffFraction = {d}, murkReach = {d}, wholeFloor = {d};\n", .{
+            arena.visibility.sight_source_radius, arena.visibility.ground_feather, arena.visibility.feather_ratio, arena.visibility.feather_cap, vision.day_radius, vision.lantern_radius, vision.blind_radius, vision.fire_reach, arena.Brazier.full_sight_light, vision.falloff_fraction, vision.murk_reach, vision.whole_floor,
         });
     const layout = std.fmt.comptimePrint("#define ATLAS_COLUMNS {d}\nconst float floorY = {d}, {s};\n", .{ atlas_columns, arena.floor_y, @import("surface_tags.zig").tags_glsl }) ++ std.fmt.comptimePrint("const vec3 foamColor = {s};\n", .{render_target.glslVec(ground_art.water_foam)}) ++ stone_art.stone_uv_glsl ++ cube_glsl;
     const golden = calc.golden_angle;
@@ -129,30 +146,54 @@ pub const surface_fragment = blk: {
         @import("trunks.zig").corner, @import("trunks.zig").diagonal, @cos(golden), @sin(golden), -@sin(golden), @cos(golden),
     });
     const lighting_constants = std.fmt.comptimePrint(
-        \\const int pickupLightRow = {d}, crystalLightRow = {d}, fireflyLightRow = {d}, glowLightRow = {d}, wakeRow = {d};
-        \\const int locationRow = {d}, locationStride = {d}, locationBounds = {d}, locationTint = {d}, locationShape = {d};
-        \\const float itemReach = {d};
-        \\const vec3 itemColor = {s};
-        \\const float crystalReach = {d}, crystalIdle = {d}, crystalPower = {d};
-        \\const vec3 crystalColor = {s};
-        \\const vec2 crystalBlocker = {s};
-        \\const float fireflyReach = {d}, fireflyPower = {d};
-        \\const vec3 fireflyColor = {s};
-        \\const int wakeStride = {d};
-        \\const int glowStride = {d}, glowSource = {d}, glowTint = {d};
-        \\const float wakeSheet = {d}, rippleRing = {d};
-        \\const vec2 wakeLobes = {s};
-        \\const float sunDepthSpan = {d}, sunExtent = {d}, fireRange = {d}, visionSpan = {d};
-        \\const vec2 lanternClip = {s};
+        \\const int pickupLightRow = {[pickup_light]d}, crystalLightRow = {[crystal_light]d}, fireflyLightRow = {[firefly_light]d}, glowLightRow = {[glow_light]d}, wakeRow = {[wake]d};
+        \\const int locationRow = {[location_light]d}, locationStride = {[location_stride]d}, locationBounds = {[location_bounds]d}, locationTint = {[location_tint]d}, locationShape = {[location_shape]d};
+        \\const float itemReach = {[item_reach]d};
+        \\const vec3 itemColor = {[item_color]s};
+        \\const float crystalReach = {[crystal_reach]d}, crystalIdle = {[crystal_idle]d}, crystalPower = {[crystal_power]d};
+        \\const vec3 crystalColor = {[crystal_color]s};
+        \\const vec2 crystalBlocker = {[crystal_blocker]s};
+        \\const float fireflyReach = {[firefly_reach]d}, fireflyPower = {[firefly_power]d};
+        \\const vec3 fireflyColor = {[firefly_color]s};
+        \\const int wakeStride = {[wake_stride]d};
+        \\const int glowStride = {[glow_stride]d}, glowSource = {[glow_source]d}, glowTint = {[glow_tint]d};
+        \\const float wakeSheet = {[wake_sheet]d}, rippleRing = {[ripple_ring]d};
+        \\const vec2 wakeLobes = {[wake_lobes]s};
+        \\const float sunDepthSpan = {[sun_depth_span]d}, sunExtent = {[sun_extent]d}, fireRange = {[fire_range]d};
+        \\const vec2 lanternClip = {[lantern_clip]s};
         \\
     , .{
-        @intFromEnum(MapRow.pickup_light),                @intFromEnum(MapRow.crystal_light),                                                                                    @intFromEnum(MapRow.firefly_light),                                       @intFromEnum(MapRow.glow_light),                                        @intFromEnum(MapRow.wake),
-        @intFromEnum(MapRow.location_light),              lighting_lights.LocationLights.stride,                                                                                 lighting_lights.texelOf(lighting_lights.LocationLights.Header, "bounds"), lighting_lights.texelOf(lighting_lights.LocationLights.Header, "tint"), lighting_lights.texelOf(lighting_lights.LocationLights.Header, "shape"),
-        lighting_lights.pickup_light_reach,               render_target.glslVec(lighting_lights.pickup_light_color),                                                             crystal_model.light_reach,                                                crystal_model.idle_light,                                               crystal_model.light_power,
-        render_target.glslVec(crystal_model.light_color), render_target.glslVec([_]f32{ crystal_model.cluster_half + portrait_margin, crystal_model.height + portrait_margin }), firefly.light_radius,                                                     firefly.light_power,                                                    render_target.glslVec(firefly.light_color),
-        lighting_lights.WakeRing.stride,                  lighting_lights.GlowLight.stride,                                                                                      lighting_lights.texelOf(lighting_lights.GlowLight, "at"),                 lighting_lights.texelOf(lighting_lights.GlowLight, "tint"),             lighting_lights.wake_sheet,
-        lighting_lights.ripple_ring,                      render_target.glslVec(fx.Ripple.lobes),                                                                                sun_far - sun_near,                                                       sun_extent,                                                             fire_range,
-        vision.span,                                      render_target.glslVec([_]f32{ lamp_near, lamp_far }),
+        .pickup_light = @intFromEnum(MapRow.pickup_light),
+        .crystal_light = @intFromEnum(MapRow.crystal_light),
+        .firefly_light = @intFromEnum(MapRow.firefly_light),
+        .glow_light = @intFromEnum(MapRow.glow_light),
+        .wake = @intFromEnum(MapRow.wake),
+        .location_light = @intFromEnum(MapRow.location_light),
+        .location_stride = lighting_lights.LocationLights.stride,
+        .location_bounds = lighting_lights.texelOf(lighting_lights.LocationLights.Header, "bounds"),
+        .location_tint = lighting_lights.texelOf(lighting_lights.LocationLights.Header, "tint"),
+        .location_shape = lighting_lights.texelOf(lighting_lights.LocationLights.Header, "shape"),
+        .item_reach = lighting_lights.pickup_light_reach,
+        .item_color = render_target.glslVec(lighting_lights.pickup_light_color),
+        .crystal_reach = crystal_model.light_reach,
+        .crystal_idle = crystal_model.idle_light,
+        .crystal_power = crystal_model.light_power,
+        .crystal_color = render_target.glslVec(crystal_model.light_color),
+        .crystal_blocker = render_target.glslVec([_]f32{ crystal_model.cluster_half + portrait_margin, crystal_model.height + portrait_margin }),
+        .firefly_reach = firefly.light_radius,
+        .firefly_power = firefly.light_power,
+        .firefly_color = render_target.glslVec(firefly.light_color),
+        .wake_stride = lighting_lights.WakeRing.stride,
+        .glow_stride = lighting_lights.GlowLight.stride,
+        .glow_source = lighting_lights.texelOf(lighting_lights.GlowLight, "at"),
+        .glow_tint = lighting_lights.texelOf(lighting_lights.GlowLight, "tint"),
+        .wake_sheet = lighting_lights.wake_sheet,
+        .ripple_ring = lighting_lights.ripple_ring,
+        .wake_lobes = render_target.glslVec(fx.Ripple.lobes),
+        .sun_depth_span = sun_far - sun_near,
+        .sun_extent = sun_extent,
+        .fire_range = fire_range,
+        .lantern_clip = render_target.glslVec([_]f32{ lamp_near, lamp_far }),
     }) ++ render_target.glslChannels(lighting_lights.WakeRing, "wake");
     const ground_glsl = std.fmt.comptimePrint(
         \\uniform bool groundFlat;
@@ -160,10 +201,22 @@ pub const surface_fragment = blk: {
         \\uniform float groundLowest;
         \\uniform float groundHighest;
         \\uniform vec2 groundExtent;
-        \\const float groundCell = {d}, groundHalf = {d}, dryWater = {d}, groundStride = {d}, groundStep = {d}, pondDepth = {d}, torrentReach = {d}, standardGravity = {d};
-        \\const int groundSide = {d}, shapePlane = {d}, coverPlane = {d}, coverRadius = {d}, riseTile = {d}, riseTiles = {d}, riseRow = {d};
+        \\const float groundCell = {[cell]d}, dryWater = {[dry_water]d}, groundStride = {[stride]d}, groundStep = {[step]d}, pondDepth = {[pond_depth]d}, torrentReach = {[torrent_reach]d}, standardGravity = {[gravity]d};
+        \\const int coverRadius = {[cover_radius]d}, riseShift = {[rise_shift]d};
+        \\int groundSide() {{ return textureSize(groundData, 0).x; }}
+        \\ivec2 groundTexel(ivec2 c, int plane) {{ int side = groundSide(); return (c & (side - 1)) + ivec2(0, plane * side); }}
         \\
-    , .{ terrain.cell, terrain.half, lighting_map.dry_water, terrain.climb, terrain.step, terrain.step - terrain.water_drop, waterfall.reach, waterfall.gravity, terrain.side, GroundPlane.shape.rowOffset(), GroundPlane.cover.rowOffset(), lighting_map.cover_radius, terrain.rise_tile, terrain.rise_tiles, lighting_map.ground_planes * terrain.side }) ++ relief_glsl ++ ground_texel_glsl;
+    , .{
+        .cell = terrain.cell,
+        .dry_water = ground_texels.dry_water,
+        .stride = terrain.climb,
+        .step = terrain.step,
+        .pond_depth = terrain.step - terrain.water_drop,
+        .torrent_reach = waterfall.reach,
+        .gravity = waterfall.gravity,
+        .cover_radius = ground_texels.cover_radius,
+        .rise_shift = std.math.log2_int(usize, terrain.rise_tile),
+    }) ++ ground_texels.cover_bend_glsl ++ ground_texel_glsl;
     const banks = bank_table: {
         var turns: [terrain.turns.len][]const u8 = undefined;
         for (terrain.turns, &turns) |d, *turn| turn.* = std.fmt.comptimePrint("ivec2({d},{d})", .{ d[0], d[1] });
@@ -173,10 +226,10 @@ pub const surface_fragment = blk: {
         const profile_list = profiles;
         break :bank_table render_target.glslArray("ivec2", "turns", "", &turn_list) ++ render_target.glslArray("vec4", "bankProfiles", "", &profile_list);
     };
-    break :blk render_target.glsl(layout ++ shapes ++ sight_geometry ++ ground_glsl ++ banks ++ lighting_constants ++ fog_glsl ++ dither_glsl ++ material_glsl ++ paper.anchor_glsl ++ water_look_glsl ++ liquids.glsl ++ rain_glsl ++ source);
+    break :blk render_target.glsl(layout ++ shapes ++ sight_geometry ++ relief_glsl ++ ground_glsl ++ banks ++ lighting_constants ++ fog_glsl ++ dither_glsl ++ material_glsl ++ paper.anchor_glsl ++ water_look_glsl ++ liquids.glsl ++ rain_glsl ++ source);
 };
 
-pub const relief_glsl = terrain.relief.glsl(lighting_map.relief_row);
+pub const relief_glsl = terrain.relief.glsl();
 
 pub const fog_glsl = sightGlsl("groundSight", vision.ground_channels) ++ sightGlsl("objectSight", vision.object_channels);
 
@@ -184,7 +237,7 @@ pub fn sightGlsl(comptime name: []const u8, comptime channels: vision.Channels) 
     return "vec2 " ++ name ++ "(vec4 texel) { return texel." ++ channels.explored ++ channels.live ++ "; }\n";
 }
 
-pub const rain_glsl = render_target.glslChannels(Rain, "rain");
+pub const rain_glsl = render_target.glslChannels(Rain, "rain") ++ std.fmt.comptimePrint("const float rippleMax = float({d});\n", .{weather.ripple_max});
 
 pub const water_look_glsl = blk: {
     const Factors = wardrobe.WaterLook.Factors;

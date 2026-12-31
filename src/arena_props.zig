@@ -14,6 +14,8 @@ const foes = @import("foe_kind.zig");
 const wardrobe = @import("wardrobe.zig");
 const wreck = @import("wreck.zig");
 const camp = @import("camp.zig");
+const candles = @import("candles.zig");
+const gen = @import("generation.zig");
 const wagon = @import("wagon.zig");
 const wunda = @import("wunda.zig");
 const Placing = @import("placing.zig").Placing;
@@ -210,7 +212,7 @@ pub const Gate = struct {
     }
 };
 
-pub const FireKind = enum { brazier, standing_torch, wall_torch, campfire, lantern_post, wagon, wunda, frost_bowl };
+pub const FireKind = enum { brazier, standing_torch, wall_torch, campfire, lantern_post, wagon, wunda, frost_bowl, smoldering_campfire, candles, melting_candles, candelabra, ritual_stand };
 pub const Element = enum { fire, frost };
 
 pub const Brazier = struct {
@@ -226,18 +228,32 @@ pub const Brazier = struct {
     strike_bounds: terrain.Rect,
     strike_top: f32,
     seed: u64,
+    style: ?gen.Style = null,
     fitting: wardrobe.Fitting = .{},
     starts_lit: bool = true,
     burning: bool = true,
     heat: f32 = 1,
 
-    pub const Fire = struct { light: f32, smoke: f32, flame_width: f32, flame_rise: f32 };
+    pub const Fire = struct {
+        light: f32,
+        smoke: f32,
+        flame_width: f32,
+        flame_rise: f32,
+
+        fn brighter(full: Fire, light: f32) Fire {
+            var out = full;
+            out.light = light;
+            return out;
+        }
+    };
     const bowl_fire = Fire{ .light = 1, .smoke = 1, .flame_width = 0.83, .flame_rise = 0.59 };
     const camp_fire = Fire{ .light = 3, .smoke = bowl_fire.smoke, .flame_width = bowl_fire.flame_width, .flame_rise = bowl_fire.flame_rise };
+    const embers = Fire{ .light = 0.09, .smoke = 0.7, .flame_width = 0, .flame_rise = 0 };
     const torch_fire = Fire{ .light = 0.42, .smoke = 0.48, .flame_width = 0.235, .flame_rise = 0.38 };
     const lantern_fire = Fire{ .light = 0.42, .smoke = 0, .flame_width = 0.105, .flame_rise = 0.15 };
+    const candle_flame = Fire{ .light = 0.3, .smoke = 0, .flame_width = 0.085, .flame_rise = 0.14 };
     const cold_glow = Fire{ .light = 0.3, .smoke = 0, .flame_width = 0.83, .flame_rise = 0.45 };
-    pub const dimmest_light = @min(bowl_fire.light, camp_fire.light, torch_fire.light, lantern_fire.light, cold_glow.light);
+    pub const full_sight_light = @min(bowl_fire.light, camp_fire.light, torch_fire.light, lantern_fire.light, cold_glow.light);
     const kindle_time: f32 = 0.35;
     const snuff_time: f32 = 0.3;
     const lantern_glow = v(0, 0.05, 0);
@@ -248,9 +264,13 @@ pub const Brazier = struct {
         return switch (b.kind) {
             .brazier => bowl_fire,
             .campfire => camp_fire,
+            .smoldering_campfire => embers,
             .standing_torch, .wall_torch, .wunda => torch_fire,
             .lantern_post, .wagon => lantern_fire,
             .frost_bowl => cold_glow,
+            .candles, .melting_candles => candle_flame,
+            .ritual_stand => candle_flame.brighter(0.36),
+            .candelabra => candle_flame.brighter(lantern_fire.light),
         };
     }
 
@@ -260,7 +280,7 @@ pub const Brazier = struct {
     }
 
     pub fn sightShare(b: Brazier) f32 {
-        return @min(1, b.fire().light / dimmest_light);
+        return @min(1, b.fire().light / full_sight_light);
     }
 
     pub fn bowled(b: Brazier) bool {
@@ -268,7 +288,7 @@ pub const Brazier = struct {
     }
 
     pub fn flames(b: Brazier) bool {
-        return b.kind != .frost_bowl;
+        return b.kind != .frost_bowl and b.fullFire().flame_rise > 0;
     }
 
     pub fn switchable(b: Brazier) bool {
@@ -291,7 +311,7 @@ pub const Brazier = struct {
             .brazier, .standing_torch, .wall_torch => if (b.burning) .fire else null,
             .campfire => .fire,
             .frost_bowl => .frost,
-            .lantern_post, .wagon, .wunda => null,
+            .smoldering_campfire, .lantern_post, .wagon, .wunda, .candles, .melting_candles, .candelabra, .ritual_stand => null,
         };
     }
 
@@ -327,7 +347,7 @@ pub const Brazier = struct {
 
     pub fn catches(b: Brazier) ?Catch {
         switch (b.kind) {
-            .lantern_post, .wagon, .wunda => return null,
+            .smoldering_campfire, .lantern_post, .wagon, .wunda, .candles, .melting_candles, .candelabra, .ritual_stand => return null,
             .brazier, .standing_torch, .wall_torch, .campfire, .frost_bowl => {},
         }
         const full = b.fullFire();
@@ -351,7 +371,7 @@ pub const Brazier = struct {
     pub fn carried(b: Brazier) bool {
         return switch (b.kind) {
             .brazier, .standing_torch, .wall_torch, .frost_bowl => false,
-            .campfire, .lantern_post, .wagon, .wunda => true,
+            .campfire, .smoldering_campfire, .lantern_post, .wagon, .wunda, .candles, .melting_candles, .candelabra, .ritual_stand => true,
         };
     }
 
@@ -359,9 +379,10 @@ pub const Brazier = struct {
         return b.world(switch (b.kind) {
             .brazier, .frost_bowl => v(0, brazier_lip_y - 0.048, 0),
             .standing_torch, .wall_torch, .wunda => b.torchHead(),
-            .campfire => v(0, camp.hearth_y, 0),
+            .campfire, .smoldering_campfire => v(0, camp.hearth_y, 0),
             .lantern_post => camp.flameIn(camp.post_hook),
             .wagon => camp.flameIn(wagon.lantern_hook),
+            .candles, .melting_candles, .candelabra, .ritual_stand => b.torchHead(),
         });
     }
 
@@ -369,10 +390,11 @@ pub const Brazier = struct {
         return switch (b.kind) {
             .wall_torch => v(0, 1.28, 0.31),
             .brazier, .standing_torch, .frost_bowl => v(0, 1.19, 0),
-            .campfire => v(0, camp.hearth_y + 0.3, 0),
+            .campfire, .smoldering_campfire => v(0, camp.hearth_y + 0.3, 0),
             .lantern_post => camp.flameIn(camp.post_hook).add(lantern_glow),
             .wagon => camp.flameIn(wagon.lantern_hook).add(lantern_glow),
             .wunda => wunda.flame(),
+            inline .candles, .melting_candles, .candelabra, .ritual_stand => |kind| candles.glow(@field(candles.Holder, @tagName(kind))),
         };
     }
 
@@ -391,7 +413,7 @@ pub const Brazier = struct {
 
     pub fn grounded(b: Brazier) bool {
         return switch (b.kind) {
-            .wall_torch, .campfire, .lantern_post, .wagon, .wunda => false,
+            .wall_torch, .campfire, .smoldering_campfire, .lantern_post, .wagon, .wunda, .candles, .melting_candles, .candelabra, .ritual_stand => false,
             .brazier, .standing_torch, .frost_bowl => true,
         };
     }
@@ -406,6 +428,11 @@ pub const Brazier = struct {
         const side = math.vector3Scale(b.axis_x, p.x * b.scale);
         const forward = math.vector3Scale(b.axis_z, p.z * b.scale);
         return math.vector3Add(b.foot, math.vector3Add(up, math.vector3Add(side, forward)));
+    }
+
+    // Mesh points measure their height from the floor.
+    pub fn onMesh(b: Brazier, p: V) V {
+        return b.world(p.add(v(0, floor_y, 0)));
     }
 
     pub fn local(b: Brazier, p: V) V {
@@ -622,7 +649,7 @@ pub const DropBoulder = struct {
         return @max(0, height - 0.5 * gravity * age * age);
     }
 
-    fn duration(b: *const DropBoulder) f32 {
+    pub fn duration(b: *const DropBoulder) f32 {
         return if (b.roll) |roll| roll.delay + roll_time else fall_time;
     }
 
@@ -853,7 +880,7 @@ pub fn spawnOf(p: placement.Placement) Spawn {
             .lean = p.lean,
             .direction = p.lean_dir,
         },
-        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_shambler => {},
+        .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .sporeling, .skeleton_warrior, .fire_imp, .split_morel, .fungal_devourer, .quayside_scavenger, .corruptor, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => {},
         .fungal_oaf, .fungal_ravager => spawn.brawler = .{ .seed = p.seed, .style = p.style },
         .fungal_warden => spawn.fungal = .{ .size = p.scale, .seed = p.seed, .style = p.style },
     }
@@ -904,6 +931,7 @@ pub fn brazierOf(p: placement.Placement) Brazier {
         .strike_bounds = undefined,
         .strike_top = undefined,
         .seed = p.seed,
+        .style = p.style,
         .starts_lit = !p.unlit,
         .burning = !p.unlit,
         .heat = if (p.unlit) 0 else 1,
@@ -951,7 +979,7 @@ pub fn belowGround(box: Block, ground: *const terrain.Ground) bool {
     const window = terrain.Window.around(box.x, box.z, ex + terrain.cell, ez + terrain.cell);
     var cells = window.cells();
     while (cells.next()) |c| {
-        if (box.top > floor_y + ground.cells[c].low()) return false;
+        if (box.top > floor_y + ground.cells.at(c).low()) return false;
     }
     return true;
 }

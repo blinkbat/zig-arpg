@@ -5,7 +5,6 @@ const projectiles = @import("projectile.zig");
 const combat = @import("combat.zig");
 const calc = @import("calc.zig");
 const enum_fields = @import("enum_fields.zig");
-const melee = @import("melee.zig");
 const hero_motion = @import("hero_motion.zig");
 const progression = @import("progression.zig");
 const Rings = @import("rings.zig").Rings;
@@ -19,7 +18,7 @@ const lengthXZ = calc.lengthXZ;
 const zero = calc.zero;
 
 pub const attack_time: f32 = 0.36;
-pub const heavy_time: f32 = 0.66;
+pub const heavy_time: f32 = 0.63;
 pub const roll_radius: f32 = arena.actor_radius * 0.5;
 pub const max_hp = 500;
 pub const max_stamina = 125;
@@ -107,6 +106,11 @@ pub const Stats = struct {
         return 0.20 * gained(s.intelligence) * s.factor(.mana_regen);
     }
 
+    pub fn previewDamage(s: Stats, weapon: Weapon, base: u8, loadout: progression.Loadout) f64 {
+        const lightning: f64 = if (weapon.twoHanded()) 0 else @floatFromInt(lightningBonus(loadout));
+        return s.weaponDamage(weapon, base) + lightning + @as(f64, if (weapon == .flame_bow) flame_damage else 0);
+    }
+
     pub fn weaponDamage(s: Stats, weapon: Weapon, base: u8) f64 {
         const attack = weapon.attack().?;
         const stat = enum_fields.at(&s, attack.scaling).*;
@@ -126,31 +130,35 @@ pub const Stats = struct {
         return random.uintLessThan(u32, @as(u32, odds) * (2 * starting) * 100) < chance;
     }
 };
-pub const light_strike = Weight{ .time = attack_time, .cost = 16, .contact = 0.43, .advance = 0.29, .rumble = 0.18, .damage = 10, .hit = .{ .stun = 0.2, .knockback = 3.2, .spray = 2, .spray_power = 0.55, .stain = 0.055 } };
-pub const heavy_strike = Weight{ .time = heavy_time, .cost = 29, .contact = 0.58, .advance = 0.74, .rumble = 0.30, .damage = 15, .hit = .{ .stun = 0.5, .knockback = 8.8, .spray = 4, .spray_power = 0.8, .stain = 0.09 } };
+pub const light_strike = Weight{ .time = attack_time, .cost = 14, .contact = 0.43, .advance = 0.29, .rumble = 0.18, .damage = 10, .hit = .{ .stun = 0.2, .knockback = 3.2, .spray = 2, .spray_power = 0.55, .stain = 0.055 } };
+pub const heavy_strike = Weight{ .time = heavy_time, .cost = 20, .contact = 0.58, .advance = 0.74, .rumble = 0.30, .damage = 15, .hit = .{ .stun = 0.5, .knockback = 8.8, .spray = 4, .spray_power = 0.8, .stain = 0.09 } };
 pub const light_reach: f32 = 1.85;
-const poleaxe_extra_reach: f32 = 0.55;
 
 pub fn strikeReach(weapon: Weapon) f32 {
-    return if (weapon == .poleaxe) light_reach + poleaxe_extra_reach else light_reach;
+    return switch (weapon) {
+        .mace => 1.56,
+        .poleaxe => 2.19,
+        .spear => 2.48,
+        else => light_reach,
+    };
 }
 pub const light_projectile_hit = HitEffect{ .stun = 0.10, .knockback = 1.1, .spray = 2, .spray_power = 0.4, .stain = 0.035 };
 pub const quick_shot = BowShot{
-    .weight = .{ .time = 0.43, .cost = 12, .contact = 0.52, .advance = 0, .rumble = 0.16, .damage = 8, .hit = light_projectile_hit },
-    .pull = 0.26,
+    .weight = .{ .time = 0.36, .cost = 8, .contact = 0.52, .advance = 0, .rumble = 0.16, .damage = 8, .hit = light_projectile_hit },
+    .pull = 0.305,
     .speed = 23,
     .reach = 12,
     .feedback = .hit,
 };
 pub const charged_shot = BowShot{
-    .weight = .{ .time = 0.91, .cost = 23, .contact = 0.76, .advance = 0, .rumble = 0.26, .damage = 24, .hit = .{ .stun = 0.28, .knockback = 2.8, .spray = 3, .spray_power = 0.55, .stain = 0.055 } },
+    .weight = .{ .time = 0.91, .cost = 22, .contact = 0.76, .advance = 0, .rumble = 0.26, .damage = 24, .hit = .{ .stun = 0.28, .knockback = 2.8, .spray = 3, .spray_power = 0.55, .stain = 0.055 } },
     .pull = 0.39,
     .speed = 30,
     .reach = 18,
     .feedback = .heavy_hit,
 };
 
-pub const hook_shot = Weight{ .time = 0.55, .cost = 18, .contact = 0.38, .advance = 0, .rumble = 0.28, .damage = 6, .hit = .{ .stun = 0.65, .knockback = 1.8, .spray = 2, .spray_power = 0.45, .stain = 0.035 } };
+pub const hook_shot = Weight{ .time = 0.55, .cost = 16, .contact = 0.38, .advance = 0, .rumble = 0.28, .damage = 6, .hit = .{ .stun = 0.65, .knockback = 1.8, .spray = 2, .spray_power = 0.45, .stain = 0.035 } };
 
 pub const Input = struct {
     move: V = zero,
@@ -296,6 +304,12 @@ pub const Action = enum {
 };
 
 pub const Weapon = progression.Item;
+pub const flame_damage = 4;
+pub const moth_damage = 3;
+
+pub fn lightningBonus(loadout: progression.Loadout) u8 {
+    return if (loadout.wielded(.left) == .moth_lantern) moth_damage else 0;
+}
 
 pub const HeldItem = struct {
     item: ?Weapon,
@@ -330,26 +344,33 @@ pub const starting_items = posedItems(.{});
 
 pub fn strikeWeight(item: Weapon, action: Action) ?Weight {
     var weight = action.strike() orelse return null;
+    const heavy = action == .heavy;
     switch (item) {
         .mace => {
-            weight.time = if (action == .heavy) 0.72 else 0.43;
-            weight.damage += 10;
-            weight.cost += 4;
-            weight.advance *= 0.82;
-            weight.hit.stun *= 1.5;
+            weight.time = if (heavy) 0.87 else 0.56;
+            weight.damage = if (heavy) 27 else 16;
+            weight.cost = if (heavy) 33 else 21;
+            weight.advance = if (heavy) 0.52 else 0.24;
+            weight.hit.stun = if (heavy) 0.62 else 0.39;
+            weight.rumble *= 1.35;
         },
         .poleaxe => {
-            weight.time = if (action == .heavy) 0.80 else 0.52;
-            weight.damage += 15;
-            weight.cost += 7;
-            weight.advance *= 1.12;
+            weight.time = if (heavy) 0.98 else 0.65;
+            weight.damage = if (heavy) 31 else 18;
+            weight.cost = if (heavy) 37 else 24;
+            weight.advance = if (heavy) 0.66 else 0.34;
             weight.hit.knockback *= 1.3;
+            weight.rumble *= 1.25;
         },
         .spear => {
-            weight.damage += if (action == .heavy) @as(u8, 10) else 5;
-            weight.advance *= 1.2;
+            weight.time = if (heavy) 0.72 else 0.44;
+            weight.damage = if (heavy) 20 else 12;
+            weight.cost = if (heavy) 27 else 17;
+            weight.advance = if (heavy) 0.88 else 0.32;
+            weight.hit.stun *= 0.75;
+            weight.hit.knockback *= 0.75;
         },
-        .sword, .bow, .wand, .staff, .buckler, .hookshot, .empty => {},
+        else => {},
     }
     return weight;
 }
@@ -442,8 +463,14 @@ test "luck increases an eligible foe's drop probability" {
 }
 
 pub const roll_time: f32 = 0.46;
+pub const roll_speed: f32 = 11.8;
 pub const roll_recovery_start: f32 = 0.68;
 pub const roll_landing: f32 = 0.80;
+pub const roll_exit_end: f32 = 0.96;
+
+pub fn rollExit(progress: f32) f32 {
+    return calc.ease(progress, 0.27, roll_exit_end);
+}
 pub const starting_life_flasks = progression.starting_flasks;
 pub const starting_mana_flasks: u8 = 0;
 pub const drink_time: f32 = 1.5;
@@ -480,11 +507,20 @@ pub const SpellTuning = struct {
     damage: Potency,
     hit: HitEffect = light_projectile_hit,
 };
-pub const firebolt = SpellTuning{ .mana = 9, .damage = .{ .wand = 25, .staff = 40 }, .hit = fire: {
+pub const firebolt = SpellTuning{ .mana = 9, .damage = .{ .wand = 19, .staff = 30 }, .hit = fire: {
     var hit = light_projectile_hit;
     hit.element = .fire;
     break :fire hit;
 } };
+
+pub fn fireboltHit(staff: bool) HitEffect {
+    var hit = firebolt.hit;
+    if (staff) {
+        hit.stun = 0.19;
+        hit.knockback = 2.25;
+    }
+    return hit;
+}
 
 pub fn spellTuning(spell: progression.Spell) *const SpellTuning {
     return switch (spell) {
@@ -492,15 +528,69 @@ pub fn spellTuning(spell: progression.Spell) *const SpellTuning {
     };
 }
 
-pub const cast_time: f32 = 0.48;
-pub const cast_release: f32 = 0.55;
+pub const cast_time: f32 = 0.51;
+const staff_cast_time: f32 = 0.84;
+pub const cast_channel: f32 = 0.42;
+pub const cast_release: f32 = 0.58;
+
+pub fn castTime(item: Weapon) f32 {
+    return if (item == .staff) staff_cast_time else cast_time;
+}
 
 pub fn castOverlap(comptime lifetime: f32) usize {
     const fastest = Stats{ .modifiers = progression.maximum_bonuses.modifiers };
-    const release = cast_time * fastest.factor(.cast_time) * cast_release;
+    const release = @min(cast_time, staff_cast_time) * fastest.factor(.cast_time) * cast_release;
     return @import("sim_time.zig").overlap(lifetime, release);
 }
 
-pub const bow_ready_share: f32 = 0.75;
+pub const bow_ready_share: f32 = 0.52;
+pub const hook_raise_share: f32 = 0.71;
 pub const action_recovery_delay: f32 = 0.28;
 pub const cast_stamina: f32 = 12;
+
+test "committing to a heavy blow buys more damage per stamina at later contact" {
+    for ([_]Weapon{ .sword, .mace, .spear, .poleaxe }) |weapon| {
+        const quick = strikeWeight(weapon, .swing).?;
+        const committed = strikeWeight(weapon, .heavy).?;
+        try std.testing.expect(committed.time * committed.contact > 1.8 * quick.time * quick.contact);
+        try std.testing.expect(calc.number(committed.damage) / committed.cost > calc.number(quick.damage) / quick.cost);
+        try std.testing.expect(committed.hit.stun > quick.hit.stun and committed.hit.knockback > quick.hit.knockback);
+    }
+}
+
+test "weapon recovery and stamina pay for reach, burst and sustained damage" {
+    const sword = strikeWeight(.sword, .swing).?;
+    const spear = strikeWeight(.spear, .swing).?;
+    const axe = strikeWeight(.poleaxe, .heavy).?;
+    const mace = strikeWeight(.mace, .heavy).?;
+    try std.testing.expect(calc.number(sword.damage) / sword.cost > calc.number(spear.damage) / spear.cost);
+    try std.testing.expect(calc.number(axe.damage) / axe.cost > calc.number(mace.damage) / mace.cost);
+    try std.testing.expect(sword.time * (1 - sword.contact) < spear.time * (1 - spear.contact));
+    try std.testing.expect(axe.time * (1 - axe.contact) > mace.time * (1 - mace.contact));
+    try std.testing.expect(calc.number(charged_shot.weight.damage) / charged_shot.weight.cost > calc.number(quick_shot.weight.damage) / quick_shot.weight.cost);
+    try std.testing.expect(castTime(.wand) * (1 - cast_release) < castTime(.staff) * (1 - cast_release));
+    try std.testing.expect(fireboltHit(true).stun > fireboltHit(false).stun);
+    try std.testing.expect(fireboltHit(true).knockback > fireboltHit(false).knockback);
+}
+
+test "weapon tradeoffs preserve speed, reach, stagger and displacement" {
+    for ([_]Action{ .swing, .heavy }) |action| {
+        const sword = strikeWeight(.sword, action).?;
+        const spear = strikeWeight(.spear, action).?;
+        const mace = strikeWeight(.mace, action).?;
+        const axe = strikeWeight(.poleaxe, action).?;
+        try std.testing.expect(sword.time < spear.time and spear.time < mace.time and mace.time < axe.time);
+        try std.testing.expect(spear.advance > sword.advance and mace.advance < sword.advance);
+        try std.testing.expect(mace.hit.stun > axe.hit.stun and axe.hit.knockback > mace.hit.knockback);
+        try std.testing.expect(sword.cost < mace.cost and mace.cost < axe.cost);
+        const baseline = @as(f32, @floatFromInt(light_strike.damage)) / light_strike.time;
+        for ([_]Weight{ sword, spear, mace, axe }) |move| {
+            const rate = @as(f32, @floatFromInt(move.damage)) / move.time;
+            try std.testing.expect(rate >= baseline * 0.80 and rate <= baseline * 1.15);
+        }
+    }
+    try std.testing.expect(strikeReach(.spear) > strikeReach(.poleaxe) and strikeReach(.poleaxe) > strikeReach(.sword) and strikeReach(.sword) > strikeReach(.mace));
+    try std.testing.expect(castTime(.staff) > castTime(.wand) and firebolt.damage.staff > firebolt.damage.wand);
+    try std.testing.expect(quick_shot.weight.cost < charged_shot.weight.cost and quick_shot.reach < charged_shot.reach);
+    try std.testing.expect(hook_shot.hit.stun > strikeWeight(.mace, .heavy).?.hit.stun);
+}

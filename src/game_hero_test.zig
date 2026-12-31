@@ -74,6 +74,7 @@ test "a missed parry opens for one short interval and commits through recovery" 
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
+    defer g.deinit();
     g.clearFoes();
     g.update(.{ .parry = true }, area);
     try std.testing.expect(g.current.action == .parry and !g.guard and !game_harm.parryActive(&g));
@@ -86,6 +87,7 @@ test "a missed parry opens for one short interval and commits through recovery" 
     advance(&g, 26, .{ .guard = true }, area);
     try std.testing.expect(g.current.action == .idle and g.guard and !game_harm.parryActive(&g));
 
+    g.deinit();
     g = duel(area);
     g.update(.{ .guard = true }, area);
     try std.testing.expectEqual(Feedback.block, g.feel.feedback);
@@ -146,6 +148,7 @@ test "a stunned foe cannot act, takes extra damage, and stands once its bar drai
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
+    defer g.deinit();
     game_fixture.sturdy(&g.foes[0]);
     game_fixture.parryDuelHit(&g, area);
     const foe = &g.foes[0];
@@ -199,6 +202,7 @@ test "heavy blows build more stun for their damage than light ones" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneSlime(.golem, area);
+    defer g.deinit();
     const foe = &g.foes[0];
     game_attack.strike(&g, 0, .heavy, g.foes[0].ownBody(), area);
     try std.testing.expectEqual(heavy_strike.hit.stun, foe.stun);
@@ -214,6 +218,7 @@ test "bow arrows keep bow scaling after a weapon swap and stop at the closest ta
         const area = try loadedArena(&map);
         defer area.destroy();
         var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .stats = Stats{ .dexterity = 30 }, .loadout = progression.Loadout{ .right_slot = 1 } }, area);
+        defer g.deinit();
         g.foes[0] = .spawn(.golem, v(0, 0, 6));
         g.foes[1] = .spawn(.golem, v(0, 0, 4));
         game_attack.start(&g, .charged_shot);
@@ -239,6 +244,7 @@ test "bow at full draw points the nocked shaft through a locked foe above the he
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right_slot = 1 } }, area);
+    defer g.deinit();
     g.foes[0] = .spawn(.bloat, v(0, 0, 4));
     g.foes[0].pos.y += 2;
     g.target = .{ .foe = 0 };
@@ -246,7 +252,8 @@ test "bow at full draw points the nocked shaft through a locked foe above the he
     g.current.timer = charged_shot.weight.time * (1 - charged_shot.weight.contact);
     g.aimBow(&charged_shot, area);
     try std.testing.expect(g.bow_direction.y > 0);
-    const pose = @import("art.zig").Actors.init(&g, area);
+    var pose = @import("art.zig").Actors.init(&g, area);
+    defer pose.deinit();
     const at = g.bowShelf().add(g.bow_direction.scale(bow.arrow_length - charged_shot.pull));
     try std.testing.expectApproxEqAbs(@as(f32, 0), rl.math.vector3Distance(at, pose.rig.bowGlintPoint()), 0.0001);
     game_projectiles.fireArrow(&g, &charged_shot, area);
@@ -260,6 +267,7 @@ test "locked arrows and Firebolts hit a bloat directly overhead" {
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1) }, area);
+    defer g.deinit();
     g.foes[0] = .spawn(.bloat, zero);
     g.foes[0].pos.y = 4;
     g.target = .{ .foe = 0 };
@@ -283,6 +291,7 @@ test "bow ammo survives an interrupted draw, a crystal rest and rising after dea
     const area = try loadedArena(&map);
     defer area.destroy();
     var g = Game.with(.{ .arrows = 3, .loadout = progression.Loadout{ .right_slot = 1 } }, area);
+    defer g.deinit();
     g.update(.{ .heavy = true }, area);
     try std.testing.expectEqual(Action.charged_shot, g.current.action);
     game_attack.start(&g, .stagger);
@@ -303,6 +312,7 @@ test "Firebolt retains its staff potency after a hand swap and stops at stone or
         const area = try loadedArena(&map);
         defer area.destroy();
         var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .stats = Stats{ .intelligence = 24 } }, area);
+        defer g.deinit();
         g.current.weapon = .wand;
         game_projectiles.fireBolt(&g, area);
         const wand_damage = g.firebolts.constSlice()[0].damage;
@@ -368,6 +378,7 @@ test "both starter sword attacks use dexterity and heavy weapons use strength" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .stats = Stats{ .dexterity = 30 } }, area);
+    defer g.deinit();
     for ([_]Action{ .swing, .heavy }) |action| {
         const foe = &g.foes[0];
         foe.* = .spawn(.golem, zero);
@@ -383,6 +394,7 @@ test "mace and poleaxe use strength even for their light moves" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .stats = Stats{ .strength = 30, .dexterity = 10 } }, area);
+    defer g.deinit();
     g.clearFoes();
     for ([_]Weapon{ .mace, .poleaxe }) |item| {
         g.traveler.loadout.put(.right, 0, item);
@@ -436,6 +448,7 @@ test "a flask survives a small hit but an early roll or breaking poise interrupt
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.traveler.hp = 150;
     const idle = @import("figure_pose.zig").heroRig(&g, area);
@@ -539,6 +552,24 @@ test "removing a Copper Band at full remaining life cancels injury recovery and 
     try std.testing.expectEqual(hero.stats.maxHp(), hero.hp);
     try std.testing.expect(hero.tips.damage.delay_ticks == null and !hero.tips.damage.seen);
     try std.testing.expectEqual(0, hero.evergreen.active_damage);
+}
+
+test "clearing equipment takes the rings and leaves every open ring slot" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    const hero = &g.traveler;
+    for (1..@TypeOf(hero.rings).slots + 1) |open| {
+        var rings = hero.rings;
+        rings.unlocked = @intCast(open);
+        rings.collect(.copper_band);
+        rings.wear(open - 1, .copper_band);
+        hero.editRings(rings);
+        g.clearEquipment();
+        try std.testing.expect(!hero.rings.owns(.copper_band) and hero.rings.slotOf(.copper_band) == null);
+        try std.testing.expectEqual(open, hero.rings.active().len);
+    }
 }
 
 test "Earthshaker capstone extends a stun caused by the traveler" {
@@ -697,6 +728,7 @@ test "expanded passive nodes affect life regeneration dodge and Firebolt" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{}, area);
+    defer g.deinit();
     g.clearFoes();
     var traveler = progression.Character{ .memorized = .firebolt };
     traveler.loadout.right = .{ .wand, .empty };
@@ -707,15 +739,15 @@ test "expanded passive nodes affect life regeneration dodge and Firebolt" {
     advance(&g, ticksOf(1) + 1, .{}, area);
     try std.testing.expectEqual(g.traveler.stats.maxHp() - 5, g.traveler.hp);
     game_attack.start(&g, .roll);
-    try std.testing.expectApproxEqAbs(g.traveler.stats.maxStamina() - hero_action.roll_cost * 0.94, g.traveler.stamina, 0.001);
+    try std.testing.expectApproxEqAbs(g.traveler.stats.maxStamina() - hero_action.roll_cost * g.traveler.stats.factor(.dodge_cost), g.traveler.stamina, 0.001);
     g.current.timer = g.current.duration * (1 - hero_action.roll_recovery_start - 0.01);
     try std.testing.expect(!game_harm.vulnerable(&g));
 
     g.endAction();
     const mana = g.traveler.mana;
     game_attack.start(&g, .cast);
-    try std.testing.expectApproxEqAbs(hero_action.cast_time * 0.95, g.current.duration, 0.001);
-    try std.testing.expectApproxEqAbs(mana - hero_action.firebolt.mana * 0.95, g.traveler.mana, 0.001);
+    try std.testing.expectApproxEqAbs(hero_action.cast_time * g.traveler.stats.factor(.cast_time), g.current.duration, 0.001);
+    try std.testing.expectApproxEqAbs(mana - hero_action.firebolt.mana * g.traveler.stats.factor(.mana_cost), g.traveler.mana, 0.001);
 }
 
 test "a charging pib hits through the open doorway but stops dealing damage across its lintel" {
@@ -724,6 +756,7 @@ test "a charging pib hits through the open doorway but stops dealing damage acro
     const center = area.gates()[0].lintelCenter();
     for ([_]f32{ 0, center.y - torso_y }) |y| {
         var g = duel(area);
+        defer g.deinit();
         g.pos = v(center.x, y, center.z + 0.4);
         const foe = &g.foes[0];
         foe.pos = v(center.x, y, center.z - 0.4);
@@ -765,10 +798,12 @@ test "a roll fits into a narrow corridor and the hero can walk out before standi
     try std.testing.expect(!area.fitsAt(center, arena.actor_radius));
     try std.testing.expect(area.fitsAt(center, roll_radius));
     var walking = Game.with(.{ .pos = start }, area);
+    defer walking.deinit();
     advance(&walking, ticksOf(1), .{ .move = v(0, 0, 1) }, area);
     try std.testing.expect(walking.pos.z < -3);
 
     var rolling = Game.with(.{ .pos = start }, area);
+    defer rolling.deinit();
     rolling.update(.{ .roll = true, .move = v(0, 0, 1) }, area);
     try std.testing.expectEqual(roll_radius, rolling.bodyRadius());
     try std.testing.expect(roll_radius <= arena.actor_radius * 0.6);
@@ -784,6 +819,7 @@ test "stamina recovers under a quiet held guard even after blocking a hit" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
+    defer g.deinit();
     g.foes[0].timer = 0.25;
     advance(&g, 32, .{ .guard = true }, area);
     try std.testing.expectEqual(Feedback.block, g.feel.feedback);
@@ -809,7 +845,9 @@ test "remembered ground cannot acquire a lock and an existing lock has two secon
     g.vision.reveal(g.pos, area);
     g.refreshTarget(area);
     try std.testing.expect(g.lockedFoe() == 0 and g.sight().nearestTarget(area) == null);
-    try std.testing.expect(@import("art.zig").Actors.init(&g, area).foes[0] == null);
+    var hidden_actors = @import("art.zig").Actors.init(&g, area);
+    defer hidden_actors.deinit();
+    try std.testing.expect(hidden_actors.foes[0] == null);
     g.time = targeting.lock_sight_grace - 0.1;
     g.refreshTarget(area);
     try std.testing.expectEqual(0, g.lockedFoe());
@@ -831,6 +869,7 @@ test "taking a ladder drops guard and parry until the hero steps off" {
     defer area.destroy();
     try game_fixture.onTerrainMap(area);
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.pos = v(0.25, 0, 1.55);
     g.update(.{ .guard = true }, area);
@@ -844,4 +883,30 @@ test "taking a ladder drops guard and parry until the hero steps off" {
     advance(&g, ascent_ticks, .{ .move = v(0, 0, -1), .guard = true }, area);
     g.update(.{ .guard = true }, area);
     try std.testing.expect(g.climb == null and g.guard);
+}
+
+test "a shot released away from a wall leaves on the aimed side before the hero has turned" {
+    var map = world_file.World{ .floor_w = 20, .floor_d = 20 };
+    defer map.deinit();
+    const edge = 1;
+    arena.terrain.paint(&map, -4, 4, edge, 3, 4);
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadEditor(&map);
+    var g = Game.with(.{ .pos = v(0, 0, edge - arena.actor_radius), .face = v(0, 0, 1) }, area);
+    defer g.deinit();
+    g.clearFoes();
+    g.traveler.memorized = .firebolt;
+    g.current.weapon = .staff;
+    const chest = combat.torso(g.pos);
+    try std.testing.expect(!area.clearStrike(chest, combat.castPoint(g.pos, g.face)));
+    g.aimAt(v(0, 0, -1));
+    game_projectiles.fireBolt(&g, area);
+    try std.testing.expectEqual(@as(usize, 1), g.firebolts.len);
+    const bolt = g.firebolts.constSlice()[0].flight;
+    try std.testing.expect(bolt.dir.z < -0.98 and bolt.tip.z < g.pos.z);
+    g.aimBow(&charged_shot, area);
+    game_projectiles.fireArrow(&g, &charged_shot, area);
+    try std.testing.expectEqual(@as(usize, 1), g.shots.len);
+    try std.testing.expect(g.shots.constSlice()[0].flight.tip.z < g.pos.z);
 }

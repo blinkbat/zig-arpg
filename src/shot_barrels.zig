@@ -72,10 +72,9 @@ fn captureBlast(renderer: *lighting.Renderer, map: *const world.World, looks: Lo
 }
 
 fn captureEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, map: *world.World, looks: Looks, area: *arena.Arena) !void {
-    try renderer.loadMap(map, area);
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(map, map_bundle.barrel_fixture, renderer, looks, area, false);
+    try session.enterFixture(map, map_bundle.barrel_fixture, renderer, looks, area);
     try session.focusFixture(.explosive_barrel, 7, error.MissingBarrel);
     session.panel.tab = .look;
     session.look.setIsolated(true);

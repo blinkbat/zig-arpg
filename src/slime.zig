@@ -113,15 +113,16 @@ pub const Warp = struct {
                 if (w.depth > 0) shimmer(f, area, effects);
                 if (w.left > 0) return;
                 f.pos = landing(f, hero, hero_face, random.boolean(), peers, area) orelse f.pos;
-                f.face = calc.faceToward(f.pos, hero, f.face);
                 f.pursuit = .{};
                 w.enter(.under, under);
             },
             .under => {
+                _ = f.steerToward(hero);
                 shimmer(f, area, effects);
                 if (w.left == 0) w.enter(.rising, rise);
             },
             .rising => {
+                _ = f.steerToward(hero);
                 const t = 1 - w.left / rise;
                 const before = w.depth;
                 w.depth = 1 - calc.ease(t, 0, 0.8);
@@ -143,9 +144,9 @@ pub const Warp = struct {
         if (!fx.splashAt(effects, rim, area, 2, 0.6)) effects.burstScaled(.crystal_mote, rim, calc.leftXZ(out), 1, 0.5, 1.3);
     }
 
-    fn settle(f: *Foe) void {
+    pub fn settle(f: *Foe) void {
         const w = &f.warp;
-        if (w.active() and f.state != .chase) {
+        if (w.active() and (f.hp == 0 or f.state != .chase)) {
             w.wait = cooldown * if (w.stage == .draining) foes.interrupted_wait else 1;
             w.stage = .still;
         }
@@ -222,9 +223,9 @@ pub const Regal = struct {
 
     fn evade(f: *Foe, hero: V, hero_face: V, distance: f32, peers: *ai.Peers, area: *arena.Arena, random: std.Random) bool {
         if (distance >= spacing or !combat.clearLevelTorso(f.pos, hero, area)) return false;
-        f.face = calc.faceToward(f.pos, hero, f.face);
+        const toward = f.steerToward(hero);
         if (Warp.begin(f, hero, hero_face, peers, area)) return true;
-        const away = f.face.negate();
+        const away = toward.negate();
         const t = f.tune();
         const step = t.speed * f.hopDrive() * tick;
         for ([_]f32{ 0, std.math.pi / 4.0, -std.math.pi / 4.0 }) |turn| {
@@ -238,6 +239,10 @@ pub const Regal = struct {
         }
         if (distance > f.attack().trigger) return false;
         f.heal_charge = 0;
+        if (!f.squaredUp(toward)) {
+            f.hopInPlace();
+            return true;
+        }
         if (ai.chooseBlow(f, hero, distance, area, random)) |i| f.windUp(i);
         return true;
     }
@@ -286,6 +291,8 @@ pub const Pose = struct {
     clock: f32 = 0,
     fitting: wardrobe.Fitting = .{},
     regal: bool = false,
+    crown_pitch: f32 = 0,
+    slosh: f32 = 0,
     crown_glow: f32 = 0,
     heal_motes: f32 = 0,
     heal_phase: f32 = 0,
@@ -322,7 +329,7 @@ pub const Pose = struct {
     }
 
     fn crownPoint(p: Pose, seat: V, a: V) V {
-        const leaned = crown_roll.rollAbout(a, 0);
+        const leaned = calc.Rotation.of(p.crown_pitch).pitchAbout(crown_roll.rollAbout(a, 0), 0);
         return melee.bodyPoint(seat, p.face, 0, 0, p.whirl(crown_seat).yaw(v(leaned.x, leaned.y * p.height_scale, leaned.z)).scale(p.size));
     }
 
@@ -401,7 +408,7 @@ pub const Pose = struct {
         const wobble = if (p.jiggle == 0) 0 else p.jiggle * 0.09 * @sin(p.clock * 31 + up * 4.5 + a.x * 6);
         const across = (1 + wobble) / @sqrt(@max(0.3, p.stretch)) * p.drainWidth();
         const turned = p.whirl(up).yaw(a);
-        const x = turned.x * across;
+        const x = turned.x * across + p.slosh * h * up * up;
         const z = turned.z * across * p.reach + p.lean * h * up * up;
         const y = a.y * p.stretch * (1 - wobble) * p.height_scale * p.drainHeight() + p.lift();
         return melee.bodyPoint(p.pos, p.face, 0, 0, v(x, y, z));
@@ -423,8 +430,8 @@ pub fn shellRadius(size: f32) f32 {
     return body_share * size * gel_spread * (1 + lump_depth + flank_bulge);
 }
 
-pub fn spitHeight(size: f32) f32 {
-    return 0.5 * height_share * size;
+pub fn spitPoint(f: *const Foe) V {
+    return f.pos.add(v(0, 0.5 * height_share * f.tune().size, 0));
 }
 const gel_rise: f32 = 1.15;
 const lump_depth: f32 = 0.11;
@@ -434,21 +441,15 @@ const eye_theta: f32 = 1.1;
 const eye_phi: f32 = 1.5;
 const eye_inset: f32 = 0.88;
 const iris_lift: f32 = 0.055;
-const vein_root_inset: f32 = 0.68;
-const vein_inset: f32 = 0.7;
-const vein_radius: f32 = 0.017;
-const vein_steps = 7;
-const vein_phi_root: f32 = 0.45;
-const vein_phi_step: f32 = 0.18;
-const vein_twig_phi: f32 = 0.2;
-
-fn veinPhi(step: usize) f32 {
-    return vein_phi_root + @as(f32, @floatFromInt(step)) * vein_phi_step;
-}
-
-fn veinInset(step: usize) f32 {
-    return if (step == 0) vein_root_inset else vein_inset;
-}
+const rim_sides = 12;
+const nerve_root = v(0, 0.11, 0);
+const curls = [_][6]V{
+    .{ nerve_root, v(-0.10, 0.17, 0.04), v(-0.21, 0.20, 0.10), v(-0.29, 0.16, 0.06), v(-0.30, 0.11, -0.05), v(-0.22, 0.08, -0.12) },
+    .{ nerve_root, v(-0.07, 0.08, -0.08), v(-0.15, 0.10, -0.16), v(-0.14, 0.17, -0.25), v(-0.04, 0.22, -0.28), v(0.04, 0.20, -0.20) },
+    .{ nerve_root, v(0.09, 0.16, -0.05), v(0.18, 0.19, -0.07), v(0.21, 0.16, -0.15), v(0.16, 0.11, -0.23), v(0.06, 0.09, -0.26) },
+    .{ nerve_root, v(0.10, 0.10, 0.04), v(0.21, 0.15, 0.02), v(0.28, 0.19, 0.10), v(0.24, 0.16, 0.20), v(0.16, 0.10, 0.22) },
+    .{ nerve_root, v(0.01, 0.07, 0.09), v(-0.03, 0.10, 0.19), v(-0.13, 0.16, 0.24), v(-0.22, 0.17, 0.20), v(-0.24, 0.11, 0.11) },
+};
 
 const Dome = struct {
     radial: f32,
@@ -487,22 +488,6 @@ const shell_lattice = grid: {
     break :grid grid;
 };
 
-const vein_lattice = strands: {
-    @setEvalBranchQuota(20_000);
-    var strands: [4]struct { points: [vein_steps]Dome, twig: Dome } = undefined;
-    for (&strands, 0..) |*strand, n| {
-        const phase: f32 = @floatFromInt(n);
-        const base = phase * 1.6 + 0.4;
-        strand.points[0] = .init(veinPhi(0), base, 0);
-        for (strand.points[1..], 1..) |*point, i| {
-            const t: f32 = @floatFromInt(i);
-            point.* = .init(veinPhi(i), base + 0.28 * @sin(t * 1.7 + phase), 0);
-        }
-        strand.twig = .init(veinPhi(3) + vein_twig_phi, base + 0.5, 0);
-    }
-    break :strands strands;
-};
-
 fn surface(p: Pose, ring: usize, segment: usize) V {
     var point = shell_lattice[ring][segment % segments].point(p, gel_spread);
     point.y *= gel_rise;
@@ -520,8 +505,6 @@ fn domePoint(p: Pose, phi: f32, theta: f32, lump: f32, inset: f32) V {
 const Map = struct {
     pose: *const Pose,
     crown_seat: ?V = null,
-
-    pub const rod_sides = 5;
 
     pub fn point(m: Map, a: V) V {
         if (m.crown_seat) |seat| return m.pose.crownPoint(seat, a);
@@ -548,37 +531,50 @@ fn membrane(p: Paper) void {
     }
 }
 
-fn veins(p: Paper) void {
-    const ink = p.painted(if (p.map.pose.regal) .regal_veins else .veins);
-    const pose = p.map.pose.*;
-    const r = vein_radius * pose.size;
-    for (&vein_lattice) |*strand| {
-        var previous = strand.points[0].point(pose, veinInset(0));
-        for (strand.points[1..], 1..) |sample, i| {
-            const point = sample.point(pose, veinInset(i));
-            ink.rod(previous, point, r, r, if (i % 3 == 0) vein_deep else vein);
-            if (i == 3) {
-                const twig = strand.twig.point(pose, veinInset(i));
-                ink.rod(point, twig, r * 0.8, r * 0.8, vein);
-            }
-            previous = point;
-        }
+fn nerve(ink: Paper, comptime sides: usize, path: *const [6]V, widths: [6]f32) [sides]V {
+    var previous: [sides]V = undefined;
+    for (path, widths, 0..) |at, width, i| {
+        const axis = path[@min(i + 1, path.len - 1)].subtract(path[i -| 1]).normalize();
+        const frame = paper.basis(axis, v(0, 1, 0), null);
+        const r = width * ink.map.pose.size;
+        const ring = paper.section(sides, at, frame.x, frame.y, r, r);
+        if (i == 0) ink.fanReversed(at, &ring, vein_deep) else ink.join(&previous, &ring, if (i <= 2) vein_deep else vein);
+        previous = ring;
     }
+    return previous;
 }
 
-fn eye(p: Paper, tell: bool) void {
+fn nervesAndEye(p: Paper, tell: bool) void {
+    const nerves = p.painted(if (p.map.pose.regal) .regal_veins else .veins);
     const ink = p.plain();
     const size = p.map.pose.size;
+    for (&curls) |*curl| {
+        var path: [curl.len]V = undefined;
+        for (&path, curl) |*point, at| point.* = at.scale(size);
+        const tip = nerve(nerves, 5, &path, .{ 0.032, 0.027, 0.023, 0.019, 0.014, 0.008 });
+        nerves.fan(path[path.len - 1], &tip, vein);
+    }
+
     const center = surfaceAt(p.map.pose.*, eye_phi, eye_theta, eye_inset);
     const out = vm.vector3Normalize(v(@cos(eye_theta), 0.12, @sin(eye_theta)));
     const frame = paper.basis(out, v(0, 1, 0), null);
     const across = frame.x;
     const up = frame.y;
     const big = 0.15 * size;
-    const rim_sides = 12;
     const rim_depth = big * 0.95;
     const tipped = along(up, out, -0.2);
     const rim = paper.section(rim_sides, center, across, tipped, big, rim_depth);
+    const optic = nerve(nerves, rim_sides, &.{
+        nerve_root.scale(size),
+        v(-0.04, 0.18, 0.06).scale(size),
+        v(-0.03, 0.25, 0.12).scale(size),
+        v(0.04, 0.29, 0.17).scale(size),
+        along(center, out, -0.16 * size),
+        along(center, out, -0.09 * size),
+    }, .{ 0.034, 0.029, 0.024, 0.022, 0.026, 0.039 });
+    const back = paper.section(rim_sides, along(center, out, -0.057 * size), across, up, 0.76 * big, 0.76 * rim_depth);
+    ink.join(&optic, &back, sclera);
+    ink.join(&back, &rim, sclera);
     const dome = along(center, out, 0.05 * size);
     ink.fan(dome, &rim, sclera);
     const iris_center = along(center, out, iris_lift * size);
@@ -643,8 +639,7 @@ fn crownGem(p: Paper, glow: f32) void {
 
 pub fn dress(pose: Pose, look: paper.FoeLook, body: *paper.Mesh, shell: *paper.Mesh) void {
     const p = Paper{ .map = .{ .pose = &pose }, .flash = look.flash, .mesh = body.start(), .fitting = pose.fitting };
-    veins(p);
-    eye(p, look.tell);
+    nervesAndEye(p, look.tell);
     if (pose.regal) crown(p);
     membrane(.{ .map = .{ .pose = &pose }, .flash = look.flash, .alpha = membrane_alpha, .mesh = shell.start(), .fitting = pose.fitting });
 }
@@ -705,11 +700,18 @@ test "the gel shell stays in bounds and above its lift through squash, stretch a
     try std.testing.expect(eye_spot.x > 0.1);
 }
 
-test "every slime size keeps its eye and veins inside the gel at rest" {
-    var kind: ?foes.FoeKind = .slime;
-    while (kind) |k| : (kind = k.split()) {
+test "slime nerves curl loosely around a shared root low inside the gel" {
+    for (curls) |curl| {
+        try std.testing.expectEqual(nerve_root, curl[0]);
+        try std.testing.expect(calc.lengthXZ(curl[curl.len - 1]) > 0.18);
+    }
+    var body = paper.Mesh{};
+    defer body.deinit();
+    var membrane_mesh = paper.Mesh{};
+    defer membrane_mesh.deinit();
+    for ([_]foes.FoeKind{ .slime, .slime_half, .slime_quarter, .regal_slime }) |k| {
         const size = foes.tuning(k).size;
-        const pose = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .size = size };
+        const pose = Pose{ .pos = calc.zero, .face = v(0, 0, 1), .size = size, .regal = k == .regal_slime };
         const shell = struct {
             fn inner(p: Pose, phi: f32) f32 {
                 return domePoint(p, phi, 0, -lump_depth, gel_spread).x / (1 + flank_bulge * @cos(flank_phase)) * (1 - flank_bulge);
@@ -718,10 +720,69 @@ test "every slime size keeps its eye and veins inside the gel at rest" {
         const eye_rim = surfaceAt(pose, eye_phi, eye_theta, eye_inset);
         const bulge = calc.lengthXZ(eye_rim) + iris_lift * size;
         try std.testing.expect(bulge < shell(pose, eye_phi));
-        for (0..vein_steps) |i| {
-            const phi = veinPhi(i);
-            const strand = surfaceAt(pose, phi, 0, veinInset(i));
-            try std.testing.expect(@abs(strand.x) + vein_radius * size < shell(pose, phi));
+        dress(pose, .{}, &body, &membrane_mesh);
+        var low: usize = 0;
+        var total: usize = 0;
+        for (body.vertices.items) |vertex| {
+            const color = wardrobe.hexOf(vertex.c);
+            if (color != vein and color != vein_deep) continue;
+            total += 1;
+            const at = vertex.p;
+            try std.testing.expect(at.y > 0.03 * size and at.y < pose.height() * 0.55);
+            const phi = std.math.acos(1 - 2 * at.y / (pose.height() * gel_rise));
+            try std.testing.expect(calc.lengthXZ(at) < shell(pose, phi));
+            if (at.y < 0.25 * size and calc.lengthXZ(at) < 0.34 * size) low += 1;
+        }
+        try std.testing.expect(low * 3 > total * 2);
+    }
+}
+
+test "the slime optic nerve shares a full rim with the eye as the gel moves" {
+    const Study = @import("mesh_study.zig").SizedStudy("slime-nerves", 256, 264);
+    var frames = try Study.open("WANDERER_SLIME_NERVES", v(0, 0.56, 0));
+    defer if (frames) |*s| s.deinit();
+    if (frames) |*s| s.side.view = s.side.view.scaled(2);
+    var body = paper.Mesh{};
+    defer body.deinit();
+    var shell = paper.Mesh{};
+    defer shell.deinit();
+    var points = std.AutoHashMap([3]u32, void).init(std.testing.allocator);
+    defer points.deinit();
+    for ([_]foes.FoeKind{ .slime, .slime_half, .slime_quarter, .regal_slime }) |kind| {
+        var foe = Foe.spawn(kind, calc.zero);
+        for (0..6) |i| {
+            foe.face = calc.Rotation.of(calc.number(i) * 1.2).yaw(v(-1, 0, 0));
+            switch (i) {
+                0 => {},
+                1 => {
+                    foe.state = .chase;
+                    foe.pace = 1;
+                    foe.stride = std.math.pi / 2.0;
+                },
+                2 => {
+                    foe.windUp(0);
+                    foe.setWindupProgress(0.8);
+                },
+                3 => foe.finishWindup(),
+                4 => foe.setRecoverProgress(0.3),
+                5 => {
+                    foe.state = .idle;
+                    if (kind == .regal_slime) foe.warp.depth = 0.4 else foe.slain = 0.25;
+                },
+                else => unreachable,
+            }
+            const pose = @import("figure_pose.zig").slimePose(foe, calc.number(i) * 0.3);
+            dress(pose, .{}, &body, &shell);
+            points.clearRetainingCapacity();
+            for (body.vertices.items) |vertex| {
+                if (wardrobe.hexOf(vertex.c) == vein) try points.put(@bitCast(vertex.p), {});
+            }
+            const before = points.count();
+            for (body.vertices.items) |vertex| {
+                if (wardrobe.hexOf(vertex.c) == sclera) _ = points.remove(@bitCast(vertex.p));
+            }
+            try std.testing.expectEqual(rim_sides, before - points.count());
+            if (frames) |*s| try s.add(&.{&body}, kind == .regal_slime and i == 5);
         }
     }
 }

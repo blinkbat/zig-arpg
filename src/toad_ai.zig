@@ -73,7 +73,7 @@ pub fn bleed(f: *const Foe, hero: V, direction: V, wound: struct { spray: usize,
 }
 
 pub fn updateScuttle(f: *Foe, previous: V) void {
-    const grounded = (f.state == .chase or f.state == .returning) and f.stride == 0;
+    const grounded = f.state.traveling() and f.stride == 0;
     const rate = if (grounded) calc.dotXZ(calc.rightXZ(previous), f.face) / tick else 0;
     f.toad_scuttle.advance(rate, tick);
 }
@@ -121,11 +121,12 @@ pub fn pursue(f: *Foe, goal: V, area: *arena.Arena, random: std.Random, effects:
         }
     }
     const target = area.pursuitTarget(f.pos, goal, false, &f.pursuit);
-    const heading = calc.faceToward(f.pos, target, f.face);
-    f.turnTo(target, toad.Scuttle.turn_rate);
+    const outlook = ai.outlook(f, target, goal);
+    const heading = calc.faceToward(f.pos, outlook, f.face);
+    f.turnTo(outlook, toad.Scuttle.turn_rate);
     if (f.stride == 0 and calc.dotXZ(f.face, heading) < 0.65) return;
     if (f.stride == 0 and f.state == .chase and f.front_time > 0 and f.ready(toad.Move, .slaps)) return;
-    const gap = if (f.state == .returning) @as(f32, 0) else f.girth() + arena.actor_radius;
+    const gap = if (f.state == .chase) f.girth() + arena.actor_radius else @as(f32, 0);
     if (f.stride == 0 and distance <= gap + 0.07) return;
     const t = f.tune();
     const before = f.stride;
@@ -301,6 +302,13 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             if (f.timer > 0) return .{};
             const reach = blow.reach * f.toad_build.size;
             impact(f.pos, reach, effects, area);
+            if (!backward) {
+                const pose = f.toadPose(false);
+                for ([_]f32{ -1, 1 }) |side| {
+                    const palm = area.walkingPoint(pose.slapEdge(side)[0]);
+                    if (combat.clearLevelTorso(f.pos, palm, area)) clods.kick(palm, calc.dirXZ(f.pos, palm), 0.81, effects, area);
+                }
+            }
             const caught = prey.vulnerable and combat.radialReach(f.pos, prey.pos, reach + prey.radius, area);
             @import("game_props.zig").blast(effects, area, f.pos, reach);
             if (backward) f.landed = caught;

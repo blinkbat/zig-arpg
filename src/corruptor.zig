@@ -50,6 +50,8 @@ pub const Ring = struct {
     age: f32,
     shown: f32 = 1,
 
+    const edge: f32 = 0.20;
+
     pub fn radius(r: Ring) f32 {
         return std.math.lerp(girth, pulse.reach, calc.ramp(r.age, 0, flight));
     }
@@ -87,7 +89,7 @@ const Gas = struct {
         var gas = if (f.pulse_cut) |cut| cut.fading() else Gas{};
         if (f.state == .windup) gas.pressure = @max(gas.pressure, calc.ease(f.attackProgress(), 0, 1));
         if (f.state == .recover) {
-            const since = pulse.recover - f.timer;
+            const since = pulse.recover - f.recoverLeft();
             gas.pressure = 1 - calc.ease(since, 0, pressure_release);
             const age = since + (f.slain orelse 0);
             gas.ring = if (age < flight + tail) .{ .age = age } else null;
@@ -126,8 +128,8 @@ pub fn advance(f: *foes.Foe, prey: @import("foe_ai.zig").Prey, area: *arena.Aren
         f.finishWindup();
         const frame = model.frameOf(f.pos, f.face);
         for (0..root_count) |i| {
-            const at = frame.point(foot(i));
-            if (area.groundMap().waterKindAt(at.x, at.z) == .murkwater) _ = fx.splashAt(effects, at, area, 4, 0.88);
+            const at = area.walkingPoint(frame.point(foot(i)));
+            if (!fx.splashAt(effects, at, area, 4, 0.88)) effects.burst(.dust, at, calc.dirXZ(f.pos, at), 3, 0.42);
         }
     }
     if (f.timer <= 0) {
@@ -135,10 +137,9 @@ pub fn advance(f: *foes.Foe, prey: @import("foe_ai.zig").Prey, area: *arena.Aren
         return false;
     }
     if (f.state != .recover or f.landed or !prey.vulnerable) return false;
-    const ring = Ring{ .age = pulse.recover - f.timer };
+    const ring = Ring{ .age = pulse.recover - f.recoverLeft() };
     if (ring.age > flight or ring.age < 0.04) return false;
-    const reach = prey.radius + 0.20;
-    if (@abs(calc.distXZ(f.pos, prey.pos) - ring.radius()) > reach or !combat.radialReach(f.pos, prey.pos, pulse.reach + reach, area)) return false;
+    if (!prey.touchedByRing(f.pos, ring.radius(), pulse.reach, Ring.edge, area)) return false;
     f.landed = true;
     return true;
 }
@@ -153,6 +154,7 @@ pub const Pose = struct {
     breath: f32 = 0,
     sway: f32 = 0,
     recoil: f32 = 0,
+    buckle: f32 = 0,
     ring: ?Ring = null,
     seats: [root_count]f32 = @splat(0),
 
@@ -171,7 +173,10 @@ pub const Pose = struct {
         var p = Pose{ .pos = f.pos, .face = f.face, .fitting = f.fitting };
         const age = f.slain orelse 0;
         p.life = 1 - calc.ease(age, 0, deflation);
-        p.recoil = f.flashLevel();
+        const hit = f.recoil();
+        p.recoil = @max(f.hitFlinch(), 1.35 * hit.kick * p.life) + 2.4 * f.stunWeight() * p.life;
+        p.buckle = (hit.follow - 0.46 * hit.rebound + 0.88 * hit.side) * p.life;
+        if (f.state == .stunned) p.buckle += 0.82 * f.stunDrag() * f.stunSway() * p.life;
         const time = f.lifeClock(clock);
         if (editing) {
             p.preview(time);
@@ -180,6 +185,14 @@ pub const Pose = struct {
             const gas = Gas.of(f);
             p.pressure = p.life * gas.pressure;
             p.ring = gas.ring;
+            if (p.ring) |ring| {
+                const sink = calc.window(ring.age, 0, 0.13, 0.16, 0.41);
+                const spring = calc.window(ring.age, 0.29, 0.49, 0.52, 0.78);
+                p.recoil += (1.35 * sink - 0.52 * spring) * p.life * ring.shown;
+                const list = calc.window(ring.age, 0.08, 0.29, 0.34, 0.55);
+                const right = calc.window(ring.age, 0.41, 0.60, 0.64, 0.87);
+                p.buckle += (1.45 * list - 0.68 * right) * p.life * ring.shown;
+            }
         }
         return p;
     }
@@ -204,7 +217,7 @@ pub const Pose = struct {
     }
 
     fn hub(p: Pose) V {
-        return v(0.047 * p.breath, 1.86 + 0.33 * p.life + 0.12 * p.pressure + 0.028 * p.breath - 0.11 * p.recoil, -0.05);
+        return v(0.047 * p.breath + 0.075 * p.buckle, 1.86 + 0.33 * p.life + 0.12 * p.pressure + 0.028 * p.breath - 0.11 * p.recoil, -0.05 - 0.13 * p.buckle);
     }
 
     pub fn center(p: Pose) V {
@@ -441,7 +454,11 @@ fn root(base: model.Figure, p: Pose, index: usize) void {
     const seat = foot(index).add(up.scale(p.seats[index]));
     const hip = p.hub().subtract(up.scale(0.66)).add(dir.scale(0.66));
     const drop = 0.30 * (1 - p.life);
-    const knee = dir.scale(0.84 * limb.reach).add(side.scale(limb.sway)).add(up.scale(hip.y + limb.knee - drop + 0.06 * p.pressure + 0.012 * p.breathAt(number(index))));
+    const spread = if (p.ring) |ring| blk: {
+        const age = ring.age - 0.035 * number(index);
+        break :blk 0.32 * calc.window(age, 0, 0.15, 0.22, 0.58) * p.life * ring.shown;
+    } else 0;
+    const knee = dir.scale(0.84 * limb.reach + spread).add(side.scale(limb.sway)).add(up.scale(hip.y + limb.knee - drop + 0.06 * p.pressure + 0.012 * p.breathAt(number(index))));
     const ankle = seat.add(up.scale(0.19)).subtract(dir.scale(0.11));
     const path = [_]V{
         hip,

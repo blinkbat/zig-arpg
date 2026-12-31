@@ -9,6 +9,7 @@ const Wake = @import("hero_motion.zig").Wake;
 const driver = @import("driver.zig");
 const golem_model = @import("golem.zig");
 const brawler = @import("fungal_brawler.zig");
+const bandit = @import("bandit.zig");
 const imp = @import("fire_imp.zig");
 const spitter_scale = @import("spine_spitter.zig").scale;
 const warrior_size = @import("skeleton_warrior.zig").size;
@@ -50,6 +51,10 @@ fn closeUp(figure: portraits.Figure) CloseUp {
         .luido => .{ .pivot = V(0, 1.05, 0), .height = 1.0 },
         .wunda => .{ .pivot = V(0, 1.55, 0), .height = 1.05 },
         .wolf => .{ .pivot = V(0, 1.2, 0.7), .height = 1.15 },
+        .bandit_lord => close: {
+            const build = bandit.physique(.bandit_lord);
+            break :close .{ .pivot = V(0, 0.81 * build.top * build.scale, 0), .height = 0.44 * build.top * build.scale };
+        },
         .golem => .{ .pivot = V(-0.33, 1.96, 0).scale(golem_model.scale), .height = 1.52 * golem_model.scale },
         .bloat => .{ .pivot = V(0, 1.55, 0), .height = 1.45 },
         .spine_spitter => .{ .pivot = V(0, 1.05 * spitter_scale, 0), .height = 1.6 * spitter_scale },
@@ -117,7 +122,12 @@ pub fn framing(model: wardrobe.Model) Framing {
             const scale = brawler.physique(brawler.Breed.of(model).?).scale;
             break :blk .{ .target_y = 1.35 * scale, .height = 3.4 * scale, .width = 3.0 * scale, .pitch = 0.2 };
         },
-        .fungal_devourer => .{ .target_y = 1.56, .height = 4.05, .width = 3.7, .pitch = 0.31 },
+        .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => blk: {
+            const build = bandit.physique(bandit.Breed.of(model).?);
+            const tall = build.top * build.scale;
+            break :blk .{ .target_y = 0.52 * tall, .height = 1.36 * tall, .width = 1.5 * tall, .pitch = 0.16 };
+        },
+        .fungal_devourer => .{ .target_y = 1.28, .height = 3.4, .width = 3.8, .pitch = 0.31 },
         .split_morel => .{ .target_y = 1.23, .height = 3.28, .width = 3.8, .pitch = 0.32 },
         .corruptor => .{ .target_y = 1.62, .height = 4.3, .width = 4.5, .pitch = 0.38 },
         .mimic => .{ .target_y = 0.75, .height = 2.1, .width = 3.0, .pitch = 0.32 },
@@ -193,12 +203,22 @@ pub fn framing(model: wardrobe.Model) Framing {
         .wagon => .{ .target_y = 1.1, .height = 3.2, .width = 4.4, .pitch = 0.27 },
         .tent => .{ .target_y = 0.85, .height = 3.1, .width = 4.6, .pitch = 0.32 },
         .campfire => .{ .target_y = 0.65, .height = 2, .width = 1.9, .pitch = 0.32 },
+        .smoldering_campfire => .{ .target_y = 0.15, .height = 1.15, .width = 1.8, .pitch = 0.6 },
         .lantern_post => .{ .target_y = 0.92, .height = 2.2, .width = 1.5, .pitch = 0.18 },
         .log_seat => .{ .target_y = 0.2, .height = 0.9, .width = 1.1, .pitch = 0.36 },
         .sack => .{ .target_y = 0.3, .height = 1.05, .width = 1.5, .pitch = 0.3 },
         .weapon_rack => .{ .target_y = 0.85, .height = 2.3, .width = 2.4, .pitch = 0.2 },
         .goods_table => .{ .target_y = 0.55, .height = 1.8, .width = 2.3, .pitch = 0.32 },
         .hook_pole => .{ .target_y = 0.9, .height = 2.2, .width = 1.5, .pitch = 0.24 },
+        .small_snag => .{ .target_y = 0.72, .height = 2.1, .width = 1.9, .pitch = 0.24 },
+        .large_tombstone => .{ .target_y = 0.7, .height = 2, .width = 1.6, .pitch = 0.24 },
+        .small_tombstone => .{ .target_y = 0.36, .height = 1.15, .width = 1.1, .pitch = 0.26 },
+        .crumbled_tombstone => .{ .target_y = 0.24, .height = 1.15, .width = 1.75, .pitch = 0.42 },
+        .broken_wagon => .{ .target_y = 0.62, .height = 2.6, .width = 3.6, .pitch = 0.42 },
+        .candles => .{ .target_y = 0.24, .height = 0.9, .width = 1.05, .pitch = 0.34 },
+        .melting_candles => .{ .target_y = 0.12, .height = 0.65, .width = 1, .pitch = 0.44 },
+        .candelabra => .{ .target_y = 0.72, .height = 1.95, .width = 1.4, .pitch = 0.2 },
+        .ritual_stand => .{ .target_y = 0.52, .height = 1.6, .width = 1.8, .pitch = 0.42 },
         .huddled_corpse, .huddled_skeleton => .{ .target_y = 0.42, .height = 1.35, .width = 1.3, .pitch = 0.4 },
         .lying_corpse, .lying_skeleton, .pointing_corpse, .pointing_skeleton => .{ .target_y = 0.15, .height = 1.75, .width = 2.65, .pitch = 0.7 },
         .bedroll => .{ .target_y = 0.1, .height = 1.3, .width = 2.1, .pitch = 0.55 },
@@ -327,6 +347,7 @@ pub const Viewer = struct {
         viewer.clip = clip;
         viewer.ticks = 0;
         viewer.lag = 0;
+        viewer.game.deinit();
         viewer.game = mannequin();
         if (clip == .wake) {
             driver.restoreStartingCharacter(&viewer.game, .new_game);
@@ -374,6 +395,7 @@ pub const Viewer = struct {
                     input.guard = clip == .block and phase >= 8 and phase < 122;
                     input.parry = clip == .parry and phase == 34;
                     if (phase == 44) {
+                        g.holdFoes(1);
                         g.foes[0] = .spawn(.pib, V(0, 0, 1.30));
                         g.foes[0].face = V(0, 0, -1);
                         g.foes[0].state = .windup;
@@ -389,7 +411,7 @@ pub const Viewer = struct {
             }
             g.traveler.stamina = g.traveler.stats.maxStamina();
             g.update(input, area);
-            if (clip == .block or clip == .parry) g.foes[0].hp = 0;
+            for (g.foes) |*foe| foe.hp = 0;
             g.pos = preview_origin;
             viewer.ticks += 1;
         }
@@ -398,6 +420,7 @@ pub const Viewer = struct {
     pub fn deinit(viewer: *Viewer) void {
         if (viewer.portrait_target) |target| rl.unloadRenderTexture(target);
         viewer.portrait_film.deinit();
+        viewer.game.deinit();
         viewer.figure.deinit();
         viewer.shell.deinit();
         if (viewer.plant) |p| p.deinit();
@@ -642,6 +665,8 @@ pub const Viewer = struct {
                             figure_pose.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = foe == .regal_slime, .size = foe_model.tuning(foe).size } }
                         else if (comptime brawler.Breed.of(foe)) |breed|
                             @unionInit(figure_pose.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing, .breed = breed })
+                        else if (comptime bandit.Breed.of(foe)) |breed|
+                            @unionInit(figure_pose.FoePose, @tagName(family), bandit.Pose.resting(breed, preview_origin, facing, .{}, time))
                         else
                             @unionInit(figure_pose.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing });
                         var animated = true;
@@ -663,6 +688,7 @@ pub const Viewer = struct {
                             .fungal_oaf, .fungal_ravager => @field(pose, @tagName(kind)).preview(time),
                             .skeleton_warrior => pose.skeleton_warrior.idle(time),
                             .fungal_shambler => pose.fungal_shambler.preview(time),
+                            .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => {},
                             else => animated = false,
                         }
                         if (viewer.figure_model != model or animated) {
@@ -903,7 +929,7 @@ test "shield studies receive the same hit as a held or timed gameplay guard" {
     const maps = @import("world.zig");
     var raised = maps.World{};
     defer raised.deinit();
-    @memset(&raised.terrain.levels, 1);
+    raised.fill(.levels, 1);
     _ = try raised.add(.{ .kind = .pier, .x = 0, .z = 0.65, .shape = .{ .w = 0.5, .d = 0.4, .top = 2.0 } });
     try area.loadEditor(&raised);
     const raised_ground = area.groundMap();
@@ -921,7 +947,8 @@ test "running keeps the gaze within six degrees of horizontal" {
     var viewer = Viewer{};
     for (0..180) |_| {
         viewer.advance(.run, sim_time.tick);
-        const actors = art.Actors.init(&viewer.game, previewArena());
+        var actors = art.Actors.init(&viewer.game, previewArena());
+        defer actors.deinit();
         const r = figure_pose.heroRig(&viewer.game, previewArena());
         try std.testing.expectEqualDeep(actors.rig, r);
         const pitch = actors.hero.body.tilt + r.bend.radians() + r.head.radians();

@@ -86,7 +86,7 @@ test "imp breath scorches a foe standing in it, spares the imp and stops at cove
         g.foes[1] = bystander(v(0, 0, 2.8));
         g.foes[2] = bystander(v(0, 0, -2.8));
         source.windUpMove(imp.Move, .breath);
-        var peers = foe_ai.Peers{ .slots = &g.foes };
+        var peers = foe_ai.Peers{ .slots = g.foes };
         while (source.state == .windup) game_foes.impAttack(&g, source, area, &peers);
         const total = @as(f32, @floatFromInt(source.blowFor(imp.Move, .breath).damage)) * imp.exhale;
         const lost = g.foes[1].max_hp - g.foes[1].hp;
@@ -154,7 +154,7 @@ test "fire barely marks an imp from another imp's breath, its fireball or a Fire
             switch (fire) {
                 .breath => {
                     source.windUpMove(imp.Move, .breath);
-                    var peers = foe_ai.Peers{ .slots = &g.foes };
+                    var peers = foe_ai.Peers{ .slots = g.foes };
                     while (source.state == .windup) game_foes.impAttack(&g, source, area, &peers);
                 },
                 .fireball => {

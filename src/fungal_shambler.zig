@@ -34,7 +34,7 @@ pub const speed: f32 = 1.15;
 pub const girth = 0.34 * size;
 pub const marks = paper.Marks{ .bar = 3.64 * size, .lock = 1.9 * size };
 pub const swipe_tint: u24 = 0xf0b7b4;
-pub const triangle_limit = 1500;
+pub const triangle_limit = 1850;
 const cycle: f32 = 1.24;
 pub const cadence = tau * speed / cycle;
 
@@ -226,7 +226,7 @@ const Stance = struct {
             .roll = 0.04 + 0.02 * drift,
             .nod = -0.32 + 0.05 * breath - 0.18 * listen,
             .loll = 0.23 + 0.07 * drift - 0.24 * listen,
-            .hands = .{ v(-60, 72 + breath, 36 + 4 * drift), v(58, 84 + 1.5 * breath, 42 - 3 * drift) },
+            .hands = .{ v(-74 + 5 * drift, 89 + 4 * breath, 23 + 9 * drift), v(72 - 4 * breath, 98 + 5 * drift, 51 - 8 * breath) },
         };
     }
 
@@ -238,7 +238,7 @@ const Stance = struct {
             .arch = 0.29,
             .nod = -0.46,
             .loll = 0.22 + 0.06 * twitch,
-            .hands = .{ v(-65 + 3 * twitch, 134 + 5 * twitch, 95), v(59, 84, 60) },
+            .hands = .{ v(-73 + 6 * twitch, 128 + 9 * twitch, 89), v(74, 94 + 4 * twitch, 55) },
         };
     }
 
@@ -276,9 +276,11 @@ const Stance = struct {
         for (&out.hands, sides, 0..) |*hand, s_, i| hand.* = whirl(s_, i, elapsed);
         out.twist = 0.62;
         for (0..Flail.count) |i| {
-            const u = ease(elapsed, Flail.swing(i).open, Flail.swing(i).close);
+            const u = ease(elapsed, Flail.swing(i).open - 0.085, Flail.swing(i).close - 0.024);
             out.twist = lerp(out.twist, -0.62 * sides[Flail.arm(i)], u);
-            out.drop += 4 * calc.arch(u);
+            out.drop += 9 * calc.arch(u);
+            out.lean += 0.12 * calc.arch(u);
+            out.nod -= 0.11 * calc.arch(u);
         }
         out.roll = -0.24 * out.twist;
         out.loll = 0.14 + 0.5 * out.twist;
@@ -329,8 +331,7 @@ pub const Pose = struct {
 
     pub fn of(f: *const Foe, time: f32) Pose {
         var p = Pose{ .pos = f.pos, .face = f.face, .fitting = f.fitting, .stride = f.stride, .pace = f.pace, .clock = f.lifeClock(time), .fate = f.fate };
-        const idle: f32 = if (f.state == .returning) 1 else f.idleBlend();
-        p.stance = Stance.reach(p.clock).mix(Stance.hang(p.clock), idle);
+        p.stance = Stance.reach(p.clock).mix(Stance.hang(p.clock), f.calmBlend());
         switch (f.state) {
             .windup, .recover => {
                 const move = f.currentMove(Move);
@@ -340,8 +341,24 @@ pub const Pose = struct {
                     .volley => struck.brace(elapsed),
                     .flail => struck.rage(elapsed),
                 }
-                const spent = if (f.state == .recover) ease(f.recoverProgress(), 0.1, 1) else 0;
-                if (f.state == .recover) struck.nod += 0.24 * calc.window(f.recoverProgress(), 0, 0.2, 0.4, 0.9);
+                const back = if (f.state == .recover) f.recoverProgress() else 0;
+                const spent = ease(back, 0.1, 1);
+                struck.nod += 0.24 * calc.window(back, 0, 0.2, 0.4, 0.9);
+                if (move == .volley) {
+                    const sag = calc.window(back, 0.05, 0.28, 0.32, 0.65);
+                    struck.hands[1] = struck.hands[1].add(v(25, -48, -9).scale(sag));
+                    struck.hands[0].y -= 26 * calc.window(back, 0.18, 0.40, 0.44, 0.73);
+                    struck.roll -= 0.16 * sag;
+                    const drag = calc.window(back, 0.13, 0.36, 0.43, 0.73);
+                    struck.loll += 0.41 * drag;
+                    struck.twist -= 0.32 * drag;
+                } else {
+                    const catch_weight = calc.window(back, 0, 0.18, 0.22, 0.64);
+                    struck.drop += 14 * catch_weight;
+                    struck.lean += 0.21 * catch_weight;
+                    struck.hands[horn] = struck.hands[horn].add(v(-10, -35, 11).scale(catch_weight));
+                    struck.hands[claw].y -= 45 * calc.window(back, 0.07, 0.32, 0.39, 0.78);
+                }
                 p.stance = struck.mix(p.stance, spent);
                 if (move == .volley) {
                     p.charge = ease(elapsed, 0.15, Volley.aim) * (1 - spent);
@@ -350,11 +367,20 @@ pub const Pose = struct {
                     };
                 }
             },
-            .stagger => p.stance = .reeling(-0.8),
-            .stunned => p.stance = .reeling(f.stunSway()),
-            .idle, .chase, .returning, .crouch, .dash, .fallen => {},
+            .stagger => p.stance = p.stance.mix(.reeling(-0.8), 0.52 * f.recoil().kick),
+            .stunned => {
+                const slump = Stance.reeling(f.stunSway());
+                const nod = p.stance.nod;
+                p.stance = p.stance.mix(slump, f.stunWeight());
+                p.stance.nod = lerp(nod, slump.nod, f.stunDrag());
+            },
+            .idle, .chase, .fleeing, .returning, .crouch, .dash, .fallen => {},
         }
-        const recoil = f.flashLevel();
+        const hit = f.recoil();
+        p.stance.lean -= 0.13 * hit.kick;
+        p.stance.roll -= 0.15 * hit.side;
+        p.stance.loll += 0.12 * hit.rebound - 0.18 * hit.follow;
+        const recoil = f.hitFlinch();
         p.stance.lean -= 0.12 * recoil;
         p.stance.nod -= 0.16 * recoil;
         if (f.slain) |age| p.die(@max(0, age));
@@ -367,7 +393,9 @@ pub const Pose = struct {
         p.stance = p.stance.mix(buckled, ease(age, 0, 0.32)).mix(Stance.curled(), ease(age, 0.26, Demise.curled));
         p.heat = Demise.heat(age);
         p.throb = Demise.throb(age);
-        p.charge *= 1 - ease(age, 0, 0.2);
+        const lit = 1 - ease(age, 0, 0.2);
+        p.charge *= lit;
+        p.kick *= lit;
         if (age >= Demise.burst) p.shattered = age - Demise.burst;
     }
 
@@ -469,7 +497,7 @@ const Gait = struct {
         const swung = calc.ramp(phase, planted, 1);
         const ahead = (cycle / scale) * if (phase < planted) 0.5 * planted - phase else planted * (ease(swung, 0, 1) - 0.5);
         const rest = if (bad) v(-23, ankle, -7) else v(19, ankle, 12);
-        const raked: f32 = if (bad) -0.07 * calc.window(phase, planted - 0.08, planted + 0.05, 0.9, 1) else -0.3 * calc.window(phase, planted - 0.1, planted, planted + 0.05, 0.85) + 0.22 * calc.window(phase, 0.86, 0.96, 1.04, 1.1);
+        const raked: f32 = if (bad) -0.07 * calc.window(phase, planted - 0.08, planted + 0.05, 0.9, 1) else -0.3 * calc.window(phase, planted - 0.1, planted, planted + 0.05, 0.85) + 0.22 * calc.window(phase, 0.84, 0.94, 0.96, 1);
         const rake = raked * g.weight * (1 - g.curl);
         const lift = calc.arch(swung) * (if (bad) @as(f32, 1.8) else 14) + toes[i] * @sin(@max(0, -raked));
         const step = v(if (bad) -20 else 13, ankle + lift, ahead + if (bad) @as(f32, -4) else 2);
@@ -507,12 +535,14 @@ const Rig = struct {
         const pelvis = turned(v(gait.sway, hip_height - s.drop + gait.bob, -2 - 13 * s.curl).add(jerk), 0.3 * s.twist + 0.16 * gait.drag, 0, s.roll - 0.012 * gait.sway);
         const half = turned(calc.zero, 0.6 * s.twist, s.arch - 0.55 * s.lean, 0.7 * s.roll);
         const ribs = turned(pelvis.origin.add(half.point(v(-0.3 * gait.sway, 55 - 17 * s.curl, 0))), s.twist - 0.14 * gait.drag, -s.lean, s.roll + 0.014 * gait.sway);
-        const head = turned(ribs.point(v(0, 40 - 4 * s.curl, 18 - 3 * s.curl)), 0.45 * s.twist + 0.06 * gait.drag, -0.45 * s.lean - s.nod, s.loll + 0.012 * gait.sway);
-        const cap = head.at(head.point(v(-7, 0, 13)));
+        const head = turned(ribs.point(v(0, 40 - 4 * s.curl, 18 - 3 * s.curl)), 0.42 * s.twist + 0.11 * gait.drag, -0.45 * s.lean - s.nod + 0.09 * p.pace * @sin(p.stride * 2 - 1), s.loll + 0.016 * gait.sway);
+        const lag = p.pace * @sin(p.stride - 0.86);
+        const sag = (1 - s.curl) * (0.04 * @sin(2.4 * p.clock) + 0.12 * lag - 0.13 * s.twist);
+        const cap = head.nested(turned(v(-9, 0, 13), 0.05 * lag, 0.07 * lag - 0.12 * p.kick, sag));
         var out = Rig{ .pelvis = pelvis, .ribs = ribs, .head = head, .cap = cap, .arms = undefined, .fist = undefined, .bell = undefined, .gait = gait };
         for (&out.arms, sides, 0..) |*arm, side, i| {
             const shoulder = ribs.point(v(21 * side, 15, 0));
-            const dangle = v(0.35 * gait.sway, 0.4 * gait.bob, side * 15 * gait.drag);
+            const dangle = v(0.45 * gait.sway + side * 4 * p.pace * @sin(p.stride - 0.4), 0.7 * gait.bob + side * 6 * p.pace * @sin(p.stride), -side * 24 * p.pace * @cos(p.stride - 0.36));
             const goal = s.hands[i].add(dangle).add(jerk);
             const span = goal.subtract(shoulder);
             const hand = if (span.length() > reaches) shoulder.add(span.scale(reaches / span.length())) else goal;
@@ -527,7 +557,7 @@ const Rig = struct {
 
     fn along(arm: Arm) Frame {
         const z = arm.hand.subtract(arm.elbow).normalize();
-        const axes = paper.basis(z, up, 0.96);
+        const axes = paper.basis(z, arm.elbow.subtract(arm.shoulder).normalize(), null);
         return .{ .origin = arm.hand, .x = axes.x, .y = axes.y, .z = z };
     }
 };
@@ -609,7 +639,7 @@ const Coral = struct {
     radius: f32,
     salt: usize,
 
-    const crown = Coral{ .root = v(3, -2, -5), .bend = v(-19, 14, 4), .mouth = v(-26, 65, 23), .radius = 27, .salt = 40 };
+    const crown = Coral{ .root = v(3, -2, -5), .bend = v(-19, 14, 4), .mouth = v(-32, 61, 18), .radius = 27, .salt = 40 };
     const spur = Coral{ .root = v(-17, 15, 4), .bend = v(-43, 12, 5), .mouth = v(-65, 32, 14), .radius = 17, .salt = 90 };
     const bud = Coral{ .root = v(-20, 22, 4), .bend = v(-9, 31, -10), .mouth = v(12, 44, -15), .radius = 12, .salt = 120 };
 
@@ -637,6 +667,7 @@ const Coral = struct {
         const root = paper.section(n, c.root, base.x, base.y, 0.33 * r, 0.38 * r);
         const bend = paper.section(n, c.bend, fork.x, fork.y, 0.54 * r, 0.49 * r);
         var neck: [n]V = undefined;
+        var shoulder: [n]V = undefined;
         var rim: [n]V = undefined;
         var fold: [n]V = undefined;
         var well: [n]V = undefined;
@@ -644,9 +675,10 @@ const Coral = struct {
             const a = tau * (number(i) + 0.5) / n;
             const lobe: f32 = if (i % 2 == 0) 1 else -1;
             const ray = radial(lip, a);
-            const wave = 0.18 * @sin(3 * a + number(c.salt)) + 0.08 * lobe;
-            const edge = ray.scale(r * (1 + 0.12 * lobe + 0.09 * @sin(2 * a + 1)));
-            neck[i] = throat_at.add(ray.scale(r * (0.42 + 0.035 * lobe)));
+            const wave = 0.17 * @sin(3 * a + number(c.salt)) + 0.052 * lobe + 0.075 * @sin(2 * a - 1.2);
+            const edge = ray.scale(r * (1 + 0.035 * lobe + 0.13 * @sin(3 * a + 1) + 0.05 * @cos(2 * a)));
+            neck[i] = throat_at.add(ray.scale(r * (0.53 + 0.051 * lobe)));
+            shoulder[i] = neck[i].lerp(c.mouth.add(edge), 0.6).add(ray.scale(r * 0.155)).subtract(out.scale(c.radius * (0.14 - 0.53 * wave)));
             rim[i] = c.mouth.add(edge).add(out.scale(c.radius * wave));
             fold[i] = c.mouth.add(edge.scale(0.79)).add(out.scale(c.radius * (wave + 0.035)));
             well[i] = c.mouth.add(ray.scale(0.32 * r)).subtract(out.scale(0.47 * c.radius));
@@ -657,7 +689,8 @@ const Coral = struct {
             const flute = grain * @as(f32, if (i % 2 == 0) 0.85 else 1.09);
             s.quad(s.cap, root[i], root[k], bend[k], bend[i], tone(Skin.cap_tone, 0.78 * grain), c.salt + i);
             s.quad(s.cap, bend[i], bend[k], neck[k], neck[i], tone(Skin.cap_tone, flute), c.salt + n + i);
-            s.quad(s.cap, neck[i], neck[k], rim[k], rim[i], tone(Skin.cap_tone, 1.2 * flute), c.salt + 2 * n + i);
+            s.quad(s.cap, neck[i], neck[k], shoulder[k], shoulder[i], tone(Skin.cap_tone, flute), c.salt + 2 * n + i);
+            s.quad(s.cap, shoulder[i], shoulder[k], rim[k], rim[i], tone(blend(Skin.cap_tone, Skin.gill_tone, 0.3), 1.1 * flute), c.salt + 5 * n + i);
             s.quad(s.gill, rim[i], rim[k], fold[k], fold[i], tone(Skin.gill_tone, 1.12 * grain), c.salt + 3 * n + i);
             s.quad(s.cap, fold[i], fold[k], well[k], well[i], tone(Skin.cap_tone, 0.67 * flute), c.salt + 4 * n + i);
             s.lit.tri(well[i], well[k], throat_at, s.ember(0.12 + 0.15 * flute + 0.75 * s.heat));
@@ -665,7 +698,7 @@ const Coral = struct {
     }
 };
 
-const bell_columns = 10;
+const bell_columns = 12;
 const BellRing = [bell_columns]V;
 
 fn bellRing(z: f32, r: f32, frill: f32) BellRing {
@@ -673,7 +706,7 @@ fn bellRing(z: f32, r: f32, frill: f32) BellRing {
     for (&ring, 0..) |*at, i| {
         const a = number(i) * tau / bell_columns;
         const ragged: f32 = if (i % 2 == 0) 1 else -1;
-        const wide = r * (1 + frill * (0.07 * ragged + 0.10 * @sin(3 * a + 0.8)));
+        const wide = r * (1 + frill * (0.043 * ragged + 0.14 * @sin(3 * a + 0.8)));
         at.* = v(wide * @cos(a), wide * @sin(a), z + frill * (1.5 * ragged + 2.4 * @sin(2 * a + 0.4)));
     }
     return ring;
@@ -684,9 +717,9 @@ fn trumpet(s: Skin) void {
     const flare = 1 + 0.10 * s.charge + 0.16 * s.kick + 0.8 * s.swell;
     const outside = [_]Row{
         .{ .z = -Rig.lower, .r = 3.6, .shade = 0.74 },
-        .{ .z = -32, .r = 7.6 * gorged, .shade = 0.88 },
-        .{ .z = 0, .r = 9.8 * gorged, .shade = 1.0 },
-        .{ .z = 13, .r = 15.5 * flare, .shade = 1.05 },
+        .{ .z = -32, .r = 8.5 * gorged, .shade = 0.88 },
+        .{ .z = 0, .r = 11 * gorged, .shade = 1.0 },
+        .{ .z = 11, .r = 18.5 * flare, .shade = 1.05 },
         .{ .z = 21, .r = 25 * flare, .shade = 1.12 },
     };
     var below: BellRing = undefined;
@@ -694,14 +727,18 @@ fn trumpet(s: Skin) void {
         const last = j + 1 == outside.len;
         var ring = bellRing(row.z, row.r, if (last) 1 else 0.25);
         if (j == 1) for (&ring, 0..) |*at, i| {
-            at.x += 2.8;
-            at.y -= 1.5;
+            at.x += 4.8;
+            at.y -= 3.5;
             at.z += 9 * @sin(number(i) * 2.4);
+        };
+        if (j == 2) for (&ring) |*at| {
+            at.x -= 2.3;
+            at.y -= 1.2;
         };
         if (j > 0) for (0..bell_columns) |i| {
             const k = (i + 1) % bell_columns;
             const ridge = @as(f32, if (i % 2 == 0) 1.08 else 0.84);
-            const color = blend(Skin.cap_tone, Skin.gill_tone, 0.28 * number(j - 1));
+            const color = blend(Skin.cap_tone, Skin.gill_tone, 0.19 * number(j - 1));
             s.quad(s.cap, below[i], below[k], ring[k], ring[i], tone(color, ridge * row.shade * s.cap.map.worn(230 + 13 * j + i, 0.2)), 230 + 13 * j + i);
         };
         below = ring;
@@ -722,7 +759,7 @@ fn trumpet(s: Skin) void {
 const Shelf = struct { at: Frame, wide: f32, deep: f32, salt: usize };
 
 fn shelf(skin: Skin, b: Shelf) void {
-    const segments = 5;
+    const segments = 6;
     const s = skin.within(b.at);
     const grown = 1 + s.swell;
     const thick = 0.25 * b.deep;
@@ -750,10 +787,10 @@ fn shelf(skin: Skin, b: Shelf) void {
 }
 
 fn skullHead(s: Skin, rig: Rig) void {
-    const frame = Frame{ .origin = rig.head.origin, .x = rig.head.x.scale(0.68), .y = rig.head.y.scale(0.90), .z = rig.head.z.scale(0.76) };
+    const frame = Frame{ .origin = rig.head.origin, .x = rig.head.x.scale(0.90), .y = rig.head.y.scale(1.03), .z = rig.head.z.scale(0.94) };
     skeleton.skull(model.framed(s.bone, frame), 0);
     const eye = s.within(frame).lit;
-    const socket = v(11, -1.5, 17.5);
+    const socket = v(10, -2.1, 19);
     const stare = s.ember(0.82 + 0.2 * s.heat);
     eye.quad(socket.add(v(-3.4, 0, 0)), socket.add(v(0, -2.6, 0)), socket.add(v(3.4, 0.6, -1)), socket.add(v(0, 2.4, 0)), stare);
     const cap = s.within(rig.cap);
@@ -765,9 +802,9 @@ fn skullHead(s: Skin, rig: Rig) void {
     }, v(1, 0, 0), 5, s.warmed(Skin.cap_tone), 450, 0.25);
     thorn(cap.bone, v(-6, 11, -7), v(-3, 25, -1), 11, skeleton.ivory);
     thorn(cap.bone, v(-8, 6, -10), v(-16, 13, -14), 9, skeleton.bone);
-    Coral.crown.draw(cap, 12);
-    Coral.spur.draw(cap, 8);
-    Coral.bud.draw(cap, 6);
+    Coral.crown.draw(cap, 16);
+    Coral.spur.draw(cap, 10);
+    Coral.bud.draw(cap, 8);
 }
 
 fn torso(s: Skin, rig: Rig) void {
@@ -789,9 +826,9 @@ fn torso(s: Skin, rig: Rig) void {
     for (sides) |side| {
         for ([_]f32{ 17, 18.5, 15 }, 0..) |w, i| {
             const y = 9 - 10 * number(i);
-            const rib = [_]V{ v(0, y + 3, -9), v(side * w, y + 1, -4), v(side * w * 0.86, y - 3, 11), v(side * 3, y - 1, 16) };
+            const rib = [_]V{ v(0, y + 3, -9), v(side * w * 0.88, y + 1, -7), v(side * w * 1.14, y - 2, 4), v(side * w * 0.80, y - 4, 13), v(side * 3, y - 1, 16) };
             const gone = side < 0 and i == 2;
-            skeleton.arch(chest, rib[0..if (gone) @as(usize, 3) else 4], up, 2.9, 3.3, if (i == 1) skeleton.bone else skeleton.ivory);
+            skeleton.arch(chest, rib[0..if (gone) @as(usize, 3) else rib.len], up, 2.9, 3.3, if (i == 1) skeleton.bone else skeleton.ivory);
         }
         skeleton.arch(chest, &.{ v(0, 13, 14), v(21 * side, 16, 1) }, up, 3.4, 3.2, skeleton.bone);
     }
@@ -815,10 +852,11 @@ fn leg(s: Skin, rig: Rig, i: usize) void {
     const bent = paper.twoBone(hip, step.at, thigh_length, shin_length, pole);
     const knee = bent.middle;
     const heel = bent.end;
-    skeleton.longBone(s.bone, hip, knee, 3.3);
-    skeleton.longBone(s.bone, knee, heel, 2.9);
+    skeleton.longBone(s.bone, hip, knee, 4.45);
+    skeleton.longBone(s.bone, knee, heel, 3.7);
     const foot = turned(heel, step.turn, step.pitch, 0);
     if (i != rotten) {
+        skeleton.arch(s.bone, &.{ knee, knee.lerp(heel, 0.46).add(foot.x.scale(6.3)), heel }, foot.z, 1.9, 2.3, skeleton.bone);
         skeleton.knob(s.bone, knee.add(v(0, 1, 2)), v(5.6, 6.4, 6.2), skeleton.ivory);
         const growth = limbFrame(knee, hip, v(0.4, 0, 0.9));
         shelf(s, .{ .at = growth.nested(turned(v(0, 0, 3), 0.5, 0.1, 0)), .wide = 9, .deep = 10, .salt = 83 });
@@ -860,29 +898,27 @@ fn clubFoot(s: Skin) void {
     const slices = [_]model.Slice{
         .{ .at = v(1, -1, -20), .w = 9, .h = 6.4, .shade = 0.66 },
         .{ .at = v(0, 6, -7), .w = 19, .h = 13.4, .shade = 0.82 },
-        .{ .at = v(-3, 4.4, 10), .w = 25, .h = 11.8, .shade = 0.94 },
-        .{ .at = v(-4, -0.4, 27), .w = 22, .h = 7.2, .shade = 1.04 },
+        .{ .at = v(-3, 4.4, 10), .w = 20, .h = 11.8, .shade = 0.94 },
+        .{ .at = v(-4, -0.4, 27), .w = 16, .h = 7.2, .shade = 1.04 },
         .{ .at = v(-4, -6, 40), .w = 2.4, .h = 1.4, .shade = 1.14 },
     };
-    model.loft(s.cap, &slices, up, 8, s.warmed(tone(Skin.cap_tone, 0.9)), 420, 0.16);
+    model.loft(s.cap, &slices, up, 10, s.warmed(tone(Skin.cap_tone, 0.9)), 420, 0.16);
     shelf(s, .{ .at = turned(v(-13, 7, 4), -1.25, 0.12, 0.05), .wide = 17, .deep = 19, .salt = 139 });
     for ([_]V{ v(-9, 12, 21), v(5, 13, 13), v(9, 5.5, 26), v(-19, 4, 27) }, [_]f32{ 5.5, 4.4, 3.6, 3.8 }) |at, size_| thorn(s.gill, at.subtract(up.scale(size_)), at.add(up.scale(size_)), 3 * size_, s.warmed(tone(Skin.gill_tone, 0.92)));
 }
 
 fn thorn(p: Figure, from: V, tip: V, thick: f32, color: u24) void {
-    const axes = paper.basis(tip.subtract(from).normalize(), up, 0.96);
-    const base = paper.section(3, from, axes.x, axes.y, 0.5 * thick, 0.5 * thick);
-    for (0..3) |i| p.tri(base[i], base[(i + 1) % 3], tip, color);
+    _ = model.spike(p, from, tip, 0.5 * thick, 0.5 * thick, color);
 }
 
 fn boneArm(s: Skin, rig: Rig) void {
     const a = rig.arms[claw];
     skeleton.knob(s.bone, a.shoulder, v(5.8, 5.6, 5.6), skeleton.bone);
-    skeleton.longBone(s.bone, a.shoulder, a.elbow, 2.9);
+    skeleton.longBone(s.bone, a.shoulder, a.elbow, 4.0);
     skeleton.knob(s.bone, a.elbow, v(4.6, 4.6, 4.6), skeleton.joint);
-    const spread = rig.fist.x.scale(2.4);
-    skeleton.shaft(s.bone, a.elbow.add(spread), a.hand.add(spread), 3, 2.3, skeleton.bone);
-    skeleton.shaft(s.bone, a.elbow.subtract(spread), a.hand.subtract(spread), 2.6, 2.3, skeleton.ivory);
+    const spread = rig.fist.x.scale(3.1);
+    skeleton.shaft(s.bone, a.elbow.add(spread), a.hand.add(spread), 3.8, 2.9, skeleton.bone);
+    skeleton.shaft(s.bone, a.elbow.subtract(spread), a.hand.subtract(spread), 3.2, 2.75, skeleton.ivory);
     const p = model.framed(s.bone, rig.fist);
     skeleton.knob(p, v(0, 0, 3), v(6.6, 4.6, 6.4), skeleton.bone);
     for ([_]f32{ -1.5, -0.5, 0.5, 1.5 }, 0..) |x, i| {
@@ -896,7 +932,7 @@ fn boneArm(s: Skin, rig: Rig) void {
 fn hornArm(s: Skin, rig: Rig) void {
     const a = rig.arms[horn];
     skeleton.knob(s.bone, a.shoulder, v(5.8, 5.6, 5.6), skeleton.bone);
-    skeleton.longBone(s.bone, a.shoulder, a.elbow, 3.1);
+    skeleton.longBone(s.bone, a.shoulder, a.elbow, 4.1);
     skeleton.knob(s.cap, a.elbow, v(6.6, 6.4, 6.6), s.warmed(tone(Skin.cap_tone, 0.84)));
     thorn(s.cap, a.elbow, a.elbow.lerp(a.shoulder, 0.49).add(rig.ribs.x.scale(3)), 13, s.warmed(Skin.cap_tone));
     thorn(s.cap, a.elbow, a.elbow.lerp(a.shoulder, 0.27).add(rig.ribs.z.scale(4)), 9, s.warmed(tone(Skin.cap_tone, 1.14)));
@@ -925,13 +961,19 @@ fn threads(s: Skin, rig: Rig, p: Pose) void {
     const slack = 1 - 0.75 * p.stance.curl;
     for (hung, 0..) |thread, i| {
         const beat = 1.7 * p.clock + 1.9 * number(i);
-        const swing = v(2.4 * @sin(beat) - 0.5 * rig.gait.sway, 0, 2.2 * @cos(0.8 * beat) - 5 * p.pace);
+        const drag = p.pace * @sin(p.stride - 0.7 + 0.24 * number(i));
+        const swing = v(3.6 * @sin(beat) - 0.7 * rig.gait.sway - 8 * p.stance.twist, 0, 3.4 * @cos(0.8 * beat) - 6 * p.pace + 7 * drag);
         const tip = thread.at.add(v(0, -thread.fall * slack, 0)).add(swing);
         const color = s.warmed(tone(Skin.gill_tone, 0.62 + 0.24 * calc.scatter(i + 61)));
         for ([_]V{ v(1, 0, 0.4), v(-0.4, 0, 1) }) |flat| {
             const side = flat.scale(0.5 * thread.wide);
-            s.gill.tri(thread.at.subtract(side), tip, thread.at.add(side), color);
-            s.gill.tri(thread.at.add(side), tip, thread.at.subtract(side), color);
+            const bend = thread.at.lerp(tip, 0.48).subtract(swing.scale(0.32));
+            const left = bend.subtract(side.scale(0.63));
+            const right = bend.add(side.scale(0.63));
+            s.gill.quad(thread.at.subtract(side), left, right, thread.at.add(side), color);
+            s.gill.quad(thread.at.add(side), right, left, thread.at.subtract(side), color);
+            s.gill.tri(left, tip, right, color);
+            s.gill.tri(right, tip, left, color);
         }
     }
 }

@@ -7,6 +7,7 @@ const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");
+const workers = @import("workers.zig");
 const Region = @import("scene_view.zig").View;
 const terrain = arena.terrain;
 const sim_time = @import("sim_time.zig");
@@ -126,6 +127,27 @@ pub const School = struct {
             }
         }
     }
+
+    // A school only follows its own water, so schools may swim beside the rest of a tick.
+    pub const Shoal = struct {
+        schools: []School,
+        ground: *const terrain.Ground,
+        aside: workers.Aside = .{},
+
+        const band = 16;
+
+        pub fn start(shoal: *Shoal) void {
+            shoal.aside.start(shoal.schools.len, band, @as(*const Shoal, shoal), swim);
+        }
+
+        pub fn finish(shoal: *Shoal) void {
+            shoal.aside.finish();
+        }
+
+        fn swim(shoal: *const Shoal, first: usize, end: usize) void {
+            for (shoal.schools[first..end]) |*school| school.update(shoal.ground);
+        }
+    };
 
     fn pick(s: *School, ground: *const terrain.Ground) [2]f32 {
         const r = s.random.random();
@@ -303,8 +325,8 @@ test "a school only spawns in water and darts about within its tether without le
     var w = world.World{ .floor_w = 24, .floor_d = 24 };
     defer w.deinit();
     terrain.paint(&w, -6, 6, -6, 6, -1);
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.build(&w);
     try std.testing.expect(ground.fill(&w.terrain, terrain.cellAt(0.25, 0.25).?));
     ground.build(&w);
@@ -336,8 +358,8 @@ test "a school cannot spawn or swim across a bank into a separate pond" {
     defer map.deinit();
     terrain.paint(&map, -1, 1, -1, 0.5, -1);
     terrain.paint(&map, -1, 1, 1.5, 3, -1);
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.buildSurface(&map);
     const home = [2]f32{ 0.25, 0.25 };
     const other = [2]f32{ 0.25, 2.25 };
@@ -360,9 +382,9 @@ test "a fish cannot cut across a dry tip at a faceted shore" {
     defer map.deinit();
     terrain.paint(&map, -4, 4, -4, 4, -1);
     const island = terrain.cellAt(0.25, 0.25).?;
-    map.terrain.levels[island] = 0;
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    map.terrain.levels.put(island, 0);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.buildSurface(&map);
     try std.testing.expect(ground.fillAt(&map.terrain, -1, -1, .clear));
     ground.buildSurface(&map);
@@ -389,8 +411,8 @@ test "a school whose dash is blocked by dry ground picks another target" {
     defer w.deinit();
     terrain.paint(&w, -6, 6, -6, 6, -1);
     terrain.paint(&w, -1, 1, -1, 1, 0);
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.build(&w);
     try std.testing.expect(ground.fill(&w.terrain, terrain.cellAt(3.25, 0.25).?));
     ground.build(&w);
@@ -413,8 +435,8 @@ test "fish on a shallow ramp stay between the ramp and the surface" {
     defer w.deinit();
     terrain.paint(&w, -4, 4, -3, 3, -1);
     _ = try w.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 1.5, .d = 1 } });
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.build(&w);
     const shore = terrain.waterlineX(ground, 0.25, 4, 6, 0) - 0.0025;
     try std.testing.expect(ground.fillAt(&w.terrain, shore, 0.25, .clear));
@@ -439,8 +461,8 @@ test "fish in a school vary in color around one hue and each swims at its own de
     var w = world.World{ .floor_w = 24, .floor_d = 24 };
     defer w.deinit();
     terrain.paint(&w, -6, 6, -6, 6, -1);
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.build(&w);
     _ = ground.fill(&w.terrain, terrain.cellAt(0.25, 0.25).?);
     ground.build(&w);

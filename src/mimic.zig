@@ -46,6 +46,7 @@ pub const lash_trigger = lash_length + 0.20;
 pub const grab_length = 1.52;
 pub const bite_length = 0.91;
 pub const bite_radius = 0.08;
+pub const lash_radius = 0.12;
 const grown = 1.4;
 const burst_start = 0.67;
 pub const burst_at = 0.72;
@@ -92,7 +93,7 @@ pub fn close(f: *Foe) void {
     f.velocity = v(0, 0, 0);
     const left = @min(close_time, f.return_left);
     const closed = arena.facingOf(f.latch_yaw);
-    f.face = calc.turnToward(f.face, closed, @abs(calc.angleXZ(f.face, closed)) * @min(1, tick / @max(tick, left)));
+    f.face = calc.turnShare(f.face, closed, @min(1, tick / @max(tick, left)));
     f.return_left = left - tick;
     if (f.return_left > 0) return;
     f.home = f.pos;
@@ -105,7 +106,7 @@ const Shape = struct {
     unfurl: f32 = 1,
 
     fn of(f: *const Foe) Shape {
-        if (f.disguised()) return .{ .size = 1, .reveal = 0, .unfurl = 0 };
+        if (f.state == .idle) return .{ .size = 1, .reveal = 0, .unfurl = 0 };
         if (f.state == .returning) {
             const t = ease(f.return_left, 0, close_time);
             return .{ .size = std.math.lerp(1, grown, t), .reveal = t, .unfurl = t };
@@ -162,16 +163,17 @@ pub fn marks(f: *const Foe) paper.Marks {
 
 pub fn pursue(f: *Foe, goal: V, area: *arena.Arena, effects: *fx.Effects) void {
     if (f.stride == 0 and f.state == .chase and combat.clearLevelTorso(f.pos, goal, area)) {
-        f.face = calc.faceToward(f.pos, goal, f.face);
         const distance = calc.distXZ(f.pos, goal);
         const close_enough = distance <= f.blowFor(Move, .bite).trigger;
-        if (distance <= f.blowFor(Move, .grab).trigger and f.ready(Move, .grab) and
-            (!close_enough or f.using(Move, .bite) or !f.ready(Move, .bite))) return f.windUpMove(Move, .grab);
+        const grab_ready = distance <= f.blowFor(Move, .grab).trigger and f.ready(Move, .grab);
+        const lash_ready = distance <= f.blowFor(Move, .lash).trigger and f.ready(Move, .lash);
+        if ((close_enough or grab_ready or lash_ready) and !f.alignTo(goal)) return;
+        if (grab_ready and (!close_enough or f.using(Move, .bite) or !f.ready(Move, .bite))) return f.windUpMove(Move, .grab);
         if (close_enough) {
             if (f.ready(Move, .bite)) f.windUpMove(Move, .bite);
             return;
         }
-        if (distance <= f.blowFor(Move, .lash).trigger and f.ready(Move, .lash)) return f.windUpMove(Move, .lash);
+        if (lash_ready) return f.windUpMove(Move, .lash);
     }
     if (!hop.advance(f, goal, area) or fx.splashAt(effects, f.pos, area, 10, 0.85)) return;
     for (sides) |side| {
@@ -253,6 +255,8 @@ pub const Pose = struct {
     gape: f32 = 1,
     snap: f32 = 0,
     coil: f32 = 0,
+    flick: f32 = 0,
+    lid_shift: f32 = 0,
     lash: Flex = .{},
     pitch: f32 = 0,
     air: f32 = 0,
@@ -274,9 +278,9 @@ pub const Pose = struct {
             .clock = f.lifeClock(time),
             .air = f.hop_height / hop.apex,
         };
-        if (f.disguised()) {
+        if (f.state == .idle) {
             const cycle = @mod(p.clock + @as(f32, @floatFromInt(p.seed % 137)) * 0.1, 5);
-            p.peek = calc.window(cycle, 2.9, 3.18, 3.79, 3.91);
+            p.peek = calc.window(cycle, 2.9, 3.18, 3.79, 3.91) * life(age);
             p.clock = 0;
             p.unfurl = 0;
             p.reveal = 0;
@@ -294,8 +298,12 @@ pub const Pose = struct {
             switch (f.currentMove(Move)) {
                 .reveal => p.gape += 0.23 * calc.window(t, burst_start, burst_peak, burst_peak, 1),
                 .bite => {
-                    p.gape += 0.32 * load;
+                    p.gape += 0.32 * load + 0.17 * calc.window(back, 0.28, 0.62, 0.64, 0.95);
                     p.snap = drive;
+                    p.pitch = 0.10 * calc.window(back, 0, 0.16, 0.20, 0.47);
+                    p.coil = 0.54 * calc.window(back, 0.04, 0.29, 0.32, 0.68);
+                    p.flick = calc.window(back, 0.09, 0.35, 0.38, 0.72) - 0.38 * calc.window(back, 0.58, 0.76, 0.78, 1);
+                    p.pitch -= 0.12 * calc.window(back, 0.32, 0.56, 0.58, 0.91);
                 },
                 .lash, .backhand => |move| {
                     p.side = move.strikingSide();
@@ -314,7 +322,11 @@ pub const Pose = struct {
                 },
             }
         } else if (f.state.disrupted()) {
-            p.gape = 0.52 + 0.08 * @sin(6 * p.clock);
+            if (f.state != .stagger) {
+                const sag = if (f.state == .fallen) 1 else f.stunDrag();
+                p.gape -= (0.48 - 0.08 * @sin(6 * p.clock)) * sag;
+                p.coil = 0.34 * f.stunWeight();
+            }
         } else if (f.stride > 0) {
             const land = hop.coil + hop.flight;
             const rock = calc.window(f.stride, 0, hop.coil * 0.64, hop.coil * 0.64, hop.coil);
@@ -323,6 +335,12 @@ pub const Pose = struct {
             p.pitch = -0.20 * rock + 0.24 * thrust + 0.075 * impact;
             p.gape += 0.21 * thrust - 0.34 * rock - 0.37 * impact;
         }
+        const hit = f.recoil();
+        p.pitch -= 0.15 * hit.kick;
+        p.gape += 0.15 * hit.kick - 0.36 * hit.follow + 0.14 * hit.rebound;
+        p.flick += 0.6 * hit.follow - 0.33 * hit.rebound;
+        p.lid_shift = 0.12 * hit.side * life(age);
+        p.pitch *= life(age);
         p.reveal *= life(age);
         p.unfurl *= 1 - ease(age, 0.14, shut_at);
         p.warp = p.reveal * (1.52 + 2.5 * @max(0, p.gape - 1));
@@ -342,7 +360,7 @@ pub const Pose = struct {
             .turn = .{ .c = p.face.z, .s = p.face.x },
             .open = 0.31 * lift * (1 - p.snap) + 0.108 * p.peek,
             .warp = p.warp,
-            .lid_offset = v(0, 0.47 * lift - 0.33 * bite, -0.13 * lift * (1 - p.snap) + p.biteOffset()),
+            .lid_offset = v(p.lid_shift, 0.47 * lift - 0.33 * bite, -0.13 * lift * (1 - p.snap) + p.biteOffset()),
             .fitting = p.fitting,
         };
     }
@@ -466,7 +484,7 @@ pub const Pose = struct {
         path[0] = root;
         for (1..rear_nodes) |i| {
             const u = out * (@as(f32, @floatFromInt(i)) - 0.5) / (rear_nodes - 1);
-            const wave = phase - 5.6 * u;
+            const wave = phase - 5.6 * u + p.flick * (0.7 + 0.86 * u);
             const free = ease(u, 0, 0.46);
             const yaw = fan * (0.61 + 0.39 * free) + free * (0.69 * @sin(wave) - 0.48 * p.air) - 1.08 * ease(u, 0.37, 1);
             const pitch = lift * (0.31 + 0.69 * free) * (1 - ease(u, 0.31, 0.94)) + free * (0.60 * @cos(wave) - 0.61 * ease(u, 0.38, 1));
@@ -788,6 +806,16 @@ test "mimic uses the shut chest mesh and keeps its feet, eyes and strike edges o
     }
     f.hp = 0;
     f.slain = corpse_hold;
+    dress(Pose.of(&f, 12), false, &body);
+    try std.testing.expectEqualDeep(plain.vertices.items, body.vertices.items);
+    f.state = .chase;
+    f.stride = hop.coil + hop.flight / 2;
+    dress(Pose.of(&f, 12), false, &body);
+    try std.testing.expectEqualDeep(plain.vertices.items, body.vertices.items);
+    f.stride = 0;
+    f.state = .stagger;
+    f.setDowntime(combat.stagger_time);
+    f.timer /= 2;
     dress(Pose.of(&f, 12), false, &body);
     try std.testing.expectEqualDeep(plain.vertices.items, body.vertices.items);
 }

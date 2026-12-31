@@ -40,13 +40,14 @@ const largest_floor = terrain.largest_floor;
 const map_records = @import("map_records.zig");
 const keyed = map_records.keyed;
 
-pub const version = 9;
+pub const version = 10;
 const wide_grid_version = 4;
 const ruin_missing_version = 4;
 const area_border_version = 8;
 const location_style_version = 9;
+const centered_row_version = 10;
 
-pub const max_bytes = 8 * 1024 * 1024;
+pub const max_bytes = 64 * 1024 * 1024;
 
 const retired_parts = [_]struct { kind: Kind, part: []const u8 }{
     .{ .kind = .trunk_bridge, .part = "leaves" },
@@ -330,9 +331,8 @@ pub fn write(w: *const World, out: anytype) !void {
     try writeSkybox(w.skybox, out);
     try out.print(keyed(.start, "{d} {d} {d}\n"), .{ w.start.x, w.start.z, w.start.yaw });
     inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
-        const name = @tagName(layer);
-        const blank = comptime @field(terrain.Grid{}, name)[0];
-        for (0..terrain.side) |j| try writeRow(out, layer, terrain.row(&@field(w.terrain, name), j), j, blank);
+        const cells = &@field(w.terrain, @tagName(layer));
+        for (cells.extent.j0..cells.extent.j0 + cells.extent.rows) |j| try writeRow(out, layer, cells.row(j), cells.extent.i0, j);
     }
     for (w.placements.items) |p| {
         try out.writeAll(keyed(.at, ""));
@@ -482,7 +482,7 @@ pub fn parse(source: []const u8) ParseError!World {
                 .area_border => area_borders.append(rest) catch return error.InvalidArea,
             }
         } else if (layerOf(key)) |layer| switch (layer) {
-            inline else => |l| try parseRow(&@field(w.terrain, @tagName(l)), &tokens, if (file_version < wide_grid_version) terrain.legacy_side else terrain.side, cellParser(l)),
+            inline else => |l| try parseRow(&@field(w.terrain, @tagName(l)), &tokens, file_version, cellParser(l)),
         } else if (std.meta.stringToEnum(scripting.Record, key)) |script_record| {
             try w.script.parse(script_record, rest);
         } else return error.UnknownKey;
@@ -507,10 +507,19 @@ pub fn parse(source: []const u8) ParseError!World {
     return w;
 }
 
-fn writeRow(out: anytype, comptime layer: terrain.Grid.Layer, row: anytype, j: usize, blank: std.meta.Elem(@TypeOf(row))) !void {
-    const T = @TypeOf(blank);
-    if (std.mem.allEqual(T, row, blank)) return;
-    try out.print("{s}: {d}", .{ rowKey(layer), j });
+const middle = terrain.side / 2;
+
+fn fromMiddle(cell: usize) isize {
+    return @as(isize, @intCast(cell)) - middle;
+}
+
+// Rows and first columns count cells from the middle of the world, so they hold when a floor grows.
+fn writeRow(out: anytype, comptime layer: terrain.Grid.Layer, stored: anytype, first: usize, j: usize) !void {
+    const T = terrain.Grid.Value(layer);
+    const blank = comptime (@FieldType(terrain.Grid, @tagName(layer)){}).at(0);
+    const left = std.mem.indexOfNone(T, stored, &.{blank}) orelse return;
+    const row = stored[left .. std.mem.lastIndexOfNone(T, stored, &.{blank}).? + 1];
+    try out.print("{s}: {d} {d}", .{ rowKey(layer), fromMiddle(j), fromMiddle(first + left) });
     var i: usize = 0;
     while (i < row.len) {
         var n: usize = 1;
@@ -539,7 +548,7 @@ fn layerOf(key: []const u8) ?terrain.Grid.Layer {
     return null;
 }
 
-fn cellParser(comptime layer: terrain.Grid.Layer) fn ([]const u8) ParseError!std.meta.Elem(@FieldType(terrain.Grid, @tagName(layer))) {
+fn cellParser(comptime layer: terrain.Grid.Layer) fn ([]const u8) ParseError!terrain.Grid.Value(layer) {
     return switch (layer) {
         .levels => parseLevel,
         .water => parseWater,
@@ -573,11 +582,17 @@ fn parseName(comptime E: type) fn ([]const u8) ParseError!E {
     }.parse;
 }
 
-fn parseRow(grid: anytype, tokens: *std.mem.TokenIterator(u8, .any), width: usize, comptime cell: anytype) ParseError!void {
-    const j = try std.fmt.parseInt(usize, try nextNumber(tokens), 10);
-    if (j >= width) return error.ValueOutOfRange;
-    const pad = terrain.padFor(width);
-    const row = terrain.row(grid, j + pad)[pad..][0..width];
+fn parseRow(grid: anytype, tokens: *std.mem.TokenIterator(u8, .any), file_version: u32, comptime cell: anytype) ParseError!void {
+    const centered = file_version >= centered_row_version;
+    const width: usize = if (file_version < wide_grid_version) terrain.legacy_side else terrain.wide_side;
+    const j, const first = if (centered)
+        .{ try readFromMiddle(tokens), try readFromMiddle(tokens) }
+    else
+        .{ try std.fmt.parseInt(usize, try nextNumber(tokens), 10), 0 };
+    if (!centered and j >= width) return error.ValueOutOfRange;
+    const pad = if (centered) 0 else terrain.padFor(width);
+    var line: [terrain.side]std.meta.Elem(@TypeOf(grid.items)) = undefined;
+    const row = line[0..if (centered) terrain.side - first else width];
     var i: usize = 0;
     while (tokens.next()) |token| {
         const star = std.mem.indexOfScalar(u8, token, '*');
@@ -587,7 +602,14 @@ fn parseRow(grid: anytype, tokens: *std.mem.TokenIterator(u8, .any), width: usiz
         @memset(row[i .. i + n], value);
         i += n;
     }
-    if (i != row.len) return error.MissingValue;
+    if (if (centered) i == 0 else i != row.len) return error.MissingValue;
+    grid.write(j + pad, first + pad, row[0..i]);
+}
+
+fn readFromMiddle(tokens: *std.mem.TokenIterator(u8, .any)) ParseError!usize {
+    const at = try std.fmt.parseInt(isize, try nextNumber(tokens), 10);
+    if (at < -middle or at >= middle) return error.ValueOutOfRange;
+    return @intCast(at + middle);
 }
 
 fn parsePlacement(tokens: *std.mem.TokenIterator(u8, .any), file_version: u32) ParseError!Placement {

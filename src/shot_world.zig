@@ -212,24 +212,32 @@ pub fn captureDropLadder(renderer: *lighting.Renderer, looks: Looks, area: *aren
     }
 }
 
-pub fn captureWaterfalls(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+pub fn waterfallMap(floor_w: f32, floor_d: f32, at: V) world.World {
     const terrain = arena.terrain;
-    var map = world.World{ .start = .{ .x = 0, .z = 1.8 } };
-    defer map.deinit();
-    terrain.paint(&map, -7, 7, -8, -2, 1);
-    terrain.paint(&map, -5, -0.5, -2, 2, -1);
-    terrain.paint(&map, 0.5, 5, -2, 2, -1);
-    for (&map.terrain.levels, &map.terrain.water, 0..) |level, *water, c| {
-        const x, const z = terrain.center(c);
+    var map = world.World{ .floor_w = floor_w, .floor_d = floor_d, .start = .{ .x = at.x, .z = at.z + 1.8 } };
+    terrain.paint(&map, at.x - 7, at.x + 7, at.z - 8, at.z - 2, 1);
+    terrain.paint(&map, at.x - 5, at.x - 0.5, at.z - 2, at.z + 2, -1);
+    terrain.paint(&map, at.x + 0.5, at.x + 5, at.z - 2, at.z + 2, -1);
+    var painted = map.cells();
+    while (painted.next()) |c| {
+        const cx, const cz = terrain.center(c);
+        const x, const z = .{ cx - at.x, cz - at.z };
         const kind: terrain.WaterKind = if (x < 0) .clear else .murkwater;
-        if (level == -1) {
-            water.* = kind.store(0);
-        } else if ((level == 1 and z > -7 and @abs(@abs(x) - 2.5) < 1) or
-            (level == 0 and @abs(@abs(x) - 2.5) < 1.5 and z > 2 and z < 4))
+        if (map.terrain.levels.at(c) == -1) {
+            map.terrain.water.put(c, kind.store(0));
+        } else if ((map.terrain.levels.at(c) == 1 and z > -7 and @abs(@abs(x) - 2.5) < 1) or
+            (map.terrain.levels.at(c) == 0 and @abs(@abs(x) - 2.5) < 1.5 and z > 2 and z < 4))
         {
-            water.* = kind.storeShallow();
+            map.terrain.water.put(c, kind.storeShallow());
         }
     }
+    return map;
+}
+
+pub fn captureWaterfalls(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    const side = @import("terrain_grid.zig").default_floor;
+    var map = waterfallMap(side, side, v(0, 0, 0));
+    defer map.deinit();
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
@@ -237,6 +245,10 @@ pub fn captureWaterfalls(renderer: *lighting.Renderer, looks: Looks, area: *aren
     const close = lookFrom(v(2, 4, 9), v(0, 0.65, -1), 5.2);
     try saveScene(renderer, &g, close, looks, area, "waterfall-close.png");
     try shot_scene.saveSceneAt(renderer, &g, close, vision.noon, 0.14, looks, area, "waterfall-later.png");
+}
+
+fn rolledTo(progress: f32, g: *const sim.Game) bool {
+    return g.current.action != .roll or g.actionProgress() >= progress;
 }
 
 pub fn captureDodge(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -247,7 +259,7 @@ pub fn captureDodge(renderer: *lighting.Renderer, looks: Looks, area: *arena.Are
     const move = v(1, 0, 0);
     g.update(.{ .roll = true, .move = move }, area);
     inline for (.{ "launch", "tumble", "landing" }, .{ 0.15, 0.55, 0.92 }) |name, progress| {
-        while (g.current.action == .roll and g.actionProgress() < progress) g.update(.{}, area);
+        try waitFor(&g, area, progress, rolledTo, error.DodgeStalled);
         try saveScene(renderer, &g, view, looks, area, "dodge-" ++ name ++ ".png");
     }
 }
@@ -269,9 +281,9 @@ pub fn captureTorrents(renderer: *lighting.Renderer, looks: Looks, area: *arena.
             terrain.paint(&map, left + 2, left + 3.5, -2, -1, 0);
             const window = terrain.Window.around(left + 2.75, -2, 2.7, 3.95);
             var cells = window.cells();
-            while (cells.next()) |c| switch (map.terrain.levels[c]) {
-                0 => map.terrain.water[c] = kind.store(1),
-                -1 => map.terrain.water[c] = kind.store(0),
+            while (cells.next()) |c| switch (map.terrain.levels.at(c)) {
+                0 => map.terrain.water.put(c, kind.store(1)),
+                -1 => map.terrain.water.put(c, kind.store(0)),
                 else => {},
             };
         }
@@ -327,7 +339,9 @@ pub fn captureAmbience(renderer: *lighting.Renderer, looks: Looks, area: *arena.
     defer reloadFixture(renderer, area);
     for (0..18) |i| {
         const n: f32 = @floatFromInt(i);
-        _ = try map.add(.{ .kind = .cattails, .x = -29 + 3 * @mod(n, 6), .z = -5 + 3.4 * @floor(n / 6), .seed = i });
+        const reed = placement.Placement{ .kind = .cattails, .x = -29 + 3 * @mod(n, 6), .z = -5 + 3.4 * @floor(n / 6), .seed = i };
+        _ = try map.add(reed);
+        if (i % 3 == 0) _ = try map.add(.{ .kind = .dragonfly, .x = reed.x, .z = reed.z, .yaw = 70 * n, .seed = i });
     }
     for ([_]placement.Kind{ .bellcap, .broadcap, .tablecap, .bellcap, .broadcap }, 0..) |kind, i| {
         const n: f32 = @floatFromInt(i);
@@ -343,9 +357,13 @@ pub fn captureAmbience(renderer: *lighting.Renderer, looks: Looks, area: *arena.
     g.time = 40;
     g.pos = v(-21, arena.floor_y, 3.4);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "ambience-dragonflies.png");
-    var swarm: dragonfly.Swarm = undefined;
-    dragonfly.gather(&swarm, .{ .pos = g.pos, .vision = &g.vision, .fade = null }, g.time, vision.hourOf(vision.noon), 0, area);
-    try saveScene(renderer, &g, play_camera.at(swarm[0].?.pos, 2.6), looks, area, "ambience-dragonfly-close.png");
+    const swarm = try std.heap.page_allocator.alloc(?dragonfly.Pose, area.dragonflies().len);
+    defer std.heap.page_allocator.free(swarm);
+    dragonfly.gather(swarm, .{ .pos = g.pos, .vision = &g.vision, .fade = null }, g.time, vision.hourOf(vision.noon), 0, area);
+    const perched = for (swarm) |pose| {
+        if (pose) |shown| if (shown.airborne == 0) break shown;
+    } else return error.NoPerchedDragonfly;
+    try saveScene(renderer, &g, play_camera.at(perched.pos, 2.6), looks, area, "ambience-dragonfly-close.png");
     g.pos = v(1, arena.floor_y, 3);
     inline for (.{ .{ vision.early_afternoon, "ambience-spores-day.png" }, .{ vision.midnight, "ambience-spores-night.png" } }) |study| {
         try shot_scene.saveSceneAt(renderer, &g, cameraFor(&g), study[0], 0, looks, area, study[1]);
@@ -464,19 +482,7 @@ pub fn captureMushrooms(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
     const camera = lookFrom(v(2.0, 7.75, 9.6), v(0, 0.8, -1.2), 10.5);
     g.vision.fillRows(0, vision.side, .white);
     try saveScene(renderer, &g, camera, looks, area, "mushroom-grove.png");
-    const edge = vision.side / 2;
-    const back = v(-0.8, 0, -2.9);
-    g.vision.fillRows(0, edge, .blank);
-    g.time += vision.TerrainFade.seconds / 2;
-    try saveScene(renderer, &g, camera, looks, area, "mushroom-fade-out.png");
-    if (@abs(renderer.terrain_fade.opacity(back) - 0.5) > 0.01) return error.MushroomFadeOut;
-    g.time += vision.TerrainFade.seconds;
-    try shot_scene.drawSceneFrame(renderer, &g, camera, looks, area);
-    if (renderer.terrain_fade.opacity(back) != 0) return error.MushroomStillVisible;
-    g.vision.fillRows(0, edge, .white);
-    g.time += vision.TerrainFade.seconds / 2;
-    try saveScene(renderer, &g, camera, looks, area, "mushroom-fade-in.png");
-    if (@abs(renderer.terrain_fade.opacity(back) - 0.5) > 0.01) return error.MushroomFadeIn;
+    try shot_scene.captureFade(renderer, &g, camera, looks, area, v(-0.8, 0, -2.9), "mushroom");
 
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
@@ -598,11 +604,10 @@ pub fn captureShipwreck(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
 pub fn captureLocationLight(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var map = try map_bundle.loadBundled(map_bundle.toad_fixture);
     defer map.deinit();
-    try renderer.loadMap(&map, area);
     defer reloadFixture(renderer, area);
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&map, map_bundle.toad_fixture, renderer, looks, area, false);
+    try session.enterFixture(&map, map_bundle.toad_fixture, renderer, looks, area);
     const e = &session.editor;
     var location = placement.Placement{ .kind = .location, .x = 0, .z = 0, .light = 74, .light_tint = 5, .light_round = 0, .light_night = 1, .light_sight = 1, .weather = .light, .night_weather = .moonbeams };
     if (!location.setOutline(&.{ .{ -6, -1 }, .{ -4, -5 }, .{ 4, -5 }, .{ 6, 1 }, .{ 2, 5 }, .{ -5, 4 } })) return error.InvalidLocation;
@@ -620,11 +625,10 @@ pub fn captureAreaBorders(renderer: *lighting.Renderer, viewer: *Viewer, font: r
     const start = map_bundle.startingName() orelse return error.MissingStartingMap;
     var map = try map_bundle.loadBundled(start);
     defer map.deinit();
-    try renderer.loadMap(&map, area);
     defer reloadFixture(renderer, area);
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&map, start, renderer, looks, area, false);
+    try session.enterFixture(&map, start, renderer, looks, area);
     const e = &session.editor;
     e.arm(.area_border);
     session.look.selectModel(.floor);
@@ -740,7 +744,7 @@ pub fn captureTreePreview(renderer: *lighting.Renderer, looks: Looks, area: *are
         if (i == 1) try view.flush(&e, renderer, looks.generators, area);
         try view.frame(&e, renderer, looks, 0, area);
         if (i == 0 and (view.live.count() != 2 or view.draws.items.len < 2)) return error.MissingLiveTrees;
-        if (i == 1 and (view.live.count() != 0 or renderer.grove.trees.items.len != 2)) return error.MissingBakedTrees;
+        if (i == 1 and (view.live.count() != 0 or renderer.grove.count(.trees) != 2)) return error.MissingBakedTrees;
         rl.beginDrawing();
         defer rl.endDrawing();
         rl.clearBackground(.black);

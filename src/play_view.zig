@@ -52,6 +52,7 @@ test "the editor opens on the play camera" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.with(.{}, area);
+    defer g.deinit();
     g.pos = v(4, 0, -3);
     const play = heroCamera(&g, 16.0 / 9.0);
     const edit = (editor.Orbit{ .target = play.target }).camera();
@@ -71,6 +72,7 @@ test "the crystal close-up wears its own film and play returns to the chosen fil
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.with(.{}, area);
+    defer g.deinit();
     const chosen = retro.Settings.fromPreset(.vhs);
     try std.testing.expectEqual(&chosen, filmFor(&g, &chosen));
     g.resting = .{ .crystal = 0, .from = g.pos, .seat = g.pos, .face_from = g.face, .face_to = g.face };
@@ -88,6 +90,7 @@ test "the camera centers the hero at the rim, under lock-on and during impacts" 
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.with(.{ .target = @import("targeting.zig").Target{ .foe = 0 }, .feel = sim.Feel{ .shake = 1 } }, area);
+    defer g.deinit();
     for ([_]V{ v(-26, 0, 1), v(0, 0, 0), v(20, 0, 15) }) |pos| {
         g.pos = pos;
         const camera = heroCamera(&g, 16.0 / 9.0);

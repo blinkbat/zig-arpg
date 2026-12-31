@@ -131,6 +131,32 @@ test "lethal burning on the landing tick ends a grapple before gas or foes advan
     try expectEqual(ailments.GasCloud.lifetime, g.gas[0].remaining);
 }
 
+test "Hookshot is offered across a gap with only a destination pole" {
+    var map = try map_bundle.loadBundled(map_bundle.hookshot_fixture);
+    defer map.deinit();
+    map.placements.clearRetainingCapacity();
+    _ = try map.add(.{ .kind = .hook_pole, .x = 4.6, .z = 0 });
+    const area = try arena.Arena.playable(&map, null);
+    defer area.destroy();
+    try expectEqual(1, area.hookPoles().len);
+    const far = area.hookPoles()[0].foot;
+    var site = Site{ .map = .{}, .area = area };
+    var g = site.hero(v(-4, 0, -1), far, .{ .right = .{ .sword, .empty }, .left = .{ .empty, .empty } });
+    defer g.deinit();
+    g.vision.setPhase(vision.noon, null);
+    g.traveler.gear_access = .sword;
+    try expect(g.reachable(area) == null);
+    g.update(.{ .interact = true }, area);
+    try expect(!g.script.active and g.current.action == .idle and g.hook == null);
+    g.traveler.gear_access = g.traveler.gear_access.unlock(.hookshot);
+    try expectEqual(Reach{ .hook_pole = 0 }, g.reachable(area).?);
+    g.update(.{ .interact = true }, area);
+    try expect(g.current.borrowed and g.current.hook_pole == 0);
+    try finish(&g, area);
+    try expect(calc.distXZ(g.pos, far) < 1.2);
+    try expectEqual(Reach.inspect_hook_pole, g.reachable(area).?);
+}
+
 test "Interact borrows an unequipped hookshot and puts it away afterwards" {
     var site = try Site.init();
     defer site.deinit();
@@ -147,7 +173,7 @@ test "Interact borrows an unequipped hookshot and puts it away afterwards" {
         g.update(.{}, area);
         if (g.pull() != null) {
             shown = true;
-            const rig = @import("art.zig").Actors.init(&g, area).rig;
+            const rig = @import("figure_pose.zig").heroRig(&g, area);
             try expect(rig.weapon == .hookshot and rig.weapon_opacity == 1 and rig.hook_opacity == 0);
         }
         if (g.current.action == .idle) break;
@@ -156,7 +182,7 @@ test "Interact borrows an unequipped hookshot and puts it away afterwards" {
     advance(&g, ticksOf(0.3), .{}, area);
     try expectEqual(@as(f32, 0), g.borrowed.weight);
     try expectEqual(loadout, g.traveler.loadout);
-    try expectEqual(@as(?hero_action.Weapon, .sword), @import("art.zig").Actors.init(&g, area).rig.weapon);
+    try expectEqual(@as(?hero_action.Weapon, .sword), @import("figure_pose.zig").heroRig(&g, area).weapon);
 }
 
 test "Interact fires a hookshot from the hand that already holds it" {
@@ -197,16 +223,15 @@ test "a post in front of one hand refuses the grapple only to that hand" {
     }
 }
 
-test "a pole reached without a hookshot gives the same thought every time and no action" {
+test "without a hookshot facing across the gap still lets you inspect a pole beside you" {
     var site = try Site.init();
     defer site.deinit();
-    var g = site.hero(v(-4, 0, -1), v(4.6, 0, 0), .{});
+    const near = site.area.hookPoles()[poleNear(site.area, -4.6, 0)].foot;
+    var g = site.hero(near.add(v(0.75, 0, 0)), v(4.6, 0, 0), .unarmed);
     defer g.deinit();
     g.restoreCharacter(.new_game);
-    g.pos = site.area.walkingPoint(v(-4, 0, -1));
-    g.face = calc.dirXZ(g.pos, v(4.6, 0, 0));
     try expect(!g.traveler.gear_access.allows(.hookshot));
-    try expect(g.reachable(site.area).? == .hook_pole);
+    try expectEqual(Reach.inspect_hook_pole, g.reachable(site.area).?);
     for (0..2) |_| {
         g.update(.{ .interact = true }, site.area);
         try expect(g.script.active and g.current.action == .idle and g.hook == null);
@@ -223,6 +248,7 @@ test "standing beside a pole gives the same thought from any side, with or witho
     const area = site.area;
     const pole = area.hookPoles()[poleNear(area, -4.6, 0)];
     for ([_]progression.Character{ .new_game, .{ .loadout = equipped } }) |character| {
+        var sides: usize = 0;
         for (0..8) |turn| {
             const out = calc.Rotation.of(std.math.tau * calc.number(turn) / 8).yaw(v(0, 0, 1));
             const from = area.walkingPoint(calc.offsetXZ(pole.foot, out, pole.half + arena.actor_radius + 0.15));
@@ -237,7 +263,9 @@ test "standing beside a pole gives the same thought from any side, with or witho
             g.update(.{ .interact = true }, area);
             try expect(g.script.active and g.current.action == .idle and g.hook == null);
             try std.testing.expectEqualStrings(hook_line, g.script.currentLine(&site.map.script).?.text.items());
+            sides += 1;
         }
+        try expect(sides >= 4);
     }
 }
 
@@ -263,7 +291,8 @@ test "darkness across the gap refuses the grapple until a fire burns beside the 
         g.pos = area.walkingPoint(from);
         g.face = calc.dirXZ(g.pos, far_foot);
         g.vision.setPhase(case.phase, null);
-        try expectEqual(if (case.line == null) Reach{ .hook_pole = far } else Reach.unlit_hook_pole, g.reachable(area).?);
+        const expected: Reach = if (case.line == null) .{ .hook_pole = far } else if (case.character.gear_access.allows(.hookshot)) .unlit_hook_pole else .inspect_hook_pole;
+        try expectEqual(expected, g.reachable(area).?);
         g.update(.{ .interact = true }, area);
         if (case.line) |line| {
             try expect(g.script.active and g.hook == null);
@@ -291,17 +320,23 @@ test "a pole offers no grapple when walking reaches it, when faced away or when 
     var taken = site.hero(v(-4, 0, -1), v(4.6, 0, 0), equipped);
     defer taken.deinit();
     const far = area.hookPoles()[poleNear(area, 4.6, 0)];
-    try expect(taken.reachable(area) != null);
+    try expect(taken.reachable(area).? == .hook_pole);
+    var spots = far.landings(taken.pos);
+    var blocked: usize = 0;
+    while (spots.next(area)) |spot| : (blocked += 1) taken.foes[blocked] = .spawn(.corruptor, spot);
+    try expect(blocked > 0);
+    if (taken.reachable(area)) |reach| try expect(reach != .hook_pole);
+    taken.clearFoes();
     taken.foes[0] = .spawn(.golem, area.walkingPoint(far.foot));
     const open = @import("interaction.zig").landingOpen;
     const landing = area.walkingPoint(far.foot.add(v(-0.6, 0, 0)));
-    try expect(!open(&taken.foes, landing));
+    try expect(!open(taken.foes, landing));
     taken.foes[0] = .spawn(.corruptor, landing);
     taken.foes[0].hp = 0;
     taken.foes[0].slain = 1;
-    try expect(!open(&taken.foes, landing));
+    try expect(!open(taken.foes, landing));
     taken.foes[0].slain = null;
-    try expect(open(&taken.foes, landing));
+    try expect(open(taken.foes, landing));
 }
 
 test "a pole on a ledge the hero cannot see from below offers no grapple" {
@@ -328,15 +363,60 @@ test "a hook stuns harder than a heavy strike, hurts less and returns" {
     g.face = v(0, 0, -1);
     g.update(.{ .attack = true, .aim = v(0, 0, -1) }, area);
     var returning = false;
+    var caught: f32 = 0;
     for (0..longest_grapple) |_| {
         g.update(.{}, area);
         if (g.hook) |*hook| returning = returning or hook.phase == .back;
+        if (returning and g.hook == null) caught = @max(caught, g.hookLoad().pull * g.hookRaise());
         if (g.current.action == .idle) break;
     }
     try expect(returning and g.hook == null);
+    try expect(caught > 0.6 and g.hookLoad().pull == 0);
     try expect(g.foes[0].hp < game_fixture.sturdy_hp and g.foes[0].hp > 0);
     try expect(g.foes[0].stun > 0 or g.foes[0].state == .stunned);
     try expect(calc.distXZ(g.pos, calc.zero) < 0.5);
+}
+
+test "a fired hook takes a full shield, follows it under tension and returns empty" {
+    const warrior = @import("skeleton_warrior.zig");
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game_fixture.loneFoe(.skeleton_warrior, 6, area);
+    defer g.deinit();
+    g.restoreCharacter(.{ .loadout = equipped });
+    g.pos = calc.zero;
+    g.face = v(0, 0, -1);
+    const f = &g.foes[0];
+    f.state = .chase;
+    f.face = g.face.negate();
+    try expectEqual(warrior.shield_hp, f.shield_hp);
+    g.update(.{ .attack = true, .aim = g.face }, area);
+    var latched: usize = 0;
+    var taut: f32 = 0;
+    var travel: f32 = 0;
+    var returning = false;
+    for (0..longest_grapple) |_| {
+        g.update(.{}, area);
+        if (g.hook) |*hook| switch (hook.phase) {
+            .snagged => |i| {
+                try expect(i == 0 and f.state == .stagger and f.shield_hp == 0);
+                try expect(f.sniped);
+                try expect(hook.flight.tip.distance(warrior.hookedCenter(f).?) < 0.001);
+                travel = @max(travel, hook.flight.tip.z - f.shield_origin.z);
+                taut = @max(taut, g.hookLoad().pull);
+                latched += 1;
+            },
+            .out => try expect(f.shield_hp == warrior.shield_hp),
+            .back => returning = true,
+            .pulling, .reeling => return error.UnexpectedGrapple,
+        };
+        if (g.current.action == .idle and g.hook == null) break;
+    }
+    try expect(latched > 12 and travel > 0.6 and taut > 0.95);
+    try expect(returning and g.hook == null and f.hp == f.max_hp);
+    try expect(!warrior.available(f, .push, 1) and warrior.available(f, .smash, 3));
+    g.landWeaponHit(0, hero_action.hook_shot.hit, 6, f.ownBody(), g.face, .heavy_hit, area);
+    try expectEqual(f.max_hp - 6, f.hp);
 }
 
 test "a hook that meets nothing turns back at its reach and leaves the hero in place" {

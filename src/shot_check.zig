@@ -200,7 +200,9 @@ pub const PreviewProbe = struct {
     pub fn hash(p: PreviewProbe, looks: Looks) !u64 {
         var draft = looks;
         if (p.model == .great_twinned_toad) draft.generators.great_twinned_toad.pose = .lash;
-        try p.viewer.drawAt(p.model, p.part, p.orbit, draft, false, 1.5);
+        var orbit = p.orbit;
+        if (p.model == .fungal_devourer) orbit.yaw = std.math.pi / 2.0;
+        try p.viewer.drawAt(p.model, p.part, orbit, draft, false, 1.5);
         return screenHash();
     }
 };
@@ -260,7 +262,7 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             .twinned_centipede => v(2.3, 0, -1.2),
             .mother_lantern => v(3.2, 0, -2),
             .larva => v(1.4, 0, -0.8),
-            .skeleton_warrior, .regal_slime, .spine_spitter, .sporeling, .fire_imp, .mimic, .fungal_oaf, .fungal_ravager, .fungal_shambler => v(1.75, 0, -1),
+            .skeleton_warrior, .regal_slime, .spine_spitter, .sporeling, .fire_imp, .mimic, .fungal_oaf, .fungal_ravager, .fungal_shambler, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => v(1.75, 0, -1),
             .slime_half, .slime_quarter, .great_twinned_toad, .quayside_scavenger => unreachable,
         } else null;
         if (solo) |offset| {
@@ -272,11 +274,11 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             g.foes[try fixtureSpawn(.pib, area)].pos = v(g.pos.x - 1.5, 0, g.pos.z - 1);
         }
         if (model == .bird) {
-            g.birds = .{};
+            g.birds.clear();
             try g.birds.append(bird_model.Bird.spawn(.{ .kind = .bird, .x = g.pos.x + 1, .z = g.pos.z + 1 }, .{}));
         }
         if (model == .rat) {
-            g.rats = .{};
+            g.rats.clear();
             try g.rats.append(rat_model.Rat.spawn(.{ .kind = .rat, .x = g.pos.x + 1, .z = g.pos.z + 1, .scale = 2 }, .{}));
         }
         if (model == .bloat) {
@@ -297,8 +299,8 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             });
         }
         if (model == .fungal_devourer) {
-            g.foes[0].face = v(0, 0, 1);
-            g.foes[0].windUpMove(@import("fungal_devourer.zig").Move, .inhale);
+            g.foes[0].face = v(1, 0, 0);
+            g.foes[0].windUpMove(@import("fungal_devourer.zig").Move, .headbutt);
             g.foes[0].setWindupProgress(0.6);
         }
         if (model == .fungal_warden) {
@@ -366,7 +368,7 @@ fn scenerySource(model: wardrobe.Model) ?ScenerySource {
     return switch (model) {
         .great_twinned_toad => .toad,
         .quayside_scavenger => .{ .synthetic = .quayside_scavenger },
-        inline .bush, .arch, .pier, .wall, .gate, .standing_torch, .frost_bowl, .huddled_corpse, .lying_corpse, .pointing_corpse, .huddled_skeleton, .lying_skeleton, .pointing_skeleton => |m| .{ .synthetic = @field(placement.Kind, @tagName(m)) },
+        inline .bush, .arch, .pier, .wall, .gate, .standing_torch, .frost_bowl, .smoldering_campfire, .huddled_corpse, .lying_corpse, .pointing_corpse, .huddled_skeleton, .lying_skeleton, .pointing_skeleton, .small_snag, .large_tombstone, .small_tombstone, .crumbled_tombstone, .broken_wagon, .candles, .melting_candles, .candelabra, .ritual_stand => |m| .{ .synthetic = @field(placement.Kind, @tagName(m)) },
         .stalagmite, .rock_shelf, .crystal_growth, .floor_crystals, .wall_crystals => .{ .fixture = map_bundle.lava_fixture },
         .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge => .{ .fixture = map_bundle.formation_fixture },
         .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .bedroll => .{ .fixture = map_bundle.camp_fixture },
@@ -492,13 +494,14 @@ pub fn reflectionPond(kind: arena.terrain.WaterKind, basin: Basin) !world.World 
     errdefer map.deinit();
     const terrain = arena.terrain;
     terrain.paint(&map, -4, 4, -3, 3, -1);
-    for (&map.terrain.levels, &map.terrain.water) |*level, *water| {
-        if (level.* != -1) continue;
+    var painted = map.cells();
+    while (painted.next()) |c| {
+        if (map.terrain.levels.at(c) != -1) continue;
         switch (basin) {
-            .pond => water.* = kind.store(0),
+            .pond => map.terrain.water.put(c, kind.store(0)),
             .puddle => {
-                level.* = 0;
-                water.* = kind.storeShallow();
+                map.terrain.levels.put(c, 0);
+                map.terrain.water.put(c, kind.storeShallow());
             },
         }
     }
@@ -549,7 +552,7 @@ pub fn checkLavaTargets(renderer: *lighting.Renderer, area: *arena.Arena) !void 
     if (renderer.backdrop == null or renderer.water_mirror != null) return error.MissingLavaBackdrop;
     rl.beginMode3D(camera);
     defer rl.endMode3D();
-    const visible = @import("ground_art.zig").waterInView(area.groundMap(), .{ .ortho = .init(render_target.activeViewProjection()) });
+    const visible = renderer.water.inView(.{ .ortho = .init(render_target.activeViewProjection()) });
     if (visible.levels.count() < 2 or visible.reflective.count() != 0) return error.MissingLavaPlanes;
 }
 
@@ -819,7 +822,7 @@ pub fn checkTerrainRim(renderer: *lighting.Renderer, area: *arena.Arena) !void {
     var map = world.World{ .floor_w = 24, .floor_d = 24, .start = .{ .z = -10 } };
     defer map.deinit();
     terrain.paint(&map, -12, 12, edge, 12, 1);
-    @memset(&map.terrain.relief, .smooth);
+    map.fill(.relief, .smooth);
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);

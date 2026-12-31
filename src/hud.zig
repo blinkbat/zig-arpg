@@ -147,6 +147,24 @@ pub fn borderedPanel(r: rl.Rectangle, fill: rl.Color) void {
     panel(r, fill);
     panelBorder(r, fill.a);
 }
+pub const Dialog = struct {
+    pub const inset = 28;
+
+    pub fn frame(over: rl.Rectangle, size: rl.Vector2) rl.Rectangle {
+        return .init(over.x + (over.width - size.x) / 2, over.y + (over.height - size.y) / 2, size.x, size.y);
+    }
+
+    pub fn choice(box: rl.Rectangle, y: f32, height: f32, comptime E: type, value: E) rl.Rectangle {
+        const count = comptime calc.number(std.enums.values(E).len);
+        const wide = (box.width - (count + 1) * inset) / count;
+        return .init(box.x + inset + (wide + inset) * calc.number(@intFromEnum(value)), box.y + y, wide, height);
+    }
+
+    pub fn draw(over: rl.Rectangle, box: rl.Rectangle, shown: f32) void {
+        rl.drawRectangleRec(over, rl.Color.black.fade(0.55 * shown));
+        borderedPanel(box, art.faded(ink, shown));
+    }
+};
 pub fn trackFraction(track: rl.Rectangle, x: f32) f32 {
     return calc.ramp(x, track.x, track.x + track.width);
 }

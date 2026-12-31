@@ -166,13 +166,13 @@ vec3 dyedMaterial(vec3 base, vec4 patternUV, int part, int material, vec2 sample
     vec3 ink = vec3(inkNeutral);
     if (settings[material_variance] > 0.0) {
         int pattern = int(settings[material_pattern] + 0.5);
-        float scale = partDye[part].a * exp2(-2.0 * settings[material_size]);
+        float scale = partDye(part).a * exp2(-2.0 * settings[material_size]);
         vec3 stain = filteredInk(patternUV * scale, pattern, settings[material_smoothness]);
         ink = mix(ink, stain, inkVariance * settings[material_variance]);
     }
     if (part >= heroParts) ink /= inkNeutral;
     vec3 dye = partVaried(part) ? plantDye(material, sampleUV) : materialTexel(material, dyeRow).xyz;
-    vec4 dyed = vec4(base * (255.0 / partDye[part].rgb) * dye * ink, 1.0);
+    vec4 dyed = vec4(base * (255.0 / partDye(part).rgb) * dye * ink, 1.0);
     return max(vec3(0), vec3(dot(materialTexel(material, gradeRow), dyed), dot(materialTexel(material, gradeRow + 1), dyed),
                              dot(materialTexel(material, gradeRow + 2), dyed)));
 }
@@ -240,7 +240,7 @@ vec3 groundCover(int cover, vec4 patternUV) {
     vec2 world = patternUV.xy;
     int part = coverParts[cover];
     float shade = 0.72 * smoothNoise(world * 0.56) + 0.28 * smoothNoise(world * 1.7);
-    vec3 tone = partDye[part].rgb / 255.0 * mix(0.87, 1.13, shade) * tuftShade(world, coverTufts[cover]);
+    vec3 tone = partDye(part).rgb / 255.0 * mix(0.87, 1.13, shade) * tuftShade(world, coverTufts[cover]);
     if (cover == cover_fungal_dirt || cover == cover_dark_fungal_dirt)
         tone = fungalSoil(tone, patternUV, shade);
     return dyedMaterial(tone, patternUV, part, part, vec2(0));

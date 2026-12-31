@@ -43,7 +43,7 @@ const Yard = struct {
         y.g.current = .{};
         y.g.guard = false;
         y.g.traveler.hp = hero.max_hp;
-        y.g.traveler.stamina = 100;
+        y.g.traveler.stamina = hero.max_stamina;
         f.windUp(foes.toadIndex(move));
         return f;
     }
@@ -513,7 +513,7 @@ test "Toad kicks once per fall on either flank, leaving both ends safe and spari
         g.feel.flash = 0;
         while (f.state == .recover) g.advanceFoe(f, y.area);
         try expect(g.traveler.hp == @as(u16, if (crushed) hero.max_hp - foes.toad_blows.get(.topple).damage else hero.max_hp));
-        if (!crushed) try expect(g.traveler.stamina < 100);
+        if (!crushed) try expect(g.traveler.stamina < hero.max_stamina);
     }
 }
 
@@ -599,20 +599,21 @@ test "Toad fly damage falls with the visible swarm at distance and at the end of
     try y.open();
     defer y.close();
     const g = &y.g;
-    const Sample = struct { distance: f32, pulse: f32, damage: u16 };
+    const full: f32 = @floatFromInt(foes.toad_blows.get(.flies).damage);
+    const Sample = struct { distance: f32, pulse: f32, share: f32 };
     for ([_]Sample{
-        .{ .distance = 8, .pulse = 14, .damage = 50 },
-        .{ .distance = 9.8, .pulse = 14, .damage = 25 },
-        .{ .distance = 10.8, .pulse = 14, .damage = 0 },
-        .{ .distance = 5.7, .pulse = 24, .damage = 18 },
-        .{ .distance = 5.7, .pulse = 25, .damage = 0 },
+        .{ .distance = 8, .pulse = 14, .share = 1 },
+        .{ .distance = 9.8, .pulse = 14, .share = 0.5 },
+        .{ .distance = 10.8, .pulse = 14, .share = 0 },
+        .{ .distance = 5.7, .pulse = 24, .share = 0.36 },
+        .{ .distance = 5.7, .pulse = 25, .share = 0 },
     }) |sample| {
         const f = y.begin(.flies, sample.distance);
         f.setWindupProgress(sample.pulse / toad.Swarm.pulses - sim_time.tick * 0.5 / f.attack().tell);
         g.advanceFoe(f, y.area);
         const density = toad.Swarm.density(f.attackProgress(), sample.distance);
-        try expect(density > 0 and (density <= 0.2) == (sample.damage == 0));
-        try std.testing.expectEqual(sample.damage, hero.max_hp - g.traveler.hp);
+        try expect(density > 0 and (density <= 0.2) == (sample.share == 0));
+        try std.testing.expectApproxEqAbs(sample.share * full, @as(f32, @floatFromInt(hero.max_hp - g.traveler.hp)), 0.01 * full);
     }
     try expect(toad.Swarm.density(1, 8) == 0);
     try expect(toad.Swarm.density(0.5, toad.Swarm.range) == 0);
@@ -771,7 +772,7 @@ test "Toad sits above both shallows without lifting his collision or shortening 
     var cells = terrain.Window.around(0, 0, 3, 3).cells();
     while (cells.next()) |c| {
         const kind: terrain.WaterKind = if (terrain.center(c)[0] < 0) .clear else .murkwater;
-        map.terrain.water[c] = kind.storeShallow();
+        map.terrain.water.put(c, kind.storeShallow());
     }
     const area = try fixture.loadedArena(&map);
     defer area.destroy();
@@ -789,7 +790,8 @@ test "Toad sits above both shallows without lifting his collision or shortening 
             f.setWindupProgress(t);
             const height = toad.leapHeight(t);
             f.pos = bed.add(v(0, height, 0));
-            const actors = @import("art.zig").Actors.init(&g, area);
+            var actors = @import("art.zig").Actors.init(&g, area);
+            defer actors.deinit();
             const pose = actors.foes[0].?.pose.great_twinned_toad;
             try std.testing.expectApproxEqAbs(height, pose.pos.y, 0.0001);
             try std.testing.expectApproxEqAbs(height + bed.y, f.pos.y, 0.0001);

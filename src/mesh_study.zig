@@ -3,15 +3,19 @@ const rl = @import("raylib");
 const calc = @import("calc.zig");
 const capture = @import("capture.zig");
 const paper = @import("paper.zig");
+const camera = @import("play_camera.zig");
 const V = rl.Vector3;
 
-const height = 360;
 const columns = 6;
 const cells = columns * 5;
+pub const pixels_per_unit = @import("hud.zig").View.reference_h / camera.height;
 
 pub fn Study(comptime folder: []const u8, comptime width: usize) type {
-    const camera = @import("play_camera.zig");
-    const View = Sheet(width);
+    return SizedStudy(folder, width, 360);
+}
+
+pub fn SizedStudy(comptime folder: []const u8, comptime width: usize, comptime height: usize) type {
+    const View = Sheet(width, height);
     return struct {
         const Self = @This();
 
@@ -22,7 +26,7 @@ pub fn Study(comptime folder: []const u8, comptime width: usize) type {
             if (!std.process.hasEnvVarConstant(flag)) return null;
             try capture.prepareFolder(folder);
             return .{
-                .play = View.init(.init(-camera.offset.z, camera.offset.y, 0), center, 720 / camera.height),
+                .play = View.init(.init(-camera.offset.z, camera.offset.y, 0), center, pixels_per_unit),
                 .side = View.init(.init(-1, 0, 0), center, 54),
             };
         }
@@ -32,6 +36,11 @@ pub fn Study(comptime folder: []const u8, comptime width: usize) type {
             s.side.deinit();
         }
 
+        pub fn frame(s: *Self, center: V) void {
+            s.play.center = center;
+            s.side.center = center;
+        }
+
         pub fn add(s: *Self, meshes: []const *const paper.Mesh, last: bool) !void {
             try s.play.add(meshes, folder ++ "/play", last);
             try s.side.add(meshes, folder ++ "/side", last);
@@ -39,7 +48,7 @@ pub fn Study(comptime folder: []const u8, comptime width: usize) type {
     };
 }
 
-fn Sheet(comptime width: usize) type {
+fn Sheet(comptime width: usize, comptime height: usize) type {
     return struct {
         const Self = @This();
 
@@ -49,13 +58,13 @@ fn Sheet(comptime width: usize) type {
         center: V,
         count: usize = 0,
 
-        fn init(eye: V, center: V, pixels_per_unit: f32) Self {
+        fn init(eye: V, center: V, zoom: f32) Self {
             const z = eye.normalize();
             const x = V.init(0, 1, 0).crossProduct(z).normalize();
             const axes = paper.Frame{ .origin = calc.zero, .x = x, .y = x.crossProduct(z), .z = z };
             return .{
                 .sheet = capture.Sheet.init(cells, columns, width, height),
-                .view = axes.scaled(pixels_per_unit),
+                .view = axes.scaled(zoom),
                 .center = center,
             };
         }
@@ -73,6 +82,7 @@ fn Sheet(comptime width: usize) type {
             @memset(&s.depth, -std.math.inf(f32));
             for (meshes) |mesh| {
                 if (mesh.out_of_memory) return error.OutOfMemory;
+                if (mesh.vertices.items.len == 0) continue;
                 var triangles = std.mem.window(paper.Vertex, mesh.vertices.items, 3, 3);
                 while (triangles.next()) |tri| s.triangle(x, y, tri[0..3]);
             }

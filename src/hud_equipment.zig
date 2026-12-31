@@ -50,7 +50,7 @@ pub fn equipment(g: *const sim.Game, h: f32) void {
             const item = held.item orelse continue;
             const mark = equipmentIcon(item) orelse continue;
             art.icon(mark, r.x + r.width / 2, r.y + r.height / 2, equipment_icon_size, held.opacity);
-            if (item == .bow) {
+            if (item.isBow()) {
                 const accent = rl.colorLerp(if (g.traveler.arrows == 0) hud.dim else hud.ivory, hud.worse, calc.ramp(g.feel.dry_bow, 0, sim.stamina_flash_time));
                 slotCount(r, g.traveler.arrows, accent, held.opacity);
             }

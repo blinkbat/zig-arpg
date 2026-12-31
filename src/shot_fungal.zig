@@ -18,7 +18,6 @@ const sim = @import("game.zig");
 const sim_time = @import("sim_time.zig");
 const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");
-const Input = @import("hero_action.zig").Input;
 
 const V = rl.Vector3;
 const v = V.init;
@@ -223,9 +222,10 @@ pub fn captureEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
         }
         last = try map.add(p);
     }
+    defer shot_scene.reloadFixture(renderer, area);
     var session = @import("editor_session.zig").Session.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&map, map_bundle.fungal_fixture, renderer, looks, area, false);
+    try session.enterFixture(&map, map_bundle.fungal_fixture, renderer, looks, area);
     session.editor.select(last, false);
     session.editor.focus();
     session.editor.orbit.target = v(0, 2, -3);
@@ -262,8 +262,6 @@ const clips = [_]Clip{
     .{ .name = "death", .seconds = 9.6, .hero = v(2.6, 0, 0.2), .act = .die },
 };
 
-const frame_ticks = 4;
-
 pub fn film(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena, wanted: ?[]const u8) !void {
     try capture_image.prepare();
     const name = wanted orelse {
@@ -290,10 +288,10 @@ fn shoot(s: *Stage, clip: Clip) !void {
     var calm: f32 = 0;
     for (0..sim_time.ticksOf(clip.seconds)) |i| {
         const now = @as(f32, @floatFromInt(i)) * sim_time.tick;
-        if (i % frame_ticks == 0) {
+        if (shot_scene.clipFrame(i)) |frame| {
             const camera = if (clip.act == .model) orbit(f.pos, now / clip.seconds) else cameraFor(&s.g);
             var file: [64]u8 = undefined;
-            try shot_scene.saveSceneAt(s.renderer, &s.g, camera, vision.noon, now, s.looks, s.area, try std.fmt.bufPrint(&file, "clip-{s}-{d:0>4}.qoi", .{ clip.name, i / frame_ticks }));
+            try shot_scene.saveSceneAt(s.renderer, &s.g, camera, vision.noon, now, s.looks, s.area, try std.fmt.bufPrint(&file, "clip-{s}-{d:0>4}.qoi", .{ clip.name, frame }));
         }
         if (clip.act == .model) {
             f.fungal_motion.?.follow(f);

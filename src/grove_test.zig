@@ -31,7 +31,6 @@ const Builder = grove.Builder;
 const specimenTree = grove.specimenTree;
 const localBatch = grove.localBatch;
 const Specimen = grove.Specimen;
-const BatchSet = grove.BatchSet;
 const anchor_blend = grove.anchor_blend;
 const castsShadow = grove.castsShadow;
 const Limb = trunk_mesh.Limb;
@@ -86,97 +85,6 @@ test "relief widens camera views but not lamp views" {
     try std.testing.expect(!lamp.seesRaised(v(0, 0, -10 - 0.5 * lift), 0));
 }
 
-test "a fixture-only bake keeps all geometry and a tree edit replaces only the tree batch" {
-    var w = World{};
-    defer w.deinit();
-    const tree = try w.add(.{ .kind = .tree, .x = -3, .z = 0 });
-    const chest = try w.add(.{ .kind = .chest, .x = 3, .z = 0 });
-    var before = try Mesh.generate(&w, .{}, &.{});
-    defer before.deinit();
-    var after = try Mesh.snapshot(&w, .{}, &.{});
-    defer after.deinit();
-    after.world.get(chest).?.x += 1;
-    const replacements = before.changedBatches(&after);
-    try std.testing.expectEqual(BatchSet.initEmpty(), replacements);
-
-    var live = std.AutoHashMap(u32, void).init(std.testing.allocator);
-    defer live.deinit();
-    try live.put(tree, {});
-    before.hide(&live);
-    const items = before.trees.items.ptr;
-    after.retainBatches(&before, replacements);
-    try std.testing.expectEqual(items, after.trees.items.ptr);
-    try std.testing.expect(after.trees.items[0].hidden);
-    live.clearRetainingCapacity();
-    after.hide(&live);
-    try std.testing.expect(!after.trees.items[0].hidden);
-
-    after.world.get(tree).?.seed += 1;
-    try std.testing.expectEqual(BatchSet.initOne(.trees), before.changedBatches(&after));
-    after.world.terrain.levels[0] = 1;
-    try std.testing.expectEqual(BatchSet.initFull(), before.changedBatches(&after));
-}
-
-test "a playable map rebuild keeps the equivalent world bake" {
-    var w = World{};
-    defer w.deinit();
-    _ = try w.add(.{ .kind = .grass, .x = 1, .z = 0 });
-    var mesh = try Mesh.generate(&w, .{}, &.{});
-    defer mesh.deinit();
-    mesh.ground_matches_world = true;
-    const items = mesh.grass.items.ptr;
-    try std.testing.expect(mesh.grass.items.len != 0);
-    const ground = try groundOf(&w);
-    defer gpa.destroy(ground);
-    try mesh.rebuildWithRecipes(&w, .{}, &.{}, ground);
-    try std.testing.expectEqual(items, mesh.grass.items.ptr);
-    try std.testing.expectEqual(ground.serial, mesh.ground_serial);
-
-    var next = try Mesh.snapshot(&w, .{}, &.{});
-    defer next.deinit();
-    next.world.terrain.levels[0] = 1;
-    try std.testing.expect(!mesh.canReuseWorldBake(&next));
-    next.world.terrain.levels[0] = 0;
-    mesh.grass.items[0].hidden = true;
-    try std.testing.expect(!mesh.canReuseWorldBake(&next));
-    mesh.grass.items[0].hidden = false;
-    try std.testing.expect(mesh.canReuseWorldBake(&next));
-    mesh.adoptTerrain(&w);
-    try std.testing.expect(!mesh.canReuseWorldBake(&next));
-}
-
-test "repainting a ladder before moving grass only replaces the grass batch" {
-    var w = World{};
-    defer w.deinit();
-    const ladder = try w.add(.{ .kind = .ladder, .x = 3, .z = 0 });
-    const grass = try w.add(.{ .kind = .grass, .x = 1, .z = 0 });
-    var before = try Mesh.snapshot(&w, .{}, &.{});
-    defer before.deinit();
-    var after = try Mesh.snapshot(&w, .{}, &.{});
-    defer after.deinit();
-    const p = after.world.get(ladder).?;
-    p.tailoring.at(.ladder_wood).set.insert(.red);
-    after.world.get(grass).?.x += 1;
-    try std.testing.expectEqual(BatchSet.initOne(.grass), before.changedBatches(&after));
-    p.x += 1;
-    try std.testing.expectEqual(BatchSet.initFull(), before.changedBatches(&after));
-}
-
-test "moving a cliff attachment can invalidate every scenery footing" {
-    var w = world_file.World{};
-    defer w.deinit();
-    const door = try w.add(.{ .kind = .cave, .x = 0.125, .z = -0.25 });
-    var before = try Mesh.snapshot(&w, .{}, &.{});
-    defer before.deinit();
-    var after = try Mesh.snapshot(&w, .{}, &.{});
-    defer after.deinit();
-    const p = after.world.get(door).?;
-    p.seed += 1;
-    try std.testing.expectEqual(BatchSet.initEmpty(), before.changedBatches(&after));
-    p.x += 0.5;
-    try std.testing.expectEqual(BatchSet.initFull(), before.changedBatches(&after));
-}
-
 test "the rim search finds the same nearest edge as reading every rim point" {
     var prng = Random.DefaultPrng.init(7);
     const r = prng.random();
@@ -215,7 +123,7 @@ test "floating debris seats at its draft and shares its baked and live transform
     var map = try map_bundle.loadBundled(map_bundle.wreck_fixture);
     defer map.deinit();
     const ground = try groundOf(&map);
-    defer gpa.destroy(ground);
+    defer ground.destroy();
     var mesh = try Mesh.snapshot(&map, .{}, &.{});
     defer mesh.deinit();
     try mesh.generateOn(ground);
@@ -252,7 +160,7 @@ test "floating debris seats at its draft and shares its baked and live transform
 
     var drained = try map.clone();
     defer drained.deinit();
-    @memset(&drained.terrain.water, terrain.dry);
+    drained.fill(.water, terrain.dry);
     ground.buildSurface(&drained);
     try mesh.generateOn(ground);
     for (mesh.floating.vertices) |vertex| try testing.expectEqual(@as(f32, 0), vertex.anchor[2]);
@@ -263,7 +171,7 @@ test "floating debris seats at its draft and shares its baked and live transform
         try testing.expectEqual(v(0, 0, 0), floatingAnchor(p, ground.seat(p), ground));
     }
 
-    @memset(&drained.terrain.levels, 3);
+    drained.fill(.levels, 3);
     ground.buildSurface(&drained);
     var raised = map.at(mesh.floating.items[0].id).?;
     raised.lift = 1;
@@ -356,11 +264,10 @@ test "every tree and snag has geometry around its trunk and every tuft stands wh
     specimen.z = -3;
     _ = try w.add(.{ .kind = .tree, .x = 7, .z = -3, .scale = specimen.scale, .seed = specimen.seed });
     const ground = try groundOf(&w);
-    defer gpa.destroy(ground);
+    defer ground.destroy();
     var mesh = try Mesh.snapshot(&w, recipes, &.{});
     defer mesh.deinit();
     try mesh.generateOn(ground);
-    try std.testing.expect(!try mesh.apply(recipes, ground));
     const preview = try Specimen.init(.tree, recipes);
     defer preview.deinit();
     try std.testing.expectEqual(preview.vertices.len, mesh.trees.items[mesh.trees.items.len - 1].count);
@@ -436,20 +343,20 @@ test "a styled tree grows, bakes and stands exactly as the shared recipe with it
 test "a footing changes only when the departure mask in its window changes" {
     var w = World{};
     const ground = try groundOf(&w);
-    defer gpa.destroy(ground);
+    defer ground.destroy();
     const win = terrain.Window.around(0, 0, 4, 4);
     const flat = footingSig(ground, win, 0);
-    w.terrain.levels[terrain.cellAt(8, 0).?] = 1;
+    w.terrain.levels.put(terrain.cellAt(8, 0).?, 1);
     ground.build(&w);
     try std.testing.expectEqual(flat, footingSig(ground, win, 0));
 
     const first = terrain.index(win.i0, win.j0);
-    w.terrain.levels[first] = -1;
+    w.terrain.levels.put(first, -1);
     ground.build(&w);
     const low = footingSig(ground, win, 0);
     try std.testing.expect(low != flat);
-    w.terrain.levels[first] = 0;
-    w.terrain.levels[terrain.index(win.i1, win.j1)] = 1;
+    w.terrain.levels.put(first, 0);
+    w.terrain.levels.put(terrain.index(win.i1, win.j1), 1);
     ground.build(&w);
     const high = footingSig(ground, win, 0);
     try std.testing.expect(high != flat and high != low);
@@ -459,8 +366,8 @@ test "footing change bounds include old off-floor terrain and fall back when the
     var w = World{ .floor_w = 12, .floor_d = 12 };
     const hill = terrain.cellAt(1.25, 0.25).?;
     const outside = terrain.cellAt(8.25, 0.25).?;
-    w.terrain.levels[hill] = 2;
-    w.terrain.levels[outside] = 1;
+    w.terrain.levels.put(hill, 2);
+    w.terrain.levels.put(outside, 1);
     const previous = try groundOf(&w);
     defer gpa.destroy(previous);
     const current = try groundOf(&w);
@@ -468,22 +375,22 @@ test "footing change bounds include old off-floor terrain and fall back when the
     const budget = terrain.side * terrain.side;
     try std.testing.expect(current.footingChanges(previous, budget).?.isEmpty());
 
-    w.terrain.levels[outside] = 0;
+    w.terrain.levels.put(outside, 0);
     current.build(&w);
     const at = terrain.Window.around(8.25, 0.25, 0, 0);
     try std.testing.expectEqual(at, current.footingChanges(previous, budget).?);
     try std.testing.expect(current.footingChanges(previous, 0) == null);
 
-    w.terrain.levels[hill] = 0;
+    w.terrain.levels.put(hill, 0);
     current.build(&w);
     try std.testing.expect(current.footingChanges(previous, budget) == null);
 }
 
 test "a fog anchor saturates at the near and far cliff margins" {
     var w = World{};
-    w.terrain.levels[terrain.cellAt(0.25, 0.25).?] = 1;
+    w.terrain.levels.put(terrain.cellAt(0.25, 0.25).?, 1);
     const ground = try groundOf(&w);
-    defer gpa.destroy(ground);
+    defer ground.destroy();
     const reach = anchor_margin + anchor_blend;
     var rim = std.ArrayListUnmanaged([2]f32){};
     defer rim.deinit(gpa);
@@ -500,7 +407,7 @@ test "plants that reach other ground levels take their whole fog from their foot
     var mesh = try Mesh.generate(&cliffs, .{}, &.{});
     defer mesh.deinit();
     const ground = try groundOf(&cliffs);
-    defer gpa.destroy(ground);
+    defer ground.destroy();
     var index: usize = 0;
     for (cliffs.placements.items) |p| {
         if (!p.kind.trunked()) continue;
@@ -559,7 +466,7 @@ test "a collapsing boulder and its fissures stay inside their moving bounds" {
     var mesh = try Mesh.generate(&map, .{}, &.{});
     defer mesh.deinit();
     const ground = try groundOf(&map);
-    defer gpa.destroy(ground);
+    defer ground.destroy();
     var rock = arena.DropBoulder.of(map.placements.items[0], ground, null);
     try std.testing.expectEqual(.cracked, rock.crack(.{}));
     try std.testing.expectEqual(.broke, rock.crack(.{}));
@@ -606,7 +513,7 @@ test "live object matrices reproduce baked vertices and pin each tree ring to it
         defer local.deinit();
         try std.testing.expectEqual(local.vertices.len, batch.vertices.len);
         const ground = try groundOf(&w);
-        defer gpa.destroy(ground);
+        defer ground.destroy();
         const matrices = liveMatrices(p, ground, recipes, local.items);
         var worst: f32 = 0;
         var end: usize = 0;

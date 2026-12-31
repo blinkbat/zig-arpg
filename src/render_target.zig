@@ -177,6 +177,7 @@ pub fn Locations(comptime E: type) type {
             const kind: rl.ShaderUniformDataType = switch (T) {
                 f32 => .float,
                 i32 => .int,
+                [2]i32 => .ivec2,
                 rl.Vector2 => .vec2,
                 rl.Vector3 => .vec3,
                 rl.Vector4 => .vec4,

@@ -2,11 +2,15 @@ const std = @import("std");
 const hero_action = @import("hero_action.zig");
 const progression = @import("progression.zig");
 const consumables = @import("consumables.zig");
+const ailments = @import("ailments.zig");
+const vision = @import("vision.zig");
 const Item = @import("map_items.zig").Item;
 const print = std.fmt.comptimePrint;
 const BeltItem = consumables.BeltItem;
 const Consumable = consumables.Consumable;
 const Lines = []const [:0]const u8;
+
+pub const moth_light = print("{d} to {d}", .{ vision.lantern_radius, vision.moth_radius });
 
 pub fn lines(item: Item) Lines {
     @setEvalBranchQuota(100_000);
@@ -38,11 +42,33 @@ fn described(comptime item: Item) Lines {
     };
 }
 
+pub fn utility(weapon: progression.Item) Lines {
+    return switch (weapon) {
+        .barbed_hookshot => comptime &.{ buildup("bleed") ++ " on hit", ailment("Bleed", .bleed) },
+        .flame_bow => comptime &.{ print("+{d} fire damage, ", .{hero_action.flame_damage}) ++ buildup("burn"), ailment("Burn", .burning) },
+        .black_widow => comptime &.{ buildup("poison") ++ " on hit", ailment("Poison", .poison) },
+        .mirror_shield => &.{"Parry to reflect direct shots"},
+        .moth_lantern => comptime &.{print("+{d} lightning to attacks and spells", .{hero_action.moth_damage})},
+        else => &.{},
+    };
+}
+
+fn buildup(comptime name: []const u8) [:0]const u8 {
+    return print("{d}% {s} buildup", .{ @round(ailments.hit_buildup * 100), name });
+}
+
+fn ailment(comptime name: []const u8, comptime kind: ailments.WeaponAilments.Kind) [:0]const u8 {
+    const effect_of = kind.effect();
+    return print("{s}: {d} damage over {d} s", .{ name, effect_of.per_second * effect_of.duration, effect_of.duration });
+}
+
 fn weaponLines(comptime weapon: progression.Item) Lines {
+    const notes = utility(weapon);
+    if (weapon == .moth_lantern) return @as(Lines, &.{ "Left hand only", "Light radius " ++ moth_light }) ++ notes;
     const grip = if (weapon.twoHanded()) "Two-handed" else "One-handed";
-    const attack = weapon.attack() orelse return &.{ grip, "Guards and parries" };
+    const attack = weapon.attack() orelse return @as(Lines, &.{ grip, "Guards and parries" }) ++ notes;
     const scaling: Lines = &.{print("{s}, scales with {s}", .{ grip, attack.scaling.name() })};
-    return scaling ++ switch (attack.kind) {
+    return scaling ++ (switch (attack.kind) {
         .melee => strikes(weapon, attack, .{ "Light", "Heavy" }),
         .bow => strikes(weapon, attack, .{ "Quick", "Charged" }),
         .hook => strikes(weapon, attack, .{"Hook"}),
@@ -53,7 +79,7 @@ fn weaponLines(comptime weapon: progression.Item) Lines {
             }
             break :spells each;
         },
-    };
+    }) ++ notes;
 }
 
 fn strikes(comptime weapon: progression.Item, comptime attack: progression.Item.Attack, comptime names: anytype) Lines {
@@ -74,10 +100,28 @@ test "every item has a fact, and every piece of gear with a stat gives its numbe
     for (std.enums.values(Item)) |item| {
         const facts = lines(item);
         try std.testing.expect(facts.len > 0);
-        if (item == .arrows or item == .buckler or item == .murkberry) continue;
+        if (item == .arrows or item == .buckler or item == .mirror_shield or item == .murkberry) continue;
         var numbered = false;
         for (facts) |fact| numbered = numbered or std.mem.indexOfAny(u8, fact, "0123456789") != null;
         try std.testing.expect(numbered);
+    }
+}
+
+test "a weapon's stated ailment damage is what the ailment deals" {
+    for ([_]struct { progression.Item, ailments.WeaponAilments.Kind }{
+        .{ .barbed_hookshot, .bleed },
+        .{ .flame_bow, .burning },
+        .{ .black_widow, .poison },
+    }) |entry| {
+        const weapon, const kind = entry;
+        var status = ailments.TimedAilment{};
+        status.start(kind.effect());
+        var dealt: u32 = 0;
+        while (status.active()) dealt += status.advance();
+        var buf: [64]u8 = undefined;
+        const wanted = try std.fmt.bufPrint(&buf, ": {d} damage over {d} s", .{ dealt, kind.effect().duration });
+        const notes = utility(weapon);
+        try std.testing.expect(std.mem.endsWith(u8, notes[notes.len - 1], wanted));
     }
 }
 

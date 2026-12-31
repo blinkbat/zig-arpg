@@ -10,7 +10,6 @@ const hookshot = @import("hookshot.zig");
 const loot = @import("loot.zig");
 const crystalline_bud = @import("crystalline_bud.zig");
 
-const foe_slots = @import("foe_kind.zig").slots;
 const Foe = @import("foe.zig").Foe;
 const V = rl.Vector3;
 const v = V.init;
@@ -31,10 +30,11 @@ pub const View = struct {
     chests: []const loot.Chest,
     crystals: []const @import("rest.zig").Crystal,
     caves: []const cave_model.Cave,
-    foes: *const [foe_slots]Foe,
-    pending_foes: *const std.StaticBitSet(foe_slots),
+    foes: []const Foe,
+    pending_foes: *const @import("list.zig").Flags,
     bud: ?crystalline_bud.Bud,
     action: @import("hero_action.zig").Action,
+    has_hookshot: bool,
     hook_left: bool,
     fall: f32,
     vision: *const @import("vision.zig").Vision,
@@ -141,11 +141,11 @@ pub fn nearbyBridge(pos: V, face: V, area: *arena.Arena, strike_arc: ?f32) ?usiz
     return nearest;
 }
 
-pub fn landingOpen(foes: *const [foe_slots]Foe, at: V) bool {
+pub fn landingOpen(foes: []const Foe, at: V) bool {
     return passageOpen(foes, at, at);
 }
 
-fn passageOpen(foes: *const [foe_slots]Foe, from: V, to: V) bool {
+fn passageOpen(foes: []const Foe, from: V, to: V) bool {
     for (foes) |*foe| {
         if (!foe.occupiesSpace() or !foe.contactsNear(from, to, arena.actor_radius)) continue;
         var contacts = foe.contactsFor(.hard);
@@ -230,7 +230,9 @@ fn nearbyPuzzle(pos: V, area: *arena.Arena) ?Reach {
         nearest = .inspect_ricochet_stone;
         best = gap;
     }
-    for (area.braziers()) |fire| {
+    var nearby = area.loaded_layout.braziersNear(pos, touch_reach);
+    while (nearby.next()) |i| {
+        const fire = &area.braziers()[i];
         if (!fire.unlit() or !fire.besideBody(pos.y)) continue;
         const gap = distXZ(pos, fire.contact) - fire.radius;
         if (gap > best) continue;
@@ -261,8 +263,13 @@ pub fn reachable(g: *const View, area: *arena.Arena) ?Reach {
     if (nearbyItem(g.pos, g.items, area)) |i| return .{ .item = i };
     if (g.action == .idle and g.fall == 0) if (nearbyPuzzle(g.pos, area)) |puzzle| return puzzle;
     if (g.action == .idle and g.fall == 0) {
-        if (poleAhead(g, .beyond_gap, area)) |i| return .{ .hook_pole = i };
-        if (besidePole(g.pos, area)) return if (poleAhead(g, .beyond_dark_gap, area) != null) .unlit_hook_pole else .inspect_hook_pole;
+        if (g.has_hookshot) {
+            if (poleAhead(g, .beyond_gap, area)) |i| return .{ .hook_pole = i };
+        }
+        if (besidePole(g.pos, area)) {
+            if (g.has_hookshot and poleAhead(g, .beyond_dark_gap, area) != null) return .unlit_hook_pole;
+            return .inspect_hook_pole;
+        }
     }
     return null;
 }
@@ -272,7 +279,7 @@ test "a reachable bud takes priority over drinking and collecting nearby items" 
     defer area.destroy();
     try area.load(&.{});
     const pos = area.grounded(v(0, 0, 0));
-    const foes: [foe_slots]Foe = @splat(@import("foe.zig").empty_slot);
+    const foes: [1]Foe = @splat(@import("foe.zig").empty_slot);
     var view = View{
         .pos = pos,
         .face = v(0, 0, 1),
@@ -282,9 +289,10 @@ test "a reachable bud takes priority over drinking and collecting nearby items" 
         .crystals = &.{},
         .caves = &.{},
         .foes = &foes,
-        .pending_foes = &std.StaticBitSet(foe_slots).initEmpty(),
+        .pending_foes = &.{},
         .bud = .{ .pos = pos, .fragments = 1 },
         .action = .drink,
+        .has_hookshot = false,
         .hook_left = false,
         .fall = 0,
         .vision = &.{},

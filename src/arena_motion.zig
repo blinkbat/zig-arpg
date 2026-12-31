@@ -51,18 +51,31 @@ pub fn pushFromBox(p: *V, box: Block, radius: f32) bool {
 
 pub fn pushFromOverhead(c: *const Layout, p: *V, feet: f32, radius: f32, passage: ?usize) bool {
     var pushed = false;
-    for (c.gates.constSlice(), 0..) |gate, i| {
+    // Requery after each push because the body's neighbors can change.
+    var gates = c.gatesNear(p.*, p.*, radius);
+    while (gates.next()) |i| {
+        const gate = &c.gates.constSlice()[i];
         const box = (if (passage == i) gate.lintel() else gate.overhead()) orelse continue;
-        if (Gate.spansBody(box, feet) and pushFromBox(p, box, radius)) pushed = true;
+        if (!Gate.spansBody(box, feet) or !pushFromBox(p, box, radius)) continue;
+        pushed = true;
+        gates = c.gatesNear(p.*, p.*, radius);
+        gates.skipBelow(i + 1);
     }
-    var uneven = c.uneven_ruins.iterator(.{});
-    while (uneven.next()) |i| {
+    if (c.uneven_ruins.masks.items.len == 0) return pushed;
+    var ruins = c.ruinsNear(p.*, p.*, radius);
+    while (ruins.next()) |i| {
+        if (!c.uneven_ruins.isSet(i)) continue;
         const ruin = &c.ruins.constSlice()[i];
         if (!ruin.bounds.near(p.x, p.z, radius)) continue;
+        var moved = false;
         for (0..ruin.fabric.count) |index| {
             const box = ruin.bodyBox(index, feet) orelse continue;
-            if (pushFromBox(p, box, radius)) pushed = true;
+            if (pushFromBox(p, box, radius)) moved = true;
         }
+        if (!moved) continue;
+        pushed = true;
+        ruins = c.ruinsNear(p.*, p.*, radius);
+        ruins.skipBelow(i + 1);
     }
     return pushed;
 }
@@ -72,12 +85,19 @@ pub const Supported = struct { pos: V, deck: ?f32 };
 pub fn avoidProps(c: *const Layout, ground: *const terrain.Ground, point: V, from: V, radius: f32) ?Supported {
     var p = point;
     var corrected = false;
-    for (c.bridges.constSlice()) |span| {
+    var bridges = c.bridgesNear(from, p, radius);
+    while (bridges.next()) |i| {
+        const span = &c.bridges.constSlice()[i];
+        const before = p;
         if (span.blocksHead(v(p.x, from.y, p.z), radius)) return null;
         span.slideAlongRail(from, &p, radius);
-        if (span.landed()) continue;
-        const center = span.trunkCenter();
-        if (terrain.pushFrom(&p.x, &p.z, center.x, center.z, radius + span.half_width)) corrected = true;
+        if (!span.landed()) {
+            const center = span.trunkCenter();
+            if (terrain.pushFrom(&p.x, &p.z, center.x, center.z, radius + span.half_width)) corrected = true;
+        }
+        if (p.x == before.x and p.z == before.z) continue;
+        bridges = c.bridgesNear(from, p, radius);
+        bridges.skipBelow(i + 1);
     }
     var deck = bridgeSupport(c, p, from.y);
     var braziers = c.braziersNear(p, radius);
@@ -192,7 +212,9 @@ pub fn clearExceptPassage(c: *const Layout, ground: *const terrain.Ground, p: V,
     var at = p;
     const feet = deck orelse p.y;
     if (pushFromOverhead(c, &at, feet, radius - touch_eps, passage)) return false;
-    for (c.bridges.constSlice()) |span| {
+    var bridges = c.bridgesNear(p, p, radius);
+    while (bridges.next()) |i| {
+        const span = &c.bridges.constSlice()[i];
         if (span.blocksHead(p, radius - touch_eps)) return false;
         if (span.landed()) continue;
         const limit = radius + span.half_width - touch_eps;
@@ -209,7 +231,9 @@ pub fn startIn(c: *const Layout, ground: *const terrain.Ground, target: V) ?V {
     if (c.walkable().contains(target.x, target.z)) {
         if (bridgeSupport(c, target, target.y)) |deck| {
             const p = v(target.x, deck, target.z);
-            const tolerance = for (c.bridges.constSlice()) |span| {
+            var bridges = c.bridgesNear(target, target, 0);
+            const tolerance = while (bridges.next()) |i| {
+                const span = &c.bridges.constSlice()[i];
                 if (span.planks != null and span.support(p.x, p.z, target.y) == deck) break bridge.max_flex + touch_eps;
             } else touch_eps;
             if (@abs(deck - target.y) <= tolerance and fitsWithDeck(c, ground, p, deck, actor_radius, null)) return p;
@@ -252,11 +276,22 @@ pub fn settledStep(c: *const Layout, ground: *const terrain.Ground, from: V, nex
 }
 
 pub fn bridgeSupport(c: *const Layout, p: V, height: f32) ?f32 {
-    var support: ?f32 = null;
-    for (c.bridges.constSlice()) |span| if (span.support(p.x, p.z, height)) |y| {
-        support = if (support) |other| @max(other, y) else y;
+    if (c.bridges.len == 0) return null;
+    const Highest = struct {
+        layout: *const Layout,
+        at: V,
+        height: f32,
+        support: ?f32 = null,
+
+        fn meet(highest: *@This(), i: usize) bool {
+            const y = highest.layout.bridges.constSlice()[i].support(highest.at.x, highest.at.z, highest.height) orelse return false;
+            highest.support = if (highest.support) |other| @max(other, y) else y;
+            return false;
+        }
     };
-    return support;
+    var highest = Highest{ .layout = c, .at = p, .height = height };
+    _ = c.bridge_cells.anyNear(.spanning(p, p), 0, c.bridges.len, &highest, Highest.meet);
+    return highest.support;
 }
 
 pub fn landing(c: *const Layout, ground: *const terrain.Ground, from: V, p: V, radius: f32) ?V {
@@ -286,7 +321,9 @@ pub fn slide(c: *const Layout, ground: *const terrain.Ground, from: V, next: V, 
     if (!ground.flat) {
         const props = p;
         const clear = ground.push(&p.x, &p.z, radius, from.y + terrain.climb);
-        for (c.bridges.constSlice()) |span| {
+        var bridges = c.bridgesNear(from, from, 0);
+        while (bridges.next()) |i| {
+            const span = &c.bridges.constSlice()[i];
             if (span.support(from.x, from.z, from.y) == null) continue;
             const local = span.local(p.x, p.z);
             const past_end = local.y < 0 or local.y > span.run;

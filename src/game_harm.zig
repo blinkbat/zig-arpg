@@ -58,11 +58,11 @@ pub fn advanceAilments(g: *Game) void {
 
 pub fn sufferAilments(g: *Game, area: *arena.Arena) bool {
     advanceAilments(g);
-    if (g.grabber() == null) if (area.wadingAt(g.pos)) |water| {
+    if (!protected(g)) if (area.wadingAt(g.pos)) |water| {
         switch (water.kind) {
             .clear, .fungal_soup => {},
             .murkwater => addPoison(&g.traveler, environmental_poison, ailment_model.murkwater_buildup_per_second * tick),
-            .lava => if (!protected(g)) {
+            .lava => {
                 ignite(&g.traveler, ailment_model.lava_buildup_per_second * tick);
                 loseHealth(g, g.lava_damage.drain(ailment_model.lava_damage_per_second));
             },
@@ -251,7 +251,15 @@ pub fn receive(g: *Game, f: *Foe, damage: u16, area: *arena.Arena) void {
 }
 
 pub fn receiveHit(g: *Game, attacker: ?*Foe, hit: foe_ai.Hit, area: *arena.Arena) void {
-    if (g.traveler.last_stand_grace > 0 or g.grabber() != null) return;
+    _ = resolveHit(g, attacker, hit, area);
+}
+
+pub fn reflectShot(g: *Game, hit: foe_ai.Hit, area: *arena.Arena) bool {
+    return resolveHit(g, null, hit, area) and g.traveler.loadout.shield() == .mirror_shield;
+}
+
+fn resolveHit(g: *Game, attacker: ?*Foe, hit: foe_ai.Hit, area: *arena.Arena) bool {
+    if (g.traveler.last_stand_grace > 0 or g.grabber() != null) return false;
     const facing = dot(g.face, hit.away) <= -0.05;
     const front = g.guard and facing;
     const guard_cost = block_cost * g.traveler.stats.factor(.guard_cost);
@@ -260,19 +268,19 @@ pub fn receiveHit(g: *Game, attacker: ?*Foe, hit: foe_ai.Hit, area: *arena.Arena
         g.traveler.riposte = hero_action.riposte_window;
         g.traveler.stamina = @min(g.traveler.stats.maxStamina(), g.traveler.stamina + hero_action.parry_refund * g.traveler.stats.factor(.parry_refund));
         if (attacker) |f| {
-            f.state = .stagger;
-            f.timer = hero_action.parry_reel;
+            f.staggerFor(hero_action.parry_reel, hit.away.negate());
             if (f.tune().knockback_scale != 0) f.velocity = offset(zero, hit.away, -4.25);
             game_foes.dazeFoe(&g.traveler.passives, f, hero_action.parry_stun);
         }
-        g.fx.burst(.spark, offset(g.pos, g.face, 0.45), g.face, 30, 1.45);
+        g.fx.burst(.spark, @import("figure_pose.zig").heroRig(g, area).shieldImpact(), g.face, 30, 1.45);
         @import("sound_bank.zig").emit(.parry);
         impact(&g.feel, .parry);
+        return true;
     } else if (front and !hit.crushing and g.traveler.stamina >= guard_cost) {
         g.traveler.stamina -= guard_cost;
         g.traveler.rest = if (g.traveler.stamina == 0) 0 else block_rest;
         g.velocity = offset(g.velocity, hit.away, 3.3);
-        g.fx.burst(.spark, offset(g.pos, g.face, 0.4), hit.away, 14, 0.8);
+        g.fx.burst(.spark, @import("figure_pose.zig").heroRig(g, area).shieldImpact(), hit.away, 14, 0.8);
         g.motion.react(.block);
         @import("sound_bank.zig").emit(.block);
         impact(&g.feel, .block);
@@ -288,7 +296,7 @@ pub fn receiveHit(g: *Game, attacker: ?*Foe, hit: foe_ai.Hit, area: *arena.Arena
         }
         const before = g.traveler.hp;
         damageHealth(g, hit.damage, .{ .impact = &hit });
-        if (g.traveler.last_stand_grace > 0) return;
+        if (g.traveler.last_stand_grace > 0) return false;
         g.hazards.tear();
         if (hit.afflictions.poison) |poison| addPoison(&g.traveler, poison, hit_buildup);
         if (hit.afflictions.burning) ignite(&g.traveler, hit_buildup);
@@ -299,8 +307,12 @@ pub fn receiveHit(g: *Game, attacker: ?*Foe, hit: foe_ai.Hit, area: *arena.Arena
         g.fx.burst(.blood, g.pos, hit.away, 3, 0.65);
         g.fx.stain(g.pos, hit.away, 0.065, .blood, area);
         impact(&g.feel, if (front) .break_guard else .hurt);
-        if (g.traveler.hp == 0) die(g, area);
+        if (g.traveler.hp == 0) {
+            die(g, area);
+            @import("game_robbery.zig").mark(g, hit.dealt_by);
+        }
     }
+    return false;
 }
 
 pub fn bridgeImpact(g: *Game, span: arena.bridge.Span, area: *arena.Arena) void {

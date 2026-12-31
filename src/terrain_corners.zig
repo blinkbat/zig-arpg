@@ -103,9 +103,9 @@ fn sameSurface(a: Cell, b: Cell) bool {
 fn arm(g: *const Ground, c: usize, dx: isize, dz: isize, across_x: isize, across_z: isize, outer: Cell) Arm {
     const ahead = grid_data.neighbor(c, dx, dz) orelse return .tight;
     const across = grid_data.neighbor(ahead, across_x, across_z) orelse return .tight;
-    if (!sameSurface(g.cells[c], g.cells[ahead])) return .tight;
-    if (sameSurface(g.cells[c], g.cells[across])) return .diagonal;
-    return if (sameSurface(outer, g.cells[across])) .long else .tight;
+    if (!sameSurface(g.cells.at(c), g.cells.at(ahead))) return .tight;
+    if (sameSurface(g.cells.at(c), g.cells.at(across))) return .diagonal;
+    return if (sameSurface(outer, g.cells.at(across))) .long else .tight;
 }
 
 pub fn interiorCorners(half_extent: f32) struct { first: usize, end: usize } {
@@ -117,20 +117,22 @@ const cliff_width = placement.cave_half_width;
 const cliff_reach_squared = cliff_width * cliff_width + grid_data.cell * grid_data.cell;
 const cliff_reach = @sqrt(cliff_reach_squared);
 
-fn protectsCorner(p: placement.Placement, i: usize, j: usize) bool {
-    const dx = grid_data.cellEdge(i) - p.x;
-    const dz = grid_data.cellEdge(j) - p.z;
+fn protectsCorner(at: Point, i: usize, j: usize) bool {
+    const dx = grid_data.cellEdge(i) - at[0];
+    const dz = grid_data.cellEdge(j) - at[1];
     return dx * dx + dz * dz <= cliff_reach_squared;
 }
 
-fn cliffAttachmentCorners(placements: []const placement.Placement) CellSet {
+fn cliffAttachmentCorners(placements: []const placement.Placement, within: grid_data.Extent) CellSet {
     var protected = CellSet.empty;
+    protected.reset(within);
     for (placements) |p| {
         if (!p.kind.cliff()) continue;
-        var corners_ = Window.around(p.x, p.z, cliff_reach, cliff_reach).cells();
+        const at = Point{ p.x, p.z };
+        var corners_ = cliffJunctions(at).clip(within.window()).cells();
         while (corners_.next()) |c| {
             const i, const j = grid_data.coords(c);
-            if (protectsCorner(p, i, j)) protected.set(c);
+            if (protectsCorner(at, i, j)) protected.set(c);
         }
     }
     return protected;
@@ -157,7 +159,7 @@ const CliffCorners = struct {
         while (i > 0) {
             i -= 1;
             const old = edit.original.constSlice()[i];
-            g.corners[old.cell_index] = old.corners;
+            g.corners.put(old.cell_index, old.corners);
         }
     }
 };
@@ -171,22 +173,23 @@ fn cornerWindow(g: *const Ground) Window {
 pub fn protectCliff(g: *Ground, p: placement.Placement) CliffCorners {
     var edit = CliffCorners{};
     if (g.flat) return edit;
-    var corners_ = Window.around(p.x, p.z, cliff_reach, cliff_reach).clip(cornerWindow(g)).cells();
+    const at = Point{ p.x, p.z };
+    var corners_ = cliffJunctions(at).clip(cornerWindow(g)).cells();
     while (corners_.next()) |c| {
         const i, const j = grid_data.coords(c);
-        if (!protectsCorner(p, i, j)) continue;
+        if (!protectsCorner(at, i, j)) continue;
         const around = junctionCells(i, j);
         var bent = false;
         for (around, 0..) |a, n| {
             const bits = corner_mask << cornerShift(n);
-            if (g.corners[a] & bits == 0) continue;
+            if (g.corners.at(a) & bits == 0) continue;
             bent = true;
             break;
         }
         if (!bent) continue;
         for (around, 0..) |a, n| {
-            edit.original.appendAssumeCapacity(.{ .cell_index = a, .corners = g.corners[a] });
-            g.corners[a] &= ~(corner_mask << cornerShift(n));
+            edit.original.appendAssumeCapacity(.{ .cell_index = a, .corners = g.corners.at(a) });
+            g.corners.ptr(a).* &= ~(corner_mask << cornerShift(n));
         }
         bendJunction(g, around, junctionVariation(i, j), false);
     }
@@ -194,16 +197,18 @@ pub fn protectCliff(g: *Ground, p: placement.Placement) CliffCorners {
 }
 
 pub fn buildCorners(g: *Ground, placements: []const placement.Placement, shaped_rows: *const [grid_data.side]Ground.ShapeRow) void {
-    @memset(&g.corners, 0);
+    g.corners.reset(g.extent());
     if (g.flat) return;
     const shaped = g.geometryWindow() orelse return;
     const candidates = (Window{ .i0 = shaped.i0, .i1 = shaped.i1 + 1, .j0 = shaped.j0, .j1 = shaped.j1 + 1 }).clip(cornerWindow(g));
     if (candidates.isEmpty()) return;
-    const protected = cliffAttachmentCorners(placements);
+    var protected = cliffAttachmentCorners(placements, g.extent());
+    defer protected.deinit();
     var ladder_corners = CellSet.empty;
+    defer ladder_corners.deinit();
+    ladder_corners.reset(g.extent());
     for (g.ladders.constSlice()) |l| for ([_]usize{ l.foot, l.top }) |endpoint| {
-        const i, const j = grid_data.coords(endpoint);
-        var corners_ = (Window{ .i0 = i, .i1 = i + 1, .j0 = j, .j1 = j + 1 }).clip(candidates).cells();
+        var corners_ = junctionsOf(endpoint).clip(candidates).cells();
         while (corners_.next()) |corner| ladder_corners.set(corner);
     };
     for (candidates.j0..candidates.j1 + 1) |j| {
@@ -213,31 +218,66 @@ pub fn buildCorners(g: *Ground, placements: []const placement.Placement, shaped_
         for (start..end + 1) |i| {
             const corner = grid_data.index(i, j);
             if (ladder_corners.isSet(corner)) continue;
-            const around = junctionCells(i, j);
-            const first = g.cells[around[0]];
-            if (sameSurface(first, g.cells[around[1]]) and sameSurface(first, g.cells[around[2]]) and sameSurface(first, g.cells[around[3]])) continue;
-            bendJunction(g, around, junctionVariation(i, j), !protected.isSet(corner));
+            buildJunction(g, i, j, !protected.isSet(corner));
         }
+    }
+}
+
+fn buildJunction(g: *Ground, i: usize, j: usize, can_round: bool) void {
+    const around = junctionCells(i, j);
+    const first = g.cells.at(around[0]);
+    if (sameSurface(first, g.cells.at(around[1])) and sameSurface(first, g.cells.at(around[2])) and sameSurface(first, g.cells.at(around[3]))) return;
+    bendJunction(g, around, junctionVariation(i, j), can_round);
+}
+
+pub fn junctionsOf(c: usize) Window {
+    const i, const j = grid_data.coords(c);
+    return .{ .i0 = i, .i1 = i + 1, .j0 = j, .j1 = j + 1 };
+}
+
+pub fn junctionsTouching(cells: Window) Window {
+    return .{ .i0 = cells.i0 -| 1, .i1 = cells.i1 + 2, .j0 = cells.j0 -| 1, .j1 = cells.j1 + 2 };
+}
+
+pub fn cliffJunctions(at: Point) Window {
+    return .around(at[0], at[1], cliff_reach, cliff_reach);
+}
+
+pub const Fixed = union(enum) { ladder: Window, cliff: Point };
+
+pub fn rebuildJunctions(g: *Ground, junctions: Window, fixed: []const Fixed) void {
+    var corners_ = junctions.clip(cornerWindow(g)).cells();
+    next: while (corners_.next()) |c| {
+        const i, const j = grid_data.coords(c);
+        for (junctionCells(i, j), 0..) |a, n| g.corners.ptr(a).* &= ~(corner_mask << cornerShift(n));
+        var can_round = true;
+        for (fixed) |f| switch (f) {
+            .ladder => |held| if (held.containsCell(c)) continue :next,
+            .cliff => |at| if (protectsCorner(at, i, j)) {
+                can_round = false;
+            },
+        };
+        buildJunction(g, i, j, can_round);
     }
 }
 
 fn setBend(g: *Ground, c: usize, n: usize, profile: usize) void {
     const code: u32 = @intCast(1 + profile);
-    g.corners[c] |= code << cornerShift(n);
+    g.corners.ptr(c).* |= code << cornerShift(n);
 }
 
 fn bendJunction(g: *Ground, around: [4]usize, variation: usize, can_round: bool) void {
     const round_dry = can_round and for (around) |c| {
-        if (g.cells[c].wet or g.cells[c].sloped()) break false;
+        if (g.cells.at(c).wet or g.cells.at(c).sloped()) break false;
     } else true;
     var rounded = false;
     var terrace: ?struct { n: usize, y: f32, outside: Axis } = null;
     for (around, grid_data.turns, 0..) |c, d, n| {
-        const core = g.cells[c];
+        const core = g.cells.at(c);
         const x_cell = around[n ^ 3];
         const z_cell = around[n ^ 1];
-        const across_x = g.cells[x_cell];
-        const across_z = g.cells[z_cell];
+        const across_x = g.cells.at(x_cell);
+        const across_z = g.cells.at(z_cell);
         if (core.sloped() or sameSurface(core, across_x) or sameSurface(core, across_z)) continue;
         if (!sameSurface(across_x, across_z)) {
             const crest = core.y > @max(across_x.y, across_z.y);
@@ -250,7 +290,7 @@ fn bendJunction(g: *Ground, around: [4]usize, variation: usize, can_round: bool)
             }
             continue;
         }
-        const diagonal = g.cells[around[(n + 2) % 4]];
+        const diagonal = g.cells.at(around[(n + 2) % 4]);
         const round_corner = can_round and !core.wet and !across_x.wet and !diagonal.sloped();
         if (!sameSurface(across_x, diagonal)) {
             if (sameSurface(core, diagonal)) {
@@ -269,7 +309,7 @@ fn bendJunction(g: *Ground, around: [4]usize, variation: usize, can_round: bool)
 }
 
 pub fn bend(g: *const Ground, c: usize, n: usize) ?Bend {
-    const code = (g.corners[c] >> cornerShift(n)) & corner_mask;
+    const code = (g.corners.at(c) >> cornerShift(n)) & corner_mask;
     if (code == 0) return null;
     const profile = code - 1;
     const dx, const dz = grid_data.turns[n];
@@ -283,7 +323,7 @@ pub fn surfaceCell(g: *const Ground, x: f32, z: f32) ?usize {
 }
 
 pub fn bentCell(g: *const Ground, c: usize, at: Point) usize {
-    if (g.corners[c] != 0) for (0..grid_data.turns.len) |n| {
+    if (g.corners.at(c) != 0) for (0..grid_data.turns.len) |n| {
         const b = g.bend(c, n) orelse continue;
         if (b.profile.clipped((b.corner - at) * b.sign)) return b.outside;
     };

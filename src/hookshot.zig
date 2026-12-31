@@ -13,6 +13,7 @@ const Pole = @import("hook_pole.zig").Pole;
 pub const hand = v(0.27, 1.1, 0.43);
 const barrel_end: f32 = 0.37;
 pub const head_length: f32 = 0.27;
+pub const loaded_length = barrel_end + head_length;
 pub const reach: f32 = 12;
 pub const speed: f32 = 27;
 const recall_speed: f32 = 38;
@@ -26,22 +27,31 @@ pub fn muzzle(held: V, dir: V) V {
 }
 
 pub fn loadedTip(held: V, dir: V) V {
-    return held.add(dir.scale(barrel_end + head_length));
+    return held.add(dir.scale(loaded_length));
 }
 
 pub fn directionTo(held: V, at: V) V {
     return at.subtract(held).normalize();
 }
 
+pub const Reel = struct {
+    index: usize,
+    kind: @import("foe_kind.zig").Kind,
+    tip: V,
+    center: V,
+    radius: f32,
+    remaining: f32 = reach,
+};
+
 pub const Hook = struct {
     flight: Flight,
     left: bool,
-    phase: union(enum) { out, back, pulling: Pull } = .out,
+    phase: union(enum) { out, snagged: usize, reeling: Reel, back, pulling: Pull } = .out,
 
     // False once the hook is home.
     pub fn recall(hook: *Hook, held: V) bool {
         const away = hook.flight.tip.subtract(held);
-        const distance = away.length() - barrel_end - head_length;
+        const distance = away.length() - loaded_length;
         const stride = recall_speed * tick;
         if (distance <= stride) return false;
         hook.flight.dir = away.normalize();
@@ -174,6 +184,7 @@ pub const Chain = struct {
         const distance = from.distance(to);
         return .{ .from = from, .to = to, .slack = switch (hook.phase) {
             .out => sag * distance,
+            .snagged, .reeling => 0,
             .back => sag * hook.flight.distance,
             .pulling => |*pull| sag * distance * (1 - pull.weight()),
         } };

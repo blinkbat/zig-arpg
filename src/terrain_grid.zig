@@ -1,9 +1,11 @@
 const std = @import("std");
 const Rect = @import("terrain_contact.zig").Rect;
 
-pub const side = 512;
+// Cells keep one index on every map. Storage covers only the chunks a map uses.
+pub const side = 4096;
 pub const CoverRows = std.StaticBitSet(side);
 pub const legacy_side = 128;
+pub const wide_side = 512;
 pub const legacy_pad = padFor(legacy_side);
 
 pub fn padFor(width: usize) usize {
@@ -17,36 +19,364 @@ comptime {
     std.debug.assert(count <= std.math.maxInt(CellId));
 }
 
-// std bit sets pass self by value, copying the grid per query.
+pub const chunk_cells = 64;
+pub const rise_tile = 8;
+
+pub fn windowStart(first: usize, end: usize, at: usize, span: usize, stride: usize) usize {
+    if (end - first <= span) return padFor(span);
+    const low = first / stride * stride;
+    const high = std.mem.alignForward(usize, end, stride) - span;
+    return std.math.clamp((at -| span / 2) / stride * stride, low, high);
+}
+
+pub const Extent = struct {
+    i0: usize = 0,
+    j0: usize = 0,
+    columns: usize = 0,
+    rows: usize = 0,
+
+    pub fn enclosing(w: Window) Extent {
+        if (w.isEmpty()) return .{};
+        const left = w.i0 / chunk_cells * chunk_cells;
+        const top = w.j0 / chunk_cells * chunk_cells;
+        return .{ .i0 = left, .j0 = top, .columns = (w.i1 / chunk_cells + 1) * chunk_cells - left, .rows = (w.j1 / chunk_cells + 1) * chunk_cells - top };
+    }
+
+    pub fn including(e: Extent, w: Window) Extent {
+        if (w.isEmpty()) return e;
+        var all = w;
+        if (!e.isEmpty()) all.merge(e.window());
+        return .enclosing(all);
+    }
+
+    pub fn isEmpty(e: Extent) bool {
+        return e.columns == 0;
+    }
+
+    pub fn window(e: Extent) Window {
+        return if (e.isEmpty()) .empty else .{ .i0 = e.i0, .i1 = e.i0 + e.columns - 1, .j0 = e.j0, .j1 = e.j0 + e.rows - 1 };
+    }
+
+    pub fn len(e: Extent) usize {
+        return e.columns * e.rows;
+    }
+
+    pub inline fn slot(e: *const Extent, c: usize) ?usize {
+        const i = c % side -% e.i0;
+        const j = c / side -% e.j0;
+        return if (i < e.columns and j < e.rows) j * e.columns + i else null;
+    }
+};
+
+fn storageLost() noreturn {
+    @panic("Out of memory for terrain cells");
+}
+
+const storage = std.heap.page_allocator;
+
+pub fn Cells(comptime T: type, comptime blank: T) type {
+    return struct {
+        const Self = @This();
+        const outside: T = blank;
+
+        extent: Extent = .{},
+        items: []T = &.{},
+
+        pub inline fn at(s: *const Self, c: usize) T {
+            return if (s.extent.slot(c)) |n| s.items[n] else blank;
+        }
+
+        pub inline fn ref(s: *const Self, c: usize) *const T {
+            return if (s.extent.slot(c)) |n| &s.items[n] else &outside;
+        }
+
+        pub inline fn ptr(s: *Self, c: usize) *T {
+            return &s.items[s.extent.slot(c).?];
+        }
+
+        pub fn span(s: *const Self, j: usize, left: usize, right: usize) []T {
+            const first = s.extent.slot(index(left, j)).?;
+            std.debug.assert(right < s.extent.i0 + s.extent.columns);
+            return s.items[first..][0 .. right - left + 1];
+        }
+
+        pub fn row(s: *const Self, j: usize) []T {
+            const n = j -% s.extent.j0;
+            return if (n < s.extent.rows) s.items[n * s.extent.columns ..][0..s.extent.columns] else &.{};
+        }
+
+        pub fn read(s: *const Self, j: usize, left: usize, out: []T) void {
+            @memset(out, blank);
+            const stored = s.row(j);
+            const first = @max(left, s.extent.i0);
+            const end = @min(left + out.len, s.extent.i0 + stored.len);
+            if (first < end) @memcpy(out[first - left .. end - left], stored[first - s.extent.i0 .. end - s.extent.i0]);
+        }
+
+        pub fn write(s: *Self, j: usize, left: usize, values: []const T) void {
+            var first: usize = 0;
+            var end = values.len;
+            while (first < end and std.meta.eql(values[first], blank)) first += 1;
+            while (first < end and std.meta.eql(values[end - 1], blank)) end -= 1;
+            if (first < end) s.include(.{ .i0 = left + first, .i1 = left + end - 1, .j0 = j, .j1 = j });
+            const stored = s.row(j);
+            const low = @max(left, s.extent.i0);
+            const high = @min(left + values.len, s.extent.i0 + stored.len);
+            if (low < high) @memcpy(stored[low - s.extent.i0 .. high - s.extent.i0], values[low - left .. high - left]);
+        }
+
+        pub fn fill(s: *Self, w: Window, value: T) void {
+            if (w.isEmpty()) return;
+            s.include(w);
+            for (w.j0..w.j1 + 1) |j| @memset(s.span(j, w.i0, w.i1), value);
+        }
+
+        pub fn clear(s: *Self) void {
+            @memset(s.items, blank);
+        }
+
+        pub fn reset(s: *Self, extent: Extent) void {
+            s.reshape(extent);
+            s.clear();
+        }
+
+        pub fn reshape(s: *Self, extent: Extent) void {
+            if (s.items.len != extent.len()) {
+                storage.free(s.items);
+                s.items = &.{};
+                s.items = storage.alloc(T, extent.len()) catch storageLost();
+            }
+            s.extent = extent;
+        }
+
+        pub fn include(s: *Self, w: Window) void {
+            const wider = s.extent.including(w);
+            if (std.meta.eql(wider, s.extent)) return;
+            var grown = Self{};
+            grown.reset(wider);
+            for (s.extent.j0..s.extent.j0 + s.extent.rows) |j| @memcpy(grown.span(j, s.extent.i0, s.extent.i0 + s.extent.columns - 1), s.row(j));
+            s.deinit();
+            s.* = grown;
+        }
+
+        pub fn put(s: *Self, c: usize, value: T) void {
+            const n = s.extent.slot(c) orelse {
+                if (std.meta.eql(value, blank)) return;
+                const i, const j = coords(c);
+                s.include(.{ .i0 = i, .i1 = i, .j0 = j, .j1 = j });
+                s.ptr(c).* = value;
+                return;
+            };
+            s.items[n] = value;
+        }
+
+        pub fn copyFrom(s: *Self, other: *const Self) void {
+            s.reshape(other.extent);
+            @memcpy(s.items, other.items);
+        }
+
+        pub fn eql(a: *const Self, b: *const Self) bool {
+            if (std.meta.eql(a.extent, b.extent)) return std.mem.eql(u8, std.mem.sliceAsBytes(a.items), std.mem.sliceAsBytes(b.items));
+            var cells = a.extent.including(b.extent.window()).window().cells();
+            while (cells.next()) |c| if (!std.meta.eql(a.at(c), b.at(c))) return false;
+            return true;
+        }
+
+        pub fn deinit(s: *Self) void {
+            storage.free(s.items);
+            s.* = .{};
+        }
+    };
+}
+
 pub const CellSet = struct {
-    bits: Bits,
+    extent: Extent = .{},
+    masks: []Mask = &.{},
 
-    const Bits = std.StaticBitSet(count);
-    pub const empty: CellSet = .{ .bits = .initEmpty() };
+    const Mask = u64;
+    const mask_bits = @bitSizeOf(Mask);
+    comptime {
+        std.debug.assert(chunk_cells % mask_bits == 0);
+    }
+    pub const empty: CellSet = .{};
 
-    pub fn isSet(s: *const CellSet, c: usize) bool {
-        return @import("arena_bits.zig").isSet(&s.bits, c);
+    pub fn reset(s: *CellSet, extent: Extent) void {
+        const words = extent.len() / mask_bits;
+        if (s.masks.len != words) {
+            storage.free(s.masks);
+            s.masks = &.{};
+            s.masks = storage.alloc(Mask, words) catch storageLost();
+        }
+        s.extent = extent;
+        @memset(s.masks, 0);
+    }
+
+    fn include(s: *CellSet, w: Window) void {
+        var grown = CellSet{};
+        grown.reset(s.extent.including(w));
+        var held = s.iterator();
+        while (held.next()) |c| grown.set(c);
+        s.deinit();
+        s.* = grown;
+    }
+
+    pub fn copyFrom(s: *CellSet, other: *const CellSet) void {
+        s.reset(other.extent);
+        @memcpy(s.masks, other.masks);
+    }
+
+    pub inline fn isSet(s: *const CellSet, c: usize) bool {
+        const n = s.extent.slot(c) orelse return false;
+        return s.masks[n / mask_bits] >> @intCast(n % mask_bits) & 1 != 0;
     }
 
     pub fn set(s: *CellSet, c: usize) void {
-        s.bits.set(c);
+        const n = s.extent.slot(c) orelse {
+            const i, const j = coords(c);
+            s.include(.{ .i0 = i, .i1 = i, .j0 = j, .j1 = j });
+            return s.set(c);
+        };
+        s.masks[n / mask_bits] |= @as(Mask, 1) << @intCast(n % mask_bits);
     }
 
     pub fn setValue(s: *CellSet, c: usize, value: bool) void {
-        s.bits.setValue(c, value);
+        if (value) return s.set(c);
+        const n = s.extent.slot(c) orelse return;
+        s.masks[n / mask_bits] &= ~(@as(Mask, 1) << @intCast(n % mask_bits));
     }
 
     pub fn eql(a: *const CellSet, b: *const CellSet) bool {
-        return std.mem.eql(Bits.MaskInt, &a.bits.masks, &b.bits.masks);
+        if (std.meta.eql(a.extent, b.extent)) return std.mem.eql(Mask, a.masks, b.masks);
+        var cells = a.extent.including(b.extent.window()).window().cells();
+        while (cells.next()) |c| if (a.isSet(c) != b.isSet(c)) return false;
+        return true;
+    }
+
+    pub fn iterator(s: *const CellSet) Iterator {
+        return .{ .set = s };
+    }
+
+    pub const Iterator = struct {
+        set: *const CellSet,
+        word: usize = 0,
+        left: ?Mask = null,
+
+        pub fn next(it: *Iterator) ?usize {
+            while (it.word < it.set.masks.len) {
+                const left = it.left orelse it.set.masks[it.word];
+                if (left == 0) {
+                    it.word += 1;
+                    it.left = null;
+                    continue;
+                }
+                it.left = left & (left - 1);
+                const n = it.word * mask_bits + @ctz(left);
+                const e = it.set.extent;
+                return index(e.i0 + n % e.columns, e.j0 + n / e.columns);
+            }
+            return null;
+        }
+    };
+
+    pub fn deinit(s: *CellSet) void {
+        storage.free(s.masks);
+        s.* = .{};
     }
 };
 pub const cell: f32 = 0.5;
+pub const whole_floor: f32 = 256;
 pub const half = lattice.extent;
 
 pub fn halfCellSteps(dx: f32, dz: f32) usize {
     return @intFromFloat(@ceil(@max(@abs(dx), @abs(dz)) / (cell / 2)));
 }
 pub const lattice = CenteredGrid(side, cell);
+
+pub fn TileRuns(comptime size: f32) type {
+    return struct {
+        const Self = @This();
+        pub const tiles = CenteredGrid(2 * @as(comptime_int, @intFromFloat(@ceil(half / size))), size);
+        pub const Span = tiles.Span;
+
+        pub const Area = struct {
+            x0: usize = 0,
+            z0: usize = 0,
+            columns: usize = 1,
+            rows: usize = 1,
+
+            pub fn count(a: Area) usize {
+                return a.columns * a.rows;
+            }
+
+            pub fn index(a: Area, x: usize, z: usize) usize {
+                return (z - a.z0) * a.columns + x - a.x0;
+            }
+
+            pub fn clamp(a: Area, s: Span) Span {
+                return .{
+                    .x0 = std.math.clamp(s.x0, a.x0, a.x0 + a.columns - 1),
+                    .x1 = std.math.clamp(s.x1, a.x0, a.x0 + a.columns - 1),
+                    .z0 = std.math.clamp(s.z0, a.z0, a.z0 + a.rows - 1),
+                    .z1 = std.math.clamp(s.z1, a.z0, a.z0 + a.rows - 1),
+                };
+            }
+
+            pub fn at(a: Area, x: f32, z: f32) usize {
+                const s = a.clamp(tiles.clampedSpan(.around(x, z, 0, 0)));
+                return a.index(s.x0, s.z0);
+            }
+
+            pub fn origin(a: Area) [2]i32 {
+                const middle: i32 = @intFromFloat(tiles.extent / size);
+                return .{ @as(i32, @intCast(a.x0)) - middle, @as(i32, @intCast(a.z0)) - middle };
+            }
+        };
+
+        area: Area = .{},
+        starts: std.ArrayListUnmanaged(u32) = .{},
+
+        pub fn begin(r: *Self, allocator: std.mem.Allocator, over: Span) !void {
+            r.area = .{ .x0 = over.x0, .z0 = over.z0, .columns = over.x1 - over.x0 + 1, .rows = over.z1 - over.z0 + 1 };
+            r.starts.clearRetainingCapacity();
+            try r.starts.appendNTimes(allocator, 0, r.area.count() + 1);
+        }
+
+        pub fn count(r: *Self, s: Span) void {
+            for (s.z0..s.z1 + 1) |z| for (s.x0..s.x1 + 1) |x| {
+                r.starts.items[r.area.index(x, z)] += 1;
+            };
+        }
+
+        pub fn close(r: *Self) void {
+            var running: u32 = 0;
+            for (r.starts.items) |*start| {
+                running += start.*;
+                start.* = running;
+            }
+        }
+
+        pub fn listed(r: *const Self) u32 {
+            return r.starts.items[r.area.count()];
+        }
+
+        pub fn list(r: *Self, comptime T: type, entries: []T, s: Span, item: T) void {
+            for (s.z0..s.z1 + 1) |z| for (s.x0..s.x1 + 1) |x| {
+                const start = &r.starts.items[r.area.index(x, z)];
+                start.* -= 1;
+                entries[start.*] = item;
+            };
+        }
+
+        pub fn run(r: *const Self, x: usize, z: usize) [2]u32 {
+            const at = r.area.index(x, z);
+            return r.starts.items[at..][0..2].*;
+        }
+
+        pub fn deinit(r: *Self, allocator: std.mem.Allocator) void {
+            r.starts.deinit(allocator);
+        }
+    };
+}
 
 pub fn cellsAcrossFloor(comptime size: f32) usize {
     return @as(usize, @intFromFloat(@ceil(max_floor / size))) + 2;
@@ -78,37 +408,19 @@ pub fn CenteredGrid(comptime cells: comptime_int, comptime size: f32) type {
         }
 
         // Clamped and inclusive.
-        pub const Span = struct { x0: usize, x1: usize, z0: usize, z1: usize };
+        pub const Span = struct {
+            x0: usize,
+            x1: usize,
+            z0: usize,
+            z1: usize,
+
+            pub fn covering(a: Span, b: Span) Span {
+                return .{ .x0 = @min(a.x0, b.x0), .x1 = @max(a.x1, b.x1), .z0 = @min(a.z0, b.z0), .z1 = @max(a.z1, b.z1) };
+            }
+        };
 
         pub fn clampedSpan(r: Rect) Span {
             return .{ .x0 = Self.clampedCoord(r.x0), .x1 = Self.clampedCoord(r.x1), .z0 = Self.clampedCoord(r.z0), .z1 = Self.clampedCoord(r.z1) };
-        }
-
-        // Count spanning items per cell, close runs, then fill in reverse.
-        pub const Runs = [cells * cells + 1]u32;
-
-        pub fn countRun(runs: *Runs, s: Span) void {
-            for (s.z0..s.z1 + 1) |z| for (s.x0..s.x1 + 1) |x| {
-                runs[Self.index(x, z)] += 1;
-            };
-        }
-
-        pub fn closeRuns(runs: *Runs) u32 {
-            var running: u32 = 0;
-            for (runs[0 .. cells * cells]) |*r| {
-                running += r.*;
-                r.* = running;
-            }
-            runs[cells * cells] = running;
-            return running;
-        }
-
-        pub fn listRun(runs: *Runs, comptime T: type, entries: []T, s: Span, item: T) void {
-            for (s.z0..s.z1 + 1) |z| for (s.x0..s.x1 + 1) |x| {
-                const r = &runs[Self.index(x, z)];
-                r.* -= 1;
-                entries[r.*] = item;
-            };
         }
 
         pub fn cellAt(x: f32, z: f32) ?usize {
@@ -191,9 +503,9 @@ pub const WaterKind = enum {
 
 pub const water_drop: f32 = 0.75;
 pub const shallow_depth: f32 = 0.15;
-pub const max_ramps = 1024;
-pub const LadderId = i8;
-pub const max_ladders = std.math.maxInt(LadderId);
+pub const max_ramps = 8192;
+pub const LadderId = i16;
+pub const max_ladders = 1024;
 pub const climb_speed: f32 = 1.7;
 pub const gravity: f32 = 26;
 
@@ -243,18 +555,43 @@ pub const Relief = enum(i8) {
 };
 
 pub const Grid = struct {
-    levels: [count]i8 = @splat(0),
-    water: [count]i8 = @splat(dry),
-    cover: [count]Cover = @splat(.base),
-    border: [count]Border = @splat(.inherit),
-    relief: [count]Relief = @splat(.natural),
+    levels: Cells(i8, 0) = .{},
+    water: Cells(i8, dry) = .{},
+    cover: Cells(Cover, .base) = .{},
+    border: Cells(Border, .inherit) = .{},
+    relief: Cells(Relief, .natural) = .{},
 
     pub const Layer = std.meta.FieldEnum(Grid);
+
+    pub fn Value(comptime layer: Layer) type {
+        return std.meta.Elem(@FieldType(@FieldType(Grid, @tagName(layer)), "items"));
+    }
+
+    pub fn deinit(g: *Grid) void {
+        inline for (comptime std.enums.values(Layer)) |layer| @field(g, @tagName(layer)).deinit();
+    }
+
+    pub fn clone(g: *const Grid) Grid {
+        var copy = Grid{};
+        inline for (comptime std.enums.values(Layer)) |layer| @field(copy, @tagName(layer)).copyFrom(&@field(g, @tagName(layer)));
+        return copy;
+    }
+
+    pub fn eql(a: *const Grid, b: *const Grid) bool {
+        inline for (comptime std.enums.values(Layer)) |layer| if (!@field(a, @tagName(layer)).eql(&@field(b, @tagName(layer)))) return false;
+        return true;
+    }
+
+    pub fn extent(g: *const Grid) Extent {
+        var all = Extent{};
+        inline for (comptime std.enums.values(Layer)) |layer| all = all.including(@field(g, @tagName(layer)).extent.window());
+        return all;
+    }
 
     pub fn get(g: *const Grid, layer: Layer, c: usize) i8 {
         return switch (layer) {
             inline else => |l| {
-                const value = (&@field(g, @tagName(l)))[c];
+                const value = @field(g, @tagName(l)).at(c);
                 return if (@typeInfo(@TypeOf(value)) == .@"enum") @intFromEnum(value) else value;
             },
         };
@@ -262,10 +599,7 @@ pub const Grid = struct {
 
     pub fn set(g: *Grid, layer: Layer, c: usize, value: i8) void {
         switch (layer) {
-            inline else => |l| {
-                const cell_value = &@field(g, @tagName(l))[c];
-                cell_value.* = if (@typeInfo(@TypeOf(cell_value.*)) == .@"enum") @enumFromInt(value) else value;
-            },
+            inline else => |l| @field(g, @tagName(l)).put(c, if (@typeInfo(Value(l)) == .@"enum") @enumFromInt(value) else value),
         }
     }
 };
@@ -322,10 +656,6 @@ pub fn turnSign(n: usize) Point {
 pub fn turnOf(sx: isize, sz: isize) usize {
     for (turns, 0..) |t, n| if (t[0] == sx and t[1] == sz) return n;
     unreachable;
-}
-
-pub fn row(grid: anytype, j: usize) @TypeOf(grid[0..side]) {
-    return grid[j * side ..][0..side];
 }
 
 pub const Axis = enum {
@@ -401,16 +731,16 @@ pub const Window = struct {
         return i >= w.i0 and i <= w.i1 and j >= w.j0 and j <= w.j1;
     }
 
-    pub fn cells(w: Window) Cells {
+    pub fn cells(w: Window) Each {
         return .{ .win = w, .i = w.i0, .j = if (w.isEmpty()) w.j1 + 1 else w.j0 };
     }
 
-    pub const Cells = struct {
+    pub const Each = struct {
         win: Window,
         i: usize,
         j: usize,
 
-        pub fn next(it: *Cells) ?usize {
+        pub fn next(it: *Each) ?usize {
             if (it.j > it.win.j1) return null;
             const c = index(it.i, it.j);
             if (it.i == it.win.i1) {
@@ -437,7 +767,10 @@ pub const turns = [4][2]isize{ .{ -1, -1 }, .{ -1, 1 }, .{ 1, 1 }, .{ 1, -1 } };
 
 pub const Point = @Vector(2, f32);
 
-pub const max_floor: f32 = 2 * half;
+pub const max_floor: f32 = 1024;
+comptime {
+    std.debug.assert(max_floor <= 2 * half);
+}
 pub const min_floor: f32 = 8;
 pub const default_floor: f32 = 54;
 pub fn clampFloor(extent: f32) f32 {

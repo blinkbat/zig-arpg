@@ -68,6 +68,9 @@ const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(
     .fungal_oaf = "fungal-oaf-editor.png",
     .fungal_ravager = "fungal-ravager-editor.png",
     .fungal_shambler = "fungal-shambler-editor.png",
+    .bandit_lord = "bandit-lord-editor.png",
+    .bandit_cutthroat = "bandit-cutthroat-editor.png",
+    .bandit_crossbowman = "bandit-crossbowman-editor.png",
     .spine_spitter = "spine-spitter-editor.png",
     .twinned_centipede = "twinned-centipede-editor.png",
     .regal_slime = "regal-slime-editor.png",
@@ -107,7 +110,6 @@ fn quickShotLoosed(_: void, g: *const sim.Game) bool {
 const reloadFixture = shot_scene.reloadFixture;
 const restage = shot_scene.restage;
 const saveScene = shot_scene.saveScene;
-const sceneOn = shot_scene.sceneOn;
 fn slashLanded(_: void, g: *const sim.Game) bool {
     return g.current.action != .swing or g.actionProgress() >= hero_action.light_strike.contact;
 }
@@ -124,12 +126,10 @@ pub fn saveDialogue(comptime name: []const u8, renderer: *lighting.Renderer, vie
 pub fn captureDialogue(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var map = try map_bundle.loadBundled(map_bundle.dialogue_fixture);
     defer map.deinit();
-    var staged = try sceneOn(renderer, &map, area, false);
-    staged.deinit();
     defer reloadFixture(renderer, area);
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&map, map_bundle.dialogue_fixture, renderer, looks, area, false);
+    try session.enterFixture(&map, map_bundle.dialogue_fixture, renderer, looks, area);
     session.editor.resetGameView(render_target.windowAspect());
     session.script.shelf = &session.shelf;
     session.script.show(&session.editor);
@@ -287,12 +287,19 @@ pub fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Lo
         ui.character.gear = .{ .slot = first_ring, .pick = @intFromEnum(ring) };
         try shot_scene.captureDevice(renderer, font, &g, vision.morning, ui, false, "progression-equipment-ring-" ++ @tagName(ring) ++ ".png", area);
     }
+    inline for (.{ progression.Item.flame_bow, progression.Item.barbed_hookshot, progression.Item.moth_lantern }) |item| {
+        ui.character.gear = .{ .slot = 2, .pick = @import("equipment_view.zig").itemIndex(g.traveler.gear_access, item) orelse return error.ProgressionFixture };
+        try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-" ++ @tagName(item) ++ ".png", area);
+    }
     ui.character.gear = .{ .slot = 1 };
     try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-bow.png", area);
     ui.screen = .playing;
     g.update(.{ .attack = true }, area);
-    for (0..sim_time.ticksOf(0.37)) |_| g.update(.{}, area);
-    if (g.firebolts.len == 0) return error.ProgressionFixture;
+    try shot_scene.waitFor(&g, area, {}, struct {
+        fn cast(_: void, scene: *const sim.Game) bool {
+            return scene.firebolts.len != 0;
+        }
+    }.cast, error.ProgressionFixture);
     try capture(renderer, font, &g, vision.morning, ui, "progression-firebolt.png", area);
     g.firebolts.len = 0;
     inline for ([_]hero_action.Weapon{ .mace, .poleaxe }, [_][]const u8{ "progression-mace.png", "progression-poleaxe.png" }) |item, name| {
@@ -312,8 +319,8 @@ pub fn captureWarp(font: rl.Font) !void {
     const name = map_bundle.startingName() orelse return error.NoStartingMap;
     var map = try map_bundle.loadBundled(name);
     defer map.deinit();
-    const ground = try std.heap.page_allocator.create(arena.terrain.Ground);
-    defer std.heap.page_allocator.destroy(ground);
+    const ground = try arena.terrain.Ground.create();
+    defer ground.destroy();
     ground.buildEditorSurface(&map);
     inline for (.{ false, true }, .{ "warp-map.png", "warp-map-pad.png" }) |pad, shot_name| {
         var w = try warp_view.Warp.open(name, name, &map, ground, .{ map.start.x, map.start.z }, .{ .root = root }, pad);

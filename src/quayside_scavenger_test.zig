@@ -39,8 +39,9 @@ const Yard = struct {
     fn split(width: f32, distance: f32) !Yard {
         var map = world.World{};
         defer map.deinit();
-        for (map.terrain.levels, 0..) |_, c| {
-            if (@abs(terrain.center(c)[1] + distance / 2) < width / 2) map.terrain.levels[c] = -3;
+        var painted = map.cells();
+        while (painted.next()) |c| {
+            if (@abs(terrain.center(c)[1] + distance / 2) < width / 2) map.terrain.levels.put(c, -3);
         }
         return .on(try arena.Arena.playable(&map, null), distance);
     }
@@ -63,7 +64,7 @@ const Yard = struct {
     }
 
     fn lost(y: *const Yard) u32 {
-        return @as(u32, hero.max_hp) - y.g.traveler.hp;
+        return fixture.healthLost(&y.g);
     }
 
     fn swing(y: *Yard, move: Move) u32 {
@@ -90,16 +91,9 @@ fn posed(state: foes.FoeState, move: Move, t: f32) Foe {
 fn fits(f: *const Foe, pose: Pose, faces: *?usize, mesh: *paper.Mesh) !void {
     scavenger.dress(pose, false, mesh);
     const count = mesh.vertices.items.len;
-    try expect(!mesh.out_of_memory and count / 3 <= 1000);
+    const lowest = try fixture.expectMeshFits(mesh, pose.bounds(), 1000);
     try expectEqual(faces.* orelse count, count);
     faces.* = count;
-    const box = pose.bounds();
-    var lowest: f32 = 9;
-    for (mesh.vertices.items) |vertex| {
-        try expect(std.math.isFinite(vertex.p.x + vertex.p.y + vertex.p.z));
-        try expect(box.contains(vertex.p));
-        lowest = @min(lowest, vertex.p.y);
-    }
     try expect(lowest > -0.03);
     if (f.flight == null) try expect(lowest < 0.06);
 }

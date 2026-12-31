@@ -233,7 +233,7 @@ pub fn advanceRest(g: *Game, input: Input, area: *arena.Arena) void {
     }
     const settle = calc.ease(r.age, 0, sit_time * rest_model.settle_share);
     g.pos = rl.math.vector3Lerp(r.from, r.seat, settle);
-    g.face = calc.directionOrFacing(rl.math.vector3Lerp(r.face_from, r.face_to, settle), r.face_to);
+    g.face = calc.turnShare(r.face_from, r.face_to, settle);
     if (!r.listening()) return;
     if (!r.renewed) renew(g, area);
     if (input.interact or input.moving() or input.requestedAction() != .idle or g.offHandAttack(input) != null) r.rising = r.age;
@@ -254,6 +254,8 @@ pub fn rise(g: *Game, area: *arena.Arena) void {
     const loadout = g.configuredLoadout();
     if (g.state == .dead) @import("sound_bank.zig").emit(.revive);
     resetFields(g, persists_death);
+    @memset(g.foes, @import("foe.zig").empty_slot);
+    @memset(g.foe_trails, .{});
     resetFields(&g.traveler, traveler_persists_death);
     g.standAt(spot.pos, spot.face, !area.fitsAt(spot.pos, arena.actor_radius));
     refillResources(&g.traveler);
@@ -264,21 +266,26 @@ pub fn rise(g: *Game, area: *arena.Arena) void {
     returnFoes(g, area);
 }
 
-pub fn localBud(g: *const Game) ?crystalline_bud.Bud {
+pub fn budOnMap(g: *const Game) ?crystalline_bud.Bud {
     const bud = g.traveler.bud orelse return null;
-    return if (!bud.waiting and bud.isOn(g.map_name)) bud else null;
+    return if (bud.isOn(g.map_name)) bud else null;
+}
+
+pub fn localBud(g: *const Game) ?crystalline_bud.Bud {
+    const bud = budOnMap(g) orelse return null;
+    return if (bud.waiting) null else bud;
 }
 
 pub fn seatBud(g: *Game, area: *const arena.Arena) void {
     const bud = if (g.traveler.bud) |*b| b else return;
     if (!bud.isOn(g.map_name)) return;
-    const spot = crystalline_bud.seat(area, &g.foes, bud.pos);
+    const spot = crystalline_bud.seat(area, g.foes, bud.pos);
     if (bud.waiting or spot == null) bud.born = g.time;
     bud.waiting = spot == null;
     if (spot) |pos| bud.pos = pos;
 }
 
-pub const persists_death = [_]FieldOf(Game){ .traveler, .items, .chests, .crystals, .caves, .respawn, .map_name, .defeated_bosses, .fading_bud, .drop_luck, .birds, .rats, .campers, .schools, .pending_birds, .pending_rats, .pending_schools, .luck, .vision, .time, .weather, .local_weather, .fx, .script };
+pub const persists_death = Game.map_lists ++ [_]FieldOf(Game){ .traveler, .respawn, .map_name, .defeated_bosses, .foes, .foe_trails, .fading_bud, .drop_luck, .luck, .vision, .time, .weather, .local_weather, .fx, .script };
 
 pub const traveler_persists_death = character_fields.values ++ [_]FieldOf(Traveler){ .bud, .loot_notices, .tips, .arrows, .lantern, .stats, .last_stand_spent };
 

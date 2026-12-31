@@ -9,15 +9,18 @@ const shot_scene = @import("shot_scene.zig");
 const shot_check = @import("shot_check.zig");
 const shot_ground = @import("shot_ground.zig");
 const play_view = @import("play_view.zig");
+const shot_bandits = @import("shot_bandits.zig");
 const shot_barrels = @import("shot_barrels.zig");
 const shot_bosses = @import("shot_bosses.zig");
 const shot_foes = @import("shot_foes.zig");
 const shot_fungal = @import("shot_fungal.zig");
+const shot_graves = @import("shot_graves.zig");
 const shot_hookshot = @import("shot_hookshot.zig");
 const shot_npcs = @import("shot_npcs.zig");
 const shot_portraits = @import("shot_portraits.zig");
 const shot_shambler = @import("shot_shambler.zig");
 const shot_ui = @import("shot_ui.zig");
+const shot_wide = @import("shot_wide.zig");
 const shot_world = @import("shot_world.zig");
 
 const Viewer = @import("hero_view.zig").Viewer;
@@ -58,8 +61,15 @@ pub fn runUI(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks
     try step(shot_ui.captureMapEditor, .{ renderer, viewer, font, looks, area });
 }
 
+pub fn runWide(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    try capture_image.prepare();
+    try step(shot_wide.capture, .{ renderer, viewer, font, looks, area });
+}
+
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(shot_graves.capture, .{ renderer, looks, area });
+    try step(shot_bandits.capture, .{ renderer, viewer, font, looks, area });
     try step(shot_barrels.capture, .{ renderer, viewer, font, looks, area });
     try step(shot_hookshot.captureHookshot, .{ renderer, viewer, font, looks, area });
     try step(shot_npcs.captureNpcs, .{ renderer, viewer, font, looks, area });

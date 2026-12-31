@@ -119,6 +119,7 @@ pub fn checkFoeLayers(r: *Renderer, area: *arena.Arena, at: V) !void {
     defer rl.unloadShader(probe.surface);
     probe.uniforms = render_target.locations(Uniform, probe.surface);
     var g = Game.with(.{ .pos = v(at.x, 0, at.z + 2), .time = 1.4 }, area);
+    defer g.deinit();
     g.clearFoes();
     g.foes[0] = .spawn(.pib, v(at.x - 0.20, 0, at.z + 0.03));
     g.foes[0].flash = 1;
@@ -130,6 +131,7 @@ pub fn checkFoeLayers(r: *Renderer, area: *arena.Arena, at: V) !void {
     const center = v(at.x, 0.9, at.z);
     const camera = play_camera.at(center, 2.8);
     var actors = art.Actors.init(&g, area);
+    defer actors.deinit();
     try probe.figures.build(&actors, &g);
     const subsets = 1 << probe_foes;
     const mixed = subsets;

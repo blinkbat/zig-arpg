@@ -120,7 +120,7 @@ pub const Site = struct {
 pub fn site(p: map_placement.Placement, g: *const terrain.Ground) ?Site {
     const edge = terrain.cliffCells(p, g.hx, g.hz) orelse return null;
     const x, const z = edge.pointAt(p.x, p.z);
-    const low = g.cells[edge.foot].y;
+    const low = g.cells.at(edge.foot).y;
     var s = Site{
         .id = p.id,
         .kind = p.kind,
@@ -344,8 +344,8 @@ test "caves need a cliff inside the active floor" {
     const edge = map.halfX();
     terrain.paint(&map, edge, edge + terrain.cell, -1, 1.5, 1);
     const placement = map_placement.Placement{ .kind = .cave, .x = edge - terrain.cell / 2, .z = 0.25, .yaw = 90 };
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
 
     ground.buildSurface(&map);
     try std.testing.expect(site(placement, ground) == null);
@@ -360,8 +360,8 @@ test "a cave landing needs support at the height of its mouth" {
     terrain.paint(&map, -terrain.cell, 0, -2, 2, 1);
     terrain.paint(&map, 0, 1, -2, 2, 2);
     const placement = map_placement.Placement{ .kind = .cave, .x = -terrain.cell / 2, .z = 0.25, .yaw = 90 };
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.buildSurface(&map);
     try std.testing.expect(site(placement, ground) == null);
 
@@ -426,6 +426,7 @@ test "every melee weapon clears vines and only cave entrances can request travel
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     try std.testing.expectEqual(@as(usize, 4), g.caves.len);
     try std.testing.expectEqual(interaction.Reach.inspect_vines, g.reachable(area).?);
     g.update(.{ .interact = true }, area);

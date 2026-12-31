@@ -272,7 +272,7 @@ pub const EyeSection = struct {
         return Bits.wordsFor(self.blocks.len + self.trees.len);
     }
 
-    pub fn sightBlocks(self: EyeSection, comptime axis: arena.terrain.Axis, from: f32, to: f32) SightBlocks {
+    fn scanAxis(self: EyeSection, comptime axis: arena.terrain.Axis, from: f32, to: f32) SightBlocks {
         const half = (to - from) * 0.5;
         const midpoint = from + half;
         const all = self.blocks;
@@ -295,17 +295,33 @@ pub const EyeSection = struct {
 
     pub fn revealCandidates(self: EyeSection, from: V, low: V, high: V) SightBlocks {
         const pad = arena.terrain.cell;
-        const x = self.sightBlocks(.x, @min(from.x, low.x) - pad, @max(from.x, high.x) + pad);
-        const z = self.sightBlocks(.z, @min(from.z, low.z) - pad, @max(from.z, high.z) + pad);
+        const a = v(@min(from.x, low.x) - pad, 0, @min(from.z, low.z) - pad);
+        const b = v(@max(from.x, high.x) + pad, 0, @max(from.z, high.z) + pad);
+        const bounds = SightLine.init(a, b);
         var candidates = SightBlocks.initEmpty(self.blocks.len + self.trees.len);
-        const shared = x.view().overlap(z.view()) orelse return candidates;
-        for (shared.first..shared.end) |word| {
-            const common = x.masks[word] & z.masks[word];
-            if (common == 0) continue;
-            candidates.masks[word] = common;
-            candidates.include(@intCast(word));
+        for (self.blocks, 0..) |box, i| {
+            if (self.includesBox(&bounds, box)) candidates.set(i);
+        }
+        var near = self.treesNear(a, b);
+        while (near.next()) |i| {
+            if (self.includesTree(&bounds, i)) candidates.set(self.blocks.len + i);
         }
         return candidates;
+    }
+
+    fn includesBox(self: EyeSection, bounds: *const SightLine, box: Block) bool {
+        return spansEye(box.bottom, box.top, self.eye) and
+            boxOnAxis(box, .x, bounds.mid_x, bounds.hx) and boxOnAxis(box, .z, bounds.mid_z, bounds.hz);
+    }
+
+    fn includesTree(self: EyeSection, bounds: *const SightLine, i: usize) bool {
+        const tree = self.trees[i];
+        return self.trunkAtEye(i) and
+            treeOnAxis(tree, .x, bounds.mid_x, bounds.hx) and treeOnAxis(tree, .z, bounds.mid_z, bounds.hz);
+    }
+
+    fn treesNear(self: EyeSection, a: V, b: V) Near {
+        return if (self.layout) |layout| layout.treesNear(a, b, sight_source_radius) else .{ .all = self.trees.len };
     }
 
     pub fn revealAxis(self: EyeSection, comptime axis: arena.terrain.Axis, from: f32, to: f32, candidates: *const SightBlocks) SightBlocks {
@@ -348,17 +364,14 @@ pub const EyeSection = struct {
         var line = SightLine.init(a, b);
         if (line.degenerate()) return .{};
         for (self.blocks) |box| {
-            if (!spansEye(box.bottom, box.top, self.eye) or
-                !boxOnAxis(box, .x, line.mid_x, line.hx) or !boxOnAxis(box, .z, line.mid_z, line.hz)) continue;
+            if (!self.includesBox(&line, box)) continue;
             line.consider(box);
             if (line.sealed()) return .blocked;
         }
-        var near = if (self.layout) |layout| layout.treesNear(a, b, sight_source_radius) else Near{ .all = self.trees.len };
+        var near = self.treesNear(a, b);
         while (near.next()) |i| {
-            const tree = self.trees[i];
-            if (!self.trunkAtEye(i) or
-                !treeOnAxis(tree, .x, line.mid_x, line.hx) or !treeOnAxis(tree, .z, line.mid_z, line.hz)) continue;
-            line.considerTree(tree);
+            if (!self.includesTree(&line, i)) continue;
+            line.considerTree(self.trees[i]);
             if (line.sealed()) return .blocked;
         }
         return line.coverage();
@@ -385,6 +398,23 @@ test "indexed sight keeps the same tree coverage as a full scan" {
     try std.testing.expect(strong != 0 and clear != 0);
 }
 
+test "indexed fog candidates match full row and column scans" {
+    const scene = try arena.testArena();
+    defer scene.destroy();
+    const pad = arena.terrain.cell;
+    for ([_]f32{ 0.6, 1.2, 2.8 }) |eye| {
+        const section = scene.sight().atEye(eye, .observer);
+        for ([_]f32{ -8, -4, 0, 4, 8 }) |x| for ([_]f32{ -8, -4, 0, 4, 8 }) |z| {
+            const low = v(x, 0, z);
+            const high = v(x + 6, 0, z + 8);
+            const candidates = section.revealCandidates(v(x - 1, 0, z + 10), low, high);
+            const columns = section.scanAxis(.x, x - 1 - pad, high.x + pad);
+            const rows = section.scanAxis(.z, z - pad, z + 10 + pad);
+            for (0..section.maskWords()) |i| try std.testing.expectEqual(columns.masks[i] & rows.masks[i], candidates.masks[i]);
+        };
+    }
+}
+
 test "sight masks retain only blockers at the eye's height" {
     const post = Block{ .x = 0, .z = 2, .w = 0.30, .d = 0.30, .bottom = 0, .top = 1 };
     const tree = Tree{ .x = 0, .z = 3, .scale = 1, .seed = 0, .snag = false, .lift = 2 };
@@ -393,8 +423,8 @@ test "sight masks retain only blockers at the eye's height" {
     const b = v(0, 0, 6);
     for ([_]f32{ -1, 0, 1, floor_y + tree.lift, 3 }, [_]u64{ 0, 1, 0, 2, 0 }) |eye, bits| {
         section.eye = eye;
-        const columns = section.sightBlocks(.x, a.x, b.x);
-        const rows = section.sightBlocks(.z, a.z, b.z);
+        const columns = section.scanAxis(.x, a.x, b.x);
+        const rows = section.scanAxis(.z, a.z, b.z);
         try std.testing.expectEqual(bits, columns.masks[0] & rows.masks[0]);
         var line = SightLine.init(a, b);
         if (bits == 1) line.consider(post);

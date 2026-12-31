@@ -5,11 +5,11 @@ Run the Windows commands from the checkout root.
 ## Rules
 
 - Keep `.\watch.cmd` running in a separate terminal while editing. It type-checks the game and tests on save. Restart it after adding, moving or removing maps.
-- After editing, check, test and install to `zig-out-dev`, which preserves the normal install.
+- After the last code or map edit, check, test and install to the default `zig-out`, so `run.cmd` starts without compiling. If the open game locks the install, tell David. The compiled build stays cached.
 
   ```powershell
   .\check.cmd
-  .\build.cmd verify -Doptimize=ReleaseFast --prefix zig-out-dev --summary all
+  .\build.cmd verify -Doptimize=ReleaseFast --summary all
   ```
 
 - **On David's active desktop, run [CPU-only checks](../AGENTS.md#build-and-verify).** Wait for an explicit GPU request before `shot.cmd`, `bench.cmd` or hidden raylib modes. Even hidden windows can activate the NVIDIA overlay. Leave interactive play to the owner.
@@ -29,7 +29,7 @@ For a focused Debug test, quote the entire filter.
 .\test.cmd "-Dtest-filter=Toad tracks a crossing hero" --summary all
 ```
 
-When `run.cmd` exits with an error, it prints the game's output and keeps the launch log in the Windows temp folder. [Build targets](../build.zig) · [Windows CI](../.github/workflows/check.yml)
+When `run.cmd` exits with an error, it prints the game's output and keeps the launch log in the Windows temp folder. After a clean exit it installs a fresh build in the background at low priority, so maps, Looks and code saved during play are compiled before the next launch. Only this checkout script does so, never the game itself. [Build targets](../build.zig) · [Windows CI](../.github/workflows/check.yml)
 
 ### Local cache
 
@@ -50,11 +50,13 @@ Gameplay and rendering share [placement transforms](../src/placing.zig), [camera
 | Command | Coverage |
 | --- | --- |
 | `.\shot.cmd` | Game, model and editor captures in `shots/`. |
+| `.\run.cmd -- --shot-wide` | Captures the middle, far out, the return, the rim and the editor in `shots/wide/`. Uses the start map at its original size, then each [probe size](../src/large_worlds.zig) larger than both dimensions. |
 | `.\build.cmd run -Doptimize=ReleaseFast -- --check-render` | [Rendered pixel checks](#render-checks-in-ci) without the full suite. |
-| `.\run.cmd -- --shot-ui` | Boss bars, combat effects, equipment, menus, crystal, warp, tip, dialogue and map editor fixtures. |
+| `.\run.cmd -- --shot-ui` | Boss bars, combat effects, equipment, menus, crystal, warp, tip, dialogue and map editor fixtures. Use this mode for the Portraits tabs and the figure, mood and filter sheets. |
 | `.\run.cmd -- --film` | [Fungal Warden stills](#clips), or one clip with `--clip`. |
 | `.\run.cmd -- --ground-examples` | Terrain, relief, cliff rim and brush scenes. |
-| `.\bench.cmd` | Performance on the fixture and bundled start map, plus editor dragging and sculpting. |
+| `.\build.cmd run -Doptimize=ReleaseFast -- --probe` | CPU-only timings and memory for the simulation, scenery and editor at the same sizes as `--shot-wide`. Opens no window. |
+| `.\bench.cmd` | Performance on the fixture and bundled start map, plus editor dragging and sculpting, and a sprint across a 1024 m floor filled with copies of the start map. |
 | `.\build.cmd run -Doptimize=ReleaseFast -- --bench --map worlds/test/test_terrain.world` | Gameplay on one map, without the editor and default sequence. |
 
 | Captures | What to check |
@@ -74,11 +76,14 @@ Gameplay and rendering share [placement transforms](../src/placing.zig), [camera
 | `shambler-walk.png`, `shambler-flail.png`, `shambler-aim.png`, `shambler-volley.png` | Its gait, swings, trumpet tell and pods in flight and landing |
 | `shambler-curled.png`, `shambler-curled-night.png`, `shambler-demise.png` | Curl, spreading glow and blast |
 | `corruptor-play.png`, `corruptor-pulse.png`, `corruptor-ring.png`, `corruptor-spent.png`, `corruptor-night.png` | Tell, moving hazard, defeated pose and glow |
-| `split-morel-play.png`, `split-morel-night.png`, `split-morel-turns.png`, `split-morel-close.png` | Cleft in the cap, three eyes and shelf fungi at play zoom, in darkness and from all sides |
+| `split-morel-play.png`, `split-morel-night.png`, `split-morel-turns.png`, `split-morel-close.png` | Puffball pore, three eyes and curled tentacles at play zoom, in darkness and from all sides |
 | `split-morel-inhale.png`, `split-morel-screech.png`, `split-morel-screech-close.png`, `split-morel-shrooms.png`, `split-morel-dead.png` | Crouch, open jaw, moving ring, mushroom size and defeated pose |
-| `fungal-devourer-play.png`, `fungal-devourer-night.png`, `fungal-devourer-turns.png`, `fungal-devourer-close.png` | Hood, exposed brain, eyes and root feet at play zoom, in darkness and from all sides |
-| `fungal-devourer-inhale-play.png`, `fungal-devourer-inhale.png`, `fungal-devourer-swallow.png` | Gills visible during the pull and clear of the limbs as the bell lunges |
+| `fungal-devourer-play.png`, `fungal-devourer-night.png`, `fungal-devourer-turns.png`, `fungal-devourer-close.png` | Horns, three sockets, claws and back crystals at play zoom, in darkness and from all sides |
+| `fungal-devourer-headbutt.png`, `fungal-devourer-charge.png`, `fungal-devourer-sweep.png`, `fungal-devourer-rake.png` | Raised muzzle before the headbutt, lowered horns during the run and the cutting edge on each swipe |
 | `split-morel-stride.png`, `fungal-devourer-stride.png` | Eight views through a stride with the camera fixed. Check foot contact, weight transfer and the outline of each limb. |
+| `graves.png`, `graves-night.png` and their two close-ups | Every tombstone outline, the crumbled builds and three small snags at play zoom and in darkness |
+| `ritual.png`, `ritual-night.png` and their four close-ups | Ritual stands, candelabras and candles. Check that each flame sits on its wick and lights the ground at night. |
+| `broken-wagons.png`, `broken-wagons-night.png` and their two close-ups | Lost wheel, canopy and loads, with no part below the ground |
 | `swamp-clear.png`, `swamp-sunbeams.png`, `swamp-murk.png`, `swamp-murk-night.png` | Bed visible through the shallows. Beams, green fog and the dimmer night murk |
 | `lava-cave.png`, `lava-cave-close.png` | Crust, shallows and spill against [cave formations](MAP_EDITOR.md#cave-formations) |
 | `ambience-dragonflies.png`, `ambience-dragonfly-close.png` | Dragonflies at play zoom and perched on a seed head |
@@ -105,6 +110,66 @@ The filenames below are relative to `shots/` after [the full capture run](#game-
 
 For a new sequence, capture rest, anticipation, commitment, contact, follow-through and return. Include the last tick before a state change and the first tick after it. Add frames at each hit or change of support. For speed and continuity use consecutive ticks from one run, as in the [grab review](#frame-by-frame-grab-review).
 
+### Light stagger
+
+Run the [roster tests](../src/art.zig) to check motion and bounds at every tick. Enable CPU previews to see one row per [foe kind](../src/foe_kind.zig), including both slime descendants.
+
+```powershell
+$env:WANDERER_RECOIL_FRAMES = '1'
+$env:WANDERER_RECOVERY_FRAMES = '1'
+$env:WANDERER_STUN_FRAMES = '1'
+$env:WANDERER_FIDGET_FRAMES = '1'
+$env:WANDERER_SIDE_HIT_FRAMES = '1'
+$env:WANDERER_RESTING_FRAMES = '1'
+try {
+    .\test.cmd "-Dtest-filter=every foe" "-Dtest-filter=fungal fidgets" "-Dtest-filter=resting gestures" --summary all
+} finally {
+    Remove-Item Env:WANDERER_RECOIL_FRAMES, Env:WANDERER_RECOVERY_FRAMES, Env:WANDERER_STUN_FRAMES, Env:WANDERER_FIDGET_FRAMES
+    Remove-Item Env:WANDERER_SIDE_HIT_FRAMES, Env:WANDERER_RESTING_FRAMES
+}
+```
+
+Read `shots/recoil/play-*.png` first, then `side-*.png`. Each column advances three ticks. The fixture holds position, lighting and idle time steady and advances only the stagger timer. Compare the first and last columns for settling.
+
+In `shots/side-hits/` the blow travels to screen right. Each column advances three ticks. The test compares opposing hits every tick, including the meshes of both Slime descendants. It isolates the pose from world knockback. The Bloat uses a simulated stagger here since a weapon hit bursts it in play. Check Mother Lantern's claws on the first frame and the direction of the Pib's lean. The two tall bosses continue blending after the last frame.
+
+In `shots/resting/` each column advances a fifth of a second. Read down from the Pib to the Bloat, Spitter, Larva, Fire Imp and Scavenger. These static CPU previews omit the Imp's flame effect.
+
+In `shots/recovery-hit/` the blow lands early in one attack recovery per kind. The Bloat bursts without recovering, so skip its row when comparing sheets. The test compares each frame to the same instant of the uninterrupted finish. The two poses should match at the start and end, with a visible difference in between. Follow the Scavenger's bill and the Warrior's skull. Check the full transition from a moving attack separately in play.
+
+In `shots/stun/`, compare the first frame, ticks 8 and 24, the midpoint, 16 ticks before release and the end of the stun timer. Look for the body rising before the hands. Mother Lantern and Neruj blend out beyond the last column. The Warrior can raise his shield again when he resumes pursuit.
+
+In `shots/fidgets/`, read down from the Sporeling to the Creeping Puffball, Devourer, Oaf and Ravager. Each column advances a fifth of a second. The test compares each pose to the same instant with the gesture suppressed.
+
+### Attack finishes
+
+Set `WANDERER_FINISH_FRAMES` for the [roster tests](../src/art.zig) to see six poses per kind in `shots/finishes/`.
+
+```powershell
+$env:WANDERER_FINISH_FRAMES = '1'
+try {
+    .\test.cmd "-Dtest-filter=every foe finishes" "-Dtest-filter=both severed" --summary all
+} finally {
+    Remove-Item Env:WANDERER_FINISH_FRAMES
+}
+```
+
+Start with `play-*.png` at native size, then check `side-*.png`. Columns sample 0%, 15%, 30%, 47%, 68% and 100% of recovery. The Bloat uses its burst windup. The Scavenger misses its swallow. The fixture holds position and idle time fixed, checks the mesh against its bounds and measures silhouette travel at 720p. Check moving transitions, particles, weapon trails and overlap with other foes in play.
+
+The [Twinned Centipede test](../src/twinned_centipede.zig) also writes `shots/severed/`. The front leads in the first row and the back leads in the second. Check that the two jaws twitch in turn and both settle before the halves roll.
+
+### Fungal motion
+
+Set `WANDERER_FUNGAL_FRAMES=1` and run `.\test.cmd "-Dtest-filter=fungal motion stays" "-Dtest-filter=fungal miniboss" "-Dtest-filter=puffball" "-Dtest-filter=spore puffs"`. Unset the variable afterward. [The fixture](../src/fungal_motion_test.zig) records CPU meshes in `shots/fungal-motion/` every four simulation ticks. Read the play sheets before the matching side sheets. Each full sheet spans one second at 30 fps.
+
+Each creature turns once, walks in place, then shows its attacks in move order. Follow the Shambler's head past the raised trumpet, the Creeping Puffball's eyes narrowing before its pore snaps open and the Devourer's skull and claws through each strike. The pose study omits travel, the hero, materials and effects. The combat tests run the game tick separately for move selection, staggered growth, interruptions, claw trails, hits and misses.
+
+Set `WANDERER_DEVOURER_FRAMES=1` and use the filters `fungal motion stays` and `devourer charge plants` to record the Devourer separately. In `shots/devourer-moves/` compare the raised muzzle with the low charge. In `shots/devourer-charge/` follow each tick as a wall stops the run, then as a stun interrupts it.
+
+### Bandit motion
+
+Set `WANDERER_BANDIT_FRAMES=1` and use the filter `poses can be filmed` to record [Nikol and his bandits](../src/bandit_test.zig) in `shots/bandits/`. The run prints the frame each clip starts on. Read `play-*.png` before the matching `side-*.png`. `.\shot.cmd` adds [staged fights](../src/shot_bandits.zig), portraits and the robbery line.
+
 ### Frame-by-frame grab review
 
 Run the [Scavenger test](../src/quayside_scavenger_test.zig) with frame output enabled. This uses the CPU and opens no window.
@@ -124,11 +189,23 @@ Watch the lower bill pass under the boots. The upper bill must clear the hero be
 
 For example, the original lower bill tip jumped 1.15 world units from tick 514 to 515. At that boundary `Game.endAction` cleared `landed` and `Pose.acted` changed paths. The [test](../src/quayside_scavenger_test.zig) reports the failing tick and checks every vertex more tightly on the first free frame. Use the state transition to find that frame if the timing changes.
 
-For the [Fungal Devourer](../src/fungal_devourer.zig), use `WANDERER_DEVOURER_FRAMES` and the filter `devourer swallow frame by frame`. Compare the hood and mouth across the release in `shots/devourer/`. The bell finishes spitting after the hero is free.
-
 For another move, use [the same review procedure](CREATURES.md#when-two-bodies-move-together). Choose the folder and frame width with [`Study`](../src/mesh_study.zig). Pass both dressed meshes to `Study.add` once per tick to record both views. Keep geometry assertions active with frame output off.
 
 ### Clips
+
+For the [weapon studies](../src/shot_weapons.zig) use `--film --clip weapons-play`, `weapons-close` or `weapons-reverse` in the software capture workflow. Each writes `shots/weapons-<view>-<take>-0000.qoi` onward at 30 fps. Takes 0 through 9 are held wand, staff, spear, mace, poleaxe, sword, buckler, hookshot, bow and successive wand casts. Review at 1× before stepping through contact.
+
+Use `--film --clip weapons-shield` for one hookshot against a guarding Skeleton Warrior. The play, close and reverse cameras record the same ticks in `shots/weapons-shield-<view>-*.qoi`. Watch the chain straighten, the shield leave the hand and the hook come back empty. Compare the intact rim with the shards in the normal shield break test. Run `.\test.cmd "-Dtest-filter=hook" "-Dtest-filter=skeleton warrior"` for both outcomes.
+
+In the CPU capture, the chain catches at frame 18. The reverse view shows the shield clear of the hand at 24 and the hook pulling away at 25. At play zoom the raised shield starts nearly edge-on. Follow the crest as it turns toward the camera, then the empty arm as the Warrior takes the axe in both hands. The local replay is `shots/hookshot-shield.mp4`.
+
+The play camera shows a Pib across the clearing for the hook and spells, and at close range for melee. Close repeats the stationary v2 exercise. Reverse changes the sight line and replaces the spear, mace and poleaxe heavy finishes with a second light attack. The caster and archer can move while charging. Play and reverse include movement out of recovery, a full turn at bow anchor and two staged incoming hits for the buckler. Keep the ruin's depth test intact during the wall impacts. The scene uses the normal game update and draws without the HUD. Four game ticks elapse per frame.
+
+In reverse, check the launcher and the raised staff against the clearing, away from the wall. Watch the string side through the charged release and the following quick shot in take 8. In take 9 the left hand casts twice. Check the first bright frame against the wand end in both hands. The full set produces 778 play, 588 close and 790 reverse frames. Compare the two close sequences by input frame at half speed, keeping differences in startup and recovery intact. Use the play and reverse takes at 30 fps to judge the pace.
+
+The local sixth reel, `shots/weapon-motion-v6.mp4`, opens each chapter at play zoom, compares a fresh recording of the preceding build against the revision, then shows the reverse take. The shorter `shots/weapon-motion-v2-v6.mp4` pairs the original v2 frames with the same new close takes. Both use silent CPU captures. The Pib gets inside the spear point in the play take. Check a hit at full reach separately with the spear tests. The shot of the buckler uses timed incoming damage, so it shows the guard reaction without showing an attacking weapon.
+
+Use `--film --clip weapons-travel` in the same software workflow for the dry roll and the terrain fixture's ladder. Check `weapons-roll-*.qoi` for the push, tuck and landing. Check `weapons-ladder-<view>-*.qoi` in play, close and reverse for pauses, direction changes, the step over the lip and the descent. The fourth and fifth reels compare the close views at half speed. For the revised staff, compare take 1 across all three views. Check the free hand in idle, both grips during the lift and the upright shaft as the bolt leaves the raised crown. The separate staff clip repeats the close take beside the fourth reel. The weapon baselines come from the v2 frame sequences. Travel uses separate captures made before the ladder and roll changes.
 
 `--film` saves the [Fungal Warden](FUNGAL_WARDEN.md) stills. Add `--clip <name>` to save one staged move as numbered 30 fps frames in `shots/`, named `clip-<name>-0000.qoi`. [Clip names and staging](../src/shot_fungal.zig)
 
@@ -141,6 +218,7 @@ ffmpeg -framerate 30 -i shots/clip-whip-%04d.qoi -c:v libx264 -crf 18 -pix_fmt y
 ### Reading the benchmark
 
 - Keep the default run for comparisons. Add mean simulation and draw times after warmup. Draw includes graphics completion and excludes buffer swap. The [benchmark](../src/bench.zig) checks scenario means against budget and reports the worst frame and final editor drag bake separately.
+- The sprint across the filled floor fails when any frame passes the budget or any chunk is drawn late. It also reports the bytes uploaded.
 - Verify simulation advances after the event. First-time tips pause play, so benchmarks mark them seen. Close encounters need always-active spawns. Crowd skips maps where no Pib spots the hero, and pursuit skips maps without active foes.
 - Benchmark commands stream timings. `run.cmd` prints only on failure.
 

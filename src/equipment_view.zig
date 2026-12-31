@@ -12,7 +12,7 @@ const grid = @import("item_grid.zig");
 const hud = @import("hud.zig");
 const art = @import("hud_art.zig");
 const item_facts = @import("item_facts.zig");
-const Icon = @import("prompt_text.zig").Icon;
+const calc = @import("calc.zig");
 const R = rl.Rectangle;
 const V = rl.Vector2;
 const State = @This();
@@ -38,6 +38,8 @@ const hand_pitch = 102;
 const row_pitch = 111;
 const heading_space = 25;
 const move_note = 291;
+const utility_top = 322;
+const utility_pitch = 23;
 const grid_width = (hands.len - 1) * column_pitch + tile_width;
 const Items = std.BoundedArray(rules.Item, weapon_count);
 const weapon_count = std.enums.values(rules.Item).len - 1;
@@ -92,7 +94,9 @@ fn choices(place: Place, g: *const game.Game) Choices {
     var list = Choices{};
     if (!place.enabled(&g.traveler.rings)) return list;
     switch (place) {
-        .hand => for (inventory(g.traveler.gear_access).constSlice()) |item| list.appendAssumeCapacity(.{ .weapon = item }),
+        .hand => |i| for (inventory(g.traveler.gear_access).constSlice()) |item| {
+            if (item.fits(hands[i][0])) list.appendAssumeCapacity(.{ .weapon = item });
+        },
         .armor => |slot| {
             for (std.enums.values(armor.Piece)) |piece| {
                 if (piece.slot() == slot and g.traveler.outfit.owns(piece)) list.appendAssumeCapacity(.{ .armor = piece });
@@ -304,11 +308,7 @@ fn damage(s: State, g: *const game.Game, l: rules.Loadout, heavy: bool) ?f64 {
         weight.damage
     else
         combat.spellTuning(g.traveler.memorized orelse return null).damage.of(item);
-    return g.traveler.stats.weaponDamage(item, base);
-}
-
-fn displayDamage(value: f64) f64 {
-    return @round(value * 10) / 10;
+    return g.traveler.stats.previewDamage(item, base, selected);
 }
 
 fn totalArmor(place: Place, g: *const game.Game, held: Held) [2]u16 {
@@ -367,7 +367,7 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, held: Held, x: f32, y: 
     hud.label(font, slot_names[s.slot], x, y, 23, 0, gold);
     if (g.loadoutLocked()) hud.label(art.data, "Equipment locked in combat", x, y + 356, 19, 0, gold);
     if (s.pick != null) hud.right(art.data, if (std.meta.eql(held, heldAt(place, g))) "Equipped" else "Preview", x + grid.details_width, y, 19, 0, dim);
-    hud.label(font, held.name(), x, y + 38, 36, 0, art.faded(hud.ivory, alpha));
+    hud.label(font, held.name(), x, y + 38, hud.fitSize(font, held.name(), 36, grid.details_width), 0, art.faded(hud.ivory, alpha));
     if (choices(place, g).len == 0) {
         const none = switch (place) {
             .hand => "No weapons found",
@@ -382,7 +382,7 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, held: Held, x: f32, y: 
         const current_text = text_format.Format("Current   {s}", .{longest_held});
         var buf: current_text.Buffer = undefined;
         const change = current_text.print(&buf, .{heldAt(place, g).name()});
-        hud.label(art.data, change, x, y + 264, 19, 0, dim);
+        hud.label(art.data, change, x, y + 264, hud.fitSize(art.data, change, 19, grid.details_width), 0, dim);
     }
     switch (held) {
         .weapon => |item| s.inspectWeapon(g, item, x, y, alpha),
@@ -414,7 +414,7 @@ fn inspectWeapon(s: State, g: *const game.Game, item: rules.Item, x: f32, y: f32
     preview.equip(hand, id, g.traveler.gear_access, item);
     const wielding = s.withWeapon(preview);
     if (item != .empty) {
-        grid.detail(x, y + 87, "Grip", if (item.twoHanded()) "Two-handed" else "One-handed", hud.ivory, alpha);
+        grid.detail(x, y + 87, "Grip", if (item == .moth_lantern) "Left hand" else if (item.twoHanded()) "Two-handed" else "One-handed", hud.ivory, alpha);
         if (item.attack()) |attack| {
             grid.detail(x, y + 122, "Scaling", attack.scaling.name(), hud.ivory, alpha);
             var line = y + 157;
@@ -430,8 +430,8 @@ fn inspectWeapon(s: State, g: *const game.Game, item: rules.Item, x: f32, y: f32
                 line += grid.detail_pitch;
             }
             for ([_]bool{ false, true }) |heavy| {
-                const hit = displayDamage(s.damage(g, preview, heavy) orelse break);
-                const old = if (s.damage(g, l, heavy)) |prior| displayDamage(prior) else null;
+                const hit = text_format.tenths(s.damage(g, preview, heavy) orelse break);
+                const old = if (s.damage(g, l, heavy)) |prior| text_format.tenths(prior) else null;
                 const change_text = text_format.Format("{d} to {d}", .{ f64, f64 });
                 const damage_text = text_format.Format("{d}", .{f64});
                 var damage_buf: text_format.Shared(.{ change_text, damage_text }) = undefined;
@@ -447,11 +447,16 @@ fn inspectWeapon(s: State, g: *const game.Game, item: rules.Item, x: f32, y: f32
                 grid.detail(x, line, label, value, grid.change(old orelse hit, hit), alpha);
                 line += grid.detail_pitch;
             }
-        } else if (wielding.wielded(hand) == .buckler) {
+        } else if (item == .moth_lantern) {
+            grid.detail(x, y + 122, "Light radius", item_facts.moth_light, hud.ivory, alpha);
+        } else if (rules.Item.isShield(wielding.wielded(hand))) {
             if (wielding.canGuard())
                 grid.detail(x, y + 122, "Actions", "Guard / Parry", hud.ivory, alpha)
             else
                 hud.label(art.data, "Left sword takes priority", x, y + 122, 20, 0, gold);
+        }
+        for (item_facts.utility(item), 0..) |note, i| {
+            hud.label(art.data, note, x, y + utility_top + utility_pitch * calc.number(i), hud.fitSize(art.data, note, 19, grid.details_width), 0, gold);
         }
     }
     if (item == .empty or item == current) return;
@@ -559,6 +564,8 @@ test "the belt picker moves a stack between slots and never offers unowned items
 test "equipment can be inspected but no slot can change near a foe or under pursuit" {
     const away = V.init(-1, -1);
     var g = game.Game{};
+    defer g.deinit();
+    g.holdFoes(0);
     g.restoreCharacter(.everything);
     g.foes[0] = .spawn(.pib, .init(0, 0, 2));
     const before = g.character();
@@ -942,6 +949,19 @@ const Emblem = struct {
         const core = V.init(x, y);
         switch (item) {
             .empty => unreachable,
+            .mirror_shield => {
+                rl.drawRing(core, 18, 22, 0, 360, 12, metal);
+                rl.drawPoly(core, 12, 16, 0, stone);
+                rl.drawPoly(core, 4, 8, 0, trim);
+            },
+            .moth_lantern => {
+                rl.drawRing(e.point(0, -16), 5, 8, 0, 360, 12, metal);
+                rl.drawPoly(core, 6, 15, 0, stone);
+                for ([_]f32{ -1, 1 }) |sign| {
+                    e.stroke(&.{ .{ -17, 12 * sign }, .{ 0, 18 * sign }, .{ 17, 12 * sign } }, 4, metal);
+                    e.stroke(&.{ .{ 10 * sign, -13 }, .{ 10 * sign, 13 } }, 3, trim);
+                }
+            },
             .buckler => {
                 rl.drawRing(core, 18, 21, 0, 360, 32, metal);
                 rl.drawRing(core, 14, 15, 0, 360, 32, trim);
@@ -953,7 +973,7 @@ const Emblem = struct {
                 rl.drawPoly(core, 8, 7, 0, metal);
                 rl.drawPoly(core, 4, 4, 0, trim);
             },
-            .bow => {
+            .bow, .flame_bow, .black_widow => {
                 e.stroke(&.{ .{ -24, -8 }, .{ 0, -15 }, .{ 24, -8 } }, 1.5, trim);
                 for ([_]f32{ -1, 1 }) |sign| {
                     e.stroke(&.{ .{ 0, 7 }, .{ 10 * sign, 9 }, .{ 17 * sign, 6 }, .{ 22 * sign, -5 }, .{ 26 * sign, -8 } }, 3, metal);
@@ -961,8 +981,15 @@ const Emblem = struct {
                 rl.drawLineEx(e.point(0, -21), e.point(0, 19), 2, metal);
                 e.stroke(&.{ .{ -5, 14 }, .{ 0, 21 }, .{ 5, 14 } }, 3, metal);
                 e.stroke(&.{ .{ -4, -21 }, .{ 0, -16 }, .{ 4, -21 } }, 2, trim);
+                if (item != .bow) {
+                    const color: rl.Color = if (item == .flame_bow) .init(247, 118, 42, 255) else .init(176, 121, 209, 255);
+                    rl.drawPoly(core, if (item == .flame_bow) 3 else 6, 8, -90, art.faded(color, alpha));
+                }
             },
-            .hookshot => {
+            .hookshot, .barbed_hookshot => {
+                if (item == .barbed_hookshot) {
+                    e.stroke(&.{ .{ -10, 0 }, .{ 0, 11 }, .{ 10, 0 } }, 4, art.faded(.init(212, 76, 64, 255), alpha));
+                }
                 e.stroke(&.{ .{ 0, -25 }, .{ 0, 9 } }, 4, trim);
                 e.stroke(&.{ .{ 0, -12 }, .{ 0, 3 } }, 7, metal);
                 rl.drawRing(e.point(-6, -8), 4, 7, 0, 360, 20, trim);

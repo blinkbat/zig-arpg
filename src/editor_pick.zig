@@ -13,27 +13,19 @@ const SceneRevision = editor_history.SceneRevision;
 const start_id = editor.start_id;
 const Placement = map_placement.Placement;
 const V = rl.Vector3;
-const gpa = std.heap.page_allocator;
 const pick_math = @import("pick.zig");
-const Bounds = @import("paper.zig").Bounds;
 const testing = std.testing;
 const v = V.init;
 
-fn pickBound(e: *const Editor, p: *const Placement) ?Bounds {
-    if (p.kind == .location or p.kind == .twinned_centipede or p.kind.bridge()) return null;
-    return e.bound(p.*);
-}
-
-fn pick(e: *const Editor, ray: rl.Ray, surface: ?V, bounds: []?Bounds, rebuild: bool) ?u32 {
+fn pick(e: *const Editor, ray: rl.Ray, surface: ?V) ?u32 {
     var near = pick_math.Nearest{};
     var location: ?u32 = null;
-    for (e.map.placements.items, 0..) |*p, i| {
-        const bound = if (rebuild or bounds.len == 0) pickBound(e, p) else bounds[i];
-        if (rebuild and bounds.len != 0) bounds[i] = bound;
+    for (e.roster.rows.items(.bound), 0..) |bound, i| {
         if (bound) |sphere| {
             near.offer(ray, sphere, i);
             continue;
         }
+        const p = &e.map.placements.items[i];
         if (p.kind == .location) {
             if (surface) |at| {
                 if (p.region().contains(at.x, at.z)) location = p.id;
@@ -75,7 +67,6 @@ test "each Fungal brawler is picked and spaced by its own size" {
     var e = Editor.init(null);
     defer e.deinit();
     var picker = Picker{};
-    defer picker.deinit();
     const oaf = try e.place(.{ .kind = .fungal_oaf, .x = 4, .z = 3 });
     const ravager = try e.place(.{ .kind = .fungal_ravager, .x = -4, .z = 3 });
     const grass = Placement{ .kind = .grass, .x = 4.4, .z = 3, .scale = 0.8 };
@@ -110,12 +101,6 @@ test "a pick prefers scene objects and falls back to the last overlapping locati
 pub const Picker = struct {
     ground: ?struct { ray: rl.Ray, serial: u64, target: pick_math.TerrainTarget, point: ?V } = null,
     hit: ?struct { ray: rl.Ray, revision: SceneRevision, surface: ?V, id: ?u32 } = null,
-    bounds: std.ArrayListUnmanaged(?Bounds) = .{},
-    bounds_revision: ?editor_history.PlacementRevision = null,
-
-    pub fn deinit(p: *Picker) void {
-        p.bounds.deinit(gpa);
-    }
 
     pub fn hitGround(p: *Picker, ray: rl.Ray, ground: *const terrain.Ground, target: pick_math.TerrainTarget) ?V {
         if (p.ground) |hit| {
@@ -126,35 +111,76 @@ pub const Picker = struct {
         return point;
     }
 
-    pub fn pickAt(p: *Picker, e: *const Editor, ray: rl.Ray, surface: ?V) ?u32 {
+    pub fn pickAt(p: *Picker, e: *Editor, ray: rl.Ray, surface: ?V) ?u32 {
+        _ = e.groundNow();
         const revision = e.sceneRevision();
         if (p.hit) |hit| {
             if (std.meta.eql(revision, hit.revision) and std.meta.eql(ray, hit.ray) and std.meta.eql(surface, hit.surface)) return hit.id;
         }
-        const rebuild = !std.meta.eql(p.bounds_revision, @as(?editor_history.PlacementRevision, revision.geometry));
-        if (rebuild) {
-            const count = e.map.placements.items.len;
-            p.bounds.resize(gpa, count) catch p.bounds.clearRetainingCapacity();
-            p.bounds_revision = if (p.bounds.items.len == count) revision.geometry else null;
-        }
-        const id = pick(e, ray, surface, p.bounds.items, rebuild);
+        e.roster.sync(e) catch return null;
+        e.roster.seat(e) catch return null;
+        const id = pick(e, ray, surface);
         p.hit = .{ .ray = ray, .revision = revision, .surface = surface, .id = id };
         return id;
     }
-
-    pub fn moveDrag(p: *Picker, e: *Editor, dx: f32, dz: f32) void {
-        const revision = e.sceneRevision().geometry;
-        const refresh_bounds = !e.ground_stale and std.meta.eql(p.bounds_revision, @as(?editor_history.PlacementRevision, revision));
-        const bounds = if (refresh_bounds) p.bounds.items else null;
-        e.dragSelection(dx, dz, bounds, refreshDragBound);
-        if (refresh_bounds and !e.ground_stale) p.bounds_revision = e.sceneRevision().geometry;
-    }
-
-    fn refreshDragBound(bounds: ?[]?Bounds, e: *const Editor, index: usize, placement: *const Placement) void {
-        const cache = bounds orelse return;
-        if (!e.ground_stale) cache[index] = pickBound(e, placement);
-    }
 };
+
+fn expectBounds(e: *const Editor) !void {
+    for (e.map.placements.items, e.roster.rows.items(.bound)) |p, bound| try testing.expectEqual(e.bound(p), bound.?);
+}
+
+test "dragging cattails without dragonflies keeps pick bounds current" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    var picker = Picker{};
+    const reed = try e.place(.{ .kind = .cattails, .x = 4, .z = 3 });
+    _ = e.groundNow();
+    _ = picker.pickAt(&e, fixture.downAt(4, 3), null);
+    e.select(reed, false);
+    try e.beginGesture();
+    e.dragSelection(2, 0);
+    _ = picker.pickAt(&e, fixture.downAt(4, 3), null);
+    try expectBounds(&e);
+    try e.endGesture();
+}
+
+test "a dragonfly placed on cattails is picked on its seed head and follows the cattail" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    var picker = Picker{};
+    const reed = try e.place(.{ .kind = .cattails, .x = 4, .z = 3, .seed = 5 });
+    const fly = Placement{ .kind = .dragonfly, .x = 4.1, .z = 3 };
+    try testing.expectEqual(.ok, e.checkGhost(fly));
+    const id = try e.place(fly);
+    _ = e.groundNow();
+    const Side = struct {
+        fn ray(at: V) rl.Ray {
+            return .{ .position = at.add(v(0, 0, 6)), .direction = v(0, 0, -1) };
+        }
+    };
+    const head = e.bound(e.map.at(id).?).center;
+    try testing.expect(head.y > arena.floor_y + 0.9);
+    try testing.expectEqual(id, picker.pickAt(&e, Side.ray(head), null).?);
+    e.select(reed, false);
+    try e.beginGesture();
+    e.dragSelection(6, 0);
+    try e.endGesture();
+    try testing.expect(e.map.at(reed).?.x > 5);
+    const rest = e.bound(e.map.at(id).?).center;
+    try testing.expect(rest.y < arena.floor_y + 0.3);
+    try testing.expectEqual(id, picker.pickAt(&e, Side.ray(rest), null).?);
+    try testing.expect(picker.pickAt(&e, Side.ray(head), null) == null);
+    _ = try e.undo();
+    try testing.expectEqual(id, picker.pickAt(&e, Side.ray(head), null).?);
+    e.select(reed, false);
+    try e.deleteSelection();
+    try testing.expectEqual(id, picker.pickAt(&e, Side.ray(rest), null));
+    try testing.expect(picker.pickAt(&e, Side.ray(head), null) == null);
+    _ = try e.undo();
+    try testing.expectEqual(id, picker.pickAt(&e, Side.ray(head), null).?);
+    _ = try e.redo();
+    try testing.expectEqual(id, picker.pickAt(&e, Side.ray(rest), null));
+}
 
 test "a moving pointer reuses bounds and picks moved geometry after an edit" {
     var e = Editor.init(null);
@@ -166,15 +192,12 @@ test "a moving pointer reuses bounds and picks moved geometry after an edit" {
     const left_ray = fixture.downAt(-8, 3);
     const right_ray = fixture.downAt(7, 3);
     try testing.expectEqual(@as(?u32, left), tool.picker.pickAt(&e, left_ray, null));
-    const revision = tool.picker.bounds_revision.?;
     try testing.expectEqual(@as(?u32, right), tool.picker.pickAt(&e, right_ray, null));
-    try testing.expectEqual(revision, tool.picker.bounds_revision.?);
 
     const start_ray = fixture.downAt(4, 5);
     try testing.expectEqual(@as(?u32, null), tool.picker.pickAt(&e, start_ray, null));
     e.moveStart(4, 5);
     try testing.expectEqual(@as(?u32, start_id), tool.picker.pickAt(&e, start_ray, null));
-    try testing.expectEqual(revision, tool.picker.bounds_revision.?);
 
     e.select(left, false);
     try e.beginGesture();
@@ -187,8 +210,7 @@ test "a moving pointer reuses bounds and picks moved geometry after an edit" {
     try e.endGesture();
     try testing.expectEqual(@as(?u32, null), tool.picker.pickAt(&e, left_ray, null));
     try testing.expectEqual(@as(?u32, left), tool.picker.pickAt(&e, fixture.downAt(-3, 3), null));
-    try testing.expectEqual(e.sceneRevision().geometry, tool.picker.bounds_revision.?);
-    try testing.expect(!std.meta.eql(revision, tool.picker.bounds_revision.?));
+    try expectBounds(&e);
 }
 
 test "the cached ground hit follows both the ray and a terrain edit under a stationary cursor" {
@@ -238,14 +260,11 @@ test "dragging an object refreshes only its pick bound and keeps hover current" 
     const standing = try e.place(.{ .kind = .tree, .x = -4, .z = 2 });
     _ = e.groundNow();
     try testing.expectEqual(@as(?u32, moving), tool.picker.pickAt(&e, fixture.downAt(4, 2), null));
-    const stationary_bound = tool.picker.bounds.items[1];
     e.select(moving, false);
     try tool.beginDrag(&e);
-    tool.picker.moveDrag(&e, 3, 0);
-    try testing.expectEqual(e.sceneRevision().geometry, tool.picker.bounds_revision.?);
-    try testing.expectEqual(stationary_bound, tool.picker.bounds.items[1]);
-    try testing.expectEqual(e.bound(e.map.at(moving).?), tool.picker.bounds.items[0]);
+    e.dragSelection(3, 0);
     try testing.expectEqual(@as(?u32, null), tool.picker.pickAt(&e, fixture.downAt(4, 2), null));
     try testing.expectEqual(@as(?u32, moving), tool.picker.pickAt(&e, fixture.downAt(7, 2), null));
     try testing.expectEqual(@as(?u32, standing), tool.picker.pickAt(&e, fixture.downAt(-4, 2), null));
+    try expectBounds(&e);
 }

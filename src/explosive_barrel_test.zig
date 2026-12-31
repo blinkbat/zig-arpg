@@ -6,6 +6,7 @@ const centipede = @import("twinned_centipede.zig");
 const foe_model = @import("foe.zig");
 const foe_ai = @import("foe_ai.zig");
 const game = @import("game.zig");
+const game_fixture = @import("game_fixture.zig");
 const game_foes = @import("game_foes.zig");
 const game_projectiles = @import("game_projectiles.zig");
 const game_rest = @import("game_rest.zig");
@@ -29,21 +30,14 @@ const north = v(0, 0, -1);
 const tick = @import("sim_time.zig").tick;
 const ticksOf = @import("sim_time.zig").ticksOf;
 
-fn arenaWith(placements: []const placement.Placement) !*arena.Arena {
-    var map = world.World{};
-    defer map.deinit();
-    for (placements) |p| _ = try map.add(p);
-    return arena.Arena.loaded(&map);
-}
+const arenaWith = game_fixture.arenaWith;
 
 fn barrel(x: f32, z: f32) placement.Placement {
     return .{ .kind = .explosive_barrel, .x = x, .z = z, .seed = 7 };
 }
 
 fn heroAt(area: *arena.Arena, pos: V) Game {
-    var g = Game.with(.{ .pos = pos, .face = north, .arrows = @as(u8, 5) }, area);
-    g.clearFoes();
-    return g;
+    return game_fixture.archer(area, pos, north);
 }
 
 fn settle(g: *Game, area: *arena.Arena, seconds: f32) void {
@@ -70,9 +64,11 @@ test "every simultaneous barrel flare reaches the draw and light lists" {
     for (0..grid.len) |i| area.lightKeg(i, 0);
     _ = area.advanceKegs(tick);
     _ = area.advanceKegs(0.08);
-    const actors = @import("art.zig").Actors.init(&g, area);
-    try testing.expectEqual(grid.len, actors.blasts.len);
-    var lights: @import("lighting_lights.zig").PlacedLights = undefined;
+    var actors = @import("art.zig").Actors.init(&g, area);
+    defer actors.deinit();
+    try testing.expectEqual(grid.len, actors.blasts.items.len);
+    var lights = @import("lighting_lights.zig").PlacedLights{};
+    defer lights.deinit();
     lights.gather(&g, &actors, null, &.{}, area, false);
     try testing.expectEqual(grid.len, lights.glows.len);
 }
@@ -106,7 +102,7 @@ test "a Firebolt pops a barrel ahead of the hero and a plain or cold arrow does 
         game_projectiles.fireArrow(&g, shot, area);
         const arrow = &g.shots.slice()[0];
         arrow.take(element);
-        arrow.steer(&g.foes, area);
+        arrow.steer(g.foes, area);
         settle(&g, area, 1);
         try testing.expectEqual(@as(usize, if (element == .fire) 0 else 1), standing(area));
     }
@@ -150,9 +146,8 @@ test "a fireball and an imp's breath each pop a barrel" {
         f.face = north;
         f.windUpMove(imp.Move, .breath);
         for (0..ticksOf(2)) |_| {
-            if (standing(area) == 0) break;
-            f.timer -= tick;
-            var peers = foe_ai.Peers{ .slots = &g.foes };
+            if (f.state != .windup or standing(area) == 0) break;
+            var peers = foe_ai.Peers{ .slots = g.foes };
             game_foes.impAttack(&g, f, area, &peers);
             _ = area.advanceKegs(tick);
         }
@@ -340,6 +335,22 @@ test "a blast sets off the next barrel in a row but not one beyond its reach" {
     try testing.expect(area.kegs()[3].stands());
 }
 
+test "a barrel still burning its fuse when its map is left stands there on return" {
+    var map = world.World{};
+    defer map.deinit();
+    for ([_]f32{ 0, -1.8 }) |z| _ = try map.add(barrel(0, z));
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    var g = heroAt(area, v(9, 0, 0));
+    defer g.deinit();
+    blow(&g, area, 0);
+    try testing.expect(area.kegs()[1].state == .lit);
+    const progress = area.layoutProgress();
+    _ = try area.loadPlayablePrepared(&map, .{ .progress = &progress }, {}, arena.Arena.noMapPrepare);
+    try testing.expect(!area.kegs()[0].stands());
+    try testing.expect(area.kegs()[1].state == .standing);
+}
+
 test "a blown barrel opens the way, fades out and returns only after a rest" {
     var map = world.World{};
     defer map.deinit();
@@ -362,9 +373,7 @@ test "a blown barrel opens the way, fades out and returns only after a rest" {
     try testing.expect(area.kegs()[0].presence() == 0 and area.kegs()[0].flare() == null);
 
     const progress = area.layoutProgress();
-    _ = try area.loadPlayablePrepared(&map, .{ .progress = &progress }, {}, struct {
-        fn prepare(_: void, _: anytype, _: anytype) !void {}
-    }.prepare);
+    _ = try area.loadPlayablePrepared(&map, .{ .progress = &progress }, {}, arena.Arena.noMapPrepare);
     try testing.expectEqual(@as(usize, 0), standing(area));
     try testing.expect(area.clearStrike(a, b) and area.kegs()[0].flare() == null);
     game_rest.resetEncounterObstacles(area);
@@ -402,7 +411,8 @@ test "lock-on holds a barrel, turns the hero toward it and lets go once a locked
     defer g.deinit();
     const keg = &area.kegs()[0];
     try testing.expectEqual(keg.id, g.lockedKeg().?.id);
-    g.update(.{ .move = v(-1, 0, 0) }, area);
+    try testing.expect(g.face.x > 0 and g.face.x < 0.7);
+    for (0..ticksOf(0.1)) |_| g.update(.{ .move = v(-1, 0, 0) }, area);
     try testing.expect(calc.dotXZ(g.face, calc.dirXZ(g.pos, keg.heart())) > 0.999);
     game_projectiles.fireBolt(&g, area);
     for (0..ticksOf(1)) |_| g.update(.{}, area);

@@ -58,6 +58,47 @@ pub const Bed = struct {
     spared: ?struct { at: V, radius: f32 } = null,
 };
 
+pub const Puff = struct {
+    pub const count = 16;
+    pub const rise: f32 = 0.44;
+    pub const linger: f32 = 2.8;
+    const fade: f32 = 0.48;
+    const interval: f32 = 0.65;
+
+    from: V,
+    to: V,
+    peak: f32,
+    flight: f32,
+    phase: f32,
+    source: Source,
+    age: f32 = 0,
+
+    pub fn pos(p: Puff) V {
+        const launch = calc.ramp(p.age, 0, rise);
+        const fall = calc.ramp(p.age, rise, p.flight);
+        const spread = 0.43 * launch * (1.81 - 0.81 * launch) + 0.57 * (1 - (1 - fall) * (1 - fall));
+        const wave = p.phase + 3.1 * p.age;
+        const drift = (0.41 + 0.18 * @sin(wave)) * calc.parabola(spread);
+        var at = calc.offsetXZ(p.from.lerp(p.to, spread), calc.heading(wave, 0), drift);
+        const top = p.from.y + p.peak;
+        const descent = fall * fall * (2 - fall);
+        at.y = std.math.lerp(p.from.y, top, launch * (2 - launch)) - (top - p.to.y - 0.17) * descent;
+        return at;
+    }
+
+    pub fn shown(p: Puff) f32 {
+        return calc.ease(p.age, 0, 0.085) * (1 - calc.ease(p.age - p.flight, linger, linger + fade));
+    }
+
+    pub fn bloom(p: Puff) f32 {
+        return calc.ease(p.age - p.flight, 0, 0.26);
+    }
+
+    pub fn reach() f32 {
+        return foes.morel_blows.get(.puffs).reach;
+    }
+};
+
 pub const Shroom = struct {
     pub const reach: f32 = 1.55;
     pub const girth: f32 = 0.58;
@@ -132,6 +173,7 @@ pub fn ageFlares(flares: anytype) void {
 pub const Outcome = struct {
     struck: ?struct { blow: Blow, away: V } = null,
     tremor: ?foe_ai.Tremor = null,
+    puff_damage: u16 = 0,
     gas: std.BoundedArray(V, Fungi.ball_capacity) = .{},
 
     fn shake(out: *Outcome, tremor: foe_ai.Tremor) void {
@@ -149,6 +191,7 @@ pub const Fungi = struct {
     pub const swarm: comptime_int = @intFromFloat(@round(fungal.Sprout.fury * spread * spread));
     pub const shroom_capacity = swarm;
     pub const ball_capacity = 8;
+    pub const puff_capacity = 4 * Puff.count;
     pub const flare_capacity = shroom_capacity;
 
     comptime {
@@ -157,6 +200,8 @@ pub const Fungi = struct {
 
     shrooms: std.BoundedArray(Shroom, shroom_capacity) = .{},
     balls: std.BoundedArray(Ball, ball_capacity) = .{},
+    puffs: std.BoundedArray(Puff, puff_capacity) = .{},
+    puff_wait: f32 = 0,
     flares: std.BoundedArray(Flare, flare_capacity) = .{},
 
     fn flare(h: *Fungi, shroom: *const Shroom, area: *const arena.Arena) void {
@@ -184,6 +229,14 @@ pub const Fungi = struct {
         }
     }
 
+    pub fn plant(h: *Fungi, origin: V, point: V, hero: V, source: Source, area: *arena.Arena, random: std.Random) void {
+        const bed = Bed{ .middle = origin, .reach = calc.distXZ(origin, point), .strain = .split_morel, .spared = .{ .at = origin, .radius = @import("split_morel.zig").girth } };
+        const at = area.walkingPoint(point);
+        const size = calc.between(random, 0.52, bed.strain.sizes()[1]);
+        if (!h.open(at, size, bed, hero, area) or !combat.clearTorso(origin, at, area)) return;
+        hazards.pushEvicting(&h.shrooms, .{ .pos = at, .seed = calc.between(random, 0, std.math.tau), .fuse = 1.45, .size = size, .strain = bed.strain, .source = source });
+    }
+
     fn open(h: *const Fungi, at: V, size: f32, bed: Bed, hero: V, area: *arena.Arena) bool {
         if (bed.spared) |body| if (calc.distXZ(at, body.at) < body.radius + size * Shroom.girth) return false;
         if (!combat.sameLevel(bed.middle, at) or !area.fitsAt(at, size * Shroom.girth) or calc.distXZ(at, hero) < size * Shroom.gap) return false;
@@ -191,6 +244,52 @@ pub const Fungi = struct {
         return for (h.shrooms.constSlice()) |other| {
             if (other.ended == null and calc.distXZ(other.pos, at) < 0.5 * (size + other.size) * Shroom.gap) break false;
         } else true;
+    }
+
+    pub fn scatterPuffs(h: *Fungi, origin: V, pore: V, face: V, source: Source, area: *arena.Arena, random: std.Random) void {
+        const middle = calc.offsetXZ(origin, face, 3.3);
+        for (0..Puff.count) |_| {
+            if (h.puffs.len == h.puffs.capacity()) break;
+            for (0..18) |_| {
+                const spot = calc.offsetXZ(middle, calc.randomHeading(random), 5.9 * @sqrt(random.float(f32)));
+                const at = area.walkingPoint(spot);
+                if (calc.distXZ(at, origin) < 1.55 or !area.fitsAt(at, 0.42)) continue;
+                if (combat.acrossMist(origin, at, area) or !combat.clearLevelTorso(origin, at, area)) continue;
+                for (h.puffs.constSlice()) |other| {
+                    if (calc.distXZ(other.to, at) < 2 * Puff.reach()) break;
+                } else {
+                    h.puffs.appendAssumeCapacity(.{
+                        .from = pore,
+                        .to = at,
+                        .peak = calc.between(random, 1.42, 2.8),
+                        .flight = calc.between(random, 2.85, 4.75),
+                        .phase = calc.between(random, 0, std.math.tau),
+                        .source = source,
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    fn stepPuffs(h: *Fungi, hero: ?Target, area: *arena.Arena, out: *Outcome) void {
+        h.puff_wait = @max(0, h.puff_wait - tick);
+        var i = h.puffs.len;
+        while (i > 0) {
+            i -= 1;
+            const p = &h.puffs.slice()[i];
+            p.age += tick;
+            const landed = p.age - p.flight;
+            if (landed >= Puff.linger + Puff.fade) {
+                _ = h.puffs.orderedRemove(i);
+                continue;
+            }
+            const target = hero orelse continue;
+            if (landed <= 0 or landed >= Puff.linger or h.puff_wait > 0 or !target.vulnerable or target.dodging) continue;
+            if (!combat.radialReach(p.to, target.pos, Puff.reach() * p.bloom() + target.radius, area)) continue;
+            h.puff_wait = Puff.interval;
+            out.puff_damage = foes.morel_blows.get(.puffs).damage;
+        }
     }
 
     pub fn quench(h: *Fungi, slot: usize) void {
@@ -203,6 +302,7 @@ pub const Fungi = struct {
         ageFlares(&h.flares);
         h.stepShrooms(hero, area, effects, &out);
         h.stepBalls(hero, area, effects, &out);
+        if (h.puffs.len > 0 or h.puff_wait > 0) h.stepPuffs(hero, area, &out);
         return out;
     }
 

@@ -1,7 +1,6 @@
 const std = @import("std");
 const rl = @import("raylib");
 const board = @import("editor_board.zig");
-const calc = @import("calc.zig");
 const control = @import("controls.zig");
 const dialogue = @import("dialog_view.zig");
 const editor_input = @import("editor_input.zig");
@@ -111,6 +110,8 @@ const Slider = union(enum) {
         return switch (slider) {
             .setting => |setting| switch (setting) {
                 .key_angle => "Move the main light around the figure.",
+                .key_height => "Raise the main light above the face or light it from below.",
+                .key => "Adjust the main light without changing the fill or rim light.",
                 .fill => "Brighten the side facing away from the main light.",
                 .rim => "Light the outline from behind to lift the figure off the background.",
                 .brow_angle => "Lower the inner brows to scowl, or raise them to look sad.",
@@ -118,30 +119,52 @@ const Slider = union(enum) {
                 .mouth => "Turn the corners of the mouth down or up.",
                 else => null,
             },
-            .effect, .channel => null,
+            .channel => |channel| if (channel.end == .top) "Mix the upper background color. It blends into the bottom color." else "Mix the lower background color. Match the top color for a solid background.",
+            .effect => |effect| switch (effect) {
+                .chroma => "Separate the color channels to add colored fringes along edges.",
+                .posterize => "Reduce the number of shades to turn smooth gradients into bands.",
+                .dither => "Mix neighboring shades with a fine pattern of dots.",
+                .gameboy => "Shift the portrait toward a limited green palette.",
+                .cga => "Shift the portrait toward a bright, limited computer palette.",
+                .palette => "Match the portrait colors to a palette of 16 colors.",
+                .curve => "Bend the edges like a curved tube screen.",
+                .bloom => "Spread a soft glow around bright details.",
+                .vignette => "Darken the corners to draw attention to the center.",
+                else => null,
+            },
         };
     }
 };
 
 const Sliders = std.BoundedArray(Slider, @max(std.enums.values(Setting).len, std.enums.values(portraits.Effect).len, std.enums.values(End).len * std.enums.values(Channel).len));
 
-fn slidersOf(tab: Tab, figure: portraits.Figure) Sliders {
-    var list = Sliders{};
-    const settings: []const Setting = switch (tab) {
+fn settingsOf(tab: Tab) []const Setting {
+    return switch (tab) {
         .angle => &.{ .turn, .tilt, .zoom, .across, .up },
         .light => &.{ .key_angle, .key_height, .key, .fill, .rim },
         .expression => &.{ .brow_angle, .brow_height, .eyes, .mouth, .mouth_open },
-        .background => {
-            for (std.enums.values(End)) |end| for (std.enums.values(Channel)) |color| list.appendAssumeCapacity(.{ .channel = .{ .end = end, .color = color } });
-            return list;
-        },
-        .filter => {
-            for (std.enums.values(portraits.Effect)) |effect| list.appendAssumeCapacity(.{ .effect = effect });
-            return list;
-        },
+        .background, .filter => &.{},
     };
+}
+
+comptime {
+    var placed = std.EnumSet(Setting).initEmpty();
+    for (std.enums.values(Tab)) |tab| for (settingsOf(tab)) |setting| {
+        if (placed.contains(setting)) @compileError("Two portrait sliders for " ++ @tagName(setting));
+        placed.insert(setting);
+    };
+    if (placed.count() != std.enums.values(Setting).len) @compileError("Every portrait setting needs a slider on one tab");
+}
+
+fn slidersOf(tab: Tab, figure: portraits.Figure) Sliders {
+    var list = Sliders{};
+    switch (tab) {
+        .angle, .light, .expression => {},
+        .background => for (std.enums.values(End)) |end| for (std.enums.values(Channel)) |color| list.appendAssumeCapacity(.{ .channel = .{ .end = end, .color = color } }),
+        .filter => for (std.enums.values(portraits.Effect)) |effect| list.appendAssumeCapacity(.{ .effect = effect }),
+    }
     const face = portraits.features(figure);
-    for (settings) |setting| {
+    for (settingsOf(tab)) |setting| {
         const shown = switch (setting) {
             .brow_angle, .brow_height => face.brows,
             .eyes => face.eyes,
@@ -196,6 +219,14 @@ pub const Command = union(enum) {
         return switch (command) {
             .save => "Save this portrait. Every line and speaker that uses it changes.",
             .save_as => "Save a separate version, such as an angry one. The original keeps its saved look.",
+            .find => "Filter by figure or version name. Clear the search to show all portraits.",
+            .delete => "Lines and speakers using this version will return to the base portrait.",
+            .view => "Change turn and tilt together. Keep the current zoom and position.",
+            .mood => "Set the expression, then fine-tune individual features below.",
+            .preset => "Replace the filter settings for this portrait. The game’s display settings stay the same.",
+            .color => "Enter a six-digit color as #RRGGBB. Match both colors for a solid background.",
+            .reset_tab => "Restore only the settings on this tab.",
+            .reset => "Restore every tab to its defaults. Save to update the portrait wherever it appears.",
             .slide => |change| change.slider.tip(),
             else => null,
         };
@@ -384,13 +415,7 @@ pub const Desk = struct {
 
     fn updateKeys(s: *Desk, shelf: *portraits.Shelf) void {
         if (s.finding) {
-            if (s.query.update(editor_input.Modifiers.sample().shortcutCtrl())) {
-                s.finding = false;
-                for (shelf.library.refs().constSlice()) |ref| if (s.matches(&shelf.library, ref)) {
-                    _ = s.applyNoticed(shelf, .{ .select = ref });
-                    break;
-                };
-            }
+            if (s.query.update(editor_input.Modifiers.sample().shortcutCtrl())) s.finishFind(shelf);
             return;
         }
         const keys = editor_input.Input.sampleKeys(.sample());
@@ -403,6 +428,15 @@ pub const Desk = struct {
         const amount: i16 = if (control.shiftDown()) 10 else 1;
         if (pressed(.right)) s.nudge(amount);
         if (pressed(.left)) s.nudge(-amount);
+    }
+
+    fn finishFind(s: *Desk, shelf: *portraits.Shelf) void {
+        s.finding = false;
+        if (s.query.value().len == 0) return;
+        for (shelf.library.refs().constSlice()) |ref| if (s.matches(&shelf.library, ref)) {
+            _ = s.applyNoticed(shelf, .{ .select = ref });
+            break;
+        };
     }
 
     fn moveFocus(s: *Desk, by: i32) void {
@@ -660,12 +694,8 @@ pub const Desk = struct {
 
     fn paintList(s: *Desk, library: *const portraits.Library, p: *Pass, l: board.Layout) void {
         const find = findBox(l);
-        if (s.finding) {
-            board.paintInput(&s.query, p, find, Size.body);
-        } else {
-            const query = s.query.value();
-            p.button(find, if (query.len == 0) "Find a portrait" else query, .find, false);
-        }
+        if (s.finding) p.typing = .{ .at = .find, .edit = &s.query };
+        p.fieldInput(find, "Search", s.query.value(), "Find a portrait", .find);
         var refs = library.refs();
         if (s.query.value().len != 0) {
             var n: usize = 0;
@@ -775,21 +805,13 @@ pub const Desk = struct {
         var buffer: portraits.NameBuffer = undefined;
         const base_text = text_format.Format("Lines and speakers using it will show {s} instead. You can’t undo this.", .{portraits.longest_figure});
         var warning: base_text.Buffer = undefined;
-        p.panel(panel);
-        p.text("Delete portrait?", modalRow(panel, 20, 42), Size.title, ui.pen);
-        p.text(library.name(s.selected, &buffer), modalRow(panel, 63, 30), Size.subject, ui.chosen);
-        p.text(base_text.print(&warning, .{portraits.figureName(s.selected.figure)}), modalRow(panel, 102, 28), Size.button, ui.muted);
-        const row = modalRow(panel, 151, board.row_height);
-        p.button(cell(row, 2, 0), "Cancel", .dismiss, true);
-        p.button(cell(row, 2, 1), "Delete", .confirm_delete, false);
+        board.paintDelete(p, panel, "Delete portrait?", library.name(s.selected, &buffer), base_text.print(&warning, .{portraits.figureName(s.selected.figure)}), .dismiss);
     }
 
     fn paintLeaving(s: *const Desk, library: *const portraits.Library, p: *Pass, l: board.Layout) void {
         const panel = l.modal(560, 178);
         var buffer: portraits.NameBuffer = undefined;
-        p.panel(panel);
-        p.text("Save portrait changes?", modalRow(panel, 20, 42), Size.title, ui.pen);
-        p.text(library.name(s.selected, &buffer), modalRow(panel, 63, 30), Size.subject, ui.chosen);
+        board.paintQuestion(p, panel, "Save portrait changes?", library.name(s.selected, &buffer));
         const row = modalRow(panel, 118, board.row_height);
         p.button(cell(row, 3, 0), "Save", .save_and_leave, true);
         p.button(cell(row, 3, 1), "Discard", .discard, false);
@@ -928,6 +950,26 @@ test "leaving an edited portrait asks first, and discard keeps the saved look" {
     try testing.expectEqual(portraits.presetFilter(.vhs), shelf.library.style(.{ .figure = .rat }).filter);
     _ = try desk.apply(&shelf, .close);
     try testing.expect(!desk.open);
+}
+
+test "finishing an empty portrait search keeps the edited portrait" {
+    var shelf = portraits.Shelf{};
+    var desk = Desk{};
+    const last = shelf.library.refs().get(shelf.library.refs().len - 1);
+    desk.show(&shelf.library, last);
+    _ = try desk.apply(&shelf, .{ .mood = .sad });
+    desk.finding = true;
+    desk.finishFind(&shelf);
+    try testing.expect(!desk.finding and desk.modal() == null);
+    try testing.expectEqual(last, desk.selected);
+
+    _ = try desk.apply(&shelf, .reset);
+    var name: portraits.NameBuffer = undefined;
+    const first = shelf.library.refs().get(0);
+    desk.query.text.insert(shelf.library.name(first, &name), true);
+    desk.finding = true;
+    desk.finishFind(&shelf);
+    try testing.expectEqual(first, desk.selected);
 }
 
 test "dragging the preview turns the figure all the way round and undoes as one step" {

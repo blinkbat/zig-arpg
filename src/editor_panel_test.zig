@@ -122,6 +122,8 @@ const liquidReset = editor_panel.liquidReset;
 
 test "each rail menu fits above the group controls and file buttons" {
     const view = ui.view(hud.View.reference);
+    const ground = PaletteLayout.init(view, .ground, false);
+    try std.testing.expect(ground.count <= ground.rows);
     for ([_]bool{ false, true }) |multi| {
         for (std.enums.values(Group)) |g| {
             var layout = PaletteLayout.init(view, g, multi);
@@ -1129,8 +1131,6 @@ test "Play from here requests the F5 playtest from either map editor tab" {
 }
 
 test "the paint row stays lit for whichever cover it arms" {
-    const area = try arena.testArena();
-    defer area.destroy();
     var e = editor.Editor.init(null);
     defer e.deinit();
     var panel = Panel{ .tab = .look };
@@ -1181,8 +1181,8 @@ test "terrain palette selects materials and paints each brush footprint" {
         const box = shapeButton(view, shape, 1);
         _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, box) }, size, 0, area);
         e.paint(0.25, 0.25, false);
-        try std.testing.expectEqual(terrain.Border.jagged, (&e.groundNow().cells)[terrain.cellAt(0.25, 0.25).?].border);
-        try std.testing.expectEqual(expected, std.mem.count(Cover, &e.map.terrain.cover, &.{.red_clay}));
+        try std.testing.expectEqual(terrain.Border.jagged, e.groundNow().cells.at(terrain.cellAt(0.25, 0.25).?).border);
+        try std.testing.expectEqual(expected, std.mem.count(Cover, e.map.terrain.cover.items, &.{.red_clay}));
         e.paint(0.25, 0.25, true);
     }
     for (palette, 0..) |entry, i| {
@@ -1465,7 +1465,12 @@ test "Object actions, generator help, terrain and loot fit the minimum window" {
                 try std.testing.expect(end.height >= Size.value + 6);
                 try std.testing.expect(end.y + 40 <= limit);
             },
-            .destination, .crystal_name, .item => try std.testing.expect(first.y + 2 * first.height + 3 <= limit),
+            .destination => {
+                const destination = detailRow(view, 1, fields, extras);
+                try std.testing.expect(ui.withLabel(destination).y > first.y + first.height);
+                try std.testing.expect(destination.y + destination.height <= limit);
+            },
+            .crystal_name, .item => try std.testing.expect(first.y + first.height <= limit),
             .none => {},
         }
     }
@@ -1580,7 +1585,7 @@ test "editor tooltip distinguishes placement rules and spawn schedules" {
         try std.testing.expect(gauge.tip(null) != null);
     }
     const spawn = Gauge{ .field = .spawn_time };
-    try std.testing.expect(!std.mem.eql(u8, spawn.tip(.fireflies).?, spawn.tip(.pib).?));
+    for ([_]map_placement.Kind{ .fireflies, .dragonfly }) |kind| try std.testing.expect(!std.mem.eql(u8, spawn.tip(kind).?, spawn.tip(.pib).?));
     try std.testing.expect(Entry.nested(.grass).tip() == null);
 }
 

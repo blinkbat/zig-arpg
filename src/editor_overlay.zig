@@ -14,6 +14,9 @@ const ui = @import("editor_ui.zig");
 const jitter = @import("jitter.zig");
 const editor_view = @import("editor_view.zig");
 const editor_history = @import("editor_history.zig");
+const editor_roster = @import("editor_roster.zig");
+const render_target = @import("render_target.zig");
+const SceneView = @import("scene_view.zig").View;
 
 const Placement = map_placement.Placement;
 const V = rl.Vector3;
@@ -88,17 +91,16 @@ pub const Outlines = struct {
             o.selection_end = 0;
             o.ghost_from = 0;
             o.selection_builds += 1;
-            for (e.map.placements.items) |*p| {
+            var marked = editor_roster.each(e, .marked);
+            while (marked.next()) |p| {
                 if (p.kind == .location and !e.selected(p.id)) try o.outline(e, p.*, null, ui.water_blue);
-                if (p.kind.has(.fell_from_far) or p.kind == .iron_gate or p.roll_to != null) {
-                    try o.direction(e, p.*, bridgeSpan(e, p.*, bridges), if (e.selected(p.id)) ui.chosen else ui.water_blue);
-                }
+                if (p.kind != .location) try o.direction(e, p.*, bridgeSpan(e, p.*, bridges), if (e.selected(p.id)) ui.chosen else ui.water_blue);
             }
             for (e.selection.items) |id| {
                 const p = e.map.at(id) orelse continue;
                 try o.outline(e, p, bridgeSpan(e, p, bridges), ui.chosen);
             }
-            const cells = Cells{ .cells = of.selection.cells, .ground = if (e.ground_stale) null else e.ground.serial };
+            const cells = Cells{ .cells = of.selection.cells, .ground = if (e.groundStale()) null else e.ground.serial };
             if (o.cells_of == null or !std.meta.eql(o.cells_of.?, cells)) {
                 o.cells_of = null;
                 o.cell_segments.clearRetainingCapacity();
@@ -219,7 +221,38 @@ const Pieces = struct {
         defer p.drawn += 1;
         return .{ p.at(p.drawn), p.at(p.drawn + 1) };
     }
+
+    const culled_together = 64;
+
+    fn nextSeen(p: *Pieces, view: *const SceneView) ?[2]V {
+        while (p.drawn < p.steps and p.drawn % culled_together == 0) {
+            const end = @min(p.drawn + culled_together, p.steps);
+            const a = p.at(p.drawn);
+            const b = p.at(end);
+            if (view.seesRaised(a.lerp(b, 0.5), a.distance(b) / 2)) break;
+            p.drawn = end;
+        }
+        return p.next();
+    }
 };
+
+test "a long rim skips the pieces out of view and draws every piece in view" {
+    const m = rl.math.matrixOrtho(-8, 8, -8, 8, 0.1, 100);
+    const view = SceneView.of(true, m);
+    const a = v(-512, 0, -1);
+    const b = v(512, 0, -1);
+    var every = Pieces.of(a, b);
+    var seen = Pieces.of(a, b);
+    var drawn: usize = 0;
+    var next = seen.nextSeen(&view);
+    while (every.next()) |piece| {
+        if (next != null and std.meta.eql(next.?, piece)) {
+            drawn += 1;
+            next = seen.nextSeen(&view);
+        } else try std.testing.expect(!view.seesRaised(piece[0].lerp(piece[1], 0.5), piece[0].distance(piece[1]) / 2));
+    }
+    try std.testing.expect(next == null and drawn > 0 and drawn < every.steps / 16);
+}
 
 fn worldLine(a: V, b: V, color: rl.Color) void {
     var pieces = Pieces.of(a, b);
@@ -246,7 +279,14 @@ fn cellEdges(e: *const editor.Editor, out: anytype) !void {
     const half = terrain.cell / 2;
     const cells = e.selected_cells.items;
     if (cells.len == 0) return;
+    var bounds = terrain.Window.empty;
+    for (cells) |c| {
+        const i, const j = terrain.coords(c);
+        bounds.include(i, j);
+    }
     var selected = terrain.CellSet.empty;
+    defer selected.deinit();
+    selected.reset(.enclosing(bounds));
     for (cells) |c| selected.set(c);
     for (cells) |c| {
         const m = terrain.center(c);
@@ -261,7 +301,7 @@ fn cellEdges(e: *const editor.Editor, out: anytype) !void {
 }
 
 fn edgeSteps(e: *const editor.Editor, a: [2]f32, b: [2]f32) usize {
-    return if (e.ground_stale or e.builtGround().flat) 1 else @max(1, arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]));
+    return if (e.groundStale() or e.builtGround().flat) 1 else @max(1, arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]));
 }
 
 fn edgePoint(a: [2]f32, b: [2]f32, i: usize, steps: usize) [2]f32 {
@@ -326,7 +366,7 @@ const DraftOutline = struct {
         const side = if (tool.border.draft == .choose and point != null) tool.border.draft.choose.split.side(point.?) else null;
         const next = DraftKey{
             .ground = e.sceneRevision().geometry.ground,
-            .stale = e.ground_stale,
+            .stale = e.groundStale(),
             .areas_revision = e.history.map_revision,
             .draft = tool.border.revision,
             .side = side,
@@ -486,7 +526,11 @@ pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const edi
     Outlines.draw(&directionArrow(marker, v(marker.x + facing.x * reach, marker.y, marker.z + facing.z * reach), marker_color));
     Outlines.draw(segments[outlines.ghost_from..]);
     const rim = view.rim.constSlice();
-    if (rim.len > 1) for (rim[0 .. rim.len - 1], rim[1..]) |a, b| worldLine(a, b, ui.floor_edge);
+    const seen = SceneView.of(e.orbit.camera().projection == .orthographic, render_target.activeViewProjection());
+    if (rim.len > 1) for (rim[0 .. rim.len - 1], rim[1..]) |a, b| {
+        var pieces = Pieces.of(a, b);
+        while (pieces.nextSeen(&seen)) |piece| rl.drawLine3D(piece[0], piece[1], ui.floor_edge);
+    };
     if (e.armed == .area_border or tool.location.path.len != 0 or (e.armed == .none and e.leadKind() == .location)) {
         rl.gl.rlDrawRenderBatchActive();
         rl.gl.rlDisableDepthTest();
@@ -500,6 +544,19 @@ pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const edi
 }
 
 pub const Rim = std.BoundedArray(V, 1 + 4 * arena.terrain.halfCellSteps(terrain_grid.max_floor, 0));
+
+pub fn followRim(points: *Rim, drawn: *arena.terrain.Ground.Moment, e: *const editor.Editor) void {
+    const g = e.builtGround();
+    defer drawn.* = g.tiles.moment();
+    if (g.tiles.continues(drawn.*)) {
+        const floor = g.floorWindow();
+        var changed = g.tiles.changedSince(drawn.clock);
+        while (changed.next()) |w| {
+            if (w.i0 <= floor.i0 or w.i1 >= floor.i1 or w.j0 <= floor.j0 or w.j1 >= floor.j1) break;
+        } else return;
+    }
+    buildRim(points, e);
+}
 
 pub fn buildRim(points: *Rim, e: *const editor.Editor) void {
     points.len = 0;
@@ -539,7 +596,7 @@ test "a large sculpted floor draws four rim segments until an edge changes heigh
     try std.testing.expectEqual(@as(usize, 5), rim.len);
     try std.testing.expectEqual(rim.get(0), rim.get(4));
     arena.terrain.paint(&e.map, -2, 2, -e.map.halfZ() - 1, -e.map.halfZ() + 1, 1);
-    e.ground_stale = true;
+    e.ground_state = .lost;
     _ = e.groundNow();
     buildRim(&rim, &e);
     try std.testing.expect(rim.len > 5);
@@ -576,14 +633,12 @@ test "color edits keep outlines and ghost clearance until geometry changes" {
     try outlines.track(&e, null, &.{});
     const ghost = Placement{ .kind = .tree, .x = 5, .z = 0 };
     try std.testing.expectEqual(.overlap, e.checkGhost(ghost));
-    const footing = e.ghost_footing_of.?;
     const base = (@import("wardrobe.zig").Looks{}).leaves;
     for ([_]u8{ 9, 11 }) |red| {
         try std.testing.expect(try e.tailor(.leaves, base, .{ .slider = .{ .which = .red, .value = red } }));
         try std.testing.expectEqual(e.cuts_serial, e.gesture.?.look_room.?.serial);
         try outlines.track(&e, null, &.{});
         try std.testing.expectEqual(.overlap, e.checkGhost(ghost));
-        try std.testing.expectEqualDeep(footing, e.ghost_footing_of.?);
         try std.testing.expectEqual(1, outlines.selection_builds);
     }
     try e.endGesture();
@@ -712,7 +767,7 @@ test "location outlines merge level spans and preserve height transitions" {
     }
 
     arena.terrain.paint(&e.map, -0.5, 0.5, -10.5, -9.5, 1);
-    e.ground_stale = true;
+    e.ground_state = .lost;
     _ = e.groundNow();
     try outlines.track(&e, null, &.{});
     try std.testing.expect(outlines.segments.items.len <= 8);

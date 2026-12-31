@@ -39,7 +39,7 @@ pub fn objectsFitFloor(e: *const Editor, w: f32, d: f32) bool {
     if (next.floor_w >= e.map.floor_w and next.floor_d >= e.map.floor_d) return true;
     const floor = terrain_grid.Floor.of(next.floor_w, next.floor_d);
     if (!floor.contains(e.map.start.x, e.map.start.z)) return false;
-    for (e.map.placements.items) |p| {
+    for (e.map.placements.items) |*p| {
         if (!floor.contains(p.x, p.z)) return false;
     }
     return true;
@@ -62,7 +62,7 @@ pub fn reset(e: *Editor, map: World, name: []const u8) void {
     e.map = map;
     e.map_serial +%= 1;
     e.cuts_serial +%= 1;
-    e.ground_stale = true;
+    e.ground_state = .lost;
     e.setName(name);
     e.new_name = false;
     e.rememberDoorNames();
@@ -236,12 +236,13 @@ pub fn saveAs(e: *Editor, name: map_names.Name, width: f32, depth: f32) !void {
             error.InvalidAreaBorder => return error.FloorDoesNotFit,
             else => return err,
         };
-        var ground: terrain.Ground = undefined;
+        var ground = terrain.Ground{};
+        defer ground.deinit();
         ground.buildEditorSurface(&copy);
         if (ground.stranded_water) {
             const cells = try strandedEdits(&copy, &ground, null);
             edit.terrain = cells;
-            for (cells) |cell| copy.terrain.water[cell.index] = cell.after;
+            for (cells) |cell| copy.terrain.water.put(cell.index, cell.after);
         }
         try e.reserveEdit();
     }

@@ -27,14 +27,18 @@ pub fn setTerrain(e: *Editor, edits: []const CellEdit, after: bool) void {
 pub fn setCell(e: *Editor, layer: terrain.Grid.Layer, c: usize, value: i8) void {
     if (e.stroke) |*s| s.remember(&e.map.terrain, layer, terrain.coords(c)[1]);
     e.map.terrain.set(layer, c, value);
-    if (e.ground_stale) return;
+    e.followCell(layer, c);
+}
+
+pub fn followCell(e: *Editor, layer: terrain.Grid.Layer, c: usize) void {
+    if (e.ground_state == .lost) return;
+    const i, const j = terrain.coords(c);
+    if (layer == .levels or layer == .water) e.disturbGround();
+    if (e.ground_state == .edited) return e.ground_edits.include(i, j);
     switch (layer) {
-        .levels, .water => e.ground_stale = true,
-        .relief => {
-            const i, const j = terrain.coords(c);
-            e.relief_changes.include(i, j);
-        },
-        .cover, .border => e.ground.setCover(c, e.map.terrain.cover[c], e.map.terrain.border[c]),
+        .levels, .water => unreachable,
+        .relief => e.relief_edits.include(i, j),
+        .cover, .border => e.ground.setCover(c, e.map.terrain.cover.at(c), e.map.terrain.border.at(c)),
     }
 }
 
@@ -45,8 +49,8 @@ pub fn beginStroke(e: *Editor) !void {
 pub fn beginStrokeAs(e: *Editor, erasing: bool) !void {
     try e.endStroke();
     if (e.armed == .shallows) _ = e.groundNow();
-    if (erasing) try e.erased.ensureTotalCapacity(gpa, e.map.placements.items.len);
-    if (e.stroke_buffer == null) e.stroke_buffer = try gpa.create(terrain.Grid);
+    if (e.stroke_buffer) |buffer| buffer.deinit() else e.stroke_buffer = try gpa.create(terrain.Grid);
+    e.stroke_buffer.?.* = .{};
     e.stroke = .{ .before = e.stroke_buffer.?, .erasing = erasing };
 }
 
@@ -59,11 +63,11 @@ pub fn pour(e: *Editor, x: f32, z: f32, kind: ?terrain.WaterKind) !void {
         return;
     }
     try e.beginStrokeAs(false);
-    e.stroke.?.before.water = e.map.terrain.water;
-    e.stroke.?.rows.set(.water, .initFull());
     const g = e.groundNow();
-    if (if (kind) |water| g.fillAt(&e.map.terrain, x, z, water) else g.drain(&e.map.terrain, g.surfaceCell(x, z).?)) {
-        e.ground_stale = true;
+    var pour_ = if (kind) |water| g.basinAt(&e.map.terrain, x, z, water) else g.pondAt(g.surfaceCell(x, z).?);
+    if (pour_) |*change| {
+        defer change.deinit();
+        for (change.cells()) |c| e.setCell(.water, c, change.value);
     } else if (kind != null) e.say("Refused: no basin here holds water", .{});
     try e.endStroke();
 }
@@ -99,6 +103,13 @@ pub fn erasable(p: *const Placement) bool {
 }
 
 pub fn eraseStamps(e: *Editor, points: []const V) void {
+    if (e.stroke.?.erase_failed) return;
+    eraseBatch(e, points) catch {
+        e.stroke.?.erase_failed = true;
+    };
+}
+
+fn eraseBatch(e: *Editor, points: []const V) !void {
     const floor = e.map.floor();
     var bounds: ?terrain.Rect = null;
     for (points) |point| {
@@ -114,23 +125,25 @@ pub fn eraseStamps(e: *Editor, points: []const V) void {
     }
     const centers = bounds orelse return;
     const radius = e.brush.radius;
-    const items = e.map.placements.items;
-    var kept: usize = 0;
-    for (items, 0..) |*p, i| {
-        const near = p.x - centers.x1 <= radius and centers.x0 - p.x <= radius and p.z - centers.z1 <= radius and centers.z0 - p.z <= radius;
-        const hit = near and erasable(p) and for (points) |point| {
-            if (floor.contains(point.x, point.z) and e.brush.shape.contains(p.x - point.x, p.z - point.z, radius)) break true;
+    try e.roster.sync(e);
+    var gone = std.ArrayListUnmanaged(usize){};
+    defer gone.deinit(gpa);
+    for (e.roster.rows.items(.x), e.roster.rows.items(.z), 0..) |x, z, i| {
+        if (x - centers.x1 > radius or centers.x0 - x > radius or z - centers.z1 > radius or centers.z0 - z > radius) continue;
+        const p = &e.map.placements.items[i];
+        const hit = erasable(p) and for (points) |point| {
+            if (floor.contains(point.x, point.z) and e.brush.shape.contains(x - point.x, z - point.z, radius)) break true;
         } else false;
-        if (hit) {
-            e.erased.appendAssumeCapacity(.{ .id = p.id, .placement = p.* });
-            e.touch(p.id, p.kind);
-        } else {
-            if (kept != i) items[kept] = p.*;
-            kept += 1;
-        }
+        if (!hit) continue;
+        try gone.append(gpa, i);
     }
-    if (kept == items.len) return;
-    e.map.placements.shrinkRetainingCapacity(kept);
+    if (gone.items.len == 0) return;
+    try e.erased.ensureUnusedCapacity(gpa, gone.items.len);
+    for (gone.items) |i| {
+        const p = &e.map.placements.items[i];
+        e.erased.appendAssumeCapacity(.{ .id = p.id, .placement = p.* });
+    }
+    e.removePlacements(gone.items);
     e.pruneSelection();
 }
 
@@ -150,57 +163,80 @@ pub fn paintLayer(e: *Editor, layer: terrain.Grid.Layer, value: i8, x: f32, z: f
         const dz = m[1] - z;
         if (c != under and !e.brush.shape.contains(dx, dz, e.brush.radius)) continue;
         if (layer == .water) {
-            const shallow = terrain.WaterKind.isShallow(grid.water[c]);
+            const shallow = terrain.WaterKind.isShallow(grid.water.at(c));
             if (erase) {
                 if (!shallow) continue;
-            } else if (e.ground.cells[c].sloped() or (!shallow and grid.water[c] != terrain.dry)) continue;
+            } else if (e.ground.cells.at(c).sloped() or (!shallow and grid.water.at(c) != terrain.dry)) continue;
         }
         if (grid.get(layer, c) != value) e.setCell(layer, c, value);
         if (layer == .cover) {
             const border: terrain.Border = if (erase) .inherit else e.brush.border;
-            if (grid.border[c] != border) e.setCell(.border, c, @intFromEnum(border));
+            if (grid.border.at(c) != border) e.setCell(.border, c, @intFromEnum(border));
         }
     }
 }
 
 pub fn cancelStroke(e: *Editor) void {
     const stroke = e.stroke orelse return;
-    for (std.enums.values(terrain.Grid.Layer)) |layer| {
-        var rows = stroke.rows.getPtrConst(layer).iterator(.{});
-        while (rows.next()) |j| editor_history.copyRow(&e.map.terrain, stroke.before, layer, j);
+    e.stroke = null;
+    if (strokeEdits(e, &stroke)) |edits| {
+        e.setTerrain(edits, false);
+        gpa.free(edits);
+    } else |_| {
+        for (std.enums.values(terrain.Grid.Layer)) |layer| {
+            var rows = stroke.rows.getPtrConst(layer).iterator(.{});
+            while (rows.next()) |j| editor_history.copyRow(&e.map.terrain, stroke.before, layer, j);
+        }
+        e.ground_state = .lost;
     }
     if (e.erased.items.len != 0) {
         e.restoreDeleted(e.erased.items, e.erased.items.len);
         e.erased.clearRetainingCapacity();
     }
-    e.ground_stale = true;
-    e.stroke = null;
 }
 
-pub fn endStroke(e: *Editor) !void {
-    const stroke = e.stroke orelse return;
-    errdefer e.cancelStroke();
+fn strokeEdits(e: *const Editor, stroke: *const editor_history.Stroke) ![]CellEdit {
     var edits = std.ArrayListUnmanaged(CellEdit){};
     defer edits.deinit(gpa);
     inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
         var rows = stroke.rows.getPtrConst(layer).iterator(.{});
+        const before = &@field(stroke.before, @tagName(layer));
+        const painted = &@field(e.map.terrain, @tagName(layer));
+        const held = before.extent.including(painted.extent.window()).window();
+        var lines: [2][terrain.side]terrain.Grid.Value(layer) = undefined;
         while (rows.next()) |j| {
-            const old = terrain.row(&@field(stroke.before, @tagName(layer)), j);
-            const new = terrain.row(&@field(e.map.terrain, @tagName(layer)), j);
+            if (j < held.j0 or j > held.j1) continue;
+            const old = lines[0][0..held.columns()];
+            const new = lines[1][0..held.columns()];
+            before.read(j, held.i0, old);
+            painted.read(j, held.i0, new);
             if (std.mem.eql(@TypeOf(old[0]), old, new)) continue;
-            for (old, new, 0..) |b, a, i| {
+            for (old, new, held.i0..) |b, a, i| {
                 if (b == a) continue;
                 const c = terrain.index(i, j);
                 try edits.append(gpa, .{ .index = @intCast(c), .layer = layer, .before = stroke.before.get(layer, c), .after = e.map.terrain.get(layer, c) });
             }
         }
     }
-    if (edits.items.len != 0 or e.erased.items.len != 0) {
+    return edits.toOwnedSlice(gpa);
+}
+
+pub fn endStroke(e: *Editor) !void {
+    const stroke = e.stroke orelse return;
+    errdefer e.cancelStroke();
+    if (stroke.erase_failed) return error.OutOfMemory;
+    const edits = try strokeEdits(e, &stroke);
+    var owned = true;
+    defer if (owned) gpa.free(edits);
+    if (edits.len != 0 or e.erased.items.len != 0) {
         try e.reserveEdit();
         var entry = Entry{};
         errdefer entry.deinit();
         if (e.erased.items.len != 0) entry.before = try gpa.dupe(Record, e.erased.items);
-        if (edits.items.len != 0) entry.terrain = try edits.toOwnedSlice(gpa);
+        if (edits.len != 0) {
+            entry.terrain = edits;
+            owned = false;
+        }
         if (stroke.erasing and stroke.rows.get(.water).count() == 0) e.recordEdit(entry) else try e.commitReserved(&entry);
         e.erased.clearRetainingCapacity();
     }

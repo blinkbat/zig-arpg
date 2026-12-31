@@ -5,6 +5,7 @@ const approach = calc.approach;
 pub const walk_speed: f32 = 4.0;
 pub const sprint_speed: f32 = 6.6;
 pub const guard_speed: f32 = 2.15;
+pub const turn_rate: f32 = std.math.pi / 0.08;
 pub const eye_y: f32 = 1.47;
 
 pub const Wake = struct {
@@ -143,9 +144,35 @@ const Node = struct { side: Spring = .{}, trail: Spring = .{} };
 const lamp_side_rest: f32 = 0.12;
 const lamp_fore_rest: f32 = 0.20;
 pub const Reaction = enum { none, block };
+const Pivot = struct {
+    yaw: [2]f32 = .{ 0, 0 },
+    side: usize = 0,
+    phase: f32 = 0,
+
+    fn step(p: *Pivot, turn: f32, dt: f32) void {
+        for (&p.yaw) |*yaw| yaw.* = std.math.clamp(yaw.* - turn, -0.86, 0.86);
+        if (p.phase == 0) {
+            if (@max(@abs(p.yaw[0]), @abs(p.yaw[1])) < 0.29) return;
+            p.side = if (@abs(p.yaw[0]) > @abs(p.yaw[1])) 0 else 1;
+        }
+        const before = calc.ease(p.phase, 0, 1);
+        p.phase = @min(1, p.phase + dt * 11);
+        const u = calc.ease(p.phase, 0, 1);
+        p.yaw[p.side] *= (1 - u) / @max(0.00001, 1 - before);
+        if (p.phase == 1) p.phase = 0;
+    }
+
+    pub fn lift(p: Pivot, i: usize) f32 {
+        return if (i == p.side) 0.064 * calc.arch(p.phase) else 0;
+    }
+};
+
 pub const Motion = struct {
+    pivot: Pivot = .{},
     nodes: [fold_rows][fold_columns]Node = @splat(@splat(.{})),
     speed: f32 = 0,
+    // Body size beside the hero's. Speed is in body units, so a larger body breaks into a run at a lower one.
+    size: f32 = 1,
     guard: f32 = 0,
     reaction: Reaction = .none,
     reaction_age: f32 = 0,
@@ -167,7 +194,7 @@ pub const Motion = struct {
     }
 
     pub fn run(m: *const Motion) f32 {
-        return calc.ramp(m.speed, jog_speed, sprint_speed) * @max(0, m.forward);
+        return calc.ramp(m.speed * @sqrt(m.size), jog_speed, sprint_speed) * @max(0, m.forward);
     }
 
     pub fn runLean(m: *const Motion) f32 {
@@ -177,6 +204,12 @@ pub const Motion = struct {
     pub fn react(m: *Motion, reaction: Reaction) void {
         m.reaction = reaction;
         m.reaction_age = 0;
+    }
+
+    pub fn blockYield(m: *const Motion) f32 {
+        if (m.reaction != .block) return 0;
+        const t = m.reaction_age / reaction_time;
+        return m.guard * (calc.window(t, 0, 0.23, 0.28, 0.82) - 0.11 * calc.window(t, 0.55, 0.8, 0.81, 1));
     }
 
     pub fn stepSway(m: *const Motion) f32 {
@@ -212,7 +245,13 @@ pub const Motion = struct {
         return m.moving * (@abs(m.forward) * std.math.lerp(walk, bounce, run_mix) - 0.108 * run_mix + side * @abs(m.lateral)) - 0.04 * m.guard;
     }
 
-    pub fn step(m: *Motion, delta: V, face: V, old_face: V, stance: struct { walking: bool = false, guarding: bool = false }, tumble: f32, clock: f32, dt: f32) void {
+    // Distance covered by one full gait cycle.
+    pub fn cycle(m: *const Motion, speed: f32) f32 {
+        const sagittal = forwardCycle(speed) * (1 - 0.15 * @max(0, -m.forward));
+        return std.math.lerp(sagittal, Sidestep.init(speed).cycle, @abs(m.lateral));
+    }
+
+    pub fn step(m: *Motion, delta: V, face: V, old_face: V, stance: struct { walking: bool = false, guarding: bool = false, pivot: bool = false }, tumble: f32, clock: f32, dt: f32) void {
         if (m.reaction != .none) {
             m.reaction_age += dt;
             if (m.reaction_age >= reaction_time) m.reaction = .none;
@@ -224,7 +263,9 @@ pub const Motion = struct {
         const distance = calc.lengthXZ(delta);
         const vx = std.math.clamp(dx / dt, -10, 10);
         const vz = std.math.clamp(dz / dt, -10, 10);
-        const turn = std.math.clamp(calc.angleXZ(old_face, face) / dt, -16, 16);
+        const angle = calc.angleXZ(old_face, face);
+        if (stance.pivot and !stance.walking) m.pivot.step(angle, dt) else m.pivot = .{};
+        const turn = std.math.clamp(angle / dt, -16, 16);
         const stepping = stance.walking and distance > dt * 0.05;
         const speed = if (stepping) distance / dt else 0;
         if (stepping and m.moving == 0 and @abs(dx) > @abs(dz)) {
@@ -239,8 +280,7 @@ pub const Motion = struct {
             m.lateral = approach(m.lateral, if (stepping) dx / distance else 0, 22 * dt, 22 * dt);
         }
         if (stepping) {
-            const sagittal = forwardCycle(speed) * (1 - 0.15 * @max(0, -m.forward));
-            m.gait = @mod(m.gait + distance / std.math.lerp(sagittal, Sidestep.init(speed).cycle, @abs(m.lateral)), 1);
+            m.gait = @mod(m.gait + distance / m.cycle(speed), 1);
         }
         const step_sway = m.stepSway();
         m.lamp_side.step(std.math.clamp(lamp_side_rest - 0.045 * vx + 0.018 * turn + 0.28 * step_sway, -0.25, 0.64), 120, dt);

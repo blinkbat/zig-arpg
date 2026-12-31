@@ -1,0 +1,10 @@
+version: 9
+name: Bandits
+floor: 30 30
+start: 0 9 180
+at: bandit_lord 0 -2.4 0
+at: bandit_cutthroat -2.4 -1.6 20
+at: bandit_crossbowman 2.7 -3.6 -12
+at: pier -6.5 1.2 12 w=0.48 d=0.52 top=2.1
+at: rock 7.2 1.4 44 1.2 seed=6423
+at: rock -7.4 -6.2 110 0.9 seed=88

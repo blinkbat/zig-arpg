@@ -25,9 +25,10 @@ const number = calc.number;
 const tone = paper.tintHex;
 const up = v(0, 1, 0);
 
-pub const Move = enum(u8) { screech, sprout };
+pub const Move = enum(u8) { screech, sprout, fan, ring, line, echo, puffs };
+pub const encore: f32 = 1.12;
 
-pub const marks = paper.Marks{ .bar = 2.94, .lock = 1.19 };
+pub const marks = paper.Marks{ .bar = 3.52, .lock = 1.42 };
 pub const girth: f32 = 0.74;
 pub const speed: f32 = 1.6;
 pub const aggro: f32 = 8;
@@ -39,7 +40,7 @@ const breather: f32 = 1.6;
 pub const corpse_hold: f32 = 1.5;
 const settle_time: f32 = 0.7;
 
-const step_length: f32 = 0.2;
+const step_length: f32 = 0.34;
 pub const cadence = tau * speed / (4 * step_length);
 
 pub const Wail = struct {
@@ -82,9 +83,7 @@ pub const Wail = struct {
     }
 
     fn touches(w: Wail, origin: V, prey: ai.Prey, area: *arena.Arena) bool {
-        if (w.age <= 0 or w.age > flight) return false;
-        const band = prey.radius + edge;
-        return @abs(calc.distXZ(origin, prey.pos) - w.radius()) <= band and combat.radialReach(origin, prey.pos, reach + band, area);
+        return w.age > 0 and w.age <= flight and prey.touchedByRing(origin, w.radius(), reach, edge, area);
     }
 };
 
@@ -98,10 +97,11 @@ pub const Cut = struct {
 pub fn wailOf(f: *const Foe) ?Wail {
     const wail = if (f.wail_cut) |cut|
         Wail{ .age = cut.wail.age + cut.age, .shown = cut.wail.shown * (1 - calc.ease(cut.age, 0, Cut.vanish)) }
-    else if (f.state == .recover and f.using(Move, .screech))
-        Wail{ .age = f.recoverProgress() * f.attack().recover + (f.slain orelse 0) }
-    else
-        return null;
+    else if (f.state == .recover and (f.using(Move, .screech) or f.using(Move, .echo))) pulsing: {
+        const elapsed = f.recoverProgress() * f.attack().recover;
+        const age = if (f.using(Move, .echo) and elapsed >= encore) elapsed - encore else elapsed;
+        break :pulsing Wail{ .age = age + (f.slain orelse 0) };
+    } else return null;
     return if (wail.age < Wail.flight + Wail.tail) wail else null;
 }
 
@@ -110,51 +110,103 @@ pub fn breakOff(f: *Foe) void {
     if (f.state == .windup) f.cutShort(f.blow, f.attack().cooldown);
 }
 
-pub const Outcome = struct { strike: ai.Strike = .{}, sprouts: usize = 0 };
+pub const Outcome = struct {
+    strike: ai.Strike = .{},
+    sprouts: usize = 0,
+    puffs: bool = false,
+    plants: std.BoundedArray(V, 3) = .{},
+
+    fn plant(out: *Outcome, f: *const Foe, forward: f32, side: f32) void {
+        out.plants.appendAssumeCapacity(calc.offsetXZ(f.pos, f.face, forward).add(calc.rightXZ(f.face).scale(side)));
+    }
+};
+
+fn pattern(f: *const Foe, beat: usize) Outcome {
+    var out = Outcome{};
+    const i = number(beat);
+    switch (f.currentMove(Move)) {
+        .fan => for ([_]f32{ -1, 0, 1 }) |side| out.plant(f, 1.63 + 1.48 * i - 0.32 * @abs(side), side * (1.32 + 0.62 * i)),
+        .ring => {
+            const a = 0.32 + 0.62 * i;
+            const radius = 2.65 - 0.20 * i;
+            for ([_]f32{ -1, 1 }) |side| out.plant(f, 4.72 + radius * @cos(a), side * radius * @sin(a));
+        },
+        .line => out.plant(f, 1.45 + 1.51 * i, 0),
+        else => unreachable,
+    }
+    return out;
+}
+
+fn nextBeat(f: *Foe, before: f32, after: f32, effects: *fx.Effects, area: *arena.Arena) Outcome {
+    const move = f.currentMove(Move);
+    const interval: f32 = switch (move) {
+        .fan => 0.26,
+        .ring => 0.24,
+        .line => 0.16,
+        .echo => {
+            if (before < encore and after >= encore) {
+                f.landed = false;
+                return emitWail(f, effects, area);
+            }
+            return .{};
+        },
+        else => return .{},
+    };
+    const count: usize = switch (move) {
+        .fan => 3,
+        .ring => 4,
+        else => 5,
+    };
+    if (sim_time.beats(before, after, interval)) {
+        const beat: usize = @intFromFloat(after / interval);
+        if (beat < count) return pattern(f, beat);
+    }
+    return .{};
+}
 
 pub fn acts(f: *const Foe) bool {
     return f.state == .chase or f.state == .windup or f.state == .recover;
 }
 
-pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) Outcome {
+pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects, random: std.Random) Outcome {
     switch (f.state) {
-        .chase => flee(f, prey.pos, area),
+        .chase => flee(f, prey.pos, area, random),
         .windup => {
-            f.turnTo(prey.pos, turn_rate);
+            if (f.attackProgress() < 0.70) f.turnTo(prey.pos, turn_rate);
             f.timer -= tick;
             if (f.timer <= 0) return release(f, effects, area);
         },
         .recover => {
+            const before = f.recoverProgress() * f.attack().recover;
             const heard = if (wailOf(f)) |wail| !f.landed and prey.vulnerable and wail.touches(f.pos, prey, area) else false;
             f.timer -= tick;
             if (f.timer <= 0) f.state = .chase;
-            if (!heard) return .{};
+            if (!heard) return nextBeat(f, before, f.recoverProgress() * f.attack().recover, effects, area);
             f.landed = true;
             return .{ .strike = .{ .hit = f.hitOf(f.attack(), calc.faceToward(f.pos, prey.pos, f.face)) } };
         },
-        .idle, .returning, .stagger, .stunned, .crouch, .dash, .fallen => {},
+        .idle, .fleeing, .returning, .stagger, .stunned, .crouch, .dash, .fallen => {},
     }
     return .{};
 }
 
+fn emitWail(f: *Foe, effects: *fx.Effects, area: *arena.Arena) Outcome {
+    const dust = ai.Dust{ .count = 2, .splash = 0.6, .speed = 1.5, .size = 1 };
+    dust.ring(f.pos, girth, 9, 1, effects, area);
+    return .{ .strike = .{ .tremor = .{ .at = f.pos, .strength = 0.7, .duration = Wail.flight } } };
+}
+
 fn release(f: *Foe, effects: *fx.Effects, area: *arena.Arena) Outcome {
-    const move = f.currentMove(Move);
-    const other = f.wait(Move, switch (move) {
-        .screech => .sprout,
-        .sprout => .screech,
-    });
     f.finishWindup();
-    other.* = @max(other.*, f.attack().recover + breather);
-    switch (move) {
-        .screech => {
-            const dust = ai.Dust{ .count = 2, .splash = 0.6, .speed = 1.5, .size = 1 };
-            dust.ring(f.pos, girth, 9, 1, effects, area);
-            return .{ .strike = .{ .tremor = .{ .at = f.pos, .strength = 0.7, .duration = Wail.flight } } };
-        },
+    for (f.recharge[0..std.enums.values(Move).len]) |*wait| wait.* = @max(wait.*, f.attack().recover + breather);
+    switch (f.currentMove(Move)) {
+        .screech, .echo => return emitWail(f, effects, area),
         .sprout => {
             effects.burst(.crystal_mote, f.pos.add(up), calc.zero, 14, 1.5);
             return .{ .sprouts = crop };
         },
+        .fan, .ring, .line => return pattern(f, 0),
+        .puffs => return .{ .puffs = true },
     }
 }
 
@@ -169,40 +221,18 @@ pub fn sproutBed(f: *const Foe, hero: V) hazards.Bed {
     };
 }
 
-fn flee(f: *Foe, hero: V, area: *arena.Arena) void {
+fn flee(f: *Foe, hero: V, area: *arena.Arena, random: std.Random) void {
     const distance = calc.distXZ(f.pos, hero);
     if (distance > lose) return f.headHome();
-    if (combat.sameLevel(f.pos, hero)) for (std.enums.values(Move)) |move| {
-        if (distance > f.blowFor(Move, move).trigger or !f.ready(Move, move)) continue;
-        if (!combat.clearTorso(f.pos, hero, area)) break;
-        return f.windUpMove(Move, move);
-    };
-    const dir = if (distance < keep_away) escape(f, hero, distance, area) else null;
-    const way = dir orelse return f.turnTo(hero, turn_rate);
+    if (combat.sameLevel(f.pos, hero)) {
+        if (ai.chooseBlow(f, hero, distance, area, random)) |index| return f.windUp(index);
+    }
+    const spot = if (distance < keep_away) ai.escape(f, hero, area) else null;
+    const way = calc.dirXZ(f.pos, spot orelse return f.turnTo(hero, turn_rate));
     f.face = calc.turnToward(f.face, way, turn_rate * tick);
     const before = f.pos;
     f.pos = area.moveAlong(f.pos, way, speed * calc.ease(calc.dotXZ(f.face, way), 0.2, 0.9) * tick);
     f.stride += f.strideOver(calc.distXZ(before, f.pos), 1);
-}
-
-fn escape(f: *const Foe, hero: V, distance: f32, area: *arena.Arena) ?V {
-    const probe: f32 = 1.2;
-    const away = calc.faceToward(hero, f.pos, f.face);
-    var best: f32 = 0;
-    var way: ?V = null;
-    for ([_]f32{ 0, 0.45, -0.45, 0.9, -0.9, 1.4, -1.4 }) |turn| {
-        const dir = calc.Rotation.of(turn).yaw(away);
-        const end = area.moveAlong(f.pos, dir, probe);
-        const run = calc.distXZ(f.pos, end);
-        if (run < 0.4 * probe or calc.distXZ(end, f.home) > ai.leash_radius) continue;
-        const gained = calc.distXZ(end, hero) - distance;
-        if (gained <= 0) continue;
-        const score = gained + 0.25 * probe * (1 + calc.dotXZ(dir, f.face));
-        if (score <= best) continue;
-        best = score;
-        way = calc.dirXZ(f.pos, end);
-    }
-    return way;
 }
 
 pub const Pose = struct {
@@ -219,7 +249,9 @@ pub const Pose = struct {
     swell: f32 = 0,
     throb: f32 = 0,
     gape: f32 = 0,
+    clench: f32 = 0,
     thrust: f32 = 0,
+    cap_roll: f32 = 0,
     shiver: f32 = 0,
     glow: f32 = rest_glow,
     splay: f32 = 0,
@@ -231,30 +263,64 @@ pub const Pose = struct {
     pub fn of(f: *const Foe, time: f32) Pose {
         var p = Pose{ .pos = f.pos, .face = f.face, .fitting = f.fitting, .clock = f.lifeClock(time), .stride = f.stride, .pace = f.pace, .wail = wailOf(f) };
         p.glow = lerp(1.05, rest_glow, f.idleBlend());
+        const idle = f.fidgetWeight();
+        if (idle > 0) {
+            const t = @mod(p.clock, 6.2);
+            p.roll = -0.105 * idle * calc.window(t, 0.70, 1.05, 1.14, 1.54);
+            p.cap_roll = 0.32 * idle * (calc.window(t, 0.94, 1.22, 1.28, 1.49) - 0.55 * calc.window(t, 1.35, 1.48, 1.51, 1.70));
+        }
         switch (f.state) {
             .windup => switch (f.currentMove(Move)) {
                 .screech => p.inhale(f.attackProgress()),
+                .echo => {
+                    p.inhale(f.attackProgress());
+                    p.cap_roll = 0.37 * calc.window(f.attackProgress(), 0, 0.39, 0.63, 1);
+                    p.gape = 0.52 * calc.window(f.attackProgress(), 0.18, 0.56, 0.65, 0.95);
+                },
+                .puffs => p.loft(f.attackProgress(), 0),
                 .sprout => p.strain(f.attackProgress()),
+                .fan, .ring, .line => |move| p.cast(move, f.attackProgress(), 0),
             },
             .recover => switch (f.currentMove(Move)) {
                 .screech => p.cry(f.recoverProgress() * f.attack().recover),
+                .echo => {
+                    const seconds = f.recoverProgress() * f.attack().recover;
+                    if (seconds >= encore) {
+                        p.cry(seconds - encore);
+                    } else {
+                        p.cry(seconds);
+                        var draw = Pose{ .pos = p.pos, .face = p.face };
+                        draw.inhale(1);
+                        const blend = calc.ease(seconds, 0.58, encore);
+                        inline for (.{ "squat", "pitch", "swell", "thrust", "gape", "roll", "cap_roll", "shiver", "glow" }) |name| {
+                            @field(p, name) = lerp(@field(p, name), @field(draw, name), blend);
+                        }
+                    }
+                },
+                .puffs => p.loft(1, f.recoverProgress()),
                 .sprout => p.relieve(f.recoverProgress()),
+                .fan, .ring, .line => |move| p.cast(move, 1, f.recoverProgress()),
             },
             .stunned => {
-                p.squat = 0.42;
-                p.roll = 0.09 * f.stunSway();
-                p.pitch = 0.12;
-                p.glow = 0.3;
-                p.gape = 0.3;
+                const sag = f.stunWeight();
+                const drag = f.stunDrag();
+                p.squat = 0.42 * sag;
+                p.roll = 0.09 * f.stunSway() * sag;
+                p.pitch = 0.12 * sag;
+                p.glow = lerp(p.glow, 0.3, sag);
+                p.gape = 0.3 * drag;
+                p.cap_roll = 0.17 * (drag - sag);
             },
-            .stagger => {
-                p.squat = 0.2;
-                p.pitch = -0.2;
-            },
-            .idle, .chase, .returning, .crouch, .dash, .fallen => {},
+            .idle, .chase, .fleeing, .returning, .crouch, .dash, .fallen, .stagger => {},
         }
-        p.pitch -= 0.10 * f.flashLevel();
-        p.squat += 0.08 * f.flashLevel();
+        const hit = f.recoil();
+        p.squat += 0.17 * hit.kick;
+        p.pitch -= 0.18 * hit.kick;
+        p.roll += 0.09 * hit.follow - 0.18 * hit.side;
+        p.cap_roll += 0.15 * (hit.follow - hit.rebound);
+        p.gape = @max(p.gape, 0.24 * hit.follow);
+        p.pitch -= 0.10 * f.hitFlinch();
+        p.squat += 0.08 * f.hitFlinch();
         if (f.slain) |age| p.collapse(age, f.fate);
         return p;
     }
@@ -280,13 +346,66 @@ pub const Pose = struct {
     fn cry(p: *Pose, seconds: f32) void {
         const spent = calc.ease(seconds, 0, 0.09);
         const loud = calc.window(seconds, 0, 0.09, Wail.flight, Wail.flight + 0.45);
-        p.squat = 0.42 * (1 - spent);
-        p.pitch = 0.17 * (1 - spent) - 0.36 * loud;
+        const sag = calc.window(seconds - Wail.flight, 0.15, 0.49, 0.56, 1);
+        p.squat = 0.42 * (1 - spent) + 0.18 * sag;
+        p.pitch = 0.17 * (1 - spent) - 0.36 * loud + 0.14 * sag;
         p.swell = 1 - 1.25 * spent + 0.25 * calc.ease(seconds, Wail.flight, Wail.flight + 0.6);
         p.thrust = 0.16 * loud - 0.13 * (1 - spent);
         p.gape = loud;
+        const after = seconds - Wail.flight;
+        p.roll = 0.26 * calc.window(after, 0, 0.32, 0.36, 0.64) - 0.13 * calc.window(after, 0.48, 0.69, 0.71, 1.03);
+        p.gape += 0.26 * calc.window(after, 0.40, 0.53, 0.59, 0.84);
+        p.cap_roll = -0.22 * calc.window(after, 0, 0.21, 0.25, 0.46) + 0.27 * calc.window(after, 0.32, 0.53, 0.57, 0.91);
         p.shiver = @max(1 - spent, loud);
         p.glow = lerp(lerp(1.7, p.glow, spent), 2.2, loud);
+    }
+
+    fn cast(p: *Pose, move: Move, t: f32, r: f32) void {
+        const load = calc.ease(t, 0, 0.72) * (1 - calc.ease(t, 0.78, 1));
+        const push = calc.ease(t, 0.78, 1) * (1 - calc.ease(r, 0.34, 0.91));
+        p.swell = 0.95 * load + 0.54 * push;
+        p.throb = load + push;
+        p.glow += 0.48 * p.throb;
+        switch (move) {
+            .fan => {
+                p.roll = -0.36 * load + 0.31 * push;
+                p.cap_roll = 0.22 * load + 0.28 * push * @sin(10 * r);
+                p.squat = 0.42 * push;
+            },
+            .ring => {
+                p.squat = -0.17 * load + 0.65 * push;
+                p.pitch = -0.22 * load + 0.17 * push;
+                p.splay = 0.72 * push;
+                p.gape = 0.42 * load;
+            },
+            .line => {
+                p.pitch = -0.34 * load + 0.39 * push;
+                p.thrust = -0.17 * load + 0.24 * push;
+                p.squat = 0.31 * load + 0.14 * push;
+            },
+            else => unreachable,
+        }
+    }
+
+    fn loft(p: *Pose, t: f32, r: f32) void {
+        const brace = calc.ease(t, 0, 0.69) * (1 - calc.ease(t, 0.90, 1));
+        const pop = calc.ease(t, 0.90, 1) * (1 - calc.ease(r, 0.04, 0.26));
+        const settle = calc.window(r, 0.10, 0.31, 0.36, 0.83);
+        p.clench = calc.ease(t, 0.12, 0.65) * (1 - calc.ease(t, 0.92, 1));
+        p.shiver = 0.64 * calc.window(t, 0.43, 0.76, 0.91, 1);
+        p.squat = 0.54 * brace - 0.18 * pop + 0.38 * settle;
+        p.splay = 0.64 * (brace + pop);
+        p.pitch = -0.14 * brace + 0.26 * pop - 0.17 * settle;
+        p.swell = -2.85 * brace + 1.36 * pop - 0.94 * settle;
+        p.throb = -0.64 * brace + 2.16 * pop;
+        p.gape = 0.65 * pop;
+        p.thrust = 0.1 * p.clench;
+        p.cap_roll = 0.15 * settle * @sin(14 * r);
+        p.glow += 0.55 * (brace + pop);
+    }
+
+    pub fn pore(p: Pose) V {
+        return p.root().nested(p.crown()).point(v(0.077, 1.72, 0));
     }
 
     fn strain(p: *Pose, t: f32) void {
@@ -317,11 +436,11 @@ pub const Pose = struct {
         p.squat = lerp(p.squat, 1, drop);
         p.pitch = lerp(p.pitch, 0.10, t);
         p.roll = lerp(p.roll, side * lerp(0.07, 0.15, calc.scatter(fate % 997)), t);
-        p.splay = t;
+        p.splay = lerp(p.splay, 1, t);
         p.wilt = calc.ease(age, 0.1, corpse_hold);
         p.gape = lerp(p.gape, 0.55, t);
         p.glow *= 1 - t;
-        inline for (.{ "swell", "throb", "thrust", "shiver", "pace" }) |field| @field(p, field) *= 1 - t;
+        inline for (.{ "swell", "throb", "thrust", "shiver", "pace", "cap_roll", "clench" }) |field| @field(p, field) *= 1 - t;
     }
 
     fn breath(p: Pose, phase: f32) f32 {
@@ -333,25 +452,26 @@ pub const Pose = struct {
     }
 
     fn trunk(p: Pose) Frame {
-        const bob = 0.060 * p.pace * @abs(@sin(p.stride)) + 0.012 * p.breath(0);
+        const weight = p.pace * @sin(p.stride - 0.43);
+        const bob = 0.046 * p.pace * (1 - @cos(2 * p.stride - 0.51)) + 0.023 * p.breath(0);
         const quake = 0.018 * p.shiver;
-        const at = v(quake * @sin(71 * p.clock), bob - (pivot - flat_height) * p.squat, quake * @cos(83 * p.clock));
-        return .turned(at.add(v(0, pivot, 0)), 0, -p.pitch, p.roll + 0.098 * p.pace * @sin(p.stride - 0.42));
+        const at = v(0.103 * weight + quake * @sin(71 * p.clock), bob - (pivot - flat_height) * p.squat, 0.036 * p.pace * @sin(2 * p.stride) + quake * @cos(83 * p.clock));
+        return .turned(at.add(v(0, pivot, 0)), 0.115 * p.pace * @cos(p.stride), -p.pitch, p.roll + 0.126 * weight);
     }
 
     fn crown(p: Pose) Frame {
-        var frame = p.trunk().nested(.turned(cap_seat, 0, cap_tilt, 0));
-        const fat = 1 + 0.045 * p.swell + 0.015 * p.breath(0.4) + 0.08 * p.wilt;
+        var frame = p.trunk().nested(.turned(cap_seat, -0.09 * p.pace * @cos(p.stride - 0.73), 0.26 + 0.042 * p.breath(0.76) + 0.085 * p.pace * @sin(2 * p.stride - 1.3), p.cap_roll - 0.145 * p.pace * @sin(p.stride - 1.21)));
+        const fat = 1 + 0.093 * p.swell + 0.015 * p.breath(0.4) + 0.08 * p.wilt;
         frame.x = frame.x.scale(fat);
         frame.z = frame.z.scale(fat);
-        frame.y = frame.y.scale((1 + 0.10 * p.swell) * (1 - 0.30 * p.wilt));
-        return frame;
+        frame.y = frame.y.scale((1 + 0.056 * p.swell) * (1 - 0.58 * p.wilt));
+        return frame.scaled(puff_scale);
     }
 
     fn skull(p: Pose) Frame {
         const nod = skull_tilt + 0.05 * p.breath(1.3) + 0.12 * p.pace * @sin(p.stride);
-        const droop = 0.5 * p.splay;
-        return p.trunk().nested(.turned(v(0.018, 0.30 + 0.06 * p.gape, 0.575 + p.thrust), 0.13 * p.pace * @sin(0.5 * p.stride), 0.33 - 0.21 * p.gape - droop, nod));
+        const droop = 0.5 * p.splay - 0.59 * p.clench;
+        return p.trunk().nested(.turned(v(0.018, 0.19 + 0.06 * p.gape, 0.72 + 0.8 * p.thrust), 0.13 * p.pace * @sin(p.stride - 0.98), 0.33 - 0.21 * p.gape - droop, nod)).scaled(0.72);
     }
 
     pub fn eyeCenter(p: Pose) V {
@@ -363,78 +483,71 @@ pub const Pose = struct {
     }
 
     pub fn bounds(p: Pose) paper.Bounds {
-        return .{ .center = p.pos.add(v(0, 1.08, 0)).add(p.face.scale(0.035)), .radius = 2.19 };
+        return .{ .center = p.pos.add(v(0, 1.38, 0)).subtract(p.face.scale(0.21)), .radius = 2.55 };
     }
 };
 
-const pivot: f32 = 0.84;
-
+const pivot: f32 = 0.54;
+const host_scale: f32 = 0.76;
+const puff_scale: f32 = 1.32;
 const flat_height: f32 = 0.2;
 const skull_tilt: f32 = -0.138;
 
-const Leg = struct { hip: V, foot: V, phase: f32, girth: f32, knee: f32 };
-const legs = [_]Leg{
-    .{ .hip = v(0.33, -0.09, 0.32), .foot = v(0.863, 0, 0.847), .phase = 0, .girth = 0.94, .knee = 0.4 },
-    .{ .hip = v(-0.34, -0.10, 0.32), .foot = v(-0.731, 0, 0.752), .phase = 0.5, .girth = 1.04, .knee = -0.3 },
-    .{ .hip = v(0.33, -0.07, -0.29), .foot = v(0.84, 0, -0.684), .phase = 0.44, .girth = 1.08, .knee = -0.5 },
-    .{ .hip = v(-0.33, -0.08, -0.31), .foot = v(-0.968, 0, -0.65), .phase = 0.94, .girth = 0.89, .knee = 0.6 },
+const Arm = struct { root: V, pad: V, phase: f32, girth: f32 };
+const arms = [_]Arm{
+    .{ .root = v(0.29, -0.04, 0.32), .pad = v(0.74, 0, 0.83), .phase = 0, .girth = 0.98 },
+    .{ .root = v(-0.29, -0.05, 0.32), .pad = v(-0.72, 0, 0.80), .phase = 0.50, .girth = 1.06 },
+    .{ .root = v(0.28, -0.03, -0.24), .pad = v(0.78, 0, -0.65), .phase = 0.25, .girth = 1.05 },
+    .{ .root = v(-0.28, -0.04, -0.24), .pad = v(-0.83, 0, -0.67), .phase = 0.75, .girth = 0.96 },
 };
 
-fn footing(p: Pose, leg: Leg) V {
-    const t = @mod(p.stride / tau + leg.phase, 1);
-    const planted = t < 0.56;
-    const swing = calc.ramp(t, 0.56, 1);
-    const along = step_length * (if (planted) 1.12 - 4 * t else lerp(-1.12, 1.12, calc.ease(swing, 0.06, 0.94)));
-    const lift = if (planted) 0 else 0.205 * calc.arch(swing);
-    const spread = 1 + 0.16 * p.splay + 0.06 * p.squat;
-    return v(leg.foot.x * (spread + 0.52 * lift * p.pace), lift * p.pace, leg.foot.z * spread + along * p.pace);
+fn footing(p: Pose, arm: Arm) V {
+    const t = @mod(p.stride / tau + arm.phase, 1);
+    const stance = 0.68;
+    const swing = calc.ramp(t, stance, 1);
+    const along = step_length * (if (t < stance) 2 * stance - 4 * t else 2 * stance * (2 * calc.ease(swing, 0.05, 0.95) - 1));
+    const lift = 0.235 * calc.parabola(swing) * calc.parabola(swing) * p.pace;
+    const spread = 0.89 + 0.17 * p.splay + 0.05 * p.squat;
+    return v(arm.pad.x * (spread + 0.52 * lift), lift, arm.pad.z * spread + along * p.pace);
 }
 
-fn stalk(fig: Figure, p: Pose, index: usize) void {
-    const leg = legs[index];
-    const flesh = Part.morel_flesh.pigment();
-    const hip = p.trunk().point(leg.hip);
-    const foot = footing(p, leg);
-    const front = leg.foot.z > 0;
-    const side = std.math.sign(leg.foot.x);
-    const out = v(side, 0, if (front) 0.53 else -0.43).normalize();
-    const forward = v(side * 0.46, 0, if (front) 1 else -1).normalize();
-    const wide = calc.rightXZ(forward);
-    const heel = foot.add(v(0, 0.167, 0)).subtract(forward.scale(0.044));
-    const ankle = heel.add(v(-side * 0.117, 0.135, if (front) -0.14 else 0.095));
-    const arch = if (front) 0.237 - 0.05 * side else 0.114 + 0.04 * side;
-    const bow = out.scale(0.138 + 0.078 * leg.knee).add(v(0, arch, 0.11 * leg.knee));
-    const elbow = hip.lerp(ankle, 0.56).add(bow.scale(1 - 0.53 * p.squat));
-    const bend = elbow.lerp(ankle, 0.31).add(out.scale(0.043));
-    const g = leg.girth;
-    model.limb(fig, &.{
-        .{ .at = hip.subtract(out.scale(0.12)), .w = 0.17 * g, .h = 0.15 * g, .shade = 0.58 },
-        .{ .at = hip.lerp(elbow, 0.58).add(v(0, 0.022, 0)), .w = 0.149 * g, .h = 0.163 * g, .shade = 0.96 },
-        .{ .at = elbow, .w = 0.142 * g, .h = 0.132 * g, .shade = 1.07 },
-        .{ .at = bend, .w = 0.101 * g, .h = 0.112 * g },
-        .{ .at = ankle, .w = 0.094 * g, .h = 0.106 * g },
-        .{ .at = heel, .w = 0.132 * g, .h = 0.121 * g, .shade = 0.89 },
-        .{ .at = foot.add(v(0, 0.062, 0)), .w = 0.146 * g, .h = 0.097 * g, .shade = 0.72 },
-    }, wide, 5, flesh, 73 + index * 131, 0.138);
-    for ([_]f32{ -1, 0, 1 }) |digit| {
-        const spread = wide.scale(g * digit);
-        const center = foot.add(spread.scale(0.102));
-        const tip = center.add(forward.scale(if (digit == 0) 0.202 else 0.131)).add(spread.scale(0.014));
-        const high = heel.add(spread.scale(0.075)).add(forward.scale(0.058)).add(v(0, if (digit == 0) 0.035 else -0.012, 0));
-        const base = center.subtract(forward.scale(0.085));
-        const a = base.add(wide.scale(0.083 * g));
-        const b = base.subtract(wide.scale(0.083 * g));
-        const c = tip.subtract(wide.scale(0.057 * g));
-        const d = tip.add(wide.scale(0.057 * g));
-        fig.tri(a, b, high, 0x512336);
-        fig.tri(b, c, high, 0x592236);
-        fig.tri(c, d, high, 0x662837);
-        fig.tri(d, a, high, 0x592339);
+fn tentacle(p: Pose, arm: Arm) [13]model.Slice {
+    const root = p.trunk().point(arm.root.scale(host_scale));
+    const pad = footing(p, arm);
+    const side = std.math.sign(arm.pad.x);
+    const front = std.math.sign(arm.pad.z);
+    const out = v(side * 0.8, 0, front * 0.6);
+    const wide = v(side * 0.6, 0, -front * 0.8);
+    const beat = p.stride + tau * arm.phase;
+    const flex = p.breath(8 * arm.phase) + p.pace * @sin(beat - 0.6);
+    const bulge = wide.scale(0.15 + 0.046 * flex);
+    const heel = pad.add(v(0, 0.075 * host_scale, 0));
+    const a = root.add(out.scale(0.37)).add(bulge).add(up.scale(0.035 + 0.08 * pad.y));
+    const b = heel.subtract(out.scale(0.26)).add(bulge).add(up.scale(0.13 * (1 - p.squat)));
+    var path: [13]model.Slice = undefined;
+    for (path[0..7], 0..) |*slice, j| {
+        const t = number(j) / 6;
+        const mid = a.lerp(b, t);
+        const at = root.lerp(a, t).lerp(mid, t).lerp(mid.lerp(b.lerp(heel, t), t), t);
+        const r = host_scale * arm.girth * lerp(0.195, 0.108, t);
+        slice.* = .{ .at = at, .w = r, .h = r, .shade = 0.62 + 0.46 * calc.arch(t) };
     }
+    const curl = (1 - p.wilt) * (0.93 + 0.19 * flex + 0.18 * p.throb + 1.05 * pad.y);
+    var tip = heel;
+    for (path[7..], 0..) |*slice, j| {
+        const t = number(j) / 5;
+        const turn = t * (0.8 + curl) - 0.14 + 0.33 * side * front * t;
+        const rise = -0.08 + curl * t * t * 2.29;
+        const dir = out.scale(@cos(turn)).add(wide.scale(@sin(turn)));
+        const reach = 0.115 * arm.girth;
+        tip = tip.add(dir.scale(reach * @cos(rise))).add(up.scale(reach * @sin(rise)));
+        const r = host_scale * arm.girth * lerp(0.099, 0.014, t);
+        slice.* = .{ .at = tip, .w = r, .h = r, .shade = 0.86 + 0.33 * t };
+    }
+    return path;
 }
 
-const cap_seat = v(0, 0.66, -0.067);
-const cap_tilt: f32 = 0.16;
+const cap_seat = v(0, 0.18, -0.14);
 
 const Shelf = struct { at: V, yaw: f32, wide: f32, long: f32, droop: f32 };
 const shelves = [_]Shelf{
@@ -442,93 +555,55 @@ const shelves = [_]Shelf{
     .{ .at = v(-0.39, 0.219, 0.17), .yaw = -1.38, .wide = 0.19, .long = 0.45, .droop = -0.03 },
 };
 
-const across = 10;
-const length = 16;
-const Brim = [2 * across + length + 1]V;
-
-fn cortex(fig: Figure, p: Pose, side: f32) Brim {
+fn puffball(fig: Figure, p: Pose) void {
+    const sides = 24;
+    const heights = [_]f32{ -0.15, 0.04, 0.18, 0.36, 0.60, 0.85, 1.09, 1.31, 1.48, 1.59, 1.63, 1.72, 1.69, 1.46 };
+    const radii = [_]f32{ 0.29, 0.50, 0.74, 0.95, 1.10, 1.15, 1.12, 1.00, 0.81, 0.58, 0.35, 0.24, 0.15, 0.12 };
+    const bumps = [_]u24{
+        0,        0,        0,        0x080200, 0x010040, 0x004409, 0x820080,
+        0x082412, 0x208140, 0x841009, 0x012480, 0,        0,        0,
+    };
     const skin = tone(Part.morel_folds.pigment(), 1 - 0.28 * p.wilt);
-    const wine = wardrobe.blendHex(skin, 0x481029, 0.86);
-    const profile = [_]f32{ 0.24, 0.60, 0.84, 0.96, 1, 0.96, 0.88, 0.73, 0.55, 0.32, 0 };
-    const widths = [_]f32{ 0, 0.048, 0.117, 0.22, 0.355, 0.50, 0.64, 0.76, 0.87, 0.96, 1 };
-    const relief = if (side > 0)
-        [_]f32{ 0.32, 1, 0.65, 0.05, 0.12, 0.93, 0.93, 0.09, 0.04, 0.92, 1, 0.16, 0.01, 0.94, 1, 0.22, 0.50 }
-    else
-        [_]f32{ 0.38, 1, 0.79, 0.02, 0.06, 0.83, 1, 0.73, 0.04, 0.006, 0.66, 1, 0.70, 0.02, 0.23, 1, 0.66 };
-    const sweep = [_]f32{ 0, 0.028, 0.114, 0.137, 0.065, -0.104, -0.185, -0.086, -0.145, -0.29, -0.34 };
-    const hook = [_]f32{ 0, 0.10, 0.21, 0.17, -0.07, -0.15, -0.087, 0.17, 0.16, 0.052, -0.06 };
-    const curl = [_]f32{ 0, -0.05, -0.071, -0.116, 0.05, 0.23, 0.195, -0.10, -0.23, -0.054, -0.028 };
-    const edge = [_]f32{ 0, 0.051, 0.106, 0.149, 0.155, 0.115, 0.001, -0.086, -0.09, -0.14, -0.17 };
-    var brim: Brim = undefined;
-    var previous: [across + 1]V = undefined;
-    for (relief, 0..) |ridge, j| {
-        const t = number(j) / length;
-        var row: [across + 1]V = undefined;
-        for (&row, widths, profile, 0..) |*at, x, h, i| {
-            const round = @max(0, @sin(std.math.pi * t));
-            const front = 1 - calc.ease(t, 0.34, 0.77);
-            const path = if (side > 0) lerp(sweep[i], hook[i], calc.ease(t, 0.13, 0.46)) else curl[i];
-            const wave = lerp(0.15 * @sin(9 * x - 6 * t + side), path, front);
-            const turn = if (side > 0) calc.window(t, 0.02, 0.28, 0.34, 0.55) else calc.window(t, 0.21, 0.36, 0.41, 0.6);
-            const bend = turn * @sin(10 * x - 1.7 * side) * calc.arch(x);
-            const a = std.math.pi * t + 0.174 * bend + wave * calc.ease(t, 0, 0.16) * calc.ease(x, 0, 0.15);
-            const fold = if (i == 0) 0 else ridge;
-            const pulse = 0.018 * p.breath(a + side) + 0.055 * p.throb * @sin(15 * p.clock + 3 * a + side);
-            const depth = (fold - 0.43) * (0.187 + pulse * calc.ease(x, 0, 0.12));
-            const seam = 0.215 * @sin(5.3 * t - 0.76) * round + 0.026;
-            const reach = (1.16 - 0.088 * side) * (0.75 + 0.25 * round) + 0.089 * fold;
-            const meander = (0.080 * @sin(t * 10 + side) + 0.066 * @sin(14 * t + 7 * x)) * calc.arch(x) * round;
-            const hump = if (i == 0) 0.90 else 0.917 + depth + side * 0.132;
-            const y = h * @sin(a) * hump + edge[i] * (1 - round) - x * round * (0.15 + 0.04 * side);
-            const z = @cos(a) * (0.72 + 0.184 * @sin(3.42 * x) + depth * h) - x * (0.13 + 0.20 * side) - 0.074 * side * round * calc.arch(x);
-            at.* = v(seam * (1 - x) + side * (x * reach + meander + 0.054 * turn * calc.arch(x)), y, z);
-            if (j == 0) brim[i] = at.*;
-            if (j == length) brim[brim.len - 1 - i] = at.*;
-            if (i == across) brim[across + j] = at.*;
+    const vent = 0.58 * p.throb + 0.84 * p.gape + 0.16 * p.breath(1.3);
+    var prev: [sides]V = undefined;
+    for (heights, radii, 0..) |y, r, j| {
+        const t = calc.ramp(y, 0, 1.65);
+        const neck = calc.ramp(number(j), 9, 12);
+        const offset = 0.077 * t + 0.053 * p.pace * t * @sin(p.stride - 2 * t);
+        const pulse = 0.024 * p.pace * @sin(2 * p.stride - 3 * t) + 0.018 * p.breath(-3 * t);
+        var ring: [sides]V = undefined;
+        for (&ring, 0..) |*point, i| {
+            const a = (number(i) + 0.22 * @sin(1.6 * number(j))) * tau / sides;
+            const fluting = @cos(8 * a + 1.4 * t);
+            const lobe = 0.044 * @sin(3 * a - t) + 0.026 * @sin(5 * a + 2 * t);
+            const width = (r + 0.12 * vent * neck) * (1 + lobe + pulse + (0.028 + 0.12 * neck) * fluting) * fig.map.worn(340 + 37 * j + i, 0.047);
+            const rise = (0.036 * @sin(4 * a + t) + pulse) * r + neck * 0.055 * fluting;
+            point.* = v(offset + @sin(a) * width, y + rise, 0.89 * @cos(a) * width);
         }
-        if (j != 0) for (0..across) |i| {
-            const summit = 0.5 * (ridge + relief[j - 1]);
-            const pigment = wardrobe.blendHex(wine, skin, if (i == 0) 0.10 else summit);
-            const color = tone(pigment, (0.83 + 0.38 * summit) * fig.map.worn(40 * j + i, 0.10));
-            const k = i + 1;
-            if (side > 0) fig.quad(previous[i], previous[k], row[k], row[i], color) else fig.quad(previous[k], previous[i], row[i], row[k], color);
-        };
-        previous = row;
-    }
-    return brim;
-}
-
-fn funnel(fig: Figure, p: Pose, side: f32, brim: Brim) void {
-    const flesh = Part.morel_flesh.pigment();
-    const heave = 1 + 0.035 * p.breath(2) + 0.10 * p.swell;
-    const crown = p.crown();
-    const trunk = p.trunk();
-    const count = brim.len - 1;
-    var prev: V = undefined;
-    var shoulder: V = undefined;
-    var hip: V = undefined;
-    for (0..count + 1) |i| {
-        const point = crown.point(brim[if (side > 0) i else count - i]);
-        const a = std.math.pi * (number(i) / count + @as(f32, if (side > 0) 0 else 1));
-        const ray = v(@sin(a), 0, @cos(a));
-        const radius: f32 = if (i % 2 == 0) 0.475 else 0.384;
-        const neck = trunk.point(ray.scale(radius * heave).add(v(0, 0.102 + 0.17 * ray.z, 0)));
-        if (i > 0) {
-            const shade: f32 = if (i % 2 == 0) 0.61 else 0.87;
-            fig.quad(shoulder, neck, point, prev, tone(flesh, shade));
-            fig.tri(hip, neck, shoulder, tone(flesh, 0.88 * shade));
-        }
-        if (i % 2 == 0) {
-            const next = trunk.point(ray.scale(0.417 * heave).add(v(0, -0.29, 0)));
-            if (i > 0) {
-                fig.tri(hip, next, neck, tone(flesh, 0.84));
-                fig.tri(trunk.point(v(0, -0.41, 0)), next, hip, tone(flesh, 0.68));
+        if (j == 0) {
+            fig.fanReversed(v(0, -0.19, 0), &ring, tone(skin, 0.52));
+        } else for (0..sides) |i| {
+            const k = (i + 1) % sides;
+            const amber = 0.28 * t + 0.23 * @sin(3 * tau * number(i) / sides + 3 * t);
+            const body = wardrobe.blendHex(paper.tintChannels(skin, .{ 1, 0.74, 0.89 }), 0xf4782d, amber);
+            const tint = if (j == 13) @as(f32, 0.31) else 0.52 + 0.52 * calc.ease(t, 0, 0.73);
+            const color = tone(body, tint * fig.map.worn(1121 + j * 47 + i, 0.16));
+            if (bumps[j] & (@as(u24, 1) << @intCast(i)) == 0) {
+                fig.quad(prev[i], prev[k], ring[k], ring[i], color);
+            } else {
+                const cell = [_]V{ prev[i], prev[k], ring[k], ring[i] };
+                const center = prev[i].lerp(ring[k], 0.5);
+                const normal = prev[k].subtract(prev[i]).crossProduct(ring[i].subtract(prev[i])).normalize();
+                const size = fig.map.worn(1770 + j * 29 + i, 0.65);
+                var rim: [4]V = undefined;
+                for (&rim, cell) |*at, corner| at.* = center.lerp(corner, 0.5 * size).add(normal.scale(0.029));
+                fig.join(&cell, &rim, color);
+                fig.fan(center.add(normal.scale(0.116 * size)), &rim, tone(0xffab55, 1 - 0.32 * p.wilt));
             }
-            hip = next;
         }
-        prev = point;
-        shoulder = neck;
+        prev = ring;
     }
+    fig.fan(v(0.07, 1.40, 0), &prev, 0x562138);
 }
 
 pub fn shedSpores(f: *const Foe, clock: f32, effects: *fx.Effects) void {
@@ -536,7 +611,7 @@ pub fn shedSpores(f: *const Foe, clock: f32, effects: *fx.Effects) void {
     if (f.hp == 0 or random.float(f32) >= 4 * tick) return;
     const p = Pose.of(f, clock);
     const s = shelves[random.uintLessThan(usize, shelves.len)];
-    const rim = p.root().nested(p.trunk()).nested(.turned(s.at, s.yaw, s.droop, 0));
+    const rim = p.root().nested(p.trunk().scaled(host_scale)).nested(.turned(s.at, s.yaw, s.droop, 0));
     const at = rim.point(v(calc.between(random, -0.44, 0.44) * s.wide, 0, 0.98 * s.long));
     effects.burstAt(.volatile_spore, at, rim.z, 1, 0.18);
 }
@@ -578,7 +653,7 @@ fn head(base: Figure, p: Pose) void {
     var skull: [sides]V = undefined;
     var lip: [sides]V = undefined;
     var throat: [sides]V = undefined;
-    const open = lerp(0.415 + 0.116 * p.breath(1), 1, p.gape);
+    const open = (1 - p.clench) * lerp(0.32 + 0.147 * p.breath(1) + 0.08 * p.pace * @sin(2 * p.stride - 1.5), 1, p.gape);
     const cheek_x = [_]f32{ -0.03, 0.148, 0.295, 0.324, 0.247, 0.208, 0.139, 0.012, -0.162, -0.222, -0.271, -0.335, -0.30, -0.164 };
     const cheek_y = [_]f32{ 0.45, 0.36, 0.26, 0.052, -0.09, -0.229, -0.373, -0.469, -0.37, -0.224, -0.096, 0.038, 0.237, 0.32 };
     const rim_x = [_]f32{ -0.08, 0.43, 0.79, 0.91, 0.96, 0.81, 0.5, 0.065, -0.53, -0.87, -0.96, -0.88, -0.69, -0.49 };
@@ -587,8 +662,12 @@ fn head(base: Figure, p: Pose) void {
     for (0..sides) |i| {
         const fall = rim_y[i] * open;
         const corner = @abs(rim_x[i]);
-        skull[i] = v(cheek_x[i], cheek_y[i] - 0.376 * fall, 0.151 - 0.17 * corner + 0.21 * fall + 0.063 * rim_y[i]);
-        lip[i] = v((0.104 + 0.105 * open) * rim_x[i], 0.043 - 0.371 * rim_y[i] - 0.398 * fall, 0.265 - 0.11 * corner + 0.15 * fall + 0.023 * rim_y[i]);
+        const strain = corner * p.clench;
+        skull[i] = v(cheek_x[i] * (1 + 0.23 * strain), cheek_y[i] - 0.376 * fall + 0.15 * p.clench * rim_y[i], 0.151 - 0.17 * corner + 0.21 * fall + 0.063 * rim_y[i]);
+        lip[i] = v((0.118 + 0.128 * open) * rim_x[i], 0.043 - 0.371 * rim_y[i] - 0.398 * fall, 0.265 - 0.11 * corner + 0.15 * fall + 0.023 * rim_y[i]);
+        lip[i].x *= 1 + 1.05 * p.clench;
+        lip[i].y += 0.21 * p.clench * rim_y[i] - 0.105 * strain;
+        lip[i].z += 0.08 * strain;
         throat[i] = lip[i].lerp(hollow, 0.51);
     }
     const back = paper.section(sides, v(0, 0.12, -0.415), v(0, 1, 0), v(1, 0, 0), 0.409, 0.371);
@@ -620,25 +699,29 @@ fn socket(fig: Figure, p: Pose, eye: Eye) void {
     const sides = 7;
     const out = v(eye.at.x * 1.57, eye.at.y * 1.46, 1).normalize();
     const axes = paper.basis(out, up, 0.98);
-    const size = eye.size * lerp(0.96, 1.04, calc.ramp(p.glow, 1, 2.2));
+    const size = eye.size * lerp(1.09, 1.17, calc.ramp(p.glow, 1, 2.2));
     const lit = if (p.glow > 0.02) fig.banded(wardrobe.eye_glow_band) else fig.plain();
     const shine = calc.ramp(p.glow, 0, 1);
     const color = wardrobe.blendHex(wardrobe.blendHex(socket_plum, p.eyes, lerp(0.12, 1, shine)), 0xf2fff8, 0.21 * calc.ramp(p.glow, 1, 2.2));
     const root = paper.section(sides, eye.at.subtract(out.scale(0.11)), axes.x, axes.y, 1.97 * size, 1.95 * size);
-    const rim = paper.section(sides, eye.at.add(out.scale(0.020)), axes.x, axes.y, 1.45 * size, 1.37 * size);
-    const ball = paper.section(sides, eye.at.add(out.scale(0.009)), axes.x, axes.y, 0.89 * size, 0.89 * size);
+    const rim = paper.section(sides, eye.at.add(out.scale(0.020)), axes.x, axes.y, 1.45 * size, (1.37 - 0.79 * p.clench) * size);
+    const ball = paper.section(sides, eye.at.add(out.scale(0.009)), axes.x, axes.y, 0.89 * size, (0.89 - 0.69 * p.clench) * size);
     fig.join(&root, &rim, tone(Part.morel_skull.pigment(), 0.95));
     fig.plain().join(&rim, &ball, socket_plum);
-    const center = eye.at.add(out.scale(0.012 + 0.62 * size));
+    const center = eye.at.add(out.scale(0.012 + (0.62 - 0.47 * p.clench) * size));
     for (0..sides) |i| lit.tri(center, ball[i], ball[(i + 1) % sides], tone(color, 0.76 + 0.22 * fig.map.worn(120 + i, 0.54)));
 }
 
 pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
     const base = Figure{ .mesh = mesh.start(), .map = .{ .frame = p.root(), .seed = 3, .facet_contrast = 0.7 }, .flash = flash, .fitting = p.fitting };
-    for (0..legs.len) |i| stalk(base.painted(.morel_flesh), p, i);
-    const cap = model.framed(base.painted(.morel_folds), p.crown());
-    for ([_]f32{ -1, 1 }) |side| funnel(base.painted(.morel_flesh), p, side, cortex(cap, p, side));
-    const stem = model.framed(base.painted(.morel_folds), p.trunk());
+    const flesh = base.painted(.morel_flesh);
+    model.blob(model.framed(flesh, p.trunk()), .{ .center = v(0, 0, 0.13), .radii = v(0.36, 0.29, 0.52), .salt = 58, .rough = 0.11 }, Part.morel_flesh.pigment());
+    for (arms, 0..) |arm, i| {
+        const path = tentacle(p, arm);
+        model.limb(flesh, &path, up, 6, Part.morel_flesh.pigment(), 73 + i * 131, 0.055);
+    }
+    puffball(model.framed(base.painted(.morel_folds), p.crown()), p);
+    const stem = model.framed(base.painted(.morel_folds), p.trunk().scaled(host_scale));
     for (shelves, 0..) |s, i| shelf(stem, s, 0xd66739, 1900 + 40 * i);
     shelf(stem, .{ .at = v(0.45, 0.103, 0.02), .yaw = 1.64, .wide = 0.16, .long = 0.42, .droop = -0.06 }, 0xc35630, 2010);
     head(base, p);
@@ -658,31 +741,50 @@ fn screeching(distance: f32, area: *arena.Arena) sim.Game {
     return g;
 }
 
-test "split morel plants diagonal pairs through a scuttle and clears each foot" {
+test "creeping puffball squeezes shut then springs open at launch" {
+    var foe = Foe.spawn(.split_morel, calc.zero);
+    const rest = Pose.of(&foe, 0);
+    foe.windUpMove(Move, .puffs);
+    foe.setWindupProgress(0.82);
+    const tight = Pose.of(&foe, 0);
+    try expect(tight.clench == 1 and tight.crown().x.length() < 0.8 * rest.crown().x.length());
+    foe.setWindupProgress(1);
+    const release_pose = Pose.of(&foe, 0);
+    try expect(release_pose.clench == 0 and release_pose.gape > 0.5);
+    try expect(release_pose.pore().y - tight.pore().y > 0.65);
+    foe.finishWindup();
+    try expect(Pose.of(&foe, 0).pore().subtract(release_pose.pore()).length() < 0.001);
+}
+
+test "creeping puffball keeps its supporting tentacles planted through a four-beat walk" {
     const f = Foe.spawn(.split_morel, calc.zero);
     var p = Pose.of(&f, 0);
     p.pace = 1;
-    var last: [legs.len]V = undefined;
-    var raised = [_]bool{false} ** legs.len;
+    var last: [arms.len]V = undefined;
+    var raised = [_]bool{false} ** arms.len;
     for (0..101) |i| {
         p.stride = tau * number(i) / 100;
         const travel = speed * p.stride / cadence;
         var down: usize = 0;
-        for (legs, 0..) |leg, k| {
-            const foot = footing(p, leg).add(v(0, 0, travel));
+        for (arms, 0..) |arm, k| {
+            const foot = footing(p, arm).add(v(0, 0, travel));
             if (foot.y == 0) {
                 down += 1;
                 if (i > 0 and last[k].y == 0) try expect(calc.distXZ(foot, last[k]) < 0.0001);
             }
-            if (foot.y > 0.19) raised[k] = true;
+            if (foot.y > 0.22) {
+                const path = tentacle(p, arm);
+                try expect(path[path.len - 1].at.y > foot.y + 0.2);
+                raised[k] = true;
+            }
             last[k] = foot;
         }
-        try expect(down >= 2);
+        try expect(down == 2 or down == 3);
     }
     for (raised) |lifted| try expect(lifted);
 }
 
-test "split morel stays grounded and inside its bounds, and its eyes go dark on death" {
+test "creeping puffball stays grounded and inside its bounds, and its eyes go dark on death" {
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     var f = Foe.spawn(.split_morel, v(1, -0.15, 3));
@@ -713,7 +815,8 @@ test "split morel stays grounded and inside its bounds, and its eyes go dark on 
         }
         const p = Pose.of(&f, 0.37 * number(i));
         dress(p, false, &mesh);
-        try expect(!mesh.out_of_memory and mesh.vertices.items.len / 3 <= 1550);
+        errdefer std.debug.print("puffball pose {d}, {d} triangles\n", .{ i, mesh.vertices.items.len / 3 });
+        try expect(!mesh.out_of_memory and mesh.vertices.items.len / 3 <= 1950);
         var soles: usize = 0;
         var lit: usize = 0;
         var height: f32 = 0;
@@ -726,14 +829,17 @@ test "split morel stays grounded and inside its bounds, and its eyes go dark on 
             if (wardrobe.bandAt(vertex.uv.x) == wardrobe.eye_glow_band) lit += 1;
         }
         try expect(soles > 0 and height < marks.bar);
-        if (i == 0) rest = height;
+        if (i == 0) {
+            rest = height;
+            try expect(p.eyeCenter().y - f.pos.y < height * 0.33);
+        }
         if (f.slain != null and f.slain.? >= settle_time) {
             try expect(lit == 0 and p.power() == 0 and height < rest);
         } else try expect(lit > 0 and p.power() > 0);
     }
 }
 
-test "split morel backs away from the hero and stays within its leash" {
+test "creeping puffball backs away from the hero and stays within its leash" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = fixture.loneFoe(.split_morel, 3, area);
@@ -754,7 +860,7 @@ test "split morel backs away from the hero and stays within its leash" {
     try expect(speed < @import("hero_motion.zig").walk_speed);
 }
 
-test "the living morel sheds fine motes from both shelf fungi" {
+test "the living puffball sheds fine motes from both shelf fungi" {
     var f = Foe.spawn(.split_morel, v(3, 0, -1));
     f.face = v(0.6, 0, 0.8);
     var effects = fx.Effects{};
@@ -765,7 +871,7 @@ test "the living morel sheds fine motes from both shelf fungi" {
     for (effects.particles[0..count]) |particle| {
         try expect(particle.kind == .volatile_spore and particle.size < 0.04);
         const side = calc.dotXZ(particle.pos.subtract(f.pos), calc.rightXZ(f.face));
-        try expect(@abs(side) > 0.7 and particle.pos.y > f.pos.y);
+        try expect(@abs(side) > 0.7 * host_scale and particle.pos.y > f.pos.y);
         sides[@intFromBool(side > 0)] = true;
     }
     try expect(sides[0] and sides[1]);

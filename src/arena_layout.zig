@@ -12,8 +12,11 @@ const terrain = @import("terrain.zig");
 const bridge = @import("bridge.zig");
 const buckets = @import("arena_buckets.zig");
 const calc = @import("calc.zig");
+const List = @import("list.zig").List;
+const Flags = @import("list.zig").Flags;
 const cave = @import("cave.zig");
 const wardrobe = @import("wardrobe.zig");
+const haunts_model = @import("haunts.zig");
 const map_settings = @import("map_settings.zig");
 
 const Block = masonry.Block;
@@ -26,7 +29,6 @@ const Gate = arena_props.Gate;
 const Keg = @import("keg.zig").Keg;
 const Target = @import("breakables.zig").Target;
 const Pickup = arena_props.Pickup;
-const PlacementCap = arena.PlacementCap;
 const Pole = @import("hook_pole.zig").Pole;
 const Ruin = arena_props.Ruin;
 const Spawn = arena_props.Spawn;
@@ -35,12 +37,6 @@ const V = rl.Vector3;
 const actor_radius = terrain.actor_radius;
 const belowGround = arena_props.belowGround;
 const floor_y = arena_props.floor_y;
-const max_blocks = arena.max_blocks;
-const max_braziers = arena.max_braziers;
-const max_gates = arena.max_gates;
-const max_props = arena.max_props;
-const max_ruins = arena.max_ruins;
-const max_trees = arena.max_trees;
 const min_bucketed = 24;
 const segmentNearBox = arena_motion.segmentNearBox;
 const touch_eps = terrain.touch_eps;
@@ -49,15 +45,31 @@ const v = V.init;
 pub const StoneGeometry = struct {
     opaque_blocks: []const Block,
     landed: []const Block,
-    lintels: std.BoundedArray(Block, max_gates) = .{},
+    gates: []const Gate,
 
-    pub fn groups(geometry: *const StoneGeometry) [3][]const Block {
-        return .{ geometry.opaque_blocks, geometry.landed, geometry.lintels.constSlice() };
+    pub const Lintels = struct {
+        gates: []const Gate,
+
+        pub fn next(it: *Lintels) ?Block {
+            while (it.gates.len > 0) {
+                const gate = &it.gates[0];
+                it.gates = it.gates[1..];
+                if (gate.lintel()) |box| return box;
+            }
+            return null;
+        }
+    };
+
+    pub fn lintels(geometry: *const StoneGeometry) Lintels {
+        return .{ .gates = geometry.gates };
     }
 
     fn eql(a: *const StoneGeometry, b: *const StoneGeometry) bool {
-        for (a.groups(), b.groups()) |left, right| if (!calc.sameItems(Block, left, right)) return false;
-        return true;
+        if (!calc.sameItems(Block, a.opaque_blocks, b.opaque_blocks) or !calc.sameItems(Block, a.landed, b.landed)) return false;
+        var left = a.lintels();
+        var right = b.lintels();
+        while (left.next()) |box| if (!std.meta.eql(@as(?Block, box), right.next())) return false;
+        return right.next() == null;
     }
 };
 
@@ -103,58 +115,97 @@ pub const LocationLight = struct {
     }
 };
 
+pub const Piece = enum {
+    caves,
+    gates,
+    items,
+    chests,
+    crystals,
+    birds,
+    rats,
+    campers,
+    schools,
+    fireflies,
+    dragonflies,
+    haunt_offers,
+    location_lights,
+    weather_zones,
+    braziers,
+    ruins,
+    trees,
+    spawns,
+    props,
+    mirrors,
+    hook_poles,
+    drop_boulders,
+    kegs,
+    fragile,
+    plants,
+    bridges,
+};
+
 pub const Layout = struct {
+    made: @import("placement_ledger.zig").Ledger(Piece) = .{},
     climate: map_settings.Climate = .clear,
     options: map_settings.Options = .{},
     skybox: map_settings.Skybox = .{},
-    caves: std.BoundedArray(cave.Site, PlacementCap.limit(.caves)) = .{},
+    caves: List(cave.Site) = .{},
     floor: terrain_grid.Floor = .of(terrain_grid.default_floor, terrain_grid.default_floor),
     start: V = v(0, 0, 0),
     start_yaw: f32 = 0,
-    gates: std.BoundedArray(Gate, PlacementCap.limit(.gates)) = .{},
-    items: std.BoundedArray(Pickup, PlacementCap.limit(.items)) = .{},
-    chests: std.BoundedArray(Chest, PlacementCap.limit(.chests)) = .{},
-    crystals: std.BoundedArray(Crystal, PlacementCap.limit(.crystals)) = .{},
-    birds: std.BoundedArray(placement.Placement, PlacementCap.limit(.birds)) = .{},
-    rats: std.BoundedArray(placement.Placement, PlacementCap.limit(.rats)) = .{},
-    campers: std.BoundedArray(placement.Placement, PlacementCap.limit(.campers)) = .{},
-    schools: std.BoundedArray(placement.Placement, PlacementCap.limit(.schools)) = .{},
-    fireflies: std.BoundedArray(FireflyGroup, PlacementCap.limit(.fireflies)) = .{},
-    haunts: @import("haunts.zig").Haunts = .{},
-    location_lights: std.BoundedArray(LocationLight, PlacementCap.limit(.locations)) = .{},
-    weather_zones: std.BoundedArray(struct { region: placement.Region, day: placement.LocalWeather, night: placement.LocalWeather }, PlacementCap.limit(.locations)) = .{},
-    braziers: std.BoundedArray(Brazier, PlacementCap.limit(.braziers)) = .{},
-    ruins: std.BoundedArray(Ruin, PlacementCap.limit(.ruins)) = .{},
-    uneven_ruins: std.StaticBitSet(max_ruins) = .initEmpty(),
-    blocks: std.BoundedArray(Block, max_blocks) = .{},
-    uneven_ruin_blocks: std.StaticBitSet(max_blocks) = .initEmpty(),
-    trees: std.BoundedArray(Tree, PlacementCap.limit(.trees)) = .{},
-    buried_trunks: std.StaticBitSet(max_trees) = .initEmpty(),
-    spawns: std.BoundedArray(Spawn, PlacementCap.limit(.spawns)) = .{},
-    props: std.BoundedArray(arena_props.Prop, PlacementCap.limit(.props)) = .{},
-    mirrors: std.BoundedArray(Block, PlacementCap.limit(.props)) = .{},
-    hook_poles: std.BoundedArray(Pole, PlacementCap.limit(.props)) = .{},
-    drop_boulders: std.BoundedArray(DropBoulder, max_props) = .{},
-    kegs: std.BoundedArray(Keg, max_props) = .{},
-    fragile: std.BoundedArray(Target, max_props) = .{},
+    gates: List(Gate) = .{},
+    items: List(Pickup) = .{},
+    chests: List(Chest) = .{},
+    crystals: List(Crystal) = .{},
+    birds: List(placement.Placement) = .{},
+    rats: List(placement.Placement) = .{},
+    campers: List(placement.Placement) = .{},
+    schools: List(placement.Placement) = .{},
+    fireflies: List(FireflyGroup) = .{},
+    dragonflies: List(@import("dragonfly_perch.zig").Perch) = .{},
+    haunts: haunts_model.Haunts = .{},
+    haunt_offers: List(haunts_model.Haunts.Offer) = .{},
+    location_lights: List(LocationLight) = .{},
+    weather_zones: List(struct { region: placement.Region, day: placement.LocalWeather, night: placement.LocalWeather }) = .{},
+    braziers: List(Brazier) = .{},
+    ruins: List(Ruin) = .{},
+    uneven_ruins: Flags = .{},
+    blocks: List(Block) = .{},
+    uneven_ruin_blocks: Flags = .{},
+    trees: List(Tree) = .{},
+    buried_trunks: Flags = .{},
+    spawns: List(Spawn) = .{},
+    props: List(arena_props.Prop) = .{},
+    mirrors: List(Block) = .{},
+    hook_poles: List(Pole) = .{},
+    drop_boulders: List(DropBoulder) = .{},
+    kegs: List(Keg) = .{},
+    fragile: List(Target) = .{},
     plants: std.ArrayListUnmanaged(Target) = .{},
     plant_time: f32 = 0,
-    plant_cells: buckets.Buckets(max_trees) = .{},
-    fragile_cells: buckets.Buckets(max_props) = .{},
+    plant_cells: buckets.Buckets = .{},
+    fragile_cells: buckets.Buckets = .{},
     static_props: usize = 0,
     static_blocks: usize = 0,
     boulder_blocks: usize = 0,
-    bridges: std.BoundedArray(bridge.Span, PlacementCap.limit(.bridges)) = .{},
+    movables: List(Movable) = .{},
+    moved: List(Block) = .{},
+    bridges: List(bridge.Span) = .{},
     cuts: wardrobe.Cuts = .{},
     solids_front: f32 = -std.math.inf(f32),
     lowest_sight_block: f32 = std.math.inf(f32),
     // Later blocks stop bodies and blades but leave sight clear.
     opaque_blocks: usize = 0,
     first_solid_box: usize = 0,
-    block_cells: buckets.Buckets(max_blocks) = .{},
-    tree_cells: buckets.Buckets(max_trees) = .{},
-    brazier_cells: buckets.Buckets(max_braziers) = .{},
-    ruin_cells: buckets.Buckets(max_ruins) = .{},
+    block_cells: buckets.Buckets = .{},
+    movable_cells: buckets.Buckets = .{},
+    tree_cells: buckets.Buckets = .{},
+    brazier_cells: buckets.Buckets = .{},
+    ruin_cells: buckets.Buckets = .{},
+    bridge_cells: buckets.Buckets = .{},
+    gate_cells: buckets.Buckets = .{},
+
+    pub const Movable = struct { box: Block, block: ?u32 = null };
 
     // A struct literal copies megabytes of unused capacity per editor refresh.
     pub fn reset(c: *Layout) void {
@@ -164,8 +215,49 @@ pub const Layout = struct {
                 slot.clearRetainingCapacity();
                 continue;
             }
-            if (comptime @typeInfo(field.type) == .@"struct" and @hasDecl(field.type, "clear")) slot.clear() else slot.* = field.defaultValue().?;
+            if (comptime owned(field.type)) slot.clear() else slot.* = field.defaultValue().?;
         }
+    }
+
+    pub fn deinit(c: *Layout) void {
+        c.plants.deinit(std.heap.page_allocator);
+        inline for (std.meta.fields(Layout)) |field| if (comptime owned(field.type)) @field(c, field.name).deinit();
+    }
+
+    fn owned(comptime T: type) bool {
+        return @typeInfo(T) == .@"struct" and @hasDecl(T, "clear");
+    }
+
+    pub const Lengths = std.EnumArray(Piece, usize);
+
+    pub fn lengths(c: *const Layout) Lengths {
+        var all: Lengths = undefined;
+        inline for (comptime std.enums.values(Piece)) |piece| all.set(piece, c.pieces(piece).len);
+        return all;
+    }
+
+    fn Pieces(comptime piece: Piece) type {
+        const Held = @FieldType(Layout, @tagName(piece));
+        return []const std.meta.Elem(if (piece == .plants) Held.Slice else @FieldType(Held, "buffer"));
+    }
+
+    fn pieces(c: *const Layout, comptime piece: Piece) Pieces(piece) {
+        const list = &@field(c, @tagName(piece));
+        return if (piece == .plants) list.items else list.constSlice();
+    }
+
+    pub fn noteSince(c: *Layout, id: u32, before: *const Lengths) void {
+        inline for (comptime std.enums.values(Piece)) |piece| {
+            for (before.get(piece)..c.pieces(piece).len) |_| c.made.note(id, piece);
+        }
+    }
+
+    pub fn keep(c: *Layout, from: *const Layout, id: u32, comptime piece: Piece, at: usize) void {
+        const list = &@field(c, @tagName(piece));
+        const item = &from.pieces(piece)[at];
+        if (piece == .trees and from.buried_trunks.isSet(at)) c.buried_trunks.set(list.len);
+        if (piece == .plants) list.append(std.heap.page_allocator, item.*) catch @panic("Out of memory for a map list") else list.add(item.*);
+        c.made.note(id, piece);
     }
 
     pub fn opaqueBlocks(c: *const Layout) []const Block {
@@ -177,9 +269,7 @@ pub const Layout = struct {
     }
 
     pub fn stoneGeometry(c: *const Layout) StoneGeometry {
-        var geometry = StoneGeometry{ .opaque_blocks = c.opaqueBlocks(), .landed = c.landedBoulderBlocks() };
-        for (c.gates.constSlice()) |gate| if (gate.lintel()) |box| geometry.lintels.appendAssumeCapacity(box);
-        return geometry;
+        return .{ .opaque_blocks = c.opaqueBlocks(), .landed = c.landedBoulderBlocks(), .gates = c.gates.constSlice() };
     }
 
     pub fn sameStoneGeometry(a: *const Layout, b: *const Layout) bool {
@@ -187,32 +277,57 @@ pub const Layout = struct {
     }
 
     pub fn indexScenery(c: *Layout) void {
+        c.block_cells.build(c.blocks.constSlice()[0..c.static_blocks], blockRect);
+        if (c.movables.len != 0) c.movable_cells.build(c.movables.constSlice(), movableRect);
         c.tree_cells.build(c.trees.constSlice(), treeRect);
         if (c.fragile.len >= min_bucketed) c.fragile_cells.build(c.fragile.constSlice(), targetRect);
-        if (c.plants.items.len >= min_bucketed and c.plants.items.len <= max_trees) c.plant_cells.build(c.plants.items, targetRect);
+        if (c.plants.items.len >= min_bucketed) c.plant_cells.build(c.plants.items, targetRect);
         if (c.braziers.len >= min_bucketed) c.brazier_cells.build(c.braziers.constSlice(), brazierRect);
         if (c.ruins.len != 0) c.ruin_cells.build(c.ruins.constSlice(), ruinRect);
+        if (c.bridges.len != 0) c.bridge_cells.build(c.bridges.constSlice(), bridgeRect);
+        if (c.gates.len != 0) c.gate_cells.build(c.gates.constSlice(), gateRect);
     }
 
-    pub fn propCount(c: *const Layout) usize {
-        return c.props.len + c.drop_boulders.len + c.kegs.len + c.fragile.len;
+    pub fn listMovables(c: *Layout) void {
+        c.movables.clear();
+        for (c.drop_boulders.constSlice()) |*b| if (b.solid) c.movables.add(.{ .box = b.prop.box });
+        for (c.kegs.constSlice()) |*keg| if (keg.solid) c.movables.add(.{ .box = keg.box });
+        for (c.fragile.constSlice()) |*prop| if (prop.solid) c.movables.add(.{ .box = prop.box });
+        c.syncBreakables();
     }
 
     pub fn syncBreakables(c: *Layout) void {
         c.props.len = c.static_props;
         c.blocks.len = c.static_blocks;
+        c.moved.clear();
+        var slot: usize = 0;
         for (c.drop_boulders.constSlice()) |*b| {
-            if (!b.solid or !b.stands()) continue;
+            if (!b.solid) continue;
+            defer slot += 1;
+            c.syncMovable(slot, b.stands());
+            if (!b.stands()) continue;
             const prop = b.prop;
-            c.props.appendAssumeCapacity(prop);
-            c.blocks.appendAssumeCapacity(prop.box);
+            c.props.add(prop);
             c.lowest_sight_block = @min(c.lowest_sight_block, prop.box.bottom);
             c.solids_front = @max(c.solids_front, prop.box.z + prop.box.extentZ());
         }
         c.boulder_blocks = c.blocks.len - c.static_blocks;
-        for (c.kegs.constSlice()) |*keg| if (keg.solid and keg.stands()) c.blocks.appendAssumeCapacity(keg.box);
-        for (c.fragile.constSlice()) |*prop| if (prop.solid and !prop.broken) c.blocks.appendAssumeCapacity(prop.box);
-        c.block_cells.build(c.blocks.constSlice(), blockRect);
+        for (c.kegs.constSlice()) |*keg| if (keg.solid) {
+            c.syncMovable(slot, keg.stands());
+            slot += 1;
+        };
+        for (c.fragile.constSlice()) |*prop| if (prop.solid) {
+            c.syncMovable(slot, !prop.broken);
+            slot += 1;
+        };
+        std.debug.assert(slot == c.movables.len);
+    }
+
+    fn syncMovable(c: *Layout, slot: usize, stands: bool) void {
+        const m = &c.movables.slice()[slot];
+        if (stands != (m.block != null)) c.moved.add(m.box);
+        m.block = if (stands) @intCast(c.blocks.len) else null;
+        if (stands) c.blocks.add(m.box);
     }
 
     pub fn restoreBridgeFalls(c: *Layout, falls: []const ?f32) bool {
@@ -243,11 +358,55 @@ pub const Layout = struct {
     }
 
     pub fn blocksNear(c: *const Layout, a: V, b: V, pad: f32) buckets.Near {
-        return nearIn(&c.block_cells, c.blocks.len, a, b, pad);
+        var near = nearIn(&c.block_cells, c.blocks.len, a, b, pad);
+        if (near.all != null or c.movables.len == 0) return near;
+        const fixed = near.len;
+        if (c.anyMovableNear(a, b, pad, &near, buckets.Near.add)) return .{ .all = c.blocks.len };
+        if (near.len != fixed) near.order();
+        return near;
     }
 
     pub fn anyBlockNear(c: *const Layout, a: V, b: V, pad: f32, context: anytype, comptime hit: fn (@TypeOf(context), usize) bool) bool {
-        return c.block_cells.anyNear(.spanning(a, b), pad, c.blocks.len, context, hit);
+        if (!c.block_cells.built) {
+            for (0..c.blocks.len) |i| if (hit(context, i)) return true;
+            return false;
+        }
+        return c.block_cells.anyNear(.spanning(a, b), pad, c.static_blocks, context, hit) or c.anyMovableNear(a, b, pad, context, hit);
+    }
+
+    fn anyMovableNear(c: *const Layout, a: V, b: V, pad: f32, context: anytype, comptime hit: fn (@TypeOf(context), usize) bool) bool {
+        const Standing = struct {
+            movables: []const Movable,
+            context: @TypeOf(context),
+
+            fn meet(s: *const @This(), slot: usize) bool {
+                return hit(s.context, s.movables[slot].block orelse return false);
+            }
+        };
+        const standing = Standing{ .movables = c.movables.constSlice(), .context = context };
+        return c.movable_cells.anyNear(.spanning(a, b), pad, c.movables.len, &standing, Standing.meet);
+    }
+
+    pub fn touchesBody(c: *const Layout, rect: buckets.Rect) bool {
+        if (anyWithin(&c.block_cells, c.blocks.constSlice()[0..c.static_blocks], blockRect, rect)) return true;
+        if (anyWithin(&c.movable_cells, c.movables.constSlice(), movableRect, rect)) return true;
+        if (anyWithin(&c.tree_cells, c.trees.constSlice(), treeRect, rect)) return true;
+        if (anyWithin(&c.brazier_cells, c.braziers.constSlice(), brazierRect, rect)) return true;
+        if (anyWithin(&c.bridge_cells, c.bridges.constSlice(), bridgeRect, rect)) return true;
+        if (anyWithin(&c.gate_cells, c.gates.constSlice(), gateRect, rect)) return true;
+        return c.uneven_ruins.words().len != 0 and anyWithin(&c.ruin_cells, c.ruins.constSlice(), ruinRect, rect);
+    }
+
+    fn anyWithin(cells: *const buckets.Buckets, items: anytype, comptime rectOf: anytype, rect: buckets.Rect) bool {
+        const Overlap = struct {
+            items: @TypeOf(items),
+            rect: buckets.Rect,
+
+            fn meet(o: *const @This(), i: usize) bool {
+                return rectOf(o.items[i]).overlaps(o.rect);
+            }
+        };
+        return cells.anyNear(rect, 0, items.len, &Overlap{ .items = items, .rect = rect }, Overlap.meet);
     }
 
     pub fn treesNear(c: *const Layout, a: V, b: V, pad: f32) buckets.Near {
@@ -266,6 +425,14 @@ pub const Layout = struct {
         return nearIn(&c.ruin_cells, c.ruins.len, a, b, pad);
     }
 
+    pub fn bridgesNear(c: *const Layout, a: V, b: V, pad: f32) buckets.Near {
+        return nearIn(&c.bridge_cells, c.bridges.len, a, b, pad);
+    }
+
+    pub fn gatesNear(c: *const Layout, a: V, b: V, pad: f32) buckets.Near {
+        return nearIn(&c.gate_cells, c.gates.len, a, b, pad);
+    }
+
     pub fn recordTrunkBurial(c: *Layout, i: usize, box: Block, ground: *const terrain.Ground) void {
         c.buried_trunks.setValue(i, belowGround(box, ground));
     }
@@ -274,8 +441,12 @@ pub const Layout = struct {
         return blockRect(t.box);
     }
 
-    fn blockRect(box: Block) buckets.Rect {
+    pub fn blockRect(box: Block) buckets.Rect {
         return .around(box.x, box.z, box.extentX(), box.extentZ());
+    }
+
+    fn movableRect(m: Movable) buckets.Rect {
+        return blockRect(m.box);
     }
 
     fn treeRect(t: Tree) buckets.Rect {
@@ -291,6 +462,16 @@ pub const Layout = struct {
 
     fn ruinRect(ruin: Ruin) buckets.Rect {
         return blockRect(ruin.bounds);
+    }
+
+    pub fn bridgeRect(span: bridge.Span) buckets.Rect {
+        const pad = span.sweep();
+        return buckets.Rect.spanning(span.root, span.tip).padded(pad, pad);
+    }
+
+    pub fn gateRect(gate: Gate) buckets.Rect {
+        const reach = gate.collisionReach();
+        return .around(gate.x, gate.z, reach, reach);
     }
 
     pub fn walkable(c: *const Layout) terrain_grid.Floor {
@@ -328,7 +509,7 @@ pub fn ruinWalkingBand(ruin: *const Ruin, ground: *const terrain.Ground) [2]f32 
     if (!ground.flat) {
         const window = terrain.Window.around(box.x, box.z, box.extentX(), box.extentZ());
         var cells = window.clip(ground.floorWindow()).cells();
-        while (cells.next()) |c| low = @min(low, ground.cells[c].low());
+        while (cells.next()) |c| low = @min(low, ground.cells.at(c).low());
     }
     return .{ bodyBand(low, 0)[0], bodyBand(seat, 0)[1] };
 }
@@ -339,7 +520,7 @@ pub fn groundVariesBeside(ruin: *const Ruin, ground: *const terrain.Ground) bool
     const window = terrain.Window.around(box.x, box.z, box.extentX() + actor_radius, box.extentZ() + actor_radius);
     var cells = window.clip(ground.floorWindow()).cells();
     while (cells.next()) |c| {
-        if (ground.cells[c].low() < ruin.seat or ground.cells[c].upperBound() > ruin.seat) return true;
+        if (ground.cells.at(c).low() < ruin.seat or ground.cells.at(c).upperBound() > ruin.seat) return true;
     }
     return false;
 }

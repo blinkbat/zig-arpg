@@ -58,7 +58,7 @@ Sit at a crystal to [level up, memorize spells or allot flasks](docs/SYSTEMS.md#
 - **Attack.** Hits and parries build stun, leaving foes open to stronger hits. Hold the heavy action to charge a bow shot or spell, then release. Quick and charged shots each use one arrow. Use the left-hand action for an off-hand wand. [Weapons, attributes and spells](docs/SYSTEMS.md)
 - **Travel.** Walk up ramps, drop from ledges or **Interact** with a ladder and hold up or down to climb. Drop folded iron ladders from above. Deep water and lava block walking. In the shallows, murkwater builds poison and lava drains health and builds burning.
 - **Interact** opens a chest from its latch side, then takes the contents. It also picks up loot, enters caves and rests at crystals. At the marked bank, strike a bridge trunk in melee or **Interact** with any weapon that can attack, including a hookshot. Cut a door's vines from the front with any melee weapon.
-- **Grapple.** Face a hook-pole across a gap and **Interact** to use a hookshot you own, equipped or not. An equipped one also fires with its attack action. [Hookshot](docs/SYSTEMS.md#hookshot)
+- **Hookshot.** Face a hook-pole across a gap. If you own a hookshot, press **Interact** at the **Hookshot** prompt to cross, even with it unequipped. Only the far ledge needs a pole. An equipped hookshot also fires with its attack action. [Hookshot](docs/SYSTEMS.md#hookshot)
 - **Recover.** **Interact** at the Crystalline Bud where you died to recover your Fragments. A second death first destroys the previous bud.
 
 ### Foe guide
@@ -82,12 +82,15 @@ Sit at a crystal to [level up, memorize spells or allot flasks](docs/SYSTEMS.md#
 | Fungal Oaf | The big oyster swings slowly and hits hard. Step away when both fists go up, because the pound breaks a guard. |
 | Fungal Shambler | Lifts its trumpet, which glows before a quick volley of exploding pods. Up close it flails both arms again and again. When it falls it curls up and brightens, and it isn't finished yet. |
 | Murkwater Corruptor | Its bulbs swell and brighten before a ring of gas rolls out. The ring hurts and builds up poison. |
-| Split Morel | Scuttles away on four legs. Its red cap swells and its jaw opens wide before a screech. Roll through the ring and watch for the glowing mushrooms it leaves behind. |
-| Fungal Devourer | When the bell opens wide, it draws you in for a bite. When it crouches and pulls back, it can lunge, swallow you whole and spit you out. |
+| Creeping Puffball | A retreating miniboss that screeches, grows exploding mushrooms and lofts spores. The spores drift down and linger in small, harmful puffs. |
+| Fungal Devourer | It lifts its skull to headbutt you and lowers its horns to charge. One claw sweeps wide or both rake in turn. |
 | Spine Spitter | Sleeps inside its shell at night. Gapes before firing a spine and leaves a mucus trail. |
 | Twinned Centipede | Watch for raised, open pincers before a bite and a crouch before a charge. Bites can cause bleeding. A dust ring signals where it will erupt. |
 | [Amphis, Great Twinned Toad](docs/GREAT_TWINNED_TOAD.md) | Stays calm until struck. He lashes with both tongues, slaps and throws his weight around. At half health he can leap twice and spit a stream of flies. |
 | [Neruj, Fungal Warden](docs/FUNGAL_WARDEN.md) | Every footfall hurts. One arm coils back before it whips around. Keep away from his swelling blue shrooms and out of the gas from his blue spore balls. When both arms cock back, get clear of the slaps and the slam that ends them. At half health he hauls brawlers out of the ground and hangs back behind them. |
+| [Nikol, Bandit Lord](docs/FOES.md#nikol-and-his-bandits) | Most of his blows come from overhead. Sometimes a second follows the first. When he holds the sword high and still, get out of line: the blow opens the ground ahead of him. |
+| Bandit with daggers | Cuts right, left, then with both. Coils low before darting in from outside your reach. |
+| Bandit with a crossbow | Backs away from you. The bow comes up level before a shot, and he reloads after it. |
 | Larva | Flares its glowing shell and gapes before lunging to bite. |
 | [Ljósa, Mother Lantern](docs/MOTHER_LANTERN.md) | The glowing weapon strikes next. When she curls up and shuts her eyes, hide behind a rock to avoid the blinding flash. The fallen lantern is vulnerable as larvae emerge. Switch lock between body and tail tip at any time. Watch for spit when webbed. At half health she heaves, calls more larvae, drops threads and breaks cracked rocks with flashes. |
 
@@ -136,7 +139,7 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | [Cave formations](docs/MAP_EDITOR.md#cave-formations) | Find stalagmites, rock shelves, interlocking basalt and solid crystals in **Props** and walk-through crystals in **Decor**. Use **Ground** for lava pools and shallows. |
 | [Plank bridges](docs/MAP_EDITOR.md#plank-bridges) | Under **Interactables → Crossings**, choose **Rope bridge** or **Wood bridge**. Set **Yaw**, **Length** and **Width** in **Object**. **Ricketiness** controls plank spacing and sway. |
 | [Foe behavior](docs/MAP_EDITOR.md#foe-ai) | Place a foe from **Units**. Where available, use **Object → AI** to set how it waits. Choose **Fight** to face it in a practice arena. |
-| [Spawn times](docs/MAP_EDITOR.md#spawn-times) | **Units → Fireflies** places a group. **Object → Spawn time** also applies to foes, birds, rats and fish. |
+| [Spawn times](docs/MAP_EDITOR.md#spawn-times) | **Units → Fireflies** places a group and **Units → Dragonfly** places one dragonfly. **Object → Spawn time** also applies to foes, birds, rats and fish. |
 | [Ladders, gates and loot](docs/MAP_EDITOR.md#other-props-and-fixtures) | **Raise ladder** or **Lower ladder** in **Object**. Right-click an **Iron gate**, **Pickup** or **Chest** to set the opening side or contents. |
 | [Travelers and camp](docs/MAP_EDITOR.md#travelers-and-camp) | Place Luido, Wunda and the wolf from **Units → Travelers** and their camp from **Props → Camp**. |
 | [Fog doors](docs/MAP_EDITOR.md#fog-doors) | Place a **Fog door** under **Interactables**. Right-click and choose **Set boss** to link Mother Lantern or the Fungal Warden. |

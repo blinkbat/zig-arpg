@@ -10,8 +10,7 @@ const slime_model = @import("slime.zig");
 const tick = @import("sim_time.zig").tick;
 const V = rl.Vector3;
 const Foe = foe_model.Foe;
-const foe_slots = @import("foe_kind.zig").slots;
-const spine_blow = foe_model.spine_blow;
+const foe_kind = @import("foe_kind.zig");
 
 pub const BowShot = struct { weight: combat.Weight, pull: f32, speed: f32, reach: f32, feedback: combat.Feedback };
 
@@ -27,6 +26,10 @@ pub const Flight = struct {
 
     pub fn headingXZ(f: Flight) V {
         return calc.dirXZ(calc.zero, f.dir);
+    }
+
+    pub fn reflect(f: *Flight) void {
+        f.* = .{ .tip = f.tip, .dir = f.dir.negate() };
     }
 
     pub fn step(f: Flight, stride: f32, reach: f32) Step {
@@ -75,35 +78,52 @@ pub const Flight = struct {
 
 pub const HeroTarget = struct { before: V, now: V };
 
-pub const Spine = struct {
-    pub const speed: f32 = 17;
-    pub const length: f32 = 0.85;
-    const contact_radius: f32 = 0.068;
-    pub const vanish: f32 = 0.10;
+pub const Spine = Dart(.{ .speed = 17, .length = 0.85, .owner = .spine_spitter, .blow = foe_model.spine_blow });
+pub const Quarrel = Dart(.{ .speed = 19, .length = 0.56, .owner = .bandit_crossbowman, .blow = foe_model.bow_blows.get(.shoot) });
 
-    pub const slots_per_spitter = count: {
-        const lifetime = spine_blow.reach / speed + vanish;
-        const spacing = @max(spine_blow.tell, tick);
-        break :count @import("sim_time.zig").overlap(lifetime, spacing);
+const DartRule = struct { speed: f32, length: f32, owner: foe_model.FoeKind, blow: foe_model.Blow };
+
+fn Dart(comptime rule: DartRule) type {
+    return struct {
+        pub const speed = rule.speed;
+        pub const length = rule.length;
+        pub const owner = rule.owner;
+        pub const blow = rule.blow;
+        pub const reach = blow.reach;
+        const contact_radius: f32 = 0.068;
+        pub const vanish: f32 = 0.10;
+
+        pub const slots_per_shooter = count: {
+            const lifetime = 2 * reach / speed + vanish;
+            const spacing = @max(blow.tell, tick);
+            break :count @import("sim_time.zig").overlap(lifetime, spacing);
+        };
+
+        const Self = @This();
+
+        flight: Flight,
+        reflected: bool = false,
+
+        pub fn opacity(s: Self) f32 {
+            return s.flight.opacity(0, length, vanish);
+        }
+
+        pub fn span(s: Self) f32 {
+            return @min(s.flight.distance, length);
+        }
+
+        pub fn next(s: *const Self) Flight.Step {
+            return s.flight.step(speed * tick, reach);
+        }
+
+        pub fn advance(s: *Self, target: ?HeroTarget, area: *arena.Arena) enum { clear, cover, hero } {
+            const ahead = s.next();
+            const at = if (target) |hero| heroContact(s.flight.tip, ahead.to, hero, contact_radius, area) else null;
+            if (!s.flight.advance(ahead, at, area)) return .cover;
+            return if (at == null) .clear else .hero;
+        }
     };
-
-    flight: Flight,
-
-    pub fn opacity(s: Spine) f32 {
-        return s.flight.opacity(0, length, vanish);
-    }
-
-    pub fn span(s: Spine) f32 {
-        return @min(s.flight.distance, length);
-    }
-
-    pub fn advance(s: *Spine, target: ?HeroTarget, area: *arena.Arena) enum { clear, cover, hero } {
-        const next = s.flight.step(speed * tick, spine_blow.reach);
-        const at = if (target) |hero| heroContact(s.flight.tip, next.to, hero, contact_radius, area) else null;
-        if (!s.flight.advance(next, at, area)) return .cover;
-        return if (at == null) .clear else .hero;
-    }
-};
+}
 
 fn heroContact(from: V, to: V, hero: HeroTarget, radius: f32, area: *arena.Arena) ?f32 {
     const span = [2]f32{ combat.hero_torso_span[0] - radius, combat.hero_torso_span[1] + radius };
@@ -128,7 +148,8 @@ pub const Fireball = struct {
     pub const vanish: f32 = 0.43;
     flight: Flight,
     lift: f32 = 1.4,
-    thrower: usize = foe_slots,
+    thrower: usize = foe_kind.nobody,
+    reflected: bool = false,
 
     pub fn opacity(b: Fireball) f32 {
         return b.flight.opacity(0, 0.31, vanish);
@@ -168,18 +189,56 @@ pub const Fireball = struct {
 };
 
 pub const Firebolt = struct {
+    lightning: u8 = 0,
     flight: Flight,
     damage: f64,
     aimed: bool = false,
+    emergence: f32 = 0,
+    muzzle: ?V = null,
+    staff: bool = false,
+    struck: bool = false,
+
+    pub fn visiblePoint(b: *const Firebolt, behind: f32) V {
+        const distance = @max(0, b.flight.distance - behind);
+        const at = b.flight.tip.subtract(b.flight.dir.scale(b.flight.distance - distance));
+        const start = b.muzzle orelse return at;
+        const travel = @max(0, distance - b.emergence);
+        const from_tip = start.add(b.flight.dir.scale(travel));
+        const blend = calc.ease(travel, 0, if (b.staff) 3.25 else 1.32);
+        return from_tip.lerp(at, blend);
+    }
+
+    pub const trail_length = 1.47;
+
+    pub fn trailPoint(b: *const Firebolt, u: f32) V {
+        const spent = calc.ramp(b.flight.stopped orelse 0, 0, fade_time);
+        const length = @min(trail_length, @max(0, b.flight.distance - b.emergence)) * (1 - spent);
+        const rise = length * u * u * 0.102;
+        const lag = b.center().subtract(b.visiblePoint(0));
+        return b.visiblePoint(length * u).add(lag.scale(1 - u)).add(V.init(0, rise, 0));
+    }
+
+    pub fn center(b: *const Firebolt) V {
+        return b.visiblePoint(0).subtract(b.flight.dir.scale(0.19 * b.burst()));
+    }
+
+    pub fn burst(b: *const Firebolt) f32 {
+        if (!b.struck) return 0;
+        const age = b.flight.stopped orelse return 0;
+        return calc.window(age, 0, 0.026, 0.037, fade_time);
+    }
 
     pub const pitch: f32 = -0.055;
-    const speed: f32 = 15;
+    pub const speed: f32 = 17;
+    const launch_speed: f32 = 10.75;
+    const rise_distance: f32 = 1.98;
     pub const reach: f32 = 13;
-    pub const fade_time: f32 = 0.18;
-    pub const capacity = @import("hero_action.zig").castOverlap(reach / speed + fade_time) + 1;
+    pub const fade_time: f32 = 0.225;
+    pub const capacity = @import("hero_action.zig").castOverlap(rise_distance / launch_speed + (reach - rise_distance) / speed + fade_time) + 1;
 
     pub fn opacity(b: Firebolt) f32 {
-        return b.flight.opacity(0, 0.35, fade_time);
+        const clear = std.math.clamp(0.70 * b.emergence, 0.17, 0.42);
+        return @max(b.burst(), b.flight.opacity(launch_speed * tick, clear, fade_time));
     }
 
     pub fn steer(b: *Firebolt, foes: []const Foe, area: *arena.Arena) void {
@@ -194,11 +253,70 @@ pub const Firebolt = struct {
     }
 
     pub fn advance(b: *Firebolt, foes: []const Foe, area: *arena.Arena) Impact {
-        return advanceHero(&b.flight, b.flight.step(speed * tick, reach), foes, area);
+        const velocity = std.math.lerp(launch_speed, speed, calc.ease(b.flight.distance, 0, rise_distance));
+        const result = advanceHero(&b.flight, b.flight.step(velocity * tick, reach), foes, area);
+        if (result != .clear) {
+            b.struck = true;
+            b.muzzle = null;
+        }
+        return result;
     }
 };
 
+test "Firebolt trail follows the staff crown through the bend and retracts at impact" {
+    const crown = V.init(0.08, 2.45, 0.52);
+    var bolt = Firebolt{ .flight = .{ .tip = V.init(0, 1, 0.55), .dir = V.init(0, 0, 1) }, .damage = 1, .staff = true, .muzzle = crown, .emergence = 0.20 };
+    for (0..41) |i| {
+        bolt.flight.distance = calc.number(i) * 0.1;
+        bolt.flight.tip.z = 0.55 + bolt.flight.distance;
+        try std.testing.expect(bolt.center().distance(bolt.trailPoint(0)) < 0.0001);
+        var last = bolt.center();
+        for (1..6) |j| {
+            const point = bolt.trailPoint(calc.number(j) / 5);
+            try std.testing.expect(point.z <= last.z + 0.0001 and point.z >= crown.z - 0.0001);
+            try std.testing.expect(point.y >= last.y - 0.0001);
+            last = point;
+        }
+    }
+    bolt.struck = true;
+    bolt.flight.stopped = Firebolt.fade_time * 0.5;
+    try std.testing.expect(bolt.center().distance(bolt.trailPoint(1)) < Firebolt.trail_length * 0.55);
+    bolt.flight.stopped = Firebolt.fade_time;
+    try std.testing.expect(bolt.center().distance(bolt.trailPoint(1)) < 0.0001);
+}
+
+test "Firebolt accelerates away from the posed tip and fades without a burst at full reach" {
+    var world = @import("world.zig").World{};
+    defer world.deinit();
+    const area = try arena.Arena.loaded(&world);
+    defer area.destroy();
+    const origin = V.init(0.08, 1.2, 0.63);
+    var bolt = Firebolt{ .flight = .{ .tip = V.init(0, 1, 0), .dir = V.init(0, 0, 1) }, .muzzle = origin, .emergence = origin.z, .damage = 1 };
+    const start = bolt.center();
+    try std.testing.expectEqual(origin, start);
+    try std.testing.expectEqual(0, bolt.opacity());
+    var previous: f32 = 0;
+    var peak: f32 = 0;
+    for (0..@import("sim_time.zig").ticksOf(1.2)) |_| {
+        if (bolt.flight.stopped != null) break;
+        const before = bolt.flight.distance;
+        _ = bolt.advance(&.{}, area);
+        const stride = bolt.flight.distance - before;
+        if (bolt.flight.stopped == null) try std.testing.expect(stride >= previous - 0.00001);
+        if (bolt.flight.distance <= bolt.emergence) try std.testing.expectEqual(start, bolt.center());
+        if (bolt.flight.distance >= bolt.emergence and bolt.flight.stopped == null) try std.testing.expectEqual(1, bolt.opacity());
+        previous = stride;
+        peak = @max(peak, stride);
+    }
+    try std.testing.expect(peak > 1.3 * Firebolt.launch_speed * tick);
+    try std.testing.expectApproxEqAbs(Firebolt.reach, bolt.flight.distance, 0.001);
+    try std.testing.expect(!bolt.struck and bolt.burst() == 0);
+    bolt.flight.stopped = Firebolt.fade_time / 2;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), bolt.opacity(), 0.001);
+}
+
 pub const Arrow = struct {
+    weapon: @import("progression.zig").Item = .bow,
     reach_scale: f32 = 1,
     speed_scale: f32 = 1,
     flight: Flight,
@@ -214,6 +332,10 @@ pub const Arrow = struct {
             return calc.ramp(c.age, 0, 0.1);
         }
     };
+
+    pub fn initialCharge(weapon: @import("progression.zig").Item) ?arena.Element {
+        return if (weapon == .flame_bow) .fire else null;
+    }
 
     const Outcome = union(enum) { clear, cover, foe: ProjectileHit, ricochet: V };
     const bounce_gap: f32 = 0.02;
@@ -238,6 +360,10 @@ pub const Arrow = struct {
 
     pub fn opacity(a: Arrow) f32 {
         return a.flight.opacity(bow.arrow_length * 0.4, bow.arrow_length * 1.75, fade_time);
+    }
+
+    pub fn speed(a: Arrow) f32 {
+        return a.shot.speed * a.speed_scale;
     }
 
     fn reach(a: Arrow) f32 {
@@ -276,7 +402,7 @@ pub const Arrow = struct {
     fn advanceAgainst(a: *Arrow, targets: Targets, area: *arena.Arena) Outcome {
         if (a.charge) |*charge| charge.age += tick;
         const lead = if (a.flight.distance == 0) bow.arrow_length else 0;
-        const next = a.flight.step(a.shot.speed * a.speed_scale * tick + lead, a.reach());
+        const next = a.flight.step(a.speed() * tick + lead, a.reach());
         if (a.ricochet(next, targets, area)) |at| return .{ .ricochet = at };
         return switch (targets.advance(&a.flight, next, area)) {
             inline else => |hit, tag| @unionInit(Outcome, @tagName(tag), hit),
@@ -292,17 +418,17 @@ pub const Arrow = struct {
 
     pub fn course(nocked: Arrow, slots: []const Foe, area: *arena.Arena) Course {
         const foes = slots[0..Foe.liveEnd(slots)];
-        var nearby: std.BoundedArray(usize, @import("foe_kind.zig").slots) = .{};
-        if (foes.len > nearby.buffer.len) return nocked.trace(.{ .foes = foes }, area);
-        const steps = @ceil(nocked.reach() / (nocked.shot.speed * nocked.speed_scale * tick));
+        var nearby: std.BoundedArray(usize, foe_kind.slots) = .{};
+        const steps = @ceil(nocked.reach() / (nocked.speed() * tick));
         const tip = nocked.flight.tip;
         const straight = area.ricochetStones().len == 0;
         const end = if (straight) tip.add(nocked.flight.headingXZ().scale(nocked.reach())) else tip;
         const padding = (steps + 1) * bounce_gap + if (straight) 0 else nocked.reach();
-        for (foes, 0..) |*foe, i| {
-            if (foe.hp != 0 and inBounds(foe, tip, end, shellRadius(foe), padding)) nearby.appendAssumeCapacity(i);
-        }
         var cache = foe_model.Contacts.Cache{};
+        for (foes, 0..) |*foe, i| {
+            if (foe.hp == 0 or !inBounds(foe, tip, end, shellRadius(foe), padding, &cache)) continue;
+            nearby.append(i) catch return nocked.trace(.{ .foes = foes, .cache = &cache }, area);
+        }
         return nocked.trace(.{ .foes = foes, .indices = nearby.constSlice(), .cache = &cache }, area);
     }
 
@@ -357,8 +483,8 @@ fn shellRadius(foe: *const Foe) ?f32 {
     return if (foe.family() == .slime) slime_model.shellRadius(foe.tune().size) / @sqrt(foe.slimeStretch()) else null;
 }
 
-fn inBounds(foe: *const Foe, from: V, to: V, shell: ?f32, padding: f32) bool {
-    if (!foe.single()) return foe.contactsNear(from, to, padding);
+fn inBounds(foe: *const Foe, from: V, to: V, shell: ?f32, padding: f32, cache: ?*foe_model.Contacts.Cache) bool {
+    if (!foe.single()) return foe.contactsNearCached(from, to, padding, cache);
     const radius = (shell orelse foe.girth()) + padding;
     return arena.segmentNear(from, to, foe.pos.x, foe.pos.z, radius, radius);
 }
@@ -369,7 +495,7 @@ pub fn foeContact(tip: V, next: V, foe: *const Foe, area: *arena.Arena) ?FoeCont
 
 fn segmentContact(tip: V, next: V, radius: f32, foe: *const Foe, area: *arena.Arena, cache: ?*foe_model.Contacts.Cache) ?FoeContact {
     const shell = shellRadius(foe);
-    if (!inBounds(foe, tip, next, shell, radius)) return null;
+    if (!inBounds(foe, tip, next, shell, radius, cache)) return null;
     const single = foe.single();
     var first: ?FoeContact = null;
     var ordinary: foe_model.Contacts = undefined;
@@ -397,15 +523,16 @@ test "an arrow preview reuses boss contacts without changing hits or near misses
     defer area.destroy();
     var foes = [_]Foe{.spawn(.mother_lantern, V.init(0, 0, 3))};
     foes[0].initMotion(area);
-    for ([_]f32{ 0, 5 }) |x| {
+    const Shot = struct { x: f32, dx: f32 = 0 };
+    for ([_]Shot{ .{ .x = 0 }, .{ .x = 5 }, .{ .x = 5, .dx = 1 } }) |shot| {
         const arrow = Arrow{
-            .flight = .{ .tip = V.init(x, 0.6, -5), .dir = V.init(0, 0, 1) },
+            .flight = .{ .tip = V.init(shot.x, 0.6, -5), .dir = V.init(shot.dx, 0, 1).normalize() },
             .shot = &@import("hero_action.zig").charged_shot,
         };
         const full = arrow.trace(.{ .foes = &foes }, area);
         const preview = arrow.course(&foes, area);
         try std.testing.expectEqualSlices(Arrow.Course.Mote, full.motes.constSlice(), preview.motes.constSlice());
-        try std.testing.expectEqual(x == 0, preview.motes.len < arrow.course(&.{}, area).motes.len);
+        try std.testing.expectEqual(shot.x == 0, preview.motes.len < arrow.course(&.{}, area).motes.len);
     }
 }
 
@@ -428,6 +555,17 @@ test "arrow preview skips empty tails and still hits a foe beyond vacant slots" 
     const single = arrow.course(slots[3..4], area);
     try std.testing.expect(sparse.motes.len > 0 and sparse.motes.len < empty.motes.len);
     try std.testing.expectEqualSlices(Arrow.Course.Mote, single.motes.constSlice(), sparse.motes.constSlice());
+
+    const crowd = try std.testing.allocator.alloc(Foe, foe_kind.slots + 1);
+    defer std.testing.allocator.free(crowd);
+    crowd[foe_kind.slots] = slots[3];
+    for ([_]Foe{ slots[1], .spawn(.slime, V.init(0, 10, 5)) }) |other| {
+        @memset(crowd[0..foe_kind.slots], other);
+        const preview = arrow.course(crowd, area);
+        const reference = arrow.trace(.{ .foes = crowd }, area);
+        try std.testing.expectEqualSlices(Arrow.Course.Mote, reference.motes.constSlice(), preview.motes.constSlice());
+        try std.testing.expectEqualSlices(Arrow.Course.Mote, single.motes.constSlice(), preview.motes.constSlice());
+    }
 }
 
 test "a grazing projectile reaches the wider resting slime shell" {
@@ -444,7 +582,7 @@ test "a grazing projectile reaches the wider resting slime shell" {
     try std.testing.expect(foeContact(from, to, &foe, area) == null);
 }
 
-const ProjectileHit = struct { index: usize, contact: FoeContact };
+pub const ProjectileHit = struct { index: usize, contact: FoeContact };
 
 pub const Targets = struct {
     foes: []const Foe,
@@ -517,6 +655,33 @@ pub fn nextFlying(list: anytype, index: *usize, fade_time: f32) ?*std.meta.Elem(
         }
     }
     return null;
+}
+
+test "Firebolt emerges at the crown, moves forward and sheds the offset before impact" {
+    const start = V.init(0.13, 1.01, 1.6);
+    var bolt = Firebolt{ .flight = .{ .tip = V.init(0, 0.94, 0.55), .dir = V.init(0, 0, 1) }, .damage = 19, .emergence = 1.05, .muzzle = start };
+    var previous = bolt.center();
+    try std.testing.expect(previous.distance(start) < 0.001);
+    for (1..25) |i| {
+        bolt.flight.distance = calc.number(i) * 0.125;
+        bolt.flight.tip.z = 0.55 + bolt.flight.distance;
+        const center = bolt.center();
+        try std.testing.expect(center.z >= previous.z and center.distance(previous) < 0.13);
+        try std.testing.expect(bolt.visiblePoint(1.12).z >= start.z - 0.001);
+        previous = center;
+    }
+    try std.testing.expect(bolt.center().distance(bolt.flight.tip) < 0.001);
+    bolt.flight.stopped = 0.03;
+    try std.testing.expectEqual(0, bolt.burst());
+    bolt.struck = true;
+    try std.testing.expect(bolt.burst() > 0.99);
+    bolt.flight.distance = 0.17;
+    bolt.muzzle = null;
+    try std.testing.expect(bolt.opacity() > 0.99);
+    bolt.flight.stopped = 0.095;
+    try std.testing.expect(bolt.opacity() > 0 and bolt.opacity() < 1);
+    bolt.flight.stopped = Firebolt.fade_time;
+    try std.testing.expect(bolt.opacity() == 0 and bolt.burst() == 0);
 }
 
 test "a closed gate shields a golem even when its hitbox extends through the panel" {

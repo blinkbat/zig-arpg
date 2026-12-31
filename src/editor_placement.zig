@@ -10,6 +10,7 @@ const calc = @import("calc.zig");
 const gen = @import("generation.zig");
 const editor_history = @import("editor_history.zig");
 const editor_fields = @import("editor_fields.zig");
+const editor_roster = @import("editor_roster.zig");
 const wardrobe = @import("wardrobe.zig");
 
 const Field = editor_fields.Field;
@@ -43,22 +44,43 @@ pub const FootingOf = struct {
 pub const FootingEdit = struct { gesture: u32, map: FootingOf };
 
 pub fn check(e: *Editor, p: Placement, ignore: []const u32) jitter.Refusal {
-    return e.wetOr(p, jitter.check(&e.map, p, ignore));
+    e.roster.sync(e) catch return e.wetOr(p, jitter.check(&e.map, p, ignore));
+    return e.wetOr(p, neighbors(e, &e.roster.census).check(p, ignore));
 }
 
-pub fn checkAmong(e: *Editor, standing: *const jitter.Standing, p: Placement) jitter.Refusal {
-    return e.wetOr(p, standing.check(p));
+fn neighbors(e: *const Editor, census: *const jitter.Census) jitter.Neighbors {
+    const rows = e.roster.rows.slice();
+    return .{ .map = &e.map, .census = census, .ids = rows.items(.id), .reaches = rows.items(.reach) };
 }
 
 pub fn checkGhost(e: *Editor, p: Placement) jitter.Refusal {
-    const of = FootingOf.of(e);
-    if (e.ghost_footing_of == null or !std.meta.eql(e.ghost_footing_of.?, of)) {
-        e.ghost_footing_of = null;
-        e.ghost_footing.refill(gpa, &e.map, &.{}) catch return e.check(p, &.{});
-        e.ghost_footing_of = of;
-    }
-    return checkAmong(e, &e.ghost_footing, p);
+    return e.check(p, &.{});
 }
+
+pub const Crowd = struct {
+    e: *const Editor,
+    ignore: []const u32,
+    census: jitter.Census,
+    standing: ?jitter.Standing,
+
+    pub fn init(e: *Editor, ignore: []const u32, checks: usize) !Crowd {
+        try e.roster.sync(e);
+        const standing = if (checks < jitter.Standing.min_indexed_checks) null else try jitter.Standing.init(gpa, &e.map, ignore, checks);
+        return .{ .e = e, .ignore = ignore, .census = e.roster.census, .standing = standing };
+    }
+
+    pub fn deinit(c: *Crowd) void {
+        if (c.standing) |*s| s.deinit(gpa);
+    }
+
+    pub fn check(c: *const Crowd, p: Placement) jitter.Refusal {
+        return if (c.standing) |*s| s.check(p) else neighbors(c.e, &c.census).check(p, c.ignore);
+    }
+
+    pub fn add(c: *Crowd, kind: Kind) void {
+        (if (c.standing) |*s| &s.census else &c.census).add(kind);
+    }
+};
 
 const Footing = struct {
     e: *Editor,
@@ -66,6 +88,7 @@ const Footing = struct {
     gesture: ?u32 = null,
 
     fn check(f: *Footing, p: Placement) jitter.Refusal {
+        if (f.e.selection.items.len < jitter.Standing.min_indexed_checks) return f.e.check(p, f.e.selection.items);
         if (!f.ready) {
             const e = f.e;
             const key: ?FootingEdit = if (e.openGesture()) |serial|
@@ -79,7 +102,7 @@ const Footing = struct {
             if (key) |current| f.gesture = current.gesture;
             f.ready = true;
         }
-        return checkAmong(f.e, &f.e.footing, p);
+        return f.e.wetOr(p, f.e.footing.check(p));
     }
 
     fn finish(f: Footing) void {
@@ -104,7 +127,8 @@ pub fn place(e: *Editor, p: Placement) !u32 {
 
 pub fn appendPlacement(e: *Editor, p: Placement) !u32 {
     const id = try e.map.add(p);
-    if (p.kind.affectsTerrain()) e.ground_stale = true;
+    e.roster.touch(id);
+    if (p.kind.affectsTerrain()) e.disturbGround();
     return id;
 }
 
@@ -131,16 +155,17 @@ pub const Appending = struct {
         errdefer edit.deinit();
         if (cells.len != 0) edit.terrain = try gpa.dupe(CellEdit, cells);
         try e.commitReserved(&edit);
-        const ground_stale = e.ground_stale;
-        for (added) |p| e.touch(p.id, p.kind);
-        e.ground_stale = ground_stale;
+        const ground = e.ground_state;
+        for (added) |*p| e.touch(p.id, p.kind);
+        e.ground_state = ground;
         a.committed = true;
     }
 
     pub fn end(a: Appending, e: *Editor) void {
         if (a.committed) return;
-        for (e.map.placements.items[a.first..]) |p| {
-            if (p.kind.affectsTerrain()) e.ground_stale = true;
+        for (e.map.placements.items[a.first..]) |*p| {
+            e.roster.touch(p.id);
+            if (p.kind.affectsTerrain()) e.disturbGround();
         }
         e.map.placements.shrinkRetainingCapacity(a.first);
         e.map.next_id = a.next_id;
@@ -166,6 +191,7 @@ fn keepsFooting(e: *Editor, footing: *Footing, p: *Placement, old: Placement) bo
     const refusal = footing.check(p.*);
     if (refusal == .ok or footing.check(old) != .ok) return true;
     p.* = old;
+    e.roster.touch(p.id);
     e.refuse(refusal, p.kind);
     return false;
 }
@@ -266,10 +292,10 @@ pub fn tailor(e: *Editor, part: wardrobe.Part, base: wardrobe.Material, edit: wa
 
 fn freeCuts(e: *const Editor, extra: []const Placement) ?usize {
     var cuts = wardrobe.Cuts{};
-    cuts.wear(e.map.placements.items) catch return null;
+    var tailored = editor_roster.each(e, .tailored);
+    while (tailored.next()) |p| cuts.wear(p[0..1]) catch return null;
     cuts.wear(extra) catch return null;
-    for (&cuts.slots, 0..) |*slot, i| if (slot.* == null) return cuts.slots.len - i;
-    return 0;
+    return cuts.remaining();
 }
 
 pub fn looksFit(e: *const Editor, extra: []const Placement) bool {
@@ -431,24 +457,6 @@ pub fn rollGhost(e: *Editor, x: f32, z: f32) void {
     }
 }
 
-pub const WallTargets = struct {
-    source: ?FootingOf = null,
-    indices: std.BoundedArray(usize, arena.max_ruins) = .{},
-
-    fn mounts(targets: *WallTargets, e: *const Editor) ?[]const usize {
-        const source = FootingOf.of(e);
-        if (targets.source == null or !std.meta.eql(source, targets.source.?)) {
-            targets.source = null;
-            targets.indices.len = 0;
-            for (e.map.placements.items, 0..) |*p, i| {
-                if (p.kind == .wall or p.kind == .pier) targets.indices.append(i) catch return null;
-            }
-            targets.source = source;
-        }
-        return targets.indices.constSlice();
-    }
-};
-
 const wall_snap_reach: f32 = 0.65;
 const torch_mount_drop: f32 = 1.15;
 
@@ -470,11 +478,9 @@ fn snapWall(e: *Editor, g: *Placement) void {
             nearest = calc.distSquaredXZ(v(g.x, 0, g.z), v(x, 0, z));
         }
     };
-    const targets = e.wall_targets.mounts(e);
-    const items = e.map.placements.items;
-    for (0..if (targets) |indices| indices.len else items.len) |i| {
-        const wall = &items[if (targets) |indices| indices[i] else i];
-        if (wall.kind != .wall and wall.kind != .pier) continue;
+    e.roster.sync(e) catch {};
+    var walls = editor_roster.each(e, .mount);
+    while (walls.next()) |wall| {
         const site = arena.siteOf(ground.seat(wall.*));
         const box = site.bounds();
         const plate_y = arena.floor_y + plate_rise + @min(0, wall.shape.top - clearance);
@@ -508,7 +514,7 @@ fn snapWall(e: *Editor, g: *Placement) void {
 
 pub fn orient(e: *Editor, g: *Placement) void {
     const yaw = if (g.kind == .ladder or g.kind.cliff())
-        terrain.facingUp(&e.map, if (e.ground_stale) null else &e.ground, g.x, g.z)
+        terrain.facingUp(&e.map, if (e.groundStale()) null else &e.ground, g.x, g.z)
     else if (g.kind == .ramp)
         terrain.rampYaw(e.groundNow(), g.x, g.z, g.shape.w + terrain.cell)
     else

@@ -189,7 +189,7 @@ pub fn Pass(comptime Command: type) type {
         }
 
         pub fn button(p: *Self, box: rl.Rectangle, value: []const u8, command: ?Command, selected: bool) void {
-            if (command) |op| if (op.fieldKind() != null) return p.input(box, value, value, op);
+            if (command) |op| if (op.fieldKind() != null) return p.fieldInput(box, null, value, value, op);
             if (!p.visible(box)) return;
             const hover = p.hit(box) and command != null;
             if (hover) p.help(box, command.?.tip());
@@ -245,8 +245,12 @@ pub fn Pass(comptime Command: type) type {
             return if (pressed or (held and menu.mouse_down)) ui.valueAt(range, track, p.pointer.x) else null;
         }
 
-        pub fn input(p: *Self, box: rl.Rectangle, value: []const u8, placeholder: []const u8, command: Command) void {
-            if (p.locate(box, command)) return if (!p.measuring) paintInput(p.typing.?.edit, p, box, Size.button);
+        pub fn fieldInput(p: *Self, box: rl.Rectangle, label: ?[:0]const u8, value: []const u8, placeholder: []const u8, command: Command) void {
+            const bounds = if (label != null) ui.withLabel(box) else box;
+            defer if (label) |caption| {
+                if (p.font != null and p.visible(bounds)) ui.floatingLabel(art.data, box, caption);
+            };
+            if (p.locate(bounds, command)) return if (!p.measuring) paintInput(p.typing.?.edit, p, box, Size.button);
             if (!p.visible(box)) return;
             p.frameField(box, command);
             const inner = R(box.x + ui.field_inset, box.y, box.width - ui.field_reserve, box.height);
@@ -327,6 +331,11 @@ pub fn Column(comptime Command: type) type {
             return col.take(row_height);
         }
 
+        pub fn floatingRow(col: *Self) rl.Rectangle {
+            col.gap(ui.label_above);
+            return col.row();
+        }
+
         pub fn gap(col: *Self, height: f32) void {
             col.y += height;
         }
@@ -349,7 +358,7 @@ pub fn Column(comptime Command: type) type {
         pub fn input(col: *Self, p: *Pass(Command), label: []const u8, value: []const u8, placeholder: []const u8, command: Command) void {
             const sides = labeled(col.row());
             p.text(label, sides.label, Size.button, ui.pen);
-            p.input(sides.field, value, placeholder, command);
+            p.fieldInput(sides.field, null, value, placeholder, command);
         }
 
         pub fn fieldRow(col: *Self, p: *Pass(Command), label: []const u8, value: []const u8, command: Command) rl.Rectangle {
@@ -381,6 +390,20 @@ pub fn paintInput(e: *script_text.Edit, p: anytype, field: rl.Rectangle, size: f
     const outer = p.narrow(hud.outset(field, -4));
     e.text.draw();
     p.widen(outer);
+}
+
+pub fn paintQuestion(p: anytype, panel: rl.Rectangle, title: []const u8, subject: []const u8) void {
+    p.panel(panel);
+    p.text(title, modalRow(panel, 20, 42), Size.title, ui.pen);
+    p.text(subject, modalRow(panel, 63, 30), Size.subject, ui.chosen);
+}
+
+pub fn paintDelete(p: anytype, panel: rl.Rectangle, title: []const u8, subject: []const u8, warning: []const u8, cancel: @typeInfo(@FieldType(@TypeOf(p.*), "command")).optional.child) void {
+    paintQuestion(p, panel, title, subject);
+    p.text(warning, modalRow(panel, 102, 28), Size.button, ui.muted);
+    const row = modalRow(panel, 151, row_height);
+    p.button(cell(row, 2, 0), "Cancel", cancel, true);
+    p.button(cell(row, 2, 1), "Delete", .confirm_delete, false);
 }
 
 pub fn paintEdit(e: *script_text.Edit, p: anytype, l: Layout, title: []const u8, problem: ?[]const u8) void {
@@ -449,18 +472,45 @@ test "a field being typed in takes presses inside its clip and records its place
     const field = R(100, 100, 300, row_height);
     const typing = TestPass.Typing{ .edit = &edit, .at = .{ .text = 1 } };
     var pass = TestPass{ .view = view, .pointer = .init(150, 110), .click = true, .menu = press, .typing = typing };
-    pass.input(field, "Mire", "", .{ .text = 1 });
+    pass.fieldInput(field, null, "Mire", "", .{ .text = 1 });
     try std.testing.expect(pass.captured and pass.command == null);
     pass = .{ .view = view, .pointer = .init(150, 110), .click = true, .menu = press, .typing = typing };
     pass.clip(R(0, 115, 900, 300));
-    pass.input(field, "Mire", "", .{ .text = 1 });
+    pass.fieldInput(field, null, "Mire", "", .{ .text = 1 });
     try std.testing.expect(!pass.captured);
     try std.testing.expectEqual(field, pass.typing_box.?);
     pass = .{ .view = view, .pointer = .init(150, 110), .click = true, .menu = press, .typing = typing, .seek = .{ .pick = 2 } };
-    pass.input(field, "Mire", "", .{ .text = 2 });
+    pass.fieldInput(field, null, "Mire", "", .{ .text = 2 });
     try std.testing.expectEqual(TestCommand{ .text = 2 }, pass.command.?);
-    pass.input(ui.stack(field, row_step, 1), "Flag", "", .{ .pick = 2 });
+    pass.fieldInput(ui.stack(field, row_step, 1), null, "Flag", "", .{ .pick = 2 });
     try std.testing.expectEqual(ui.stack(field, row_step, 1), pass.anchor.?);
+}
+
+test "floating labels clear adjacent rows and scroll into view with the active field" {
+    const view = hud.View.fromPixels(@import("menu.zig").min_window);
+    const bounds = Layout.init(view).right;
+    var col = Column(TestCommand).init(bounds, 0);
+    const before = col.row();
+    const field = col.floatingRow();
+    const picker = col.floatingRow();
+    try std.testing.expect(ui.withLabel(field).y >= before.y + before.height + row_gap);
+    try std.testing.expect(ui.withLabel(picker).y >= field.y + field.height + row_gap);
+    try std.testing.expect(ui.withLabel(field).y + Size.tab < ui.middleY(field, Size.button));
+    var edit = script_text.Edit.init(.{ .kind = .choice }, "Continue");
+    var pass = Pass(TestCommand){
+        .view = view,
+        .pointer = .init(picker.x + 5, picker.y + 5),
+        .click = true,
+        .typing = .{ .edit = &edit, .at = .{ .text = 1 } },
+        .seek = .{ .pick = 2 },
+    };
+    pass.fieldInput(field, "Response", edit.value(), "", .{ .text = 1 });
+    try std.testing.expectEqual(ui.withLabel(field), pass.typing_box.?);
+    try std.testing.expectEqual(field, edit.text.box);
+    try std.testing.expectEqual(ui.withLabel(field).y - bounds.y, reveal(bounds, pass.typing_box.?, bounds.height));
+    pass.fieldInput(picker, "Flag", "Ready", "", .{ .pick = 2 });
+    try std.testing.expectEqual(ui.withLabel(picker), pass.anchor.?);
+    try std.testing.expectEqual(TestCommand{ .pick = 2 }, pass.command.?);
 }
 
 test "a full-screen workspace fits its controls at the minimum window size" {

@@ -214,8 +214,14 @@ pub fn angleXZ(from: V, to: V) f32 {
     return std.math.atan2(from.x * to.z - from.z * to.x, from.x * to.x + from.z * to.z);
 }
 
+pub fn turnShare(from: V, to: V, share: f32) V {
+    return turnToward(from, to, @abs(angleXZ(from, to)) * share);
+}
+
 pub fn turnToward(from: V, to: V, max_turn: f32) V {
-    const turn = std.math.clamp(angleXZ(from, to), -max_turn, max_turn);
+    const angle = angleXZ(from, to);
+    if (@abs(angle) <= max_turn) return to;
+    const turn = std.math.clamp(angle, -max_turn, max_turn);
     const turned = Rotation.of(-turn).yaw(from);
     return v(turned.x, 0, turned.z);
 }

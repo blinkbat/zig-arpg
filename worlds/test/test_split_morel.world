@@ -1,5 +1,5 @@
 version: 9
-name: Split Morel
+name: Creeping Puffball
 floor: 26 26
 start: 0 5.3 180
 at: split_morel 0 0 0

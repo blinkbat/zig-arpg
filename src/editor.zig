@@ -1,4 +1,5 @@
 const editor_placement = @import("editor_placement.zig");
+const editor_roster = @import("editor_roster.zig");
 const editor_transactions = @import("editor_transactions.zig");
 const editor_references = @import("editor_references.zig");
 const editor_commands = @import("editor_commands.zig");
@@ -74,7 +75,7 @@ pub const ActorOwner = enum { view, game };
 
 pub fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
     return switch (cap) {
-        .gates, .braziers, .spawns, .bridges, .fireflies, .locations => .view,
+        .gates, .braziers, .spawns, .bridges, .fireflies, .dragonflies, .locations => .view,
         .items, .chests, .crystals, .birds, .rats, .campers, .schools, .caves => .game,
         .ramps, .ladders, .trees, .ruins, .props => null,
     };
@@ -173,8 +174,12 @@ pub const Orbit = struct {
         return .{ .position = o.eye(), .target = o.target, .up = v(0, 1, 0), .fovy = play_camera.height * o.dist / play_dist, .projection = .orthographic };
     }
 
-    pub fn zoom(o: *Orbit, wheel: f32) void {
-        o.dist = std.math.clamp(o.dist * (1 - zoom_step * wheel), min_dist, max_dist);
+    pub fn zoom(o: *Orbit, wheel: f32, floor: terrain_grid.Floor) void {
+        o.dist = std.math.clamp(o.dist * (1 - zoom_step * wheel), min_dist, farthest(floor));
+    }
+
+    pub fn farthest(floor: terrain_grid.Floor) f32 {
+        return max_dist * @max(1, 2 * @max(floor.hx, floor.hz) / @import("chunk_stream.zig").whole_floor);
     }
 
     pub fn look(o: *Orbit, dx: f32, dy: f32) void {
@@ -187,6 +192,8 @@ pub const Orbit = struct {
         o.target = o.target.add(ahead.scale(forward).add(calc.leftXZ(ahead).scale(right)).scale(o.dist * pan_speed * dt));
     }
 };
+
+pub const GroundState = enum { built, edited, lost };
 
 pub const Gesture = editor_transactions.Gesture;
 pub const GestureClaim = editor_transactions.GestureClaim;
@@ -233,17 +240,16 @@ pub const Editor = struct {
     message_time: f32 = 0,
     brush: Brush = .{},
     ground: terrain.Ground,
-    ground_stale: bool = true,
-    relief_changes: terrain.Window = .empty,
+    ground_state: GroundState = .lost,
+    ground_edits: terrain.Dirty = .{},
+    relief_edits: terrain.Dirty = .{},
+    roster: editor_roster.Roster = .{},
     stroke: ?editor_history.Stroke = null,
     stroke_buffer: ?*terrain.Grid = null,
     erased: std.ArrayListUnmanaged(Record) = .{},
     map_serial: u32 = 0,
     footing: jitter.Standing = .{},
     footing_of: ?editor_placement.FootingEdit = null,
-    ghost_footing: jitter.Standing = .{},
-    ghost_footing_of: ?editor_placement.FootingOf = null,
-    wall_targets: editor_placement.WallTargets = .{},
 
     const SavedDoor = struct { id: u32, name: map_names.Name };
 
@@ -252,11 +258,12 @@ pub const Editor = struct {
     }
 
     pub fn init(store_root: ?std.fs.Dir) Editor {
-        return .{ .store = .{ .root = store_root }, .ground = undefined };
+        return .{ .store = .{ .root = store_root }, .ground = .{} };
     }
 
     pub fn deinit(e: *Editor) void {
         e.map.deinit();
+        e.ground.deinit();
         e.history.deinit();
         e.selection.deinit(gpa);
         e.selected_cells.deinit(gpa);
@@ -265,7 +272,9 @@ pub const Editor = struct {
         e.favorites.deinit();
         e.changes.deinit(gpa);
         e.footing.deinit(gpa);
-        e.ghost_footing.deinit(gpa);
+        e.ground_edits.deinit();
+        e.relief_edits.deinit();
+        e.roster.deinit();
         e.dropPending();
     }
 
@@ -273,22 +282,33 @@ pub const Editor = struct {
         if (e.gesture) |g| gpa.free(g.before);
         e.gesture = null;
         e.stroke = null;
-        if (e.stroke_buffer) |buffer| gpa.destroy(buffer);
+        if (e.stroke_buffer) |buffer| {
+            buffer.deinit();
+            gpa.destroy(buffer);
+        }
         e.stroke_buffer = null;
         e.erased.deinit(gpa);
         e.erased = .{};
     }
 
+    pub fn groundStale(e: *const Editor) bool {
+        return e.ground_state != .built;
+    }
+
+    pub fn disturbGround(e: *Editor) void {
+        if (e.ground_state == .built) e.ground_state = .edited;
+    }
+
     pub fn riseAt(e: *const Editor, x: f32, z: f32) f32 {
-        return if (e.ground_stale) 0 else e.ground.rise(x, z);
+        return if (e.groundStale()) 0 else e.ground.rise(x, z);
     }
 
     pub fn topAt(e: *const Editor, x: f32, z: f32) f32 {
-        return if (e.ground_stale) 0 else e.ground.top(x, z);
+        return if (e.groundStale()) 0 else e.ground.top(x, z);
     }
 
     pub fn seated(e: *const Editor, p: Placement) Placement {
-        return if (e.ground_stale) p else e.ground.seat(p);
+        return if (e.groundStale()) p else e.ground.seat(p);
     }
 
     pub fn lead(e: *const Editor) ?u32 {
@@ -310,7 +330,7 @@ pub const Editor = struct {
     }
 
     fn fishHeight(e: *const Editor, p: Placement) ?f32 {
-        if (p.kind != .fish or e.ground_stale) return null;
+        if (p.kind != .fish or e.groundStale()) return null;
         return @import("fish.zig").schoolHeight(&e.ground, p.x, p.z);
     }
 
@@ -319,22 +339,49 @@ pub const Editor = struct {
     }
 
     pub fn bound(e: *const Editor, p: Placement) Bounds {
-        if (p.kind.bridge() or !e.ground_stale) if (pick.sitedBound(p, e.builtGround())) |sited| return sited;
+        return e.boundWithReeds(p, null);
+    }
+
+    pub fn boundWithReeds(e: *const Editor, p: Placement, reeds: ?map_placement.Some) Bounds {
+        if (p.kind.bridge() or !e.groundStale()) if (pick.sitedBound(p, e.builtGround())) |sited| return sited;
         var result = pick.placementBound(e.seated(p));
         result.center.y = e.fishHeight(p) orelse result.center.y;
         result.center.y += arena.DropBoulder.editorLift(&p);
+        if (p.kind == .dragonfly and !e.groundStale()) {
+            var perch = [_]arena.Perch{.of(p, &e.ground, .{})};
+            if (reeds) |some| @import("dragonfly_perch.zig").settleOn(&perch, some, &e.ground) else e.settlePerches(&perch);
+            result.center = result.center.add(perch[0].pos.subtract(perch[0].ground));
+        }
         return result;
     }
 
+    pub fn settlePerches(e: *const Editor, perches: []arena.Perch) void {
+        if (perches.len == 0) return;
+        for (perches) |*perch| perch.release();
+        var reeds = editor_roster.each(e, .reed);
+        while (reeds.next()) |reed| for (perches) |*perch| perch.offer(reed, &e.ground);
+    }
+
     pub fn groundNow(e: *Editor) *const terrain.Ground {
-        if (e.ground_stale) {
-            e.ground.buildEditorSurface(&e.map);
-            e.ground_stale = false;
-        } else if (!e.relief_changes.isEmpty()) {
-            e.ground.refreshRelief(&e.map.terrain, e.relief_changes);
+        if (e.groundStale()) {
+            if (e.ground_state == .lost or !e.refreshGround()) {
+                e.ground.buildEditorSurface(&e.map);
+                e.ground.track(&e.map);
+                e.relief_edits.clear();
+            }
+            e.ground_state = .built;
+            e.ground_edits.clear();
         }
-        e.relief_changes = .empty;
+        var smoothed = e.relief_edits.iterator();
+        while (smoothed.next()) |window| e.ground.refreshRelief(&e.map.terrain, window);
+        e.relief_edits.clear();
         return &e.ground;
+    }
+
+    fn refreshGround(e: *Editor) bool {
+        e.roster.sync(e) catch return false;
+        const landforms = e.roster.list(.landform) catch return false;
+        return e.ground.refresh(&e.map, landforms, &e.ground_edits);
     }
 
     pub fn prospectiveCliff(e: *Editor, p: Placement) ?@import("cave.zig").Site {
@@ -345,7 +392,7 @@ pub const Editor = struct {
     }
 
     pub fn builtGround(e: *const Editor) *const terrain.Ground {
-        std.debug.assert(!e.ground_stale);
+        std.debug.assert(!e.groundStale());
         return &e.ground;
     }
 
@@ -403,7 +450,7 @@ pub const Editor = struct {
 
     pub fn applyHeader(e: *Editor, h: Header) void {
         if (h.floor_w != e.map.floor_w or h.floor_d != e.map.floor_d) {
-            e.ground_stale = true;
+            e.ground_state = .lost;
             e.floor_changed = true;
             e.ghost_needs_check = true;
         }
@@ -425,17 +472,17 @@ pub const Editor = struct {
     }
 
     pub fn touchReplacement(e: *Editor, before: *const Placement, after: *const Placement) void {
-        const stale = e.ground_stale;
+        const ground = e.ground_state;
         if (before.kind != after.kind or !std.meta.eql(before.tailoring, after.tailoring)) {
             e.cuts_serial +%= 1;
             const material_only = before.sameExceptTailoring(after);
             e.recordChange(after.id, after.kind, material_only);
-            if (material_only and after.kind == .ladder and !stale) {
+            if (material_only and after.kind == .ladder and ground == .built) {
                 e.ground.recolorLadder(after);
-                e.ground_stale = false;
+                e.ground_state = .built;
             }
         } else e.touchGeometry(after.id, after.kind);
-        if (sameCliffCorners(before, after)) e.ground_stale = stale;
+        if (sameCliffCorners(before, after)) e.ground_state = ground;
     }
 
     pub fn touchGeometry(e: *Editor, id: u32, kind: map_placement.Kind) void {
@@ -451,8 +498,9 @@ pub const Editor = struct {
             const only_color = material_only and (!entry.found_existing or entry.value_ptr.material_only);
             entry.value_ptr.* = .{ .kind = kind, .material_only = only_color };
         } else |_| e.map_serial +%= 1;
+        e.roster.touch(id);
         e.ghost_needs_check = true;
-        if (kind.affectsTerrain()) e.ground_stale = true;
+        if (kind.affectsTerrain()) e.disturbGround();
     }
 
     pub fn sceneRevision(e: *const Editor) editor_history.SceneRevision {
@@ -555,6 +603,7 @@ pub const Editor = struct {
     pub const replacePresent = editor_transactions.replacePresent;
     pub const pruneSelection = editor_transactions.pruneSelection;
     pub const applyRecords = editor_transactions.applyRecords;
+    pub const removePlacements = editor_transactions.removePlacements;
     pub const commit = editor_transactions.commit;
     pub const commitReserved = editor_transactions.commitReserved;
     pub const reserveEdit = editor_transactions.reserveEdit;
@@ -573,6 +622,7 @@ pub const Editor = struct {
 
     pub const setTerrain = editor_stroke.setTerrain;
     pub const setCell = editor_stroke.setCell;
+    pub const followCell = editor_stroke.followCell;
     pub const beginStroke = editor_stroke.beginStroke;
     pub const beginStrokeAs = editor_stroke.beginStrokeAs;
     pub const pour = editor_stroke.pour;
@@ -679,7 +729,7 @@ pub const Editor = struct {
 
     pub fn startPosition(e: *const Editor) V {
         const start = e.map.start;
-        return if (e.ground_stale) v(start.x, 0, start.z) else e.ground.startPosition(start);
+        return if (e.groundStale()) v(start.x, 0, start.z) else e.ground.startPosition(start);
     }
 
     pub fn startMarker(e: *const Editor) V {

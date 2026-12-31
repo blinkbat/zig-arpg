@@ -60,7 +60,7 @@ const Vault = struct {
     }
 
     fn wall(self: Vault, ground: *const Ground, outward: V, seed: u64) void {
-        const side = v(-outward.z, 0, outward.x);
+        const side = calc.leftXZ(outward);
         const extent = if (outward.x == 0) ground.hz else ground.hx;
         const span = if (outward.x == 0) ground.hx else ground.hz;
         const distance = extent - self.eye.dotProduct(outward);

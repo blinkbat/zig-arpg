@@ -165,9 +165,13 @@ var live: ?*Bank = null;
 pub fn emit(cue: Cue) void {
     if (live) |bank| bank.trigger(@tagName(cue), 1, false);
 }
+const full_volume_range = 6;
+const silent_range = 20;
+
 pub fn foe(kind: Kind, act: Action, pos: anytype) void {
     const bank = live orelse return;
-    const gain = std.math.clamp((20 - @sqrt((pos.x - bank.x) * (pos.x - bank.x) + (pos.z - bank.z) * (pos.z - bank.z))) / 14, 0, 1);
+    const distance = std.math.hypot(pos.x - bank.x, pos.z - bank.z);
+    const gain = std.math.clamp((silent_range - distance) / (silent_range - full_volume_range), 0, 1);
     if (gain > 0) bank.trigger(foeKey(kind, act).items(), gain, false);
 }
 
@@ -541,6 +545,7 @@ test "a damaging charge sounds at crouch and a dash into a punch sounds at punch
         var game = fixture.loneFoe(kind, 3, area);
         defer game.deinit();
         const f = &game.foes[0];
+        f.state = .chase;
         const dash = f.tune().dash.?;
         ai.groundChase(f, game.pos, game.pos, 3, area, game.luck.random(), &game.fx, game.time);
         try std.testing.expect(f.state == .crouch);
@@ -574,7 +579,7 @@ test "sound bank refuses a truncated mix and protects unreadable files" {
     try std.testing.expectError(error.UnreadableBank, bank.change(1, try Name.fromSlice("test_no_overwrite"), &.{0.25}, foeKey(.pib, .hurt)));
 }
 
-test "Split Morel inherits its former sound keys" {
+test "Creeping Puffball inherits its former sound keys" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var bank = Bank{ .root = tmp.dir };

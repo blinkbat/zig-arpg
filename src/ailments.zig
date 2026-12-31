@@ -12,7 +12,6 @@ const tick = sim_time.tick;
 const countDown = sim_time.countDown;
 const ticksOf = sim_time.ticksOf;
 const Poison = foe_model.Poison;
-const Bleed = foe_model.Bleed;
 
 const zero = calc.zero;
 
@@ -27,7 +26,7 @@ pub const blindness = foe_model.Ailment{ .per_second = 0, .duration = 9.5 };
 pub const confusion = foe_model.Ailment{ .per_second = 0, .duration = 6 };
 pub const spore_buildup_per_second: f32 = 0.42;
 pub const flash_dose: f32 = 1.5;
-const blindness_lift: f32 = 1.5;
+pub const blindness_lift: f32 = 1.5;
 
 const Buildup = struct {
     fraction: f32 = 0,
@@ -80,6 +79,49 @@ pub const TimedAilment = struct {
         const paid = a.debt.drain(a.tuning.per_second);
         if (!a.active()) a.debt = .{};
         return paid;
+    }
+};
+
+pub const WeaponAilments = struct {
+    poison: TimedAilment = .{},
+    bleed: TimedAilment = .{},
+    burning: TimedAilment = .{},
+
+    pub const Kind = enum {
+        poison,
+        bleed,
+        burning,
+
+        pub fn effect(kind: Kind) foe_model.Ailment {
+            return switch (kind) {
+                .poison => .{ .per_second = 3, .duration = 8 },
+                .bleed => .{ .per_second = 8, .duration = 3 },
+                .burning => .{ .per_second = 5, .duration = 4 },
+            };
+        }
+    };
+
+    pub fn apply(a: *WeaponAilments, kind: Kind, marks: *Indicators) void {
+        const effect = kind.effect();
+        switch (kind) {
+            inline else => |k| {
+                const status = &@field(a, @tagName(k));
+                if (status.active()) return;
+                status.add(effect, hit_buildup);
+                if (status.active()) marks.show(@field(Indicators.Kind, @tagName(k)), effect.duration);
+            },
+        }
+    }
+
+    pub fn advance(a: *WeaponAilments, f: *const foe_model.Foe) f64 {
+        var damage: f64 = 0;
+        inline for (comptime std.enums.values(Kind)) |k| {
+            const status = &@field(a, @tagName(k));
+            if (status.active()) {
+                damage += f.resisted(if (k == .burning) .fire else null, @floatFromInt(status.advance()));
+            } else status.buildup.decay();
+        }
+        return damage;
     }
 };
 

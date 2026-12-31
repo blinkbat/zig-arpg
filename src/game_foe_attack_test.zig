@@ -66,6 +66,34 @@ const v = V.init;
 const withNodes = game_fixture.withNodes;
 const zero = calc.zero;
 
+test "every foe in the slime family skids once at both edges, even on a miss" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]FoeKind{ .slime, .slime_half, .slime_quarter, .regal_slime }) |kind| {
+        var g = loneFoe(kind, 3, area);
+        defer g.deinit();
+        const f = &g.foes[0];
+        f.windUp(0);
+        f.timer = 1.5 * tick;
+        game_foes.advanceFoe(&g, f, area);
+        try std.testing.expectEqual(@as(usize, 0), g.fx.next_particle);
+        game_foes.advanceFoe(&g, f, area);
+        try std.testing.expectEqual(.recover, f.state);
+        try std.testing.expectEqual(max_hp, g.traveler.hp);
+        const count = g.fx.next_particle;
+        var sides = [_]bool{ false, false };
+        for (g.fx.particles[0..count]) |piece| {
+            try std.testing.expectEqual(.landing_dust, piece.kind);
+            const across = dot(piece.pos.subtract(f.pos), calc.leftXZ(f.face));
+            try std.testing.expectApproxEqAbs(f.girth(), @abs(across), 0.09);
+            sides[@intFromBool(across > 0)] = true;
+        }
+        try std.testing.expect(sides[0] and sides[1]);
+        game_foes.advanceFoe(&g, f, area);
+        try std.testing.expectEqual(count, g.fx.next_particle);
+    }
+}
+
 test "fungal hits divide one blow between its original type and chaos" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -97,6 +125,7 @@ test "a slain slime spits goo at full opacity before sinking and fading" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     g.foes[0] = Foe.spawn(.slime, v(3, 0, 3));
     game_foes.defeat(&g, &g.foes[0], area);
@@ -126,6 +155,7 @@ test "a blow that leaves a slime under half its hp splits it into two halves" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneSlime(.slime, area);
+    defer g.deinit();
     const threshold = g.foes[0].max_hp / 2;
     const damage: u16 = @intFromFloat(g.traveler.stats.weaponDamage(.sword, light_strike.damage));
     g.foes[0].hp = threshold + damage;
@@ -150,11 +180,44 @@ test "a blow that leaves a slime under half its hp splits it into two halves" {
     try std.testing.expectEqual(@as(u16, 0), g.traveler.fragments);
 }
 
+test "both slime splits spray from the old body and splash under each new body" {
+    var yard = world_file.World{};
+    defer yard.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var cells = terrain.Window.around(0, 0, 3, 3).cells();
+    while (cells.next()) |cell| yard.terrain.water.put(cell, terrain.WaterKind.clear.storeShallow());
+    try area.load(&yard);
+    for ([_]FoeKind{ .slime, .slime_half }) |kind| {
+        var g = loneSlime(kind, area);
+        defer g.deinit();
+        const f = &g.foes[0];
+        f.pos = area.walkingPoint(zero);
+        const seam = slime_model.spitPoint(f);
+        f.hp = 5;
+        const other = game_foes.split(&g, 0, v(0, 0, 1), area).?;
+        var wet = [_]bool{ false, false };
+        var gel = false;
+        for (g.fx.particles[0..g.fx.next_particle]) |piece| {
+            if (piece.kind == .splash) {
+                for (&wet, [_]usize{ 0, other }) |*found, i| {
+                    if (distXZ(piece.source, g.foes[i].pos) < 0.01) found.* = true;
+                }
+            } else {
+                try std.testing.expect(distXZ(piece.pos, seam) < 0.12 and @abs(piece.pos.y - seam.y) <= 0.046);
+                if (piece.kind == .goo) gel = true;
+            }
+        }
+        try std.testing.expect(gel and wet[0] and wet[1]);
+    }
+}
+
 test "a split preserves odd remaining health across its two living children" {
     const area = try arena.testArena();
     defer area.destroy();
     for ([_]u8{ 50, 16 }) |before| {
         var g = loneSlime(.slime, area);
+        defer g.deinit();
         g.foes[0].hp = before;
         game_attack.strike(&g, 0, .heavy, g.foes[0].ownBody(), area);
         try std.testing.expectEqual(@as(usize, 2), living(&g));
@@ -169,6 +232,7 @@ test "a split keeps a stunned slime stunned and never shortens its downtime" {
     defer area.destroy();
     for ([_]FoeState{ .stunned, .recover, .chase }) |before| {
         var g = loneSlime(.slime, area);
+        defer g.deinit();
         g.foes[0].hp = 45;
         g.foes[0].state = before;
         g.foes[0].timer = 1.5;
@@ -187,6 +251,7 @@ test "a gas pulse splits a wounded slime once and both halves inherit its sword 
     defer area.destroy();
     for ([_]bool{ false, true }) |struck| {
         var g = loneSlime(.slime, area);
+        defer g.deinit();
         g.foes[0].hp = 40;
         g.current.struck.setValue(0, struck);
         g.current.struck.setValue(1, !struck);
@@ -228,6 +293,7 @@ test "arrows and Firebolts preserve sword hit state when splitting a slime" {
     for ([_]bool{ false, true }) |firebolt| {
         for ([_]bool{ false, true }) |struck| {
             var g = loneSlime(.slime, area);
+            defer g.deinit();
             g.foes[0].hp = 40;
             g.current.struck.setValue(0, struck);
             g.current.struck.setValue(1, !struck);
@@ -294,6 +360,7 @@ test "fire imp misses a roll and a parry stops the next claw" {
     for (0..ticksOf(0.26)) |_| game_foes.advanceFoe(&g, f, area);
     try std.testing.expect(g.current.parry_spent and f.state.disrupted() and g.traveler.hp == max_hp);
     try std.testing.expect(!f.ready(imp.Move, .claw));
+    try std.testing.expect(f.quench != null);
 }
 
 test "a fire imp finishes a throw without release sparks when the projectile list is full" {
@@ -633,6 +700,33 @@ test "sporeling commits before leaping, only strikes on landing, and sometimes f
     try std.testing.expect(landed and tripped);
 }
 
+test "a stagger keeps a runner on its stepping foot and a hopper starts its next hop afresh" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]FoeKind{ .fire_imp, .quayside_scavenger, .skeleton_warrior, .slime, .sporeling }) |kind| {
+        var g = loneFoe(kind, 2, area);
+        defer g.deinit();
+        const f = &g.foes[0];
+        f.shield_hp = 0;
+        f.state = .chase;
+        f.pace = 1;
+        f.stride = 0.1;
+        f.staggerFromHit(f.max_hp);
+        try std.testing.expectEqual(.stagger, f.state);
+        g.update(.{}, area);
+        try std.testing.expectEqual(if (f.tune().gait == .pace) @as(f32, 0.1) else 0, f.stride);
+    }
+}
+
+test "a hit during a stagger does not flinch again when the stagger ends" {
+    var f = Foe.spawn(.pib, zero);
+    f.staggerFromHit(f.max_hp);
+    f.wound(1);
+    f.state = .chase;
+    try std.testing.expect(f.flash > 0);
+    try std.testing.expectEqual(@as(f32, 0), f.hitFlinch());
+}
+
 test "light stagger grounds interrupted leaps before pursuit resumes" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -721,6 +815,8 @@ test "sporeling finishes an idle hop without pushing its neighbor" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game{ .pos = v(0, 0, 30) };
+    defer g.deinit();
+    g.holdFoes(0);
     const f = &g.foes[0];
     f.* = .spawn(.sporeling, zero);
     f.wander.goal = v(0, 0, 1);
@@ -771,10 +867,12 @@ test "a lethal blow never splits and a quarter slime never splits" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneSlime(.slime_half, area);
+    defer g.deinit();
     g.foes[0].hp = 10;
     game_attack.strike(&g, 0, .swing, g.foes[0].ownBody(), area);
     try std.testing.expectEqual(@as(usize, 0), living(&g));
     try std.testing.expectEqual(tuning(.slime_half).fragments, g.traveler.fragments);
+    g.deinit();
     g = loneSlime(.slime_quarter, area);
     g.foes[0].hp = 15;
     game_attack.strike(&g, 0, .swing, g.foes[0].ownBody(), area);
@@ -786,8 +884,9 @@ test "a Mold Slime pays the same total for every combination of splits" {
     defer area.destroy();
     for (0..4) |splits| {
         var g = loneSlime(.slime, area);
+        defer g.deinit();
         for (0..splits) |_| {
-            for (&g.foes, 0..) |*f, i| {
+            for (g.foes, 0..) |*f, i| {
                 if (f.hp == 0 or f.kind.split() == null) continue;
                 try std.testing.expect(game_foes.hurtFoeFrom(&g, i, @intCast(f.hp / 2 + 1), null, g.pos, true, area) != null);
                 break;
@@ -795,7 +894,7 @@ test "a Mold Slime pays the same total for every combination of splits" {
         }
         try std.testing.expectEqual(splits + 1, living(&g));
         try std.testing.expectEqual(@as(u16, 0), g.traveler.fragments);
-        for (&g.foes, 0..) |*f, i| {
+        for (g.foes, 0..) |*f, i| {
             if (f.hp > 0) _ = game_foes.hurtFoeFrom(&g, i, @intCast(f.hp), null, g.pos, true, area);
         }
         try std.testing.expectEqual(@as(u16, 20), g.traveler.fragments);
@@ -806,11 +905,12 @@ test "a big slime can become four quarters inside the reserved slots" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.with(.{ .pos = v(20, 0, 20) }, area);
+    defer g.deinit();
     const start = living(&g);
     const big = area.firstSpawn(.slime).?;
     var hits: usize = 0;
     while (hits < 40) : (hits += 1) {
-        for (&g.foes, 0..) |*f, index| {
+        for (g.foes, 0..) |*f, index| {
             if (f.hp == 0 or f.tune().gait != .hop or f.kind.split() == null) continue;
             if (distXZ(f.pos, area.spawns()[big].pos) > 4) continue;
             f.stun = 0;
@@ -829,8 +929,9 @@ test "ambient slime spores preserve the combat random stream" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneSlime(.slime, area);
+    defer g.deinit();
     var expected = g.luck;
-    for (0..240) |_| game_foes.shedSpores(&g.foes, &g.fx);
+    for (0..240) |_| game_foes.shedSpores(g.foes, &g.fx);
     try std.testing.expectEqual(expected.random().int(u64), g.luck.random().int(u64));
 }
 
@@ -838,6 +939,7 @@ test "a slime hit builds up poison and a second dose causes damage over time" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneSlime(.slime, area);
+    defer g.deinit();
     g.foes[0].face = v(0, 0, 1);
     g.foes[0].state = .windup;
     g.foes[0].timer = tick;
@@ -962,6 +1064,37 @@ test "mimic squeezes once while nearby foes step back and all other damage is bl
     try std.testing.expectEqual(grab.damage + 1, hp - g.traveler.hp);
 }
 
+test "a hopper caught beside a held hero lands its hop, then gives room" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]FoeKind{ .sporeling, .mimic, .slime }) |kind| {
+        errdefer std.debug.print("{s}\n", .{@tagName(kind)});
+        var g = @import("game_fixture.zig").loneFoe(.mimic, 1, area);
+        defer g.deinit();
+        g.traveler.tips.skipPausing();
+        const holder = &g.foes[0];
+        holder.windUpMove(mimic.Move, .grab);
+        holder.timer = tick;
+        g.update(.{}, area);
+        const clearance = holder.holdOf().?.clearance;
+        const other = &g.foes[1];
+        other.* = .spawn(kind, v(clearance - 0.3, 0, 0));
+        other.state = .chase;
+        other.face = v(-1, 0, 0);
+        other.recharge = @splat(60);
+        const bound = other.tune().gait == .bound;
+        other.stride = if (bound) 0.3 else 0.5;
+        for (0..ticksOf(1.5)) |_| {
+            const before = other.stride;
+            g.update(.{}, area);
+            try std.testing.expect(g.grabber() == holder);
+            if (calc.distXZ(other.pos, g.pos) >= clearance) break;
+            if (bound and before == 0) try std.testing.expectEqual(0, other.hop_height) else try std.testing.expect(other.stride != before);
+        } else return error.NeverGaveRoom;
+        if (bound) try std.testing.expectEqual(0, other.stride);
+    }
+}
+
 test "a hero freed early leaves the holder's grip open" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -975,6 +1108,34 @@ test "a hero freed early leaves the holder's grip open" {
     try std.testing.expect(g.grabber() == f);
     g.holdForScript();
     try std.testing.expect(g.grabber() == null and !f.gripping());
+}
+
+test "a blast that kills the grabber and staggers the hero preserves the fall height" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = loneFoe(.quayside_scavenger, 1, area);
+    defer g.deinit();
+    g.traveler.tips.skipPausing();
+    const holder = &g.foes[0];
+    holder.hp = 100;
+    holder.windUpMove(@import("quayside_scavenger.zig").Move, .swallow);
+    holder.timer = tick;
+    g.update(.{}, area);
+    holder.setRecoverProgress(0.3);
+    g.update(.{}, area);
+    const lift = g.squeezed().lift;
+    try std.testing.expect(lift > 1);
+    const height = g.pos.y + lift;
+    const shambler = &g.foes[1];
+    shambler.* = .spawn(.fungal_shambler, g.pos.add(v(1, 0, 0)));
+    shambler.hp = 0;
+    shambler.slain = g.time;
+    game_surroundings.blowShambler(&g, shambler, area);
+    try std.testing.expect(holder.hp == 0 and g.current.grabbed_by == null);
+    try std.testing.expectEqual(.stagger, g.current.action);
+    try std.testing.expectEqual(height, g.pos.y);
+    g.update(.{}, area);
+    try std.testing.expect(g.pos.y > 0 and g.pos.y < height);
 }
 
 test "a lethal mimic squeeze releases the hero on death or Last Stand" {
@@ -1008,10 +1169,13 @@ test "a slam shakes and rumbles faintly, fading with distance" {
     const area = try arena.testArena();
     defer area.destroy();
     var near = Game.with(.{ .pos = zero }, area);
+    defer near.deinit();
     game_harm.groundImpact(&near, .{ .at = v(0, 0, -3), .strength = 1 });
     var far = Game.with(.{ .pos = zero }, area);
+    defer far.deinit();
     game_harm.groundImpact(&far, .{ .at = v(0, 0, -9), .strength = 1 });
     var beyond = Game.with(.{ .pos = zero }, area);
+    defer beyond.deinit();
     game_harm.groundImpact(&beyond, .{ .at = v(0, 0, -quake_reach), .strength = 1 });
     try std.testing.expect(near.feel.shake > far.feel.shake and far.feel.shake > 0 and beyond.feel.shake == 0);
     try std.testing.expect(near.feel.motor_low > far.feel.motor_low and beyond.feel.motor_low == 0);
@@ -1020,6 +1184,7 @@ test "a slam shakes and rumbles faintly, fading with distance" {
     try std.testing.expect(near.cameraKick().?.length() > far.cameraKick().?.length());
     try std.testing.expect(beyond.cameraKick() == null);
     var hurt = Game.with(.{ .pos = zero }, area);
+    defer hurt.deinit();
     game_harm.impact(&hurt.feel, .hurt);
     try std.testing.expect(near.feel.shake < 0.5 * hurt.feel.shake);
 }

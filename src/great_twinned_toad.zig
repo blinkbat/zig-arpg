@@ -283,6 +283,7 @@ pub const Action = struct {
     kick: f32 = 0,
     fold_up: f32 = 0,
     brace: f32 = 0,
+    catch_weight: f32 = 0,
     plant: f32 = 0,
     surge: f32 = 0,
     clearance: f32 = 0,
@@ -360,6 +361,12 @@ pub const Action = struct {
             .y = y.add(v(list, 0, 0)),
             .z = if (a.twist == 0) z else turn.yaw(z),
         };
+    }
+
+    fn breathing(a: Action) f32 {
+        const upturned = 1 - @cos(a.tipping) * @cos(a.rolling);
+        const strain = @max(@abs(a.squat - 1), a.gape, a.air, upturned);
+        return @max(1 - calc.ramp(strain, 0, 0.06), @min(1, a.sleep / 0.44));
     }
 
     fn still(recipe: Recipe) Action {
@@ -489,6 +496,7 @@ pub const Action = struct {
                 const hands = ease(t, 0.62, 0.92) * (1 - ease(recovery, 0, 0.34));
                 const impact = ease(t, 0.93, 1) * (1 - ease(recovery, 0.06, 0.62));
                 const rebound = calc.window(recovery, 0, 0.15, 0.15, 0.31);
+                const sag = calc.window(recovery, 0.19, 0.39, 0.43, 0.74);
                 const shake = @sin(18 * recovery) * calc.window(recovery, 0.13, 0.28, 0.43, 0.96);
                 return .{
                     .squat = 1 - 0.33 * coil + 0.12 * calc.window(t, 0.34, 0.425, 0.425, 0.61) - 0.41 * impact + 0.16 * rebound + 0.043 * shake,
@@ -498,10 +506,12 @@ pub const Action = struct {
                     .kick = 0.81 * calc.window(t, 0.35, 0.51, 0.56, 0.87),
                     .fold_up = ease(t, 0.67, 0.9) * (1 - ease(recovery, 0, 0.115)),
                     .brace = hands,
+                    .catch_weight = calc.window(recovery, 0.04, 0.22, 0.26, 0.56),
                     .plant = impact,
                     .surge = -0.24 * coil + 0.48 * push + 0.4 * impact - 0.24 * rebound,
                     .reach_out = 0.26 * rebound + 0.19 * shake,
-                    .nod = 0.14 * coil - 0.23 * plunge + 0.15 * rebound + 0.13 * shake,
+                    .nod = 0.14 * coil - 0.23 * plunge + 0.15 * rebound + 0.13 * shake - 0.32 * sag,
+                    .sleep = 0.44 * sag,
                     .lean = -0.19 * coil - 0.09 * flight + 0.61 * impact,
                     .flare = ease(t, 0.39, 0.77) * (1 - ease(recovery, 0, 0.15)),
                 };
@@ -585,7 +595,7 @@ pub const Pose = struct {
         const reach_xz = box.radius + terrain.cell;
         var cells = terrain.Window.around(box.center.x, box.center.z, reach_xz, reach_xz).cells();
         while (cells.next()) |index| {
-            const cell = &ground.cells[index];
+            const cell = ground.cells.ref(index);
             if (cell.upperBound() > floor or (cell.wet and cell.water > floor)) return true;
         }
         return false;
@@ -738,12 +748,13 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
         .band = pose.fitting.band(.toad_skin),
     };
     torso(model.framed(p, .{ .origin = v(0, 0, 0), .x = v(amount(r.build, 0.12), 0, 0), .y = up, .z = forward.scale(amount(r.build, 0.12)) }), r);
-    if (r.pose == .rest or a.sleep > 0) {
+    const breath = a.breathing();
+    if (breath > 0) {
         for (mesh.vertices.items) |*vertex| {
             const d = vertex.p.subtract(pose.pos);
             const t = std.math.clamp(d.y / scale, 0, 1);
             if (t == 0) continue;
-            moving(vertex, .breathe, p.map.seed, v(d.x * 0.037, 0.056, d.z * 0.048).scale(t));
+            moving(vertex, .breathe, p.map.seed, v(d.x * 0.037, 0.056, d.z * 0.048).scale(t * breath));
         }
     }
     var limbs = p;
@@ -1148,7 +1159,7 @@ const Arm = struct {
         const shoulder = a.spine().point(v(s * 1.26, 1.86, 0.53));
         const sweep = a.air * (1 - a.brace);
         const out = a.reach_out;
-        const brace = a.brace;
+        const brace = a.brace + (1 - a.brace) * a.catch_weight * (if (left) @as(f32, 0.84) else 0.12);
         const load = 1 - a.squat;
         var curl = 1.12 * sweep + 0.54 * brace * ease(a.clearance, 0.65, 2.3);
         var turn: f32 = 0;
@@ -1159,6 +1170,11 @@ const Arm = struct {
         palm = palm.lerp(v(s * 2.19, -1.58, 3.46 + 0.18 * s), brace);
         palm = palm.add(v(s * (0.48 * a.plant + 0.44 * out), 0.52 * @abs(out), 0.69 * out));
         palm.x = s * 1.48 + (palm.x - s * 1.48) * span;
+        if (!left) {
+            palm.y += 0.74 * a.catch_weight;
+            curl += 0.51 * a.catch_weight;
+            turn += 0.46 * a.catch_weight;
+        }
         if (a.scuttle > 0) {
             turn = -s * a.step_yaw;
             palm.x = lerp(palm.x, s * 4.18, a.scuttle);
@@ -1596,6 +1612,27 @@ test "Great Twinned Toad plants its feet and holds both drool roots while the ti
     }
 }
 
+test "Great Twinned Toad breathing eases in and out through every move" {
+    const steps = 4000;
+    const number = calc.number;
+    var spent = false;
+    for (std.enums.values(Move)) |move| {
+        try std.testing.expectEqual(1, Action.attack(move, 0, 0).breathing());
+        var last: f32 = 1;
+        var least: f32 = 1;
+        for (0..2 * steps + 1) |i| {
+            const action = if (i <= steps) Action.attack(move, number(i) / steps, 0) else Action.attack(move, 1, number(i - steps) / steps);
+            const now = action.breathing();
+            try std.testing.expect(@abs(now - last) < 0.1);
+            spent = spent or action.sleep > 0.4 and now > 0.9;
+            least = @min(least, now);
+            last = now;
+        }
+        try std.testing.expect(least == 0 and last > 0.99);
+    }
+    try std.testing.expect(spent and (Action{}).breathing() == 1);
+}
+
 test "Great Twinned Toad keeps short tongues past the lips within reach even with wide aim" {
     const pose = Pose{
         .pos = v(0, 0, 0),
@@ -1641,8 +1678,8 @@ test "Toad clears slopes and banks through the whole pose including idle motion 
     defer map.deinit();
     terrain.paint(&map, 3, 12, -12, 12, 1);
     _ = try map.add(.{ .kind = .ramp, .x = 0, .z = 0, .shape = .{ .w = 3, .d = 5 } });
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.buildSurface(&map);
     var mesh = paper.Mesh{};
     defer mesh.deinit();

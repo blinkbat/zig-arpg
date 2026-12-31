@@ -1,238 +1,238 @@
-version: 9
+version: 10
 name: first_cave
 floor: 54 54
 climate: cave
-start: 0.09364155 12.011002 0
-ground: 232 0*237 1*3 0 1*3 0*2 1 0*265
-ground: 233 0*237 1*3 0 1*3 0 1*4 0*263
-ground: 234 0*237 1*3 0 1*8 0*263
-ground: 235 0*237 1*12 0 1*2 0*260
-ground: 236 0*237 1*31 0*244
-ground: 237 0*237 1*36 0*239
-ground: 238 0*237 1*38 0*237
-ground: 239 0*237 1*39 0*236
-ground: 240 0*237 1*39 0*236
-ground: 241 0*236 1*26 2 1*14 0*235
-ground: 242 0*234 1*15 0 1*11 2*2 1*14 0*235
-ground: 243 0*233 1*14 0*5 1*9 2*2 1*15 0*234
-ground: 244 0*233 1*13 0*8 1*7 2*2 1*15 0*234
-ground: 245 0*233 1*13 0*12 1*3 2*2 1*15 0*234
-ground: 246 0*233 1*13 0*13 1 2*2 1*17 0*233
-ground: 247 0*233 1*13 0*13 1 2*2 1*12 2 1*4 0*233
-ground: 248 0*233 1*12 0*15 2*12 1*2 2 1*3 2*2 0*232
-ground: 249 0*233 1*11 0*10 3*2 0*4 2*13 1 2 1*2 2*4 0*231
-ground: 250 0*233 1*11 0*10 3*2 0*7 2*13 1 2*4 0*231
-ground: 251 0*233 1*11 0*10 2 0*9 1*7 2*6 1 2*3 0*231
-ground: 252 0*233 1*11 0*4 1 0*15 1*9 2*4 1*2 2*2 0*231
-ground: 253 0*233 1*11 0*4 1*3 0*14 1*8 2*3 1 2*2 1 0*232
-ground: 254 0*233 1*11 0*30 1*2 2*3 1 0*232
-ground: 255 0*232 1*12 0*31 1 2*3 1 0*232
-ground: 256 0*232 1*12 0*32 2*3 1 0*232
-ground: 257 0*232 1*11 0*3 3 0*29 2*3 1 0*232
-ground: 258 0*232 1*11 0*2 3 0*30 2*3 1*2 0*231
-ground: 259 0*231 1*12 0 3*2 0*30 2*3 1*2 0*231
-ground: 260 0*230 1*11 0*35 2*4 1 0*231
-ground: 261 0*230 1*10 0*13 1*3 0*20 2*4 1 0*231
-ground: 262 0*230 1*9 0 1*2 0*11 1*3 0*20 2*3 1*2 0*231
-ground: 263 0*227 1*10 0*16 1*2 0*5 1*3 0*12 1*2 2*2 1*2 0*231
-ground: 264 0*226 1*10 0*18 1 0*2 1*6 0*2 1*3 0*7 1 2*3 1 0*232
-ground: 265 0*226 1*7 0*23 1*6 2 1*5 0*2 1 0*4 1*2 2 1*2 0*232
-ground: 266 0*225 1*7 0*23 1*18 0 1*3 2*2 1 0*232
-ground: 267 0*225 1*3 0*25 1*7 2 1*15 2*3 1 0*232
-ground: 268 0*224 1*4 0*23 1*7 2*3 1*14 2*4 1 0*232
-ground: 269 0*223 1*4 0*23 1*7 2*4 1*12 2*5 1*2 0*232
-ground: 270 0*222 1*5 0*21 1*9 2*3 1*3 2*3 1*6 2*6 1*2 0*232
-ground: 271 0*221 1*5 0*21 1*8 3*3 2*9 1*2 2*7 1*3 0*233
-ground: 272 0*221 1*3 0*15 1*2 0*5 1*9 3*5 2*7 1*2 2*5 1*5 0*233
-ground: 273 0*221 1*3 0*13 1 0 1*4 0*2 1*8 3*7 2*7 1*11 0*234
-ground: 274 0*221 1*3 0*15 1*12 3*4 2*12 1*11 0*234
-ground: 275 0*221 1*4 0*6 1*2 0*6 1*10 3*5 2*8 3*2 2*4 1 2*2 1*7 0*234
-ground: 276 0*222 1*3 0*6 1*2 0*9 1*7 3*3 2 1*9 3*2 2*8 1*6 0*234
-ground: 277 0*222 1*3 0*6 1 0*10 1*6 3*2 2*3 1*11 2*7 1*7 0*234
-ground: 278 0*222 1*4 0*3 1*3 0*10 1*4 2*2 3*2 2*2 1*12 2 3*4 2*2 1*6 0*235
-ground: 279 0*223 1*3 0*3 1*3 0*11 1*3 2*5 1*2 0 1*10 2 3*5 2*2 1*5 0*235
-ground: 280 0*223 1*3 0*3 1*3 0*13 2 3*2 2*2 1*2 0*2 1*11 3*5 2*2 1*4 0*236
-ground: 281 0*223 1*4 0*2 1 0*15 2 3*2 2*2 1*16 2*2 3*2 2 1*5 0*236
-ground: 282 0*224 1*6 0*15 2*5 1*17 2*3 1*6 0*236
-ground: 283 0*224 1*6 0*15 2*6 1*16 2*3 1*6 0*236
-ground: 284 0*225 1*5 0*16 2 1 2*3 1*16 2*3 1*5 0*237
-ground: 285 0*225 1*6 0*15 1*3 2*2 1*15 2*4 1*4 0*238
-ground: 286 0*225 1*6 0*15 1*13 2*2 1*3 2*6 1*4 0*238
-ground: 287 0*225 1*11 0*10 1*12 2*3 1 2*3 3*3 2*2 1*4 0*238
-ground: 288 0*225 1*13 0*8 1*7 2*2 1 2 1 2*6 3*4 2*2 0 1*3 0*238
-ground: 289 0*225 1*13 0*9 1*2 0 1*6 2 1 2 3*3 2*2 3*3 2*2 0*243
-ground: 290 0*226 1*12 0*9 1*2 0*7 2*2 3*5 2 3*2 2*3 0*243
-ground: 291 0*226 1*13 0*8 1*2 0*7 2*2 3*5 2*5 0*244
-ground: 292 0*227 1*13 0*16 2*2 3*5 2*4 0*245
-ground: 293 0*228 1*5 0*3 1*5 0*16 2*2 3*3 2*3 0*247
-ground: 294 0*229 1 0*7 1*4 0*16 2*2 3*3 2*2 0*248
-ground: 295 0*238 1*4 0*15 2*7 0*248
-ground: 296 0*239 1*3 0*15 2*6 0*249
-ground: 297 0*239 1*3 0*15 2 3*2 2*2 0*250
-ground: 298 0*239 1*3 0*15 2 3*2 2*2 0*250
-ground: 299 0*239 1*3 0*12 1 0*2 2*5 0*250
-ground: 300 0*239 1*3 0*16 1 2*3 0*250
-ground: 301 0*238 1*4 0*16 1*3 2 0*250
-ground: 302 0*239 1*4 0*14 1*4 0*251
-ground: 303 0*239 1*4 0*14 1*3 0*252
-ground: 304 0*240 1*5 0*10 1*5 0*252
-ground: 305 0*241 1*18 0*253
-ground: 306 0*242 1*15 0*255
-ground: 307 0*244 1*12 0*256
-cover: 231 moss*247 dirt*2 moss*263
-cover: 232 moss*245 dirt*8 moss*259
-cover: 233 moss*243 dirt*15 moss*254
-cover: 234 moss*242 dirt*22 moss*248
-cover: 235 moss*242 dirt*26 moss*244
-cover: 236 moss*241 dirt*29 moss*2 dirt*2 moss*238
-cover: 237 moss*239 dirt*35 moss*238
-cover: 238 moss*239 dirt*36 moss*237
-cover: 239 moss*238 dirt*37 moss*237
-cover: 240 moss*238 dirt*37 moss*237
-cover: 241 moss*238 dirt*38 moss*236
-cover: 242 moss*237 dirt*39 moss*236
-cover: 243 moss*237 dirt*40 moss*235
-cover: 244 moss*237 dirt*40 moss*235
-cover: 245 moss*237 dirt*40 moss*235
-cover: 246 moss*236 dirt*42 moss*234
-cover: 247 moss*236 dirt*42 moss*234
-cover: 248 moss*236 dirt*42 moss*234
-cover: 249 moss*235 dirt*44 moss*233
-cover: 250 moss*235 dirt*44 moss*233
-cover: 251 moss*235 dirt*44 moss*233
-cover: 252 moss*234 dirt*46 moss*232
-cover: 253 moss*234 dirt*46 moss*232
-cover: 254 moss*234 dirt*46 moss*232
-cover: 255 moss*233 dirt*48 moss*231
-cover: 256 moss*232 dirt*49 moss*231
-cover: 257 moss*231 dirt*50 moss*231
-cover: 258 moss*230 dirt*51 moss*231
-cover: 259 moss*230 dirt*49 moss*233
-cover: 260 moss*228 dirt*52 moss*232
-cover: 261 moss*226 dirt*54 moss*232
-cover: 262 moss*225 dirt*55 moss*232
-cover: 263 moss*224 dirt*56 moss*232
-cover: 264 moss*223 dirt*56 moss*233
-cover: 265 moss*222 dirt*57 moss*233
-cover: 266 moss*222 dirt*57 moss*233
-cover: 267 moss*221 dirt*58 moss*233
-cover: 268 moss*221 dirt*58 moss*233
-cover: 269 moss*221 dirt*58 moss*233
-cover: 270 moss*220 dirt*58 moss*234
-cover: 271 moss*220 dirt*58 moss*234
-cover: 272 moss*220 dirt*58 moss*234
-cover: 273 moss*220 dirt*56 moss*236
-cover: 274 moss*220 dirt*56 moss*236
-cover: 275 moss*220 dirt*56 moss*236
-cover: 276 moss*220 dirt*55 moss*237
-cover: 277 moss*221 dirt*51 moss dirt moss*238
-cover: 278 moss*222 dirt*49 moss*241
-cover: 279 moss*222 dirt*50 moss*240
-cover: 280 moss*222 dirt*41 moss dirt*8 moss*240
-cover: 281 moss*222 dirt*51 moss*239
-cover: 282 moss*223 dirt*50 moss*239
-cover: 283 moss*224 dirt*50 moss*238
-cover: 284 moss*225 dirt*49 moss*238
-cover: 285 moss*225 dirt*49 moss*238
-cover: 286 moss*226 dirt*48 moss*238
-cover: 287 moss*227 dirt*47 moss*238
-cover: 288 moss*228 dirt*46 moss*238
-cover: 289 moss*229 dirt*45 moss*238
-cover: 290 moss*230 dirt*43 moss*239
-cover: 291 moss*231 dirt*41 moss*240
-cover: 292 moss*232 dirt*40 moss*240
-cover: 293 moss*232 dirt*39 moss*241
-cover: 294 moss*233 dirt*38 moss*241
-cover: 295 moss*234 dirt*37 moss*241
-cover: 296 moss*235 dirt*34 moss*243
-cover: 297 moss*235 dirt*33 moss*244
-cover: 298 moss*237 dirt*31 moss*244
-cover: 299 moss*237 dirt*31 moss*244
-cover: 300 moss*237 dirt*28 moss*247
-cover: 301 moss*237 dirt*27 moss*248
-cover: 302 moss*237 dirt*26 moss*249
-cover: 303 moss*238 dirt*25 moss*249
-cover: 304 moss*238 dirt*24 moss*250
-cover: 305 moss*240 dirt*21 moss*251
-cover: 306 moss*242 dirt*18 moss*252
-cover: 307 moss*244 dirt*14 moss*254
-border: 231 inherit*247 natural*2 inherit*263
-border: 232 inherit*245 natural*8 inherit*259
-border: 233 inherit*243 natural*15 inherit*254
-border: 234 inherit*242 natural*22 inherit*248
-border: 235 inherit*242 natural*26 inherit*244
-border: 236 inherit*241 natural*29 inherit*2 natural*2 inherit*238
-border: 237 inherit*239 natural*35 inherit*238
-border: 238 inherit*239 natural*36 inherit*237
-border: 239 inherit*238 natural*37 inherit*237
-border: 240 inherit*238 natural*37 inherit*237
-border: 241 inherit*238 natural*38 inherit*236
-border: 242 inherit*237 natural*39 inherit*236
-border: 243 inherit*237 natural*40 inherit*235
-border: 244 inherit*237 natural*40 inherit*235
-border: 245 inherit*237 natural*40 inherit*235
-border: 246 inherit*236 natural*42 inherit*234
-border: 247 inherit*236 natural*42 inherit*234
-border: 248 inherit*236 natural*42 inherit*234
-border: 249 inherit*235 natural*44 inherit*233
-border: 250 inherit*235 natural*44 inherit*233
-border: 251 inherit*235 natural*44 inherit*233
-border: 252 inherit*234 natural*46 inherit*232
-border: 253 inherit*234 natural*46 inherit*232
-border: 254 inherit*234 natural*46 inherit*232
-border: 255 inherit*233 natural*48 inherit*231
-border: 256 inherit*232 natural*49 inherit*231
-border: 257 inherit*231 natural*50 inherit*231
-border: 258 inherit*230 natural*51 inherit*231
-border: 259 inherit*230 natural*49 inherit*233
-border: 260 inherit*228 natural*52 inherit*232
-border: 261 inherit*226 natural*54 inherit*232
-border: 262 inherit*225 natural*55 inherit*232
-border: 263 inherit*224 natural*56 inherit*232
-border: 264 inherit*223 natural*56 inherit*233
-border: 265 inherit*222 natural*57 inherit*233
-border: 266 inherit*222 natural*57 inherit*233
-border: 267 inherit*221 natural*58 inherit*233
-border: 268 inherit*221 natural*58 inherit*233
-border: 269 inherit*221 natural*58 inherit*233
-border: 270 inherit*220 natural*58 inherit*234
-border: 271 inherit*220 natural*58 inherit*234
-border: 272 inherit*220 natural*58 inherit*234
-border: 273 inherit*220 natural*56 inherit*236
-border: 274 inherit*220 natural*56 inherit*236
-border: 275 inherit*220 natural*56 inherit*236
-border: 276 inherit*220 natural*55 inherit*237
-border: 277 inherit*221 natural*51 inherit natural inherit*238
-border: 278 inherit*222 natural*49 inherit*241
-border: 279 inherit*222 natural*50 inherit*240
-border: 280 inherit*222 natural*41 inherit natural*8 inherit*240
-border: 281 inherit*222 natural*51 inherit*239
-border: 282 inherit*223 natural*50 inherit*239
-border: 283 inherit*224 natural*50 inherit*238
-border: 284 inherit*225 natural*49 inherit*238
-border: 285 inherit*225 natural*49 inherit*238
-border: 286 inherit*226 natural*48 inherit*238
-border: 287 inherit*227 natural*47 inherit*238
-border: 288 inherit*228 natural*46 inherit*238
-border: 289 inherit*229 natural*45 inherit*238
-border: 290 inherit*230 natural*43 inherit*239
-border: 291 inherit*231 natural*41 inherit*240
-border: 292 inherit*232 natural*40 inherit*240
-border: 293 inherit*232 natural*39 inherit*241
-border: 294 inherit*233 natural*38 inherit*241
-border: 295 inherit*234 natural*37 inherit*241
-border: 296 inherit*235 natural*34 inherit*243
-border: 297 inherit*235 natural*33 inherit*244
-border: 298 inherit*237 natural*31 inherit*244
-border: 299 inherit*237 natural*31 inherit*244
-border: 300 inherit*237 natural*28 inherit*247
-border: 301 inherit*237 natural*27 inherit*248
-border: 302 inherit*237 natural*26 inherit*249
-border: 303 inherit*238 natural*25 inherit*249
-border: 304 inherit*238 natural*24 inherit*250
-border: 305 inherit*240 natural*21 inherit*251
-border: 306 inherit*242 natural*18 inherit*252
-border: 307 inherit*244 natural*14 inherit*254
+start: 1.371272 11.473797 0
+ground: -24 -19 1*3 0 1*3 0*2 1
+ground: -23 -19 1*3 0 1*3 0 1*4
+ground: -22 -19 1*3 0 1*8
+ground: -21 -19 1*12 0 1*2
+ground: -20 -19 1*31
+ground: -19 -19 1*36
+ground: -18 -19 1*38
+ground: -17 -19 1*39
+ground: -16 -19 1*39
+ground: -15 -20 1*26 2 1*14
+ground: -14 -22 1*15 0 1*11 2*2 1*14
+ground: -13 -23 1*14 0*5 1*9 2*2 1*15
+ground: -12 -23 1*13 0*8 1*7 2*2 1*15
+ground: -11 -23 1*13 0*12 1*3 2*2 1*15
+ground: -10 -23 1*13 0*13 1 2*2 1*17
+ground: -9 -23 1*13 0*13 1 2*2 1*12 2 1*4
+ground: -8 -23 1*12 0*15 2*12 1*2 2 1*3 2*2
+ground: -7 -23 1*11 0*10 3*2 0*4 2*13 1 2 1*2 2*4
+ground: -6 -23 1*11 0*10 3*2 0*7 2*13 1 2*4
+ground: -5 -23 1*11 0*10 2 0*9 1*7 2*6 1 2*3
+ground: -4 -23 1*11 0*4 1 0*15 1*9 2*4 1*2 2*2
+ground: -3 -23 1*11 0*4 1*3 0*14 1*8 2*3 1 2*2 1
+ground: -2 -23 1*11 0*30 1*2 2*3 1
+ground: -1 -24 1*12 0*31 1 2*3 1
+ground: 0 -24 1*12 0*32 2*3 1
+ground: 1 -24 1*11 0*3 3 0*29 2*3 1
+ground: 2 -24 1*11 0*2 3 0*30 2*3 1*2
+ground: 3 -25 1*12 0 3*2 0*30 2*3 1*2
+ground: 4 -26 1*11 0*35 2*4 1
+ground: 5 -26 1*10 0*13 1*3 0*20 2*4 1
+ground: 6 -26 1*9 0 1*2 0*11 1*3 0*20 2*3 1*2
+ground: 7 -29 1*10 0*16 1*2 0*5 1*3 0*12 1*2 2*2 1*2
+ground: 8 -30 1*10 0*18 1 0*2 1*6 0*2 1*3 0*7 1 2*3 1
+ground: 9 -30 1*7 0*23 1*6 2 1*5 0*2 1 0*4 1*2 2 1*2
+ground: 10 -31 1*7 0*23 1*18 0 1*3 2*2 1
+ground: 11 -31 1*3 0*25 1*7 2 1*15 2*3 1
+ground: 12 -32 1*4 0*23 1*7 2*3 1*14 2*4 1
+ground: 13 -33 1*4 0*23 1*7 2*4 1*12 2*5 1*2
+ground: 14 -34 1*5 0*21 1*9 2*3 1*3 2*3 1*6 2*6 1*2
+ground: 15 -35 1*5 0*21 1*8 3*3 2*9 1*2 2*7 1*3
+ground: 16 -35 1*3 0*15 1*2 0*5 1*9 3*5 2*7 1*2 2*5 1*5
+ground: 17 -35 1*3 0*13 1 0 1*4 0*2 1*8 3*7 2*7 1*11
+ground: 18 -35 1*3 0*15 1*12 3*4 2*12 1*11
+ground: 19 -35 1*4 0*6 1*2 0*6 1*10 3*5 2*8 3*2 2*4 1 2*2 1*7
+ground: 20 -34 1*3 0*6 1*2 0*9 1*7 3*3 2 1*9 3*2 2*8 1*6
+ground: 21 -34 1*3 0*6 1 0*10 1*6 3*2 2*3 1*11 2*7 1*7
+ground: 22 -34 1*4 0*3 1*3 0*10 1*4 2*2 3*2 2*2 1*12 2 3*4 2*2 1*6
+ground: 23 -33 1*3 0*3 1*3 0*11 1*3 2*5 1*2 0 1*10 2 3*5 2*2 1*5
+ground: 24 -33 1*3 0*3 1*3 0*13 2 3*2 2*2 1*2 0*2 1*11 3*5 2*2 1*4
+ground: 25 -33 1*4 0*2 1 0*15 2 3*2 2*2 1*16 2*2 3*2 2 1*5
+ground: 26 -32 1*6 0*15 2*5 1*17 2*3 1*6
+ground: 27 -32 1*6 0*15 2*6 1*16 2*3 1*6
+ground: 28 -31 1*5 0*16 2 1 2*3 1*16 2*3 1*5
+ground: 29 -31 1*6 0*15 1*3 2*2 1*15 2*4 1*4
+ground: 30 -31 1*6 0*15 1*13 2*2 1*3 2*6 1*4
+ground: 31 -31 1*11 0*10 1*12 2*3 1 2*3 3*3 2*2 1*4
+ground: 32 -31 1*13 0*8 1*7 2*2 1 2 1 2*6 3*4 2*2 0 1*3
+ground: 33 -31 1*13 0*9 1*2 0 1*6 2 1 2 3*3 2*2 3*3 2*2
+ground: 34 -30 1*12 0*9 1*2 0*7 2*2 3*5 2 3*2 2*3
+ground: 35 -30 1*13 0*8 1*2 0*7 2*2 3*5 2*5
+ground: 36 -29 1*13 0*16 2*2 3*5 2*4
+ground: 37 -28 1*5 0*3 1*5 0*16 2*2 3*3 2*3
+ground: 38 -27 1 0*7 1*4 0*16 2*2 3*3 2*2
+ground: 39 -18 1*4 0*15 2*7
+ground: 40 -17 1*3 0*15 2*6
+ground: 41 -17 1*3 0*15 2 3*2 2*2
+ground: 42 -17 1*3 0*15 2 3*2 2*2
+ground: 43 -17 1*3 0*12 1 0*2 2*5
+ground: 44 -17 1*3 0*16 1 2*3
+ground: 45 -18 1*4 0*16 1*3 2
+ground: 46 -17 1*4 0*14 1*4
+ground: 47 -17 1*4 0*14 1*3
+ground: 48 -16 1*5 0*10 1*5
+ground: 49 -15 1*18
+ground: 50 -14 1*15
+ground: 51 -12 1*12
+cover: -25 -9 dirt*2
+cover: -24 -11 dirt*8
+cover: -23 -13 dirt*15
+cover: -22 -14 dirt*22
+cover: -21 -14 dirt*26
+cover: -20 -15 dirt*29 moss*2 dirt*2
+cover: -19 -17 dirt*35
+cover: -18 -17 dirt*36
+cover: -17 -18 dirt*37
+cover: -16 -18 dirt*37
+cover: -15 -18 dirt*38
+cover: -14 -19 dirt*39
+cover: -13 -19 dirt*40
+cover: -12 -19 dirt*40
+cover: -11 -19 dirt*40
+cover: -10 -20 dirt*42
+cover: -9 -20 dirt*42
+cover: -8 -20 dirt*42
+cover: -7 -21 dirt*44
+cover: -6 -21 dirt*44
+cover: -5 -21 dirt*44
+cover: -4 -22 dirt*46
+cover: -3 -22 dirt*46
+cover: -2 -22 dirt*46
+cover: -1 -23 dirt*48
+cover: 0 -24 dirt*49
+cover: 1 -25 dirt*50
+cover: 2 -26 dirt*51
+cover: 3 -26 dirt*49
+cover: 4 -28 dirt*52
+cover: 5 -30 dirt*54
+cover: 6 -31 dirt*55
+cover: 7 -32 dirt*56
+cover: 8 -33 dirt*56
+cover: 9 -34 dirt*57
+cover: 10 -34 dirt*57
+cover: 11 -35 dirt*58
+cover: 12 -35 dirt*58
+cover: 13 -35 dirt*58
+cover: 14 -36 dirt*58
+cover: 15 -36 dirt*58
+cover: 16 -36 dirt*58
+cover: 17 -36 dirt*56
+cover: 18 -36 dirt*56
+cover: 19 -36 dirt*56
+cover: 20 -36 dirt*55
+cover: 21 -35 dirt*51 moss dirt
+cover: 22 -34 dirt*49
+cover: 23 -34 dirt*50
+cover: 24 -34 dirt*41 moss dirt*8
+cover: 25 -34 dirt*51
+cover: 26 -33 dirt*50
+cover: 27 -32 dirt*50
+cover: 28 -31 dirt*49
+cover: 29 -31 dirt*49
+cover: 30 -30 dirt*48
+cover: 31 -29 dirt*47
+cover: 32 -28 dirt*46
+cover: 33 -27 dirt*45
+cover: 34 -26 dirt*43
+cover: 35 -25 dirt*41
+cover: 36 -24 dirt*40
+cover: 37 -24 dirt*39
+cover: 38 -23 dirt*38
+cover: 39 -22 dirt*37
+cover: 40 -21 dirt*34
+cover: 41 -21 dirt*33
+cover: 42 -19 dirt*31
+cover: 43 -19 dirt*31
+cover: 44 -19 dirt*28
+cover: 45 -19 dirt*27
+cover: 46 -19 dirt*26
+cover: 47 -18 dirt*25
+cover: 48 -18 dirt*24
+cover: 49 -16 dirt*21
+cover: 50 -14 dirt*18
+cover: 51 -12 dirt*14
+border: -25 -9 natural*2
+border: -24 -11 natural*8
+border: -23 -13 natural*15
+border: -22 -14 natural*22
+border: -21 -14 natural*26
+border: -20 -15 natural*29 inherit*2 natural*2
+border: -19 -17 natural*35
+border: -18 -17 natural*36
+border: -17 -18 natural*37
+border: -16 -18 natural*37
+border: -15 -18 natural*38
+border: -14 -19 natural*39
+border: -13 -19 natural*40
+border: -12 -19 natural*40
+border: -11 -19 natural*40
+border: -10 -20 natural*42
+border: -9 -20 natural*42
+border: -8 -20 natural*42
+border: -7 -21 natural*44
+border: -6 -21 natural*44
+border: -5 -21 natural*44
+border: -4 -22 natural*46
+border: -3 -22 natural*46
+border: -2 -22 natural*46
+border: -1 -23 natural*48
+border: 0 -24 natural*49
+border: 1 -25 natural*50
+border: 2 -26 natural*51
+border: 3 -26 natural*49
+border: 4 -28 natural*52
+border: 5 -30 natural*54
+border: 6 -31 natural*55
+border: 7 -32 natural*56
+border: 8 -33 natural*56
+border: 9 -34 natural*57
+border: 10 -34 natural*57
+border: 11 -35 natural*58
+border: 12 -35 natural*58
+border: 13 -35 natural*58
+border: 14 -36 natural*58
+border: 15 -36 natural*58
+border: 16 -36 natural*58
+border: 17 -36 natural*56
+border: 18 -36 natural*56
+border: 19 -36 natural*56
+border: 20 -36 natural*55
+border: 21 -35 natural*51 inherit natural
+border: 22 -34 natural*49
+border: 23 -34 natural*50
+border: 24 -34 natural*41 inherit natural*8
+border: 25 -34 natural*51
+border: 26 -33 natural*50
+border: 27 -32 natural*50
+border: 28 -31 natural*49
+border: 29 -31 natural*49
+border: 30 -30 natural*48
+border: 31 -29 natural*47
+border: 32 -28 natural*46
+border: 33 -27 natural*45
+border: 34 -26 natural*43
+border: 35 -25 natural*41
+border: 36 -24 natural*40
+border: 37 -24 natural*39
+border: 38 -23 natural*38
+border: 39 -22 natural*37
+border: 40 -21 natural*34
+border: 41 -21 natural*33
+border: 42 -19 natural*31
+border: 43 -19 natural*31
+border: 44 -19 natural*28
+border: 45 -19 natural*27
+border: 46 -19 natural*26
+border: 47 -18 natural*25
+border: 48 -18 natural*24
+border: 49 -16 natural*21
+border: 50 -14 natural*18
+border: 51 -12 natural*14
 at: standing_torch 8.169329 -1.2980003 44 1 seed=2965778703
 at: standing_torch -3.3985922 -6.032709 105 1 seed=534486692
 at: standing_torch -10.992096 5.0743885 136 1 seed=884347319
@@ -254,13 +254,13 @@ at: rock -1.2421203 -5.377495 349 0.87 lean=2.0517259 leanDir=329 seed=180795470
 at: rock -5.7686524 -2.3965302 236.5 0.87 lean=2.0517259 leanDir=329 seed=1807954702
 at: rock 8.727188 1.2198563 349 0.87 lean=2.0517259 leanDir=329 seed=1807954702
 at: chest -11.363408 11.6115055 37.5 item=sword
-at: vine_cave 6.2280607 -2.1562824 180 seed=4153575443 destination=start doorName=exit targetDoor=sword_cave_exit
+at: vine_cave 6.2280607 -2.1562824 180 seed=4153575443 destination=start doorName=exit targetDoor=sword_cave_exit caveStone.hue=114 caveStone.saturation=103 doorVines.hue=116 doorVines.saturation=99
 at: cliff_vines 7.405772 -2.1498175 180 seed=1138187711
 at: cliff_vines 4.82207 -2.1612186 180 seed=2265065644
 at: tall_grass 6.9230304 -2.2275848 196 0.9261119 lean=5.022537 leanDir=14 seed=1481635124
-at: tall_grass 4.884211 -1.8876181 263 1.1617475 lean=6.034909 leanDir=311 seed=810268209
+at: tall_grass 4.884211 -1.8876181 263 1.1617475 lean=6.034909 leanDir=311 seed=810268209 tallBlades.hue=97
 at: tall_grass 8.552399 0.24429226 76 0.9209573 lean=5.267583 leanDir=305 seed=3728069911
-at: tall_grass 7.683258 -1.8064375 336 1.0296538 lean=7.885276 leanDir=184 seed=1395944662
+at: tall_grass 7.683258 -1.8064375 336 1.0296538 lean=7.885276 leanDir=184 seed=1395944662 tallBlades.hue=97
 at: ramp -2.251984 18.014086 90 w=1.5 d=1
 at: standing_torch -4.2326994 14.766281 201 1 seed=1007097315
 at: standing_torch -5.8248057 13.359719 16 1 seed=97575372
@@ -279,8 +279,8 @@ at: grass 8.462099 -0.32852554 141 0.8319383 lean=0.40343517 leanDir=170 seed=39
 at: grass 6.5562897 -2.6814404 101 1.177211 lean=7.7818775 leanDir=183 seed=3692911821
 at: grass 7.302971 -2.2523384 23 1.221612 lean=10.457076 leanDir=302 seed=1690880297
 at: bush 5.930847 -2.5979004 196 1.0655758 lean=3.8885443 leanDir=68 seed=1024165497
-at: bush 5.1341276 -2.6937704 150.5 1.0513805 lean=3.812567 leanDir=325 seed=914461533
-at: bush 6.9219155 -2.5562916 0.5 1.2716235 lean=1.4119798 leanDir=139 seed=639872430
+at: bush 5.1341276 -2.6937704 150.5 1.0513805 lean=3.812567 leanDir=325 seed=914461533 bark.hue=121 leaves.hue=119 leaves.saturation=69
+at: bush 6.9219155 -2.5562916 0.5 1.2716235 lean=1.4119798 leanDir=139 seed=639872430 bark.hue=124 leaves.hue=119 leaves.saturation=69
 at: cave 1.4492635 10.3144045 180 seed=16220079 destination=start doorName=entrance targetDoor=sword_cave_entrance
 at: rat -0.5914456 17.932028 79 0.9214188 seed=1257172401
 at: rat -0.61117053 18.755432 275 1.0731192 seed=4013698159
@@ -302,11 +302,11 @@ at: small_rocks 0.8701546 21.59013 122 1.2179543 lean=0.24636826 leanDir=265 see
 at: small_rocks -3.01292 14.448274 180 1.0489161 lean=3.5194116 leanDir=28 seed=2048297523
 at: small_rocks 2.8004055 10.491655 61 1.176657 lean=2.6053872 leanDir=170 seed=2457361297
 at: small_rocks 3.8937554 10.821377 249 0.98796916 lean=1.7571504 leanDir=194 seed=2913631687
-at: small_rocks -2.4487455 12.196957 163 1.1266414 lean=4.332194 leanDir=138 seed=3300948697
+at: small_rocks -1.8327454 12.642115 163 1.1266414 lean=4.332194 leanDir=138 seed=3300948697
 at: small_rocks -0.40113223 9.846419 304 0.9155465 lean=0.5952883 leanDir=312 seed=2955007748
-at: grass 3.3305607 11.041192 330 1.0933764 lean=0.35655004 leanDir=153 seed=2470846502
-at: grass 3.5219736 11.51807 113 1.1956246 lean=10.832884 leanDir=141 seed=2920075179
-at: grass 0.5285869 10.326767 100 1.195613 lean=7.801413 leanDir=44 seed=3777715231
+at: grass 3.3305607 11.041192 330 1.0933764 lean=0.35655004 leanDir=153 seed=2470846502 blades.hue=101
+at: grass 3.5219736 11.51807 113 1.1956246 lean=10.832884 leanDir=141 seed=2920075179 blades.hue=101
+at: grass 0.5285869 10.326767 100 1.195613 lean=7.801413 leanDir=44 seed=3777715231 blades.hue=101
 at: grass 0.8565772 10.509973 3 1.0588 lean=7.534315 leanDir=17 seed=4169067424
 at: grass 2.1413784 10.583044 70 1.2345598 lean=2.7386 leanDir=341 seed=3515782618
 at: ladder 7.3470507 -0.7786999 180
@@ -323,5 +323,8 @@ at: small_rocks -8.56667 7.70424 138 0.8095268 lean=3.7773328 leanDir=347 seed=1
 at: small_rocks -9.995254 4.58261 337 0.8609512 lean=0.03998455 leanDir=55 seed=3349353243
 at: small_rocks 9.24024 1.735796 116 0.77027196 lean=1.299742 leanDir=355 seed=3046484819
 at: wall_torch -11.945724 10.839547 51 1 seed=2555381916
-dialog_line: {"id":1,"dialog":0,"name":"Cave-in","speaker":"Wanderer","portrait":"hero","portrait_version":null,"saved_speaker":{"id":1,"portrait":"speaker"},"text":"...!","next":0,"choices":[]}
+at: boulder -1.5622913 11.585398 118 0.98969185 lean=0.13435848 leanDir=78 seed=2813282546
+at: huddled_skeleton -14.825695 8.128054 45 1 seed=4153332451
+at: cracked_fragment -14.266805 9.308699 0
+dialog_line: {"id":1,"dialog":0,"name":"Cave-in","speaker":"Wanderer","portrait":"hero","saved_speaker":{"id":1,"portrait":"speaker"},"text":"...!","next":0,"choices":[]}
 trigger: {"id":1,"name":"Cave-in","event":"enter_location","location":"sword_approach","enabled":true,"repeat":false,"priority":0,"hold_for_boulders":true,"conditions":[],"actions":[{"kind":"collapse_boulders","target":0,"seconds":1,"text":"","location":"cave_in"},{"kind":"face_boulders","target":0,"seconds":1,"text":"","location":"cave_in"},{"kind":"open_dialog","target":1,"seconds":1,"text":"","location":""}]}

@@ -69,6 +69,17 @@ pub const Ramp = struct {
         return std.math.lerp(r.from, r.to, @import("calc.zig").ramp(r.along(at), r.lo, r.hi));
     }
 
+    pub fn shapeCell(r: Ramp, k: *terrain.Cell, c: usize) void {
+        if (k.shallow) {
+            k.shallow = false;
+            k.water = -std.math.inf(f32);
+        }
+        k.y = r.rise(grid_data.center(c));
+        k.gx = if (r.axis == .x) r.slope() else 0;
+        k.gz = if (r.axis == .z) r.slope() else 0;
+        k.wet = k.water > k.low();
+    }
+
     pub fn cells(r: Ramp) Cells {
         const win = Window.around(r.box.x, r.box.z, r.box.extentX(), r.box.extentZ());
         return .{ .ramp = r, .all = win.cells() };
@@ -76,7 +87,7 @@ pub const Ramp = struct {
 
     pub const Cells = struct {
         ramp: Ramp,
-        all: Window.Cells,
+        all: Window.Each,
 
         pub fn next(it: *Cells) ?usize {
             while (it.all.next()) |c| if (it.ramp.covers(c)) return c;
@@ -87,7 +98,7 @@ pub const Ramp = struct {
 
 fn gridRise(grid: *const Grid, at: [2]f32) f32 {
     const c = grid_data.cellAt(at[0], at[1]) orelse return 0;
-    return grid_data.levelRise(grid.levels[c]);
+    return grid_data.levelRise(grid.levels.at(c));
 }
 
 pub const CliffEdge = struct {
@@ -124,7 +135,7 @@ fn placementHeights(w: *const world.World, ground: ?*const Ground, cells: [cliff
     var heights: [cliff_cells]f32 = @splat(0);
     if (ground) |g| {
         for (cells, &heights) |cell_index, *height| {
-            height.* = if (cell_index) |c| g.cells[c].y else 0;
+            height.* = if (cell_index) |c| g.cells.at(c).y else 0;
         }
         return heights;
     }
@@ -132,7 +143,7 @@ fn placementHeights(w: *const world.World, ground: ?*const Ground, cells: [cliff
     for (cells, &points, &heights) |cell_index, *point, *height| {
         const c = cell_index orelse continue;
         point.* = grid_data.center(c);
-        height.* = bedHeight(grid_data.levelRise(w.terrain.levels[c]), WaterKind.isShallow(w.terrain.water[c]));
+        height.* = bedHeight(grid_data.levelRise(w.terrain.levels.at(c)), WaterKind.isShallow(w.terrain.water.at(c)));
     }
     for (w.placements.items) |*p| {
         if (p.kind != .ramp) continue;
@@ -221,14 +232,18 @@ pub const Ladder = struct {
             .z = z,
             .dx = site.dx,
             .dz = site.dz,
-            .low = g.cells[site.foot].y,
-            .high = g.cells[site.top].y,
+            .low = g.cells.at(site.foot).y,
+            .high = g.cells.at(site.top).y,
             .foot = @intCast(site.foot),
             .top = @intCast(site.top),
             .id = p.id,
             .raised = p.raised,
             .look = p.tailoring.of(partOf(p.raised)),
         };
+    }
+
+    pub fn cells(l: *const Ladder) [2]CellId {
+        return .{ l.foot, l.top };
     }
 
     pub fn endpoint(l: Ladder, end: enum { foot, top }) Vector3 {

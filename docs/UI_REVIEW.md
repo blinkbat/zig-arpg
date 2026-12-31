@@ -31,7 +31,7 @@
 
 - Keep the Tome live, with no cache to invalidate at each unlock. Direct frames retain UI and world shaders use elapsed time.
 - Keep separate [death and area title targets](../src/lighting.zig) to avoid framebuffer replacement during overlapping fades.
-- Up to 262,144 cells can be selected. [`trackCells`](../src/editor.zig) hashes on change. Reuse ordered box results. Narrow rows by screen X before projection in uncurved orthographic views and keep the full scan for curved ones.
+- A box can select every cell on the floor. [`trackCells`](../src/editor.zig) hashes on change. Reuse ordered box results. Narrow rows by screen X before projection in uncurved orthographic views and keep the full scan for curved ones.
 - Skip idle Script picker input lists and empty loot queues. Compare [Look drafts](../src/editor_session.zig) only for gestures that can change them.
 - Measure passive lighting transitions, checkpoint readback and Warp map baking before changing rendering, saving or loading.
 

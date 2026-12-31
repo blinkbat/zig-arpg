@@ -8,7 +8,7 @@ Start with the [animation checklist](CREATURES.md#animation-coverage). List the 
 
 1. Register spawn, family and split descendants in [`foe_kind.zig`](../src/foe_kind.zig) for shared slot accounting. A placeable foe also needs matching `placement.Kind` and `wardrobe.Model` tags and a `foe_kind.placeable` entry in palette order.
 2. Set reach, windup and contact zones in [`foe.zig`](../src/foe.zig). Keep shared pursuit and attack choices in [`foe_ai.zig`](../src/foe_ai.zig) and creature-specific movement and contact in the creature module. Return hits, tremors and other outcomes to the game tick to apply.
-3. Give it a `foe_kind.Behavior` tag and handle it in every phase of [`game_foes.zig`](../src/game_foes.zig) and [`game_attack.zig`](../src/game_attack.zig). Their switches name every tag, so a missed phase fails to compile.
+3. Give it a `foe_kind.Behavior` tag and handle it in every phase of [`game_foes.zig`](../src/game_foes.zig) and [`game_attack.zig`](../src/game_attack.zig). Their switches name every tag, so a missed phase fails to compile. Call it restless in [`foe_rest.zig`](../src/foe_rest.zig) if a turn spent waiting draws random numbers, follows the clock or watches other foes. Every other foe skips waiting turns that would change nothing.
 4. Register Look parts in `wardrobe.zig`. Shared poses can have distinct materials, as with the Regal Slime.
 5. Define `Pose`, `bounds` and `dress`. Register in `figure_pose.FoePose` and `art.Actors.prepare`. `Foe.marks` supplies health-bar and lock heights. [Picking](../src/pick.zig) uses them unless a Toad pose supplies bounds. [Projectiles](../src/projectile.zig) fall back to them when contacts lack height spans.
 6. Register death and fast swings. Test the order of moving parts, contact, misses and continuity into recovery. Include a transition out of an unfinished move.
@@ -16,15 +16,18 @@ Start with the [animation checklist](CREATURES.md#animation-coverage). List the 
 
 ## Shape and combat
 
+- Turn toward a new heading over time. Shared pursuit uses `Tuning.steer` and slows the approach through sharp turns. Hoppers line up before takeoff. A charge can turn during its crouch and holds its course after launch.
 - Judge play zoom with the hero on all four sides before close-ups. The steep [camera](../src/play_camera.zig) foreshortens upright parts, so spread the silhouette, tilt faces and flat details up and thicken narrow parts.
 - Use broad, flat paper facets. Derive stable variation from `Fitting` or `Foe.fate`.
 - Keep `dress` local to its meshes for concurrent posing. In [`FoePose.meshLook`](../src/figure_pose.zig), keep only the flags from `art.Actors.look` that affect this mesh.
 - Share posed contact geometry with the simulation, as `Foe.spitterPose` does for the muzzle. Assert that strike points reach their hit zones. Test mesh bounds and ground contact.
 - Use the configured `fluid` for impact particles and stains.
-- Sporelings, Fungal Shamblers, the Split Morel, Neruj and his brawlers deal varying amounts of chaos damage. Melee hits carry a smaller share than thrown spores and exploding mushrooms. The screech is pure chaos. Armor applies once to the whole hit, then [wards](SYSTEMS.md#wards-against-foe-attacks) reduce their matching shares.
+- Sporelings, Fungal Shamblers, the Creeping Puffball, Neruj and his brawlers deal varying amounts of chaos damage. Melee hits carry a smaller share than thrown spores and exploding mushrooms. The screech and spore puffs deal pure chaos damage. Armor applies once to the whole hit, then [wards](SYSTEMS.md#wards-against-foe-attacks) reduce their matching shares.
 - Use `appendTrail` for every fast swing. Add its tag to `foe_kind.SwipeFamily`, define the fast phase in `foeSwing` and sample the striking edge in `foeEdges`. Verify the trail follows the edge and fades at both ends. [Trails](../src/swipe_trail.zig)
 - **Grabs.** Describe the hold with [`grab.Hold`](../src/grab.zig) and return it from `Foe.holdOf`. `game_foes.clutch` seizes the hero or cuts the recovery short on a miss, and `squeeze` runs the hold. `Grip` sets the hero’s lift, pitch, distance, size and tucked arms. Give every grab a struggle before the first crush, a beat after the last one while it sets the hero down, and an opening once he is free. A hero dropped early falls from where he was held. Use `gripping()` for control and hit reactions. Poses use `grabLanded()` and the last held position to finish the motion after release. The test in `grab.zig` covers every foe with a hold.
 - Keep [poise and stun](SYSTEMS.md#poise-and-stun) separate. `Foe.poise` tracks recent damage for a brief interruption. [`Tuning.poise`](../src/foe.zig) sets the base threshold for the visible stun bar. Test both during windup and recovery.
+- Pass the direction the blow travels to `Foe.reactToHit`. A glancing hit makes a small ripple through a resting or moving foe. Starting an attack ends that ripple. Side hits rock the Spitter's shell, turn the Centipede's leading head and knock the Mimic's lid sideways. The Pib, Golem and Slimes use `melee.bodyFrame`, whose lateral axis points left. The two halves of a splitting Slime lean apart.
+- During a brief stagger, [`Foe.recoil`](../src/foe.zig) leads with the body, lets loose parts catch up and adds a small rebound as the foe regains its balance. The Larva snaps back faster than the Golem. The Pib's knife follows its shoulders and the Regal Slime's crown swings past upright. A longer parry or shield break holds some of the pose before the rebound. A poise break during attack recovery adds a smaller flinch over the finishing motion. The Warrior turns his skull while the axe stays planted. [CPU previews](VERIFY.md#light-stagger)
 - [Arrows and Firebolts](../src/projectile.zig) check for solid cover between the impact point and the center of each body part at the same height. A closed gate shields a foe even when its hitbox extends through.
 - **Hurting other foes.** These attacks hit any other foe, including their owner's own kind and summons. Only the attacker is spared, and nothing on screen explains it.
 
@@ -35,10 +38,20 @@ Start with the [animation checklist](CREATURES.md#animation-coverage). List the 
   | Fungal Shambler death blast | Its own `Yield.foe_damage`, less toward the edge |
   | Mother Lantern acid pools, Bloat gas | Reduced `foe_burn_damage` and `foe_damage`, in pulses |
 
-  Fire damage scales by `Tuning.fire_resist_percent`: imp breath, imp fireballs and the hero's Firebolt. Fire Imps resist nearly all of it. Physical hits, burning arrows and barrel blasts ignore it.
+  Fire damage scales by `Tuning.fire_resist_percent`: imp breath, imp fireballs, the hero's Firebolt and the fire a burning Flame Bow arrow adds. Fire Imps resist nearly all of it. Physical hits, including every arrow's own damage, and barrel blasts ignore it.
 
   Area hits go through `game_surroundings.hurtFoesIn`. Add an `AreaHit` tag for a new one. Check cover for the hero and foes before the impact breaks any props. A flying attack finds foes with `projectile.Targets`. A Fire Imp's fireball stops sparing its owner's slot once another foe takes it. Call `Peers.invalidate` after hurting foes during a foe's own turn.
 - Use `foe.indicators.show` for a visual ailment cue. Gas hits refresh the poison cue and imp breath the burning cue, without adding ongoing damage to foes.
+
+### Finishing a move
+
+Keep the point of contact fixed through the strike. Let the rest of the body carry the effort into recovery. The Warrior pulls against his axe only once it comes free. The Oaf pushes up from one fist before lifting the other. The Scavenger closes its bill on empty air only when the swallow misses. Use `grabLanded()` so a released hero still gets the end of the successful grab.
+
+Sample the surface under each contact. A Golem slam can throw dry dust along the arm and water at the fist. The Warrior sheds a second, smaller spray at the axe edge as it comes free. Use the pose's recovery progress so a poise break delays the spray with the pull. Check the Larva's hooks, the rising brawlers' fists and the Corruptor's roots separately at a shoreline.
+
+Slimes skid on both flanks even on a miss. The upper gel swings over the foot at a different pace for each size. On a split, send gel and spores both ways from the parent's seam and sample the liquid under each child. Keep wound effects for actual damage.
+
+Use `hitFlinch()` for the ordinary hit pose when a separate recoil drives the interruption. A poise break keeps the damage flash but suppresses that hit's flinch, including the last few ticks of flash after recoil. A fresh wound can flinch again. A full stun takes over immediately. Tie the slump to `stunWeight()` and trailing parts to `stunDrag()`. The brawlers' shoulders drop before their fists and rise first as the stun bar clears.
 
 ## Death and visibility
 
@@ -53,16 +66,23 @@ Start with the [animation checklist](CREATURES.md#animation-coverage). List the 
 
 - [Placement AI](MAP_EDITOR.md#foe-ai) sets the wait behavior. Wandering uses randomness separate from combat. Obstacles and elevation changes end a walk. [Wandering and pursuit](../src/foe_ai.zig)
 - Hero hits, including arrows and Firebolt, start pursuit beyond detection range, wake sleepers and turn returning foes around. Territory limits still apply.
+- **Shot from out of reach.** A foe hit by an arrow, Firebolt or hookshot runs away when it has no route to the hero and no attack that reaches from where it stands. It stops beyond a charged shot, at the edge of its territory or when cornered, then faces the hero. A clear path to the hero ends the run early. Without a hit it holds its ground. The Centipede tunnels instead, and the Scavenger runs only when it has nowhere to land near the hero. [`foe_ai.takeFright`](../src/foe_ai.zig)
 - At night, idle Pibs and Spine Spitters sleep. Approaching within sight at close range wakes them unless **Idle neutral** requires a hit. Dawn restores detection. Nightfall leaves combat alone.
 - Blend idle animation out as a foe becomes active.
 
 | Foe | At rest |
 | --- | --- |
-| Pib | Shifts weight, glances around and tries the knife with planted feet. Sleeps sitting, ears and knife lowered. |
-| Mold and Regal Slimes | Flatten and occasionally ripple. The Regal Slime's crystal glows softly. |
-| Caustic Bloat | Shuts its eye and drifts, then opens it on seeing the hero. |
+| Pib | Shifts weight, flicks one ear then the other and tries the knife with planted feet. Sleeps sitting, ears and knife lowered. |
+| Mold and Regal Slimes | Flatten and occasionally ripple. The nerves curl loosely from a shared root just above the center of the base. One strand joins the back of the eye and stretches with the gel. The Regal Slime's crystal glows softly. |
+| Caustic Bloat | Drifts with its eye shut. Occasionally banks and its tendrils swing after it. Opens its eye on seeing the hero. |
 | Mud Golem | Scans side to side with a tilted head. |
-| Spine Spitter | Tucks into its shell, fully at night, and extends as it wakes. |
+| Spine Spitter | Rocks its shell while tucked in during the day. Sleeps still at night. |
+| Larva | Lifts its shell, tilts to one side and works its jaws while the wing cases stay closed. |
+| Fire Imp | Dips a wing on the side that catches the flame. |
+| Quayside Scavenger | Shakes out its folded wings and ruffles its neck. |
+| Sporeling | Tips its cap, lifts its arms and flicks the cap back. |
+| Creeping Puffball and Fungal Devourer | The little beast leans and its puffball rocks back across its shoulders. The Devourer turns its skull to one side and tips the horns back. |
+| Fungal Oaf and Ravager | The Oaf hikes one shoulder. The Ravager rolls its fists up in turn. |
 
 ## Individual foes
 
@@ -82,24 +102,28 @@ The [golem](../src/golem.zig) crouches under its raised pillar arm and swings fo
 - Its dim, slack body stays until foes reset. The murkwater stays poisonous.
 - Lopsided body on six thin, crooked legs. Two bulbs have burst and weep. The rest throb out of step. **Skin** and **Bulbs** have separate Looks.
 
-### Split Morel
+### Creeping Puffball
 
-[Concept](../concept-art/split-morel.png) · [Code](../src/split_morel.zig) · [Test map](../worlds/test/test_split_morel.world)
+[Earlier concept](../concept-art/split-morel.png) · [Code](../src/split_morel.zig) · [Test map](../worlds/test/test_split_morel.world)
 
-- Turns and runs when it notices the hero, slower than a walk. It picks the most open way out, stays inside its territory and goes home once the hero is far behind.
+- This miniboss ambles away when it notices the hero. The hero can catch it at a walk. It picks the most open way out, stays inside its territory and goes home once the hero is far behind.
 - **Screech.** It crouches and swells, then throws its jaw open. The bright rim hits once as it passes. Fainter ripples trail behind it. Guards and parries don't stop it. A roll or solid cover does. Stunning or killing it ends the harm while the ring fades.
 - **Mushrooms.** It strains and raises a few exploding mushrooms between itself and the hero. They share [Neruj's](FUNGAL_WARDEN.md) code through `fungal_hazards.Strain`, which sets their size, damage and Looks. None sprout under its own body.
-- One red lobe curls higher than the other. Three green eyes sit above a tapering jaw. The front and rear feet lift in staggered diagonal pairs. Spores drift from the shelves along its flanks.
-- **Brain**, **Skull**, **Flesh**, **Eyes** and **Exploding mushrooms** have separate Looks. Old Brain Mushroom placements, Looks and sound assignments load under Split Morel.
+- **Double screech.** The puffball lists to one side during the draw. After the first ring fades, the jaw closes and opens again. Each ring can hit once. A stun between cries prevents the second.
+- **Fan, ring and line.** It rocks sideways to spread three rows of mushrooms, rises and flattens to close a ring from the far side, or pitches forward to send a line along its facing. Aim locks before the first growth. The ring leaves an opening toward the Puffball. Existing mushrooms, terrain and the hero can leave other gaps. Stunning the Puffball stops the next row. Mushrooms already up keep their fuses.
+- **Spore puffs.** The little beast squints and bares its teeth as the puffball draws tight. It springs open and spits spores high into the air. Each seed unfurls a feathery tuft like a dandelion and sways down toward its shadow. On landing it opens into a small puff. Standing in the puff deals chaos damage until it disperses. Nearby puffs share a damage timer. Stunning the beast interrupts the windup. Spores already in the air keep falling.
+- A small three-eyed beast carries a red and orange puffball. Its four tentacles take turns reaching forward, curling at the tips as they lift. The puffball sways a beat behind the shoulders. The pore on top opens as the jaw drops. Spores drift from the shelves along its flanks.
+- **Puffball**, **Skull**, **Flesh**, **Eyes** and **Exploding mushrooms** have separate Looks. The game keeps the `split_morel` key for existing placements, Looks and sounds. Old Brain Mushroom records also load as Creeping Puffball.
 
 ### Fungal Devourer
 
-[Concept](../concept-art/fungal-devourer.png) · [Code](../src/fungal_devourer.zig) · [Test map](../worlds/test/test_fungal_devourer.world)
+[Code](../src/fungal_devourer.zig) · [Test map](../worlds/test/test_fungal_devourer.world)
 
-- The pale hood splits around an exposed brain. Amber eyes sit above the purple rim. The bell sways over each planted foot while the opposite arm swings forward. It tilts to expose its teal gills when the mouth opens.
-- **Inhale.** It opens the bell and draws the hero toward it, then snaps once. The pull stops outside the arc, behind solid cover or during a dodge. The bite has a shorter reach than the pull.
-- **Swallow.** It crouches, rocks back and lunges. If it catches the hero, it lifts them into the bell, crushes once and spits them clear. A stun breaks the hold. If it misses, it recovers sooner.
-- **Hood**, **Brain**, **Gills**, **Roots** and **Eyes** have separate Looks.
+- A small, short-legged creature wears an oversized bovine skull with three hollow eye sockets. A cluster of amber crystals grows from its back. Each step carries its weight over the planted foot while the opposite claw swings forward.
+- **Headbutt.** It rocks back, tips the muzzle up and drives the skull forward with both feet planted.
+- **Charge.** It lowers the horns, stops turning and runs straight ahead. A hit or a solid obstacle ends the run. A miss carries it past the target.
+- **Claws.** It opens one arm wide for a low sweep or raises its claws in turn for two downward rakes. Each cut can hit once. Contact and the swipe trail follow the same forearm and claw tip.
+- **Skull**, **Crystal bases**, **Flesh**, **Horns and claws** and **Crystals** keep the original Look keys so existing palettes still load.
 
 ### Mimic
 
@@ -140,6 +164,7 @@ The [golem](../src/golem.zig) crouches under its raised pillar arm and swings fo
 [Code](../src/skeleton_warrior.zig)
 
 - The raised shield stops frontal hits and wears down with each block. A break interrupts his shove and shows **GUARD BROKEN!**. Lowering his guard while idle leaves a moment open. The controller pulses briefly for a block and thumps for the break.
+- The [hookshot](SYSTEMS.md#hookshot) can tear even a fresh shield from his hand during a block or shove. His shoulder follows the pull before his fingers let go. The shield spins away intact. Other blows still shatter the shield when its durability runs out. Both losses take away his shove and open the leaping chop.
 - `size` scales his body, stride, hop, strike ranges and portrait together.
 - Patrol and pursuit share one limp at different speeds. He heaves over the good leg and drags the splinted one, toes on the ground. A walking hero can leave him behind.
 - Axe range opens with a cut or a shove. Crowded, he shoves whenever the shield is ready. After a cut he rolls the haft and swings back, broad blade leading.
@@ -147,6 +172,20 @@ The [golem](../src/golem.zig) crouches under its raised pillar arm and swings fo
 - The chop speeds up until it lands. It throws out a ring of dust and chips and dents the ground, or splashes in water, with a camera jolt that falls off with distance and is stronger on a direct hit. A hit knocks the hero back, even through a broken guard.
 - On death he leans on the planted axe and comes apart. The axe fades with the bones.
 - **Axe** controls both blades and the socket, which catch the light. Haft and grip stay matte. **Shield** includes the rim.
+
+### Nikol and his bandits
+
+[Poses and moves](../src/bandit.zig) · [Decisions](../src/bandit_ai.zig) · [Fissure](../src/fissure.zig) · [Robbery](../src/game_robbery.zig) · [Test map](../worlds/test/test_bandits.world)
+
+- Three separate units under **Units → Foes**. All wear torn cloaks and hoods with glowing eyes. **Cloak**, **Clothes**, **Leather**, **Steel** and **Eyes** have their own Looks on each.
+- They use the hero's stride and dodge roll. The bandit with daggers stands as tall as the hero, the one with a crossbow a little taller and Nikol almost twice as tall. `Physique` sets each build. Its `scale` also sets how far their blows reach, and speeds stay as written. `temper` sets how long each waits between rolls. A bandit rolls away from a swing or shot that would reach them, never during an attack, and can't be hit for most of the roll.
+- **Nikol** is a field boss. The boss bar reads `Nikol, Bandit Lord` and follows only his health. His bandits have ordinary health bars.
+- **Overheads.** He cleaves once or twice, or strides in from farther out. A level sweep catches anyone beside him.
+- **Fissure.** On a cooldown he holds the sword high, then opens the ground in a straight line ahead. It breaks a guard. Walls, water and ledges stop it.
+- **Daggers.** The quickest and frailest of the three. A right cut leads to a left and then both. From farther out this bandit coils and darts in.
+- **Crossbow.** Holds at range, backs off when crowded and rolls clear when caught. The aim locks shortly before the shot. The bolt flies straight and cover stops it.
+- **Robbery.** A death to any of them that leaves a bud makes Nikol speak, if he is alive on the map. The Rise prompt waits for the line to close. Then he takes `cut_percent` of the bud.
+- Nikol is also a [dialogue speaker](MAP_EDITOR.md#speakers-and-portraits) with his own portrait.
 
 ### Regal Slime
 
@@ -163,14 +202,14 @@ The [golem](../src/golem.zig) crouches under its raised pillar arm and swings fo
 [Code](../src/bloat.zig)
 
 - Flies over pits and climbs to clear ledges. In combat it rises out of sword reach only to pass behind the hero, slowly enough to follow. It picks its spot at takeoff, so moving can foil the pass. Already behind, or with the route blocked, it approaches directly.
-- Once it swells it stops pursuing and bursts even if the hero leaves. A hit can burst it early.
+- Once it swells it stops pursuing, its tendrils trail back and it bursts even if the hero leaves. A hit can burst it early.
 - When the countdown expires it uses the same defeat path as a lethal hit: Fragments, `bloat.rupture` and a poison cloud on the surface below. The cloud can set off other Bloats.
 
 ### Sporeling
 
 [Code](../src/sporeling.zig)
 
-- Squashes before each hop. Up close it prefers a headbutt, with its cap back and feet planted, committing at the start of the windup. The headbutt can land while the leap recharges and leaves no cloud.
+- Squashes before each hop. On landing the feet touch down first, the stem compresses and the cap dips last. Up close it prefers a headbutt, with its cap back and feet planted, committing at the start of the windup. The headbutt can land while the leap recharges and leaves no cloud.
 - For a leap it crouches and commits to the hero's position, and may trip instead. A trip raises dust once and leaves no cloud.
 - A landing strikes and releases a broad blue cloud. Spores release before the hit applies, so dodging still leaves the cloud. Overlapping clouds build confusion at the rate of one.
 - Confusion can outlast the cloud. It reverses movement and directional dodges and leaves explicit aim and lock-on intact.
@@ -196,7 +235,7 @@ The [golem](../src/golem.zig) crouches under its raised pillar arm and swings fo
 
 - A lanky skeleton stoops under a branching growth that splits the skull around one eye. Crimson strands wind around the spine and through the broken ribs. The same growth climbs the dragging shin and wraps the forearm from elbow to trumpet.
 - Three fluted bells and the trumpet shed a few fine glowing spores and wisps of gas. They shed more as the Shambler curls up to burst. At rest it occasionally lifts its chin and cocks its head.
-- Its long arms swing opposite its legs. The sound leg takes a long step and the club foot drags after it. Stride follows distance traveled, so planted feet stay put. Shelf fungus grows along the belly and the dragging leg.
+- Its long arms swing opposite its legs. The sound leg takes a long step and the club foot drags after it. The bowed ribs turn ahead of each flail. The heavy crown, trumpet and loose strands follow at different rates. Stride follows distance traveled, so planted feet stay put. Shelf fungus grows along the belly and the dragging leg.
 - **Volley.** It levels the trumpet, whose mouth swells and brightens, then lobs exploding pods in quick order. The first goes to the hero and the rest scatter around them. Up close it flails instead, and a cooldown separates volleys.
 - **Flail.** Both arms go up, then it swings them in turn while lurching forward. Each swing can hit.
 - **Death.** It curls up while its caps swell and catch light facet by facet, then it bursts. `Demise` sets the timing. The blast hits the hero, every foe and barrels in range, harder up close. A shambler killed by a blast curls up on its own fuse.

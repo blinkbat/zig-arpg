@@ -25,15 +25,13 @@ pub fn capture(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
     try captureSheets(viewer, font, looks);
     var map = try map_bundle.loadBundled(map_bundle.dialogue_fixture);
     defer map.deinit();
-    var staged = try shot_scene.sceneOn(renderer, &map, area, false);
-    staged.deinit();
     defer shot_scene.reloadFixture(renderer, area);
     var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
     const library = viewer.library;
     defer viewer.library = library;
     viewer.library = &session.shelf.library;
-    try session.enter(&map, map_bundle.dialogue_fixture, renderer, looks, area, false);
+    try session.enterFixture(&map, map_bundle.dialogue_fixture, renderer, looks, area);
     session.editor.resetGameView(render_target.windowAspect());
 
     const shelf = &session.shelf.library;
@@ -55,11 +53,11 @@ pub fn capture(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
     session.script.selected = speaker;
     try session.shootFixture(renderer, viewer, font, area, "script-speakers.png");
 
-    inline for (.{ .angle, .light, .background, .filter, .expression }, .{ "portraits-angle.png", "portraits-light.png", "portraits-background.png", "portraits-filter.png", "portraits-expression.png" }) |tab, name| {
+    inline for (comptime std.enums.values(@TypeOf(session.portraits.tab))) |tab| {
         session.portraits.show(shelf, angry);
         session.portraits.tab = tab;
         if (tab == .filter) session.portraits.draft.filter = portraits.presetFilter(.crt);
-        try session.shootFixture(renderer, viewer, font, area, name);
+        try session.shootFixture(renderer, viewer, font, area, "portraits-" ++ @tagName(tab) ++ ".png");
     }
 
     renderer.scene = null;
@@ -78,6 +76,13 @@ fn captureSheets(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
     try saveSheet("portrait-figures.png", viewer, font, looks, figures.constSlice(), 6);
 
     const faces = [_]portraits.Figure{ .pib, .luido, .wunda, .hero };
+    comptime {
+        const covered = std.EnumSet(portraits.Figure).initMany(&faces);
+        std.debug.assert(covered.count() == faces.len);
+        for (std.enums.values(portraits.Figure)) |figure| {
+            if (covered.contains(figure) != portraits.features(figure).mouth) @compileError("Update portrait mood sheet for " ++ @tagName(figure));
+        }
+    }
     const moods = comptime std.enums.values(Mood);
     var shown: [faces.len * moods.len]Shown = undefined;
     for (faces, 0..) |figure, row| for (moods, 0..) |mood, column| {

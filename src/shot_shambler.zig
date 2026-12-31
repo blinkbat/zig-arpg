@@ -121,6 +121,15 @@ fn captureMoves(s: Stage) !void {
     try swings.save("shambler-flail.png");
 }
 
+const VolleyTime = struct {
+    from: f32,
+    moment: f32,
+
+    fn reached(t: VolleyTime, g: *const sim.Game) bool {
+        return g.time - t.from >= t.moment;
+    }
+};
+
 fn captureVolley(s: Stage) !void {
     var g = try s.scene();
     defer g.deinit();
@@ -136,13 +145,17 @@ fn captureVolley(s: Stage) !void {
     const focus = f.pos.lerp(g.pos, 0.45).add(v(0, 0.8, 0));
     const from = g.time;
     for ([_]f32{ 0.5, 0.84, 0.9, 1.1, 1.4, 1.75 }, 0..) |moment, i| {
-        while (g.time - from < moment) g.update(.{}, s.area);
+        try shot_scene.waitFor(&g, s.area, VolleyTime{ .from = from, .moment = moment }, VolleyTime.reached, error.ShamblingVolleyStalled);
         g.traveler.hp = g.traveler.stats.maxHp();
         if (i == 1) try s.save(&g, around(&g, 0.3, 4.6), vision.noon, "shambler-aim.png");
         const view = play_camera.at(focus, 0.75 * play_camera.height);
         try s.tile(&sheet, i, &g, view, if (i < 3) vision.noon else vision.midnight);
     }
     try sheet.save("shambler-volley.png");
+}
+
+fn demiseAt(moment: f32, g: *const sim.Game) bool {
+    return (g.foes[0].slain orelse return true) >= moment;
 }
 
 fn captureDemise(s: Stage) !void {
@@ -155,7 +168,7 @@ fn captureDemise(s: Stage) !void {
     var sheet = capture_image.Sheet.init(9, 3, 560, 480);
     defer sheet.deinit();
     for ([_]f32{ 0.2, 0.6, 1.0, 1.4, 1.8, D.burst + 0.03, D.burst + 0.1, D.burst + 0.25, D.burst + 0.5 }, 0..) |moment, i| {
-        while ((f.slain orelse break) < moment) g.update(.{}, s.area);
+        try shot_scene.waitFor(&g, s.area, moment, demiseAt, error.ShamblerDemiseStalled);
         try s.tile(&sheet, i, &g, around(&g, 0.2, 5.5), vision.noon);
         if (i == 4) {
             try s.save(&g, around(&g, 0.2, 3.6), vision.noon, "shambler-curled.png");

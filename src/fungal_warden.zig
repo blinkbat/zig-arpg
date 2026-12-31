@@ -1,6 +1,5 @@
 const std = @import("std");
 const rl = @import("raylib");
-const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const foes = @import("foe.zig");
 const generation = @import("generation.zig");
@@ -253,7 +252,7 @@ pub const Beat = union(enum) {
             .recover => recovering(f),
             .stagger => .reel,
             .stunned => .{ .stunned = f.stunSway() },
-            .idle, .chase, .returning, .crouch, .dash, .fallen => .rest,
+            .idle, .chase, .fleeing, .returning, .crouch, .dash, .fallen => .rest,
         };
     }
 
@@ -480,11 +479,21 @@ fn recover(r: *Rig, move: Move, t: f32, clock: f32) void {
     switch (move) {
         .stomp => {
             windup(r, .stomp, 1, clock);
+            const struck = r.nod;
             const flop = calc.window(t, 0, 0.3, 0.62, 1);
             r.drop = lerp(calm.drop, 0.75, flop);
             r.lean = lerp(calm.lean, 0.36, flop);
-            r.nod = 0.62 * flop + 0.10 * @sin(14 * t) * flop;
-            for (&r.arms, calm.arms) |*arm, still| arm.* = blend(still, Arm{ .yaw = 1.5, .reach = 1.15, .tip = 1.4, .arch = 0.15 }, flop);
+            r.nod = lerp(if (t < 0.3) struck else calm.nod, 0.62, flop) + 0.10 * @sin(14 * t) * flop;
+            for (&r.arms, calm.arms, 0..) |*arm, still, i| {
+                arm.* = blend(still, Arm{ .yaw = 1.5, .reach = 1.15, .tip = 1.4, .arch = 0.15 }, flop);
+                const phase = t - 0.08 * number(i);
+                const swing = calc.window(phase, 0.05, 0.27, 0.31, 0.54);
+                arm.tip -= 0.92 * swing;
+                const gather = calc.window(phase, 0.34, 0.59, 0.64, 0.91);
+                arm.reach += 0.72 * swing - 0.31 * gather;
+                arm.arch += 0.83 * gather;
+                arm.lag -= 0.68 * swing - 0.34 * calc.window(phase, 0.42, 0.61, 0.64, 0.89);
+            }
         },
         .whip => {
             lash(r, 1);
@@ -555,7 +564,7 @@ pub const Step = struct {
         const length = calc.lengthXZ(path);
         if (length < 0.0001) return straight;
         const ahead = v(path.x / length, 0, path.z / length);
-        const square = v(-ahead.z, 0, ahead.x);
+        const square = calc.leftXZ(ahead);
         const abroad = std.math.copysign(@as(f32, 1), calc.dotXZ(square, s.outward));
         var sides_of: [s.planted.len]f32 = undefined;
         for (&sides_of, s.planted) |*side, foot_at| {
@@ -772,9 +781,16 @@ pub const Pose = struct {
         p.loll = m.loll;
         p.rock = m.rock;
         p.knee_offsets = m.knee_offsets;
-        const recoil = f.flashLevel();
+        const recoil = f.hitFlinch();
         p.rig.nod -= 0.14 * recoil;
         p.rig.drop += 0.05 * recoil;
+        if (f.slain == null) {
+            const hit = f.recoil();
+            p.rig.lean -= 0.09 * hit.kick;
+            p.rig.sway += 0.11 * hit.side;
+            p.rig.tilt += 0.14 * hit.follow - 0.095 * hit.side;
+            p.rig.nod += 0.12 * hit.rebound - 0.10 * hit.follow;
+        }
         return p;
     }
 

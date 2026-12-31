@@ -15,7 +15,6 @@ const Glow = paper.Glow;
 const spores = @import("volatile_spores.zig");
 
 const V = rl.Vector3;
-const v = V.init;
 const Pods = spores.Pods;
 const Region = effect_layer.Region;
 

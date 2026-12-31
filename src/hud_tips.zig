@@ -3,7 +3,6 @@ const hud_equipment = @import("hud_equipment.zig");
 const text_format = @import("text_format.zig");
 const rl = @import("raylib");
 const sim = @import("game.zig");
-const hero_action = @import("hero_action.zig");
 const progression = @import("progression.zig");
 const map_items = @import("map_items.zig");
 const controls = @import("controls.zig");

@@ -28,6 +28,7 @@ pub const CellEdit = struct { index: terrain.CellId, layer: terrain.Grid.Layer, 
 pub const Stroke = struct {
     before: *terrain.Grid,
     erasing: bool = false,
+    erase_failed: bool = false,
     rows: std.EnumArray(terrain.Grid.Layer, std.StaticBitSet(terrain.side)) = .initFill(.initEmpty()),
 
     pub fn remember(s: *Stroke, grid: *const terrain.Grid, layer: terrain.Grid.Layer, j: usize) void {
@@ -40,7 +41,11 @@ pub const Stroke = struct {
 
 pub fn copyRow(to: *terrain.Grid, from: *const terrain.Grid, layer: terrain.Grid.Layer, j: usize) void {
     switch (layer) {
-        inline else => |l| @memcpy(terrain.row(&@field(to, @tagName(l)), j), terrain.row(&@field(from, @tagName(l)), j)),
+        inline else => |l| {
+            var line: [terrain.side]terrain.Grid.Value(l) = undefined;
+            @field(from, @tagName(l)).read(j, 0, &line);
+            @field(to, @tagName(l)).write(j, 0, &line);
+        },
     }
 }
 

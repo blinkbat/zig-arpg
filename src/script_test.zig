@@ -426,6 +426,7 @@ test "chest rules resume in priority order after a wake action" {
     defer area.destroy();
     try area.loadPlayable(&map, null);
     var g = Game.fresh(area);
+    defer g.deinit();
     g.start(.heavy);
     g.motion.guard = 1;
     const scene = Scene{ .hero = &g, .area = area };

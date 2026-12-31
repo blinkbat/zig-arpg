@@ -67,7 +67,7 @@ pub fn blow(move: Move) foes.Blow {
 
 pub fn follow(f: *Foe, area: *arena.Arena) void {
     const m = if (f.fungal_motion) |*moving| moving else return;
-    const stepping = f.hp > 0 and (f.state == .chase or f.state == .returning or (f.state == .windup and (f.using(Move, .stomp) or f.using(Move, .rile))));
+    const stepping = f.hp > 0 and (f.state.traveling() or (f.state == .windup and (f.using(Move, .stomp) or f.using(Move, .rile))));
     if (!stepping) m.step = null;
     if (m.step != null or f.hp == 0 or f.state == .stunned) m.shuffle = null else shuffle(f, area);
     for (&m.feet, 0..) |*foot, i| {
@@ -92,7 +92,7 @@ fn tire(f: *Foe) void {
         .recover => if (m.strain == 1) {
             m.chain = .{};
         },
-        .idle, .returning, .stunned => m.chain = .{},
+        .idle, .fleeing, .returning, .stunned => m.chain = .{},
         .stagger, .crouch, .dash, .fallen => {},
     }
 }
@@ -246,11 +246,12 @@ pub fn pursue(f: *Foe, goal: V, area: *arena.Arena, random: std.Random, effects:
         return .{};
     }
     const target = area.pursuitTarget(f.pos, goal, false, &f.pursuit);
-    const heading = calc.faceToward(f.pos, target, f.face);
-    const gap: f32 = if (f.state == .returning) 0 else near * size(f);
+    const outlook = ai.outlook(f, target, goal);
+    const heading = calc.faceToward(f.pos, outlook, f.face);
+    const gap: f32 = if (f.state == .chase) near * size(f) else 0;
     const facing = calc.dotXZ(f.face, heading);
     if (distance <= gap and facing > squared) return .{};
-    f.turnTo(target, turn_rate);
+    f.turnTo(outlook, turn_rate);
     const t = f.tune();
     const hurry: f32 = if (f.state == .chase and hunting(f, distance)) haste else 1;
     const length = @max(0, facing) * @min(hurry * longestStride(f), @min(calc.distXZ(f.pos, target), @max(0, distance - gap)));

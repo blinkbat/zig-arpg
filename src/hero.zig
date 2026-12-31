@@ -53,7 +53,7 @@ const leg_sides = [_]f32{ -1, 1 };
 const toe_length: f32 = 0.27;
 const heel_length: f32 = 0.144;
 const sole_drop: f32 = 0.135;
-const hip_y = sole_drop + motion.Motion.leg_length + 0.021;
+const hip_y = sole_drop + motion.Motion.leg_length - 0.006;
 const hip_x: f32 = 0.14;
 const knee_out = motion.knee_out;
 const ankle_out = motion.ankle_out;
@@ -189,9 +189,13 @@ pub const Rig = struct {
     off_edge: V,
     bow_forward: V,
     bow_up: V,
+    bow_raise: f32,
     bow_draw: f32,
     nock_opacity: f32,
+    ladder_grip: f32 = 0,
+    spear_slide: f32 = 0,
     hook_opacity: f32 = 1,
+    support: f32 = 0,
     flask: ?struct { kind: @import("consumables.zig").BeltItem, opacity: f32 } = null,
     wake_hands: ?struct { forward: V, up: V, plant: f32, relax: f32 } = null,
     mood: expression.Expression = .{},
@@ -206,8 +210,11 @@ pub const Rig = struct {
         const climb = arena.Climb.pose(g.climb, area);
         const swing = m.armSwing();
         const run = m.run();
-        const striking = g.current.action.strike() != null;
-        const left_attack = g.current.left and (striking or g.current.action == .cast);
+        const strike = hero_action.strikeWeight(g.current.weapon, g.current.action);
+        const striking = strike != null;
+        const casting = g.current.action == .cast;
+        const returning = g.current.action == .idle and stroke.brace > 0;
+        const left_attack = g.current.left and (striking or casting or returning);
         const parrying = g.current.action == .parry;
         var main = g.held_main;
         var off = g.held_off;
@@ -219,60 +226,62 @@ pub const Rig = struct {
         }
         const aloft = g.pullWeight();
         const spear_thrust = striking and g.current.weapon == .spear;
-        const right_shield = main.item == .buckler and off.item != .buckler;
+        const right_shield = hero_action.Weapon.isShield(main.item) and !hero_action.Weapon.isShield(off.item);
         const shield_side: f32 = if (right_shield) -1 else 1;
         const parry = if (parrying) calc.window(t, 0, hero_action.parry_open, hero_action.parry_close, 1) else 0;
         const guard = @max(m.guard, parry);
-        const impact = m.reaction_age;
-        const u = calc.ramp(impact, 0, motion.reaction_time);
-        const w = calc.ramp(u, 0.33, 1);
-        const recoil = calc.ease(u, 0, 0.33) * (1 - w) * (1 - w) * @cos(std.math.tau * 0.75 * w) * guard;
-        const block = if (m.reaction == .block) recoil else 0;
-        const sweep = if (parrying) (2 * calc.ease(t, hero_action.parry_open, hero_action.parry_close) - calc.ease(t, 0, hero_action.parry_open)) * parry else 0;
+        const block = m.blockYield();
+        const hook_load = g.hookLoad();
+        const hook_raise = g.hookRaise();
+        const punch = if (parrying) calc.window(t, 0.055, 0.21, 0.34, 0.66) else 0;
+        const sweep = if (parrying) parry * (1.52 * calc.ease(t, hero_action.parry_open, hero_action.parry_close - 0.095) - 0.52 * calc.ease(t, 0, hero_action.parry_open)) * (1 - 0.79 * calc.ease(t, hero_action.parry_close, 0.80)) else 0;
         const hurt = g.staggerArc();
         const trapped = g.squeezed();
         const fall = g.slump();
         const lateral = @abs(m.lateral) * m.moving;
         const sidestep = motion.Sidestep.init(m.speed);
         const crouch = lateral * (0.10 - 0.55 * sidestep.rise(m.gait));
-        const lean = if (g.current.action == .idle) m.lateral * m.moving * (1 - m.guard * 0.55) * (0.09 + 0.035 * @sin(std.math.tau * m.gait)) else 0;
-        const bend = if (striking) stroke.bend else 0.76 * tuck + std.math.lerp(0.052 * m.forward, 0.419, run) * m.moving + crouch + 0.07 * guard - 0.15 * block - 0.22 * hurt + 0.977 * fall;
-        const landing_roll = g.current.action == .roll and t >= RollFlip.end;
-        const gait_blend: f32 = if (landing_roll) calc.ease(t, RollFlip.end, sim.roll_exit_end) else if (g.current.action == .idle and g.state == .playing) 1 - m.guard else 0;
-        const upright_tilt = if (landing_roll) tilt - std.math.tau else tilt;
+        const rolling = g.current.action == .roll;
+        const landing_roll = rolling and t >= RollFlip.end;
+        const settled: f32 = if (landing_roll) calc.ease(t, RollFlip.end, sim.roll_exit_end) else stanceShare(g, t);
+        const lean = settled * m.lateral * m.moving * (1 - m.guard * 0.55) * (0.09 + 0.035 * @sin(std.math.tau * m.gait));
+        const swung: struct { bend: f32 = 0, tilt: f32 = 0, twist: f32 = 0 } = if (striking or casting or returning) .{ .bend = stroke.bend, .tilt = stroke.tilt, .twist = if (left_attack) -stroke.twist else stroke.twist } else .{};
+        const carried = if (casting) settled else 1;
+        const carriage = carried * (std.math.lerp(0.052 * m.forward, 0.419, run) * m.moving + crouch);
+        const bend = swung.bend + 0.76 * tuck + carriage + 0.148 * carried * guard + 0.093 * punch - 0.37 * block + 0.116 * hook_raise - 0.315 * hook_load.kick - 0.34 * hook_load.pull - 0.065 * g.bowRaise() - 0.22 * hurt + 0.977 * fall;
+        const gait_blend = if (landing_roll) settled else if (g.state == .playing) (1 - m.guard) * settled else 0;
+        const upright_tilt = if (rolling) tilt - rollPitch(t) else tilt;
+        const gait_tilt = if (landing_roll) upright_tilt + 0.76 * tuck else if (g.current.action == .idle) upright_tilt - swung.tilt else stanceTilt(g);
         const lift = if (g.current.action == .heavy and !spear_thrust) calc.window(t, 0.015, 0.29, 0.42, 0.62) else 0;
         const slash = if (g.current.action == .swing and !spear_thrust) calc.window(t, 0.03, 0.26, 0.32, 0.55) else 0;
         const look_up = m.look_up * (1 - @max(tuck, lift, slash, fall, climb.weight));
-        const head_pitch = 0.45 * fall - 0.39 * lift - gait_blend * @max(0, upright_tilt + bend - 0.075) - look_up - 0.19 * g.startled;
-        const look = 0.98 * lift - 0.22 * slash;
-        const twist: f32 = switch (g.current.action) {
-            .swing, .heavy => if (left_attack) -stroke.twist else stroke.twist,
-            .roll => -0.28 * tuck,
-            else => 0.061 * m.stepSway() + shield_side * (0.33 * guard - 0.18 * block - 0.60 * sweep) + 0.21 * fall + 0.31 * g.bowRaise() + (if (g.current.left) @as(f32, 0.24) else -0.24) * g.hookRaise(),
-        };
+        const head_pitch = 0.45 * fall - 0.39 * lift - gait_blend * @max(0, gait_tilt + carriage - 0.075) - look_up - 0.19 * g.startled;
+        const bow_raise = g.bowRaise();
+        const expansion = if (g.current.action.shot()) |shot| calc.window(t, shot.weight.contact * 0.36, shot.weight.contact * 0.97, shot.weight.contact + 0.078, 1) else 0;
+        const twist = swung.twist - 0.28 * tuck + 0.061 * carried * m.stepSway() + shield_side * (0.51 * carried * guard - 0.43 * block - 0.62 * sweep) + 0.21 * fall + 0.35 * bow_raise + 0.41 * expansion + (if (g.current.left) @as(f32, 1) else -1) * (0.38 * hook_raise - 0.24 * hook_load.kick - 0.33 * hook_load.pull);
         const off_ready = add(ready_hand, v(0, 0.16 * run + 0.13 * hurt, -(0.08 + 0.15 * run) * swing));
-        const off_block = v(-0.115 - 0.29 * sweep, 1.075 + 0.065 * block + 0.07 * parry, 0.405 - 0.12 * block + 0.075 * parry);
-        const brace = if (striking) stroke.brace else guard * 0.50;
+        const off_block = v(-0.08 - 0.295 * sweep - 0.063 * block, 1.13 + 0.065 * block + 0.093 * punch, 0.55 - 0.22 * block + 0.15 * punch);
+        const brace = if (striking or casting or returning) stroke.brace else guard * 0.50 + 0.22 * parry + 0.25 * g.hookRaise();
         const hand_offset = v(-0.07 * brace + 0.08 * tuck, -0.055 * brace + 0.13 * tuck + 0.10 * fall, -0.09 * brace + 0.11 * tuck);
         const sx = @sin(m.lamp_side.value);
         const cx = @cos(m.lamp_side.value);
         const sz = @sin(m.lamp_fore.value);
         const cz = @cos(m.lamp_fore.value);
         var r = Rig{
-            .frame = shrunk(melee.bodyFrame(g.pos, f, tilt, bob), trapped.size),
+            .frame = shrunk(melee.bodyFrame(g.figurePosition(), f, tilt, bob), trapped.size),
             .floor = g.pos.y,
             .legs = undefined,
             .folds = m.folds(),
             .edge = undefined,
-            .shield_yaw = std.math.lerp(ready_shield_yaw, -0.17, guard) - 0.64 * sweep,
+            .shield_yaw = std.math.lerp(ready_shield_yaw, -0.095, guard) - 0.78 * sweep - 0.21 * block,
             .shield_pitch = std.math.lerp(ready_shield_pitch, 0.18, guard) + 0.27 * block - 0.62 * fall,
             .lamp = .{ .origin = undefined, .x = v(cx, sx, 0), .y = v(-sx * cz, cx * cz, -sz), .z = v(-sx * sz, cx * sz, cz) },
             .lantern = g.traveler.lantern,
             .bend = .of(bend + 0.36 * trapped.pressure),
             .lean = .of(-lean + 0.085 * trapped.struggle),
             .twist = .of(twist + 0.19 * trapped.struggle),
-            .head = .of(head_pitch - 0.26 * trapped.hold + 0.49 * trapped.pressure),
-            .look = .of(look),
+            .head = .of(head_pitch - 0.64 * (swung.bend + swung.tilt) - 0.26 * trapped.hold + 0.49 * trapped.pressure),
+            .look = .of(-0.81 * twist - 0.134 * expansion),
             .breath = m.breathLift(),
             .grip = undefined,
             .hand = add(rl.math.vector3Lerp(off_ready, off_block, if (right_shield) 0 else guard), hand_offset),
@@ -282,11 +291,13 @@ pub const Rig = struct {
             .weapon_opacity = main.opacity,
             .off_weapon = off.item,
             .off_opacity = off.opacity,
+            .support = climb.weight,
             .left_attack = left_attack,
             .off_axis = off_ready_axis,
             .off_edge = undefined,
             .bow_forward = rest_bow_forward,
             .bow_up = rest_bow_up,
+            .bow_raise = bow_raise,
             .bow_draw = 0,
             .nock_opacity = 0,
         };
@@ -297,9 +308,6 @@ pub const Rig = struct {
         }
         if (right_shield and !r.left_attack) r.grip = rl.math.vector3Lerp(r.grip, melee.inHand(add(off_block, hand_offset), true), guard);
         if (climb.weight > 0) {
-            const carry = melee.blend(stroke, melee.heroPose(v(0.38, 0.89 + 0.18 * climb.rungOffset(-1), 0.19), 1.52, 0.92, 0), climb.weight);
-            r.hold(carry);
-            r.hand = rl.math.vector3Lerp(r.hand, v(-0.25, climb.rung(1, 3), arena.terrain.Ladder.grip_reach), climb.weight);
             const phase = climb.travel * std.math.pi / arena.terrain.Ladder.rung_spacing;
             for (&r.folds, motion.fold_tuning) |*strip, tuning| {
                 const weight = tuning.weight;
@@ -320,16 +328,29 @@ pub const Rig = struct {
             r.hand = add(r.hand, v(-0.05 * tuck, 0.025 * tuck, 0.13 * tuck));
             r.shield_pitch -= 0.30 * tuck;
         }
-        if (striking) {
+        if (striking or returning) {
             var hand = r.hand;
             hand.y += 0.075 * lift + 0.045 * slash;
             hand.x -= 0.055 * lift;
-            if (g.current.action == .swing and !spear_thrust) hand.z -= 0.19 * calc.window(t, melee.light_start, 0.51, melee.light_recover, 1);
+            if (returning or (g.current.action == .swing and !spear_thrust)) {
+                const clear = if (returning or g.current.strike_link > 0) 1 else calc.ease(t, melee.light_start, 0.51);
+                hand.z -= 0.19 * clear * brace;
+            }
             r.hand = r.chest(hand);
             r.shield_yaw += stroke.twist;
             r.shield_pitch -= 0.22 * lift + 0.16 * slash;
         }
+        const pelvis = calc.Rotation.of(0.36 * twist);
+        const transfer = if (strike) |blow| calc.window(t, 0, blow.contact - 0.16, blow.contact - 0.1, blow.contact + 0.065) - calc.window(t, blow.contact - 0.1, blow.contact + 0.05, blow.contact + 0.11, 0.91) else 0;
         for (&r.legs, leg_sides, 0..) |*leg, side, i| {
+            if (strike) |blow| {
+                const step = melee.footStep(t, blow.contact, g.current.step_distance, g.current.step_plant, (side > 0) != left_attack);
+                const stance = legChain(side, 0, 0, 0);
+                const goal = plantedAnkle(stance.ankle.add(v(0, 0, step.fore)), sole_drop + step.lift - bob, c, s);
+                leg.* = .{ .hip = pelvis.yaw(stance.hip).add(v((if (left_attack) @as(f32, 1) else -1) * 0.048 * transfer, 0, 0)), .knee = stance.knee, .ankle = goal, .pitch = tilt, .turn = 0 };
+                leg.reach(goal, v(side * 0.19, 0, 1));
+                continue;
+            }
             const phase = m.gait + @as(f32, @floatFromInt(i)) * 0.5;
             const ph = if (m.forward >= 0) phase else -phase;
             const angles = motion.stride(ph, run);
@@ -339,63 +360,97 @@ pub const Rig = struct {
             const sagittal = m.moving * @abs(m.forward);
             const strafe = sidestep.foot(m.gait, side * m.lateral > 0);
             const cross = side * strafe.spread * lateral;
-            const flex = -aloft * (0.5 - side * 0.21) + sagittal * hip_angle + strafe.flex * lateral + tuck * (1.15 - side * 0.49) + brace * (0.18 - side * 0.20) + (1.134 - side * 0.087) * fall;
+            const lead = if (left_attack or (parrying and right_shield)) -side else side;
+            const flex = -aloft * (0.5 - side * 0.21) + sagittal * hip_angle + strafe.flex * lateral + tuck * (1.15 - side * 0.49) + brace * (0.18 - lead * 0.20) + (1.134 - side * 0.087) * fall;
             const shin = flex - (aloft * (0.62 + side * 0.26) + sagittal * knee_angle + (1.57 + side * 0.15) * tuck + brace * 0.24 + (1.833 - side * 0.087) * fall);
             const chain = legChain(side, flex, shin, cross);
-            const hip = chain.hip;
+            const plant_weight = if (casting or returning or parrying or (hook_raise > 0 and aloft == 0) or bow_raise > 0 or (guard > 0.001 and g.current.action == .idle)) 1 - m.moving else 0;
+            const stance = legChain(side, 0, 0, 0);
+            const hip = chain.hip.lerp(pelvis.yaw(stance.hip), plant_weight);
             const knee = chain.knee;
-            const ankle = chain.ankle;
+            const pivot = m.pivot.yaw[i] * plant_weight * (if (casting) brace else @max(bow_raise, guard));
+            const planted = plantedAnkle(calc.Rotation.of(pivot).yaw(stance.ankle), sole_drop - bob, c, s);
+            const ankle = chain.ankle.lerp(planted, plant_weight);
             const ankle_pitch = foot_angle + std.math.lerp(shin, 0.18 * shin + upright_tilt, gait_blend);
             leg.* = .{
                 .hip = hip,
                 .knee = knee,
                 .ankle = ankle,
-                .pitch = sagittal * ankle_pitch + lateral * strafe.pitch + 0.65 * tuck,
-                .turn = side * lateral * strafe.turn,
+                .pitch = sagittal * ankle_pitch + lateral * strafe.pitch + 0.65 * tuck + tilt * plant_weight,
+                .turn = side * lateral * strafe.turn + pivot,
             };
             if (g.current.action != .roll or landing_roll) {
                 const pitch = leg.pitch - tilt;
                 const sole = sole_drop * @cos(pitch) + @max(heel_length * @sin(pitch), -toe_length * @sin(pitch));
-                const walk_height = @max(sole, r.point(ankle).y - g.pos.y);
-                const goal = g.pos.y + std.math.lerp(sole, walk_height, sagittal) + strafe.lift * lateral;
+                const foot_plane = g.figurePosition().y;
+                const walk_height = @max(sole, r.point(ankle).y - foot_plane);
+                const goal = foot_plane + std.math.lerp(sole, walk_height, sagittal) + strafe.lift * lateral + m.pivot.lift(i) * plant_weight;
                 const plant = if (landing_roll) gait_blend else (1 - trapped.hold) * (1 - aloft);
                 const dy = (goal - r.point(ankle).y) * plant;
                 leg.ankle.y += dy * c;
                 leg.ankle.z -= dy * s;
-                leg.ankle = rl.math.vector3Lerp(leg.ankle, v(side * 0.15, sole_drop + climb.rungOffset(side), 0.12), climb.weight);
                 if (trapped.hold > 0) {
                     const kick = side * trapped.struggle;
                     leg.ankle = leg.ankle.lerp(v(0.17 * side, 0.24 + 0.085 * kick, -0.13 + 0.22 * kick), trapped.hold);
                     leg.pitch -= 0.36 * trapped.hold;
                 }
-                leg.pitch *= 1 - climb.weight;
-                leg.reach(leg.ankle, v(0, 0, 1));
+                leg.reach(leg.ankle, v(0.19 * side * plant_weight, 0, 1));
             }
         }
         const seat = g.seated();
         if (seat > 0) r.sit(seat);
         if (r.weapon) |weapon| {
-            if (weapon == .bow) {
+            if (weapon.isBow()) {
                 r.holdBow(g, seat);
+                r.support = @max(r.support, r.weapon_opacity);
+            } else if (weapon == .staff) {
+                r.holdStaff(g, t, seat);
+            } else if (stroke.shaft and weapon.twoHanded()) {
+                const hands = melee.Shaft.fit(r.torso(melee.shoulderSocket(1)), r.torso(melee.shoulderSocket(-1)), r.grip, r.axis);
+                r.grip = hands.front;
+                if (spear_thrust) {
+                    const feed = calc.ease(hands.front.z, 0.32, 0.685);
+                    r.spear_slide = feed * (hands.front.distance(hands.rear) - 0.225);
+                    r.grip = along(r.grip, r.axis, -r.spear_slide);
+                }
+                r.support = r.weapon_opacity;
+                r.hand = r.hand.lerp(hands.rear, r.support);
+                r.off_axis = blendDirection(r.off_axis, r.axis, r.support);
             } else if (weapon.twoHanded()) {
                 const shoulder = r.torso(melee.shoulderSocket(-1));
-                const preferred = r.grip.subtract(r.axis.scale(0.31));
-                const along_shaft = rl.math.vector3DotProduct(shoulder.subtract(r.grip), r.axis);
-                const nearest = along(r.grip, r.axis, std.math.clamp(along_shaft, -0.48, -0.15));
-                const regrip = calc.ease(rl.math.vector3Distance(shoulder, preferred), 0.47, 0.64);
-                const shaft = rl.math.vector3Lerp(preferred, nearest, regrip);
+                const shaft = melee.Shaft.support(shoulder, r.grip, r.axis);
                 const reachable = melee.fitGrip(shoulder, shaft, r.axis);
                 const support = r.weapon_opacity * (1 - calc.ease(rl.math.vector3Distance(shaft, reachable), 0.02, 0.17));
+                r.support = @max(r.support, support);
                 r.hand = rl.math.vector3Lerp(r.hand, reachable, support);
                 r.off_axis = blendDirection(r.off_axis, r.axis, support);
             }
         }
         if (r.left_attack) {
-            r.hand = melee.inHand(r.grip, true);
-            r.off_axis = melee.inHand(r.axis, true);
+            const engage = if (returning) melee.strikeLink(g.current.chain) else if (striking and (g.current.weapon == .sword or g.current.weapon == .mace))
+                std.math.lerp(g.current.strike_link, 1, calc.ease(t, 0, 0.14)) * (if (g.current.action == .heavy) 1 - calc.ease(t, 0.84, 1) else 1)
+            else
+                calc.window(t, 0, 0.14, 0.84, 1);
+            r.hand = off_ready.lerp(melee.inHand(r.grip, true), engage);
+            r.off_axis = blendDirection(off_ready_axis, melee.inHand(r.axis, true), engage);
             r.off_edge = melee.inHand(r.edge, true);
             r.hold(melee.carry);
         } else r.off_edge = edgeAcross(r.off_axis);
+        if (casting and !stroke.shaft) {
+            const counter = if (left_attack) &r.grip else &r.hand;
+            const press = calc.ease(t, hero_action.cast_channel, hero_action.cast_release);
+            const gather = v(-0.58 - 0.145 * calc.arch(press), 1.23 - 0.32 * press, 0.38 - 0.62 * press);
+            counter.* = counter.lerp(melee.inHand(gather, left_attack), stroke.brace);
+        }
+        const relax = 1 - @max(seat, climb.weight, tuck, hurt, trapped.hold, fall, guard, brace);
+        for ([_]f32{ 1, -1 }, [_]*V{ &r.grip, &r.hand }) |side, target| {
+            const free = relax * r.freeHand(side);
+            if (free == 0) continue;
+            const stride = side * swing;
+            const loose = v(side * 0.425, 0.605 + 0.10 * run + 0.055 * stride * stride, 0.045 + (0.20 + 0.12 * run) * stride);
+            target.* = target.lerp(loose, free);
+        }
+        if (climb.weight > 0) r.onLadder(climb, g);
         r.aimHook(g);
         if (g.drinking) |kind| Draught.at(t).pose(&r, kind);
         if (g.script.wake) |wake| r.wakeUp(wake);
@@ -407,16 +462,68 @@ pub const Rig = struct {
         return r;
     }
 
+    fn onLadder(r: *Rig, climb: arena.Climb.Pose, g: *const sim.Game) void {
+        const ladder = arena.terrain.Ladder;
+        const spacing = ladder.rung_spacing;
+        const weight = climb.weight;
+        const support = weight * calc.ease(climb.remaining, 0.37, 0.96);
+        const phase = climb.rungPhase(1) / spacing;
+        const sway = @sin(std.math.pi * phase);
+        const reach = @cos(std.math.pi * phase);
+        const shift = v(0.049 * sway, -0.04 + 0.022 * reach * reach, -0.092 + 0.024 * @abs(sway)).scale(support);
+        r.frame.origin = r.frame.point(shift);
+        r.bend = .of(0.095 * support + 0.37 * calc.window(climb.remaining, 0, 0.39, 0.39, 0.89));
+        r.twist = .of(0.21 * reach * support);
+        r.lean = .of(-0.09 * sway * support);
+        r.look = .of(-0.17 * reach * support);
+        r.head = .of(-0.32 * support);
+        r.ladder_grip = weight;
+        const stow = calc.ease(weight, 0, 0.72);
+        r.weapon_opacity *= 1 - stow;
+        r.off_opacity *= 1 - stow;
+        const offset = localDelta(r.frame, r.frame.origin.subtract(g.pos));
+        var arms = climb;
+        arms.travel += 0.12;
+        for (&r.legs, leg_sides, [_]*V{ &r.hand, &r.grip }) |*leg, side, hand| {
+            const step = calc.ease(climb.rungPhase(side), spacing, 2 * spacing);
+            const clear = calc.arch(step);
+            const release = if (side > 0) calc.ease(climb.remaining, 0.67, 0.19) else calc.ease(climb.remaining, 0.37, 0.02);
+            const foot = v(side * 0.136, sole_drop + climb.rungOffset(side), ladder.grip_reach - 0.215 - 0.135 * clear);
+            var target = foot.subtract(offset).lerp(leg.ankle, release);
+            const step_over = calc.arch(release);
+            target.y += 0.19 * step_over;
+            target.z += side * 0.23 * step_over;
+            leg.pitch = std.math.lerp(leg.pitch, -0.32 * clear, weight * (1 - release));
+            leg.reach(leg.ankle.lerp(target, weight), v(side * 0.68 * weight, 0, 1));
+
+            const open = calc.arch(calc.ease(arms.rungPhase(-side), spacing, 2 * spacing));
+            const rung = @min(arms.rung(-side, 3) + (arms.travel - climb.travel), climb.remaining + arena.floor_y + ladder.first_rung + ladder.rung_thickness / 2 - spacing);
+            const grip = v(side * 0.165, rung - ladder.rung_thickness / 2, ladder.grip_reach - 0.11 * open).subtract(offset);
+            const press = v(side * 0.31, 0.75, 0.29);
+            hand.* = hand.lerp(press.lerp(grip, calc.ease(climb.remaining, 0.72, 1.09)), weight);
+        }
+    }
+
+    fn freeHand(r: *const Rig, side: f32) f32 {
+        if (side < 0) return 1 - @max(r.ladder_grip, r.support, if (r.off_weapon != null) r.off_opacity else 0);
+        const grip = @max(r.ladder_grip, if (r.weapon) |item| (if (item.isBow()) r.bow_raise else 1) * r.weapon_opacity else 0);
+        return 1 - @max(grip, if (r.flask) |flask| flask.opacity else 0);
+    }
+
     fn mainHandAxis(r: *const Rig) V {
+        if (r.ladder_grip > 0) return blendDirection(r.axis, v(1, 0, 0), r.ladder_grip);
         if (r.flask != null) return r.axis;
-        return if (r.weapon == .buckler) Shield.init(r, .right).handle else r.axis;
+        if (r.weapon == null or (hero_action.Weapon.isBow(r.weapon) and r.bow_raise == 0)) return v(0, 0, 1);
+        return if (hero_action.Weapon.isShield(r.weapon)) Shield.init(r, .right).handle else r.axis;
     }
 
     fn offHandAxis(r: *const Rig) V {
-        if (r.weapon == .bow) {
+        if (r.ladder_grip > 0) return blendDirection(r.off_axis, v(-1, 0, 0), r.ladder_grip);
+        if (r.off_weapon == null and r.support == 0) return v(0, 0, 1);
+        if (hero_action.Weapon.isBow(r.weapon)) {
             return blendDirection(Shield.init(r, .left).handle, r.bow_up, r.weapon_opacity);
         }
-        return if (r.off_weapon == .buckler) Shield.init(r, .left).handle else r.off_axis;
+        return if (hero_action.Weapon.isShield(r.off_weapon)) Shield.init(r, .left).handle else r.off_axis;
     }
 
     fn wakeUp(r: *Rig, wake: motion.Wake) void {
@@ -548,6 +655,11 @@ pub const Rig = struct {
         r.twist = .of(r.twist.radians() * (1 - u));
     }
 
+    fn plantedAnkle(target: V, height: f32, c: f32, s: f32) V {
+        const dy = height - melee.pitch_pivot_y;
+        return v(target.x, melee.pitch_pivot_y + c * dy + s * target.z, c * target.z - s * dy);
+    }
+
     fn legChain(side: f32, flex: f32, shin: f32, cross: f32) struct { hip: V, knee: V, ankle: V } {
         const thigh = motion.Motion.thigh_length;
         const shin_length = motion.Motion.shin_length;
@@ -566,6 +678,8 @@ pub const Rig = struct {
     fn resting(r: Rig) Rig {
         var rest = r;
         rest.wake_hands = null;
+        rest.ladder_grip = 0;
+        rest.spear_slide = 0;
         rest.frame = melee.bodyFrame(v(0, r.floor, 0), v(0, 0, 1), 0, 0);
         for (&rest.legs, leg_sides) |*leg, side| {
             const chain = legChain(side, 0, 0, 0);
@@ -579,8 +693,12 @@ pub const Rig = struct {
         rest.off_edge = edgeAcross(rest.off_axis);
         rest.bow_forward = rest_bow_forward;
         rest.bow_up = rest_bow_up;
+        rest.bow_raise = 0;
         rest.bow_draw = 0;
         rest.weapon_opacity = 1;
+        rest.off_opacity = 1;
+        rest.support = if (rest.weapon != null and rest.weapon.?.twoHanded()) 1 else 0;
+        if (rest.flask) |*flask| flask.opacity = 1;
         rest.shield_yaw = ready_shield_yaw;
         rest.shield_pitch = ready_shield_pitch;
         rest.bend = .{};
@@ -625,26 +743,46 @@ pub const Rig = struct {
         r.edge = s.edgeDirection();
     }
 
+    fn holdStaff(r: *Rig, g: *const sim.Game, t: f32, seat: f32) void {
+        r.axis = localDelta(r.frame, v(0, 1, 0)).normalize();
+        r.edge = edgeAcross(r.axis);
+        if (g.current.action == .roll) r.weapon_opacity *= 1 - calc.window(t, 0, 0.09, 0.84, 1);
+        if (g.current.action != .cast or g.current.weapon != .staff) {
+            r.weapon_opacity *= 1 - seat;
+            const clearance = r.point(r.grip).y - g.pos.y - staff_foot;
+            r.grip = along(r.grip, r.axis, @max(0, 0.035 - clearance));
+            return;
+        }
+        const grasp = melee.staffHold(t) * r.weapon_opacity;
+        const hands = melee.Shaft.fit(r.torso(melee.shoulderSocket(1)), r.torso(melee.shoulderSocket(-1)), r.grip, r.axis);
+        r.grip = r.grip.lerp(hands.front, grasp);
+        r.hand = r.hand.lerp(hands.rear, grasp);
+        r.support = @max(r.support, grasp);
+        r.off_axis = blendDirection(v(0, 0, 1), r.axis, grasp);
+    }
+
     fn holdBow(r: *Rig, g: *const sim.Game, seat: f32) void {
-        const raise = g.bowRaise();
+        const raise = r.bow_raise;
         const shot = g.current.action.shot();
         const t = g.actionProgress();
         const contact = if (shot) |profile| profile.weight.contact else 1;
         const drawn = if (shot) |profile| profile.pull else bow.rest_pull;
-        const pull = if (shot != null) calc.ease(t, contact * 0.15, contact * 0.92) * (1 - calc.ease(t, contact, contact + 0.085)) else 0;
+        const pull = if (shot != null) calc.ease(t, contact * 0.405, contact * 0.92) * (1 - calc.ease(t, contact, contact + 0.044)) else 0;
         const pitch_aim = v(rl.math.vector3DotProduct(g.bow_direction, r.frame.x), g.bow_direction.y, rl.math.vector3DotProduct(g.bow_direction, r.frame.z));
         r.bow_forward = blendDirection(v(0, -0.24, 1), pitch_aim, raise);
         const across = paper.basis(r.bow_forward, v(0, 1, 0), 0.96);
-        const cant = std.math.lerp(0.41, 1.10, seat) * (1 - raise);
+        const settle = if (shot != null) calc.window(t, contact, contact + 0.102, contact + 0.14, 1) else 0;
+        const cant = std.math.lerp(0.41, 1.10, seat) * (1 - raise) - 0.14 * settle;
         r.bow_up = across.y.scale(@cos(cant)).add(across.x.scale(@sin(cant)));
-        r.hand = rl.math.vector3Lerp(r.hand, bow.hand, raise);
+        r.hand = r.hand.lerp(bow.hand, raise);
+        r.hand.y += 0.069 * raise * (1 - pull) * (1 - calc.ease(t, 0, contact));
         r.bow_draw = std.math.lerp(bow.rest_pull, drawn, pull);
         const hand_pull = if (t >= contact) drawn else r.bow_draw;
-        const string_grip = r.hand.add(v(0.075, bow.shelf - 0.032, -0.04)).subtract(r.bow_forward.scale(hand_pull));
-        const follow = string_grip.add(v(0.29, 0.02, -0.17).scale(if (shot != null) calc.window(t, contact, contact + 0.08, contact + 0.09, 1) else 0));
+        const string_grip = bow.nockAt(bow.shelfAt(r.hand), r.bow_forward, hand_pull).add(v(0.041, -0.012, -0.018));
+        const follow = string_grip.add(v(0.095, 0.044, -0.246).scale(settle));
         r.grip = rl.math.vector3Lerp(r.grip, follow, raise);
         r.axis = blendDirection(r.axis, r.bow_forward, raise);
-        if (shot != null) r.nock_opacity = calc.ease(t, 0, contact * 0.52) * (if (g.holdsCharge()) @as(f32, 1) else 1 - calc.ease(t, contact - 0.03, contact));
+        if (shot != null) r.nock_opacity = calc.ease(t, contact * 0.27, contact * 0.55) * (if (g.holdsCharge()) @as(f32, 1) else 1 - calc.ease(t, contact - 0.03, contact));
     }
 
     fn aimHook(r: *Rig, g: *const sim.Game) void {
@@ -652,7 +790,8 @@ pub const Rig = struct {
         const raise = g.hookRaise();
         if (raise == 0) return;
         const left = if (g.hook) |*thrown| thrown.left else g.current.left;
-        const held = melee.inHand(hookshot.hand, left);
+        const load = g.hookLoad();
+        const held = melee.inHand(hookshot.hand.add(v(0.084 * load.pull, 0.166 * load.kick - 0.067 * load.pull, -0.215 * load.kick - 0.182 * load.pull)), left);
         const aim = if (g.hook) |*thrown| hookshot.directionTo(r.point(held), thrown.flight.tip) else g.hook_direction;
         const grip, const axis = if (left) .{ &r.hand, &r.off_axis } else .{ &r.grip, &r.axis };
         grip.* = rl.math.vector3Lerp(grip.*, held, raise);
@@ -673,19 +812,48 @@ pub const Rig = struct {
         return r.bowNock().add(r.bow_forward.scale(bow.arrow_length));
     }
 
+    pub fn shieldImpact(r: *const Rig) V {
+        const right = hero_action.Weapon.isShield(r.weapon) and !hero_action.Weapon.isShield(r.off_weapon);
+        const shield = Shield.init(r, if (right) .right else .left);
+        return r.point(along(if (right) r.grip else r.hand, shield.normal, Shield.offset + 0.05));
+    }
+
     pub fn bowGlintPoint(r: *const Rig) V {
         return r.point(r.arrowTip());
     }
 
+    pub fn spellFocus(r: *const Rig) V {
+        const grip, const axis = if (r.left_attack) .{ r.hand, r.off_axis } else .{ r.grip, r.axis };
+        return r.point(focusCrown(grip, axis, r.weapon == .staff));
+    }
+
     pub fn bladePoint(r: *const Rig, fraction: f32) V {
         if (r.left_attack) return melee.bladeAt(r.hand, r.off_axis, r.edgeReach(r.off_weapon), fraction);
-        return melee.bladeAt(r.grip, r.axis, r.edgeReach(r.weapon), fraction);
+        const point_on_axis = melee.bladeAt(along(r.grip, r.axis, r.spear_slide), r.axis, r.edgeReach(r.weapon), fraction);
+        return if (r.weapon == .poleaxe) along(point_on_axis, r.edge, melee.axe_depth * fraction) else point_on_axis;
     }
 
     fn edgeReach(r: *const Rig, item: ?hero_action.Weapon) f32 {
         return if (item) |held| melee.swipeReach(held, r.reach) else r.reach;
     }
 };
+
+pub fn stanceTilt(g: *const sim.Game) f32 {
+    return g.motion.runLean() + 0.10 * g.motion.guard - 0.19 * g.startled;
+}
+
+pub fn stanceBob(g: *const sim.Game) f32 {
+    return g.motion.bob() - 0.048 * g.motion.guard - 0.109 * g.motion.blockYield() - 0.055 * g.startled;
+}
+
+pub fn stanceShare(g: *const sim.Game, t: f32) f32 {
+    return switch (g.current.action) {
+        .roll => 1 - calc.ease(t, 0, 0.19),
+        .cast => 1 - calc.window(t, 0, 0.21, 0.80, 1),
+        .quick_shot, .charged_shot => 1 - g.bowRaise(),
+        .idle, .swing, .heavy, .hook, .parry, .drink, .stagger => 1,
+    };
+}
 
 pub fn rollPitch(t: f32) f32 {
     return std.math.degreesToRadians(RollFlip.tuck_degrees * (1 - std.math.pow(f32, 1 - @min(1, t / 0.32), 2)) + RollFlip.spin_degrees * calc.ease(t, 0.06, 0.48) + RollFlip.land_degrees * calc.ease(t, 0.37, RollFlip.end));
@@ -932,6 +1100,11 @@ pub const Arm = struct {
 
     fn posed(rig: *const Rig, hand: V, axis: V, side: f32) struct { arm: Arm, palm: V } {
         const shoulder = rig.torso(melee.shoulderSocket(side));
+        if (hero_action.Weapon.isBow(rig.weapon) and rig.bow_raise > 0 and side > 0 and rig.wake_hands == null) {
+            const draw = rig.bow_raise * calc.ease(rig.hand.subtract(hand).dotProduct(rig.bow_forward), bow.rest_pull, hero_action.charged_shot.pull);
+            const elbow_dir = pole(side).lerp(v(0.34, 0.18, -1), draw);
+            return .{ .arm = at(shoulder, melee.wristAt(shoulder, hand, axis), elbow_dir), .palm = hand };
+        }
         const hands = rig.wake_hands orelse return .{ .arm = solve(shoulder, hand, axis, side), .palm = hand };
         const plant = if (side > 0) hands.plant else 0;
         const across = rl.math.vector3CrossProduct(hands.up, hands.forward);
@@ -965,28 +1138,50 @@ fn armAndGlove(p: Paper, grip: V, axis: V, side: f32) void {
     sleeve.join(&top, &elbow, plum);
     sleeve.join(&elbow, &cuff, plum);
     sleeve.join(&cuff, &seam, 0x76627d);
-    var fingers = lower;
-    var across = arm.hinge;
-    var open: f32 = 0;
-    if (p.map.rig.wake_hands) |hands| {
-        open = hands.relax;
+    const rig = p.map.rig;
+    const free = rig.freeHand(side);
+    var fingers = blendDirection(lower, rl.math.vector3Normalize(hand.subtract(arm.wrist)), 0.36 * free);
+    var across = paper.orthogonal(arm.hinge, fingers);
+    var flat: f32 = 0;
+    if (rig.wake_hands) |hands| {
+        flat = hands.relax;
         const plant = if (side > 0) hands.plant else 0;
-        fingers = blendDirection(lower, hands.forward, plant);
-        const flat = rl.math.vector3CrossProduct(hands.up, hands.forward);
-        across = paper.orthogonal(rl.math.vector3Lerp(arm.hinge, flat, plant), fingers);
+        fingers = blendDirection(fingers, hands.forward, plant);
+        const ground = rl.math.vector3CrossProduct(hands.up, hands.forward);
+        across = paper.orthogonal(rl.math.vector3Lerp(arm.hinge, ground, plant), fingers);
     }
     const palm_up = rl.math.vector3CrossProduct(fingers, across);
-    var palm = section(4, hand, across, palm_up, 0.112, std.math.lerp(0.109, 0.052, open));
-    var knuckles = section(4, along(hand, fingers, std.math.lerp(0.069, 0.104, open)), across, palm_up, 0.092, std.math.lerp(0.087, 0.037, open));
-    if (p.map.rig.wake_hands != null) {
-        for ([_]*[4]V{ &wrist, &palm, &knuckles }) |rim| {
+    const loose = free * (1 - flat);
+    const center = hand.lerp(along(arm.wrist, fingers, melee.wrist_to_grip), loose);
+    const width = 0.098 - 0.014 * loose;
+    const depth = 0.096 - 0.006 * loose - 0.044 * flat;
+    const inside = across.scale(-side);
+    var palm = section(4, center, across, palm_up, width, depth);
+    const bend_at = along(center, fingers, 0.042 + 0.022 * flat);
+    const curl = fingers.scale(side);
+    var knuckles = section(4, bend_at, blendDirection(across, curl, 0.30 * loose), palm_up, width * 0.9, depth * 0.92);
+    const end = along(along(bend_at, fingers, 0.028 - 0.022 * loose), inside, 0.012 + 0.045 * loose);
+    var tips = section(4, end, blendDirection(across, curl, 0.88 * loose), palm_up, width * 0.64, depth * 0.76);
+    const base = along(along(center, fingers, -0.028), palm_up, 0.48 * depth);
+    const thumb = along(along(center, fingers, 0.019), palm_up, 0.89 * depth);
+    var root = section(4, base, across, palm_up, 0.039, 0.035);
+    var pad = section(4, along(thumb, inside, 0.022), across, palm_up, 0.029, 0.028);
+    const thumb_end = along(along(thumb, fingers, 0.027 - 0.006 * loose), inside, 0.043 + 0.013 * loose);
+    var tip = section(4, thumb_end, blendDirection(across, curl, 0.65 * loose), palm_up, 0.021, 0.019);
+    if (rig.wake_hands != null) {
+        for ([_]*[4]V{ &wrist, &palm, &knuckles, &tips, &root, &pad, &tip }) |rim| {
             for (rim) |*point| point.* = p.map.rested(point.*);
         }
     }
     p.join(&seam, &wrist, leather);
     p.join(&wrist, &palm, leather);
     p.join(&palm, &knuckles, leather);
-    p.quad(knuckles[0], knuckles[1], knuckles[2], knuckles[3], 0x79634e);
+    p.join(&knuckles, &tips, leather);
+    p.quad(tips[0], tips[1], tips[2], tips[3], 0x79634e);
+    p.quad(root[3], root[2], root[1], root[0], leather);
+    p.join(&root, &pad, leather);
+    p.join(&pad, &tip, leather);
+    p.quad(tip[0], tip[1], tip[2], tip[3], 0x79634e);
 }
 
 const Shield = struct {
@@ -1005,7 +1200,7 @@ const Shield = struct {
     }
 };
 
-fn buckler(p: Paper, hand: V, frame: Shield) void {
+fn buckler(p: Paper, hand: V, frame: Shield, mirror: bool) void {
     const n = frame.normal;
     const center = along(hand, n, Shield.offset);
     const back = section(12, along(center, n, -0.032), frame.right, frame.up, 0.313, 0.327);
@@ -1013,10 +1208,14 @@ fn buckler(p: Paper, hand: V, frame: Shield) void {
     const face = section(12, along(center, n, 0.011), frame.right, frame.up, 0.295, 0.308);
     p.fan(along(center, n, -0.032), &back, 0x926b48);
     p.join(&back, &rim, ink);
-    p.join(&rim, &face, 0x805c41);
-    p.fan(along(center, n, 0.031), &face, 0xbd8a57);
-    const boss = section(8, along(center, n, 0.032), frame.right, frame.up, 0.061, 0.063);
-    p.fan(along(center, n, 0.056), &boss, 0x897155);
+    p.join(&rim, &face, if (mirror) 0xd2a65d else 0x805c41);
+    if (mirror) {
+        p.fan(along(center, n, 0.047), &face, 0x9abecf);
+    } else {
+        p.fan(along(center, n, 0.031), &face, 0xbd8a57);
+        const boss = section(8, along(center, n, 0.032), frame.right, frame.up, 0.061, 0.063);
+        p.fan(along(center, n, 0.056), &boss, 0x897155);
+    }
     for ([_]f32{ -1, 1 }) |sign| {
         const end = along(hand, frame.handle, 0.118 * sign);
         p.rod(end, along(end, n, 0.096), 0.019, 0.019, 0x62513f);
@@ -1075,7 +1274,12 @@ fn longbow(p: Paper) void {
         var last = r.hand;
         for (stations[1..], stations[0 .. stations.len - 1], 1..) |station, prior, i| {
             const point = r.hand.add(r.bow_up.scale(station.span * side)).add(r.bow_forward.scale(station.sweep - 0.48 * r.bow_draw * station.span));
-            p.rod(last, point, prior.width, station.width, if (i % 2 == 0) 0xb1834f else 0xc0965e);
+            const tint: u24 = switch (r.weapon.?) {
+                .black_widow => if (i == 2) 0xa72d49 else 0x423553,
+                .flame_bow => if (i % 2 == 0) 0xe49233 else 0x9a3723,
+                else => if (i % 2 == 0) 0xb1834f else 0xc0965e,
+            };
+            p.rod(last, point, prior.width, station.width, tint);
             last = point;
         }
         p.rod(last, nock, 0.008, 0.008, 0xd6c397);
@@ -1091,6 +1295,17 @@ fn faded(figure: Paper, opacity: f32) Paper {
     return p;
 }
 
+const staff_top = 0.79;
+const staff_radius = 0.056;
+const staff_foot = 0.79;
+
+const wand_top = 0.37;
+const wand_radius = 0.029;
+
+fn focusCrown(grip: V, axis: V, staff: bool) V {
+    return along(grip, axis, if (staff) staff_top + 4.3 * staff_radius else wand_top + 4.3 * wand_radius);
+}
+
 fn handGear(p: Paper, item: hero_action.Weapon, grip: V, axis: V, offhand: bool) void {
     const r = p.map.rig;
     const wood: u24 = 0x8f603b;
@@ -1103,8 +1318,23 @@ fn handGear(p: Paper, item: hero_action.Weapon, grip: V, axis: V, offhand: bool)
             p.rod(grip.subtract(axis.scale(0.13)), base, 0.032, 0.029, wood);
             steel.rod(base, tip, 0.052, 0.004, 0xd2dbcf);
         } else blade(p),
-        .bow => longbow(p),
-        .buckler => buckler(p, grip, .init(r, if (offhand) .left else .right)),
+        .bow, .flame_bow, .black_widow => longbow(p),
+        .buckler, .mirror_shield => buckler(if (item == .mirror_shield) steel else p, grip, .init(r, if (offhand) .left else .right), item == .mirror_shield),
+        .moth_lantern => {
+            const top = along(grip, axis, 0.15);
+            const base = along(grip, axis, 0.43);
+            steel.rod(along(grip, axis, -0.08), top, 0.028, 0.031, 0x88704f);
+            steel.rod(top, along(top, axis, 0.06), 0.06, 0.145, 0x855933);
+            p.rod(along(top, axis, 0.06), base, 0.106, 0.125, 0x84d2cd);
+            steel.rod(base, along(base, axis, 0.11), 0.15, 0.026, 0xb27a3e);
+            const cross = paper.orthogonal(v(1, 0, 0), axis);
+            for ([_]V{ cross, axis.crossProduct(cross) }) |dir| {
+                for ([_]f32{ -1, 1 }) |sign| {
+                    const side = dir.scale(0.116 * sign);
+                    steel.rod(along(top, axis, 0.055).add(side), base.add(side), 0.016, 0.016, 0x765137);
+                }
+            }
+        },
         .mace => {
             p.rod(grip.subtract(axis.scale(0.16)), grip.add(axis.scale(0.58)), 0.036, 0.028, wood);
             steel.rod(grip.add(axis.scale(0.40)), grip.add(axis.scale(0.50)), 0.049, 0.115, 0x7b8c90);
@@ -1112,10 +1342,10 @@ fn handGear(p: Paper, item: hero_action.Weapon, grip: V, axis: V, offhand: bool)
         },
         .poleaxe => {
             p.rod(grip.subtract(axis.scale(0.50)), grip.add(axis.scale(1.25)), 0.039, 0.027, wood);
-            const side = paper.basis(axis, v(0, 1, 0), 0.95).y;
+            const side = r.edge;
             const front = grip.add(axis.scale(melee.poleaxe_head_end));
             const heel = grip.add(axis.scale(0.91));
-            const edge = front.add(side.scale(0.33));
+            const edge = front.add(side.scale(melee.axe_depth));
             const toe = heel.add(side.scale(0.27));
             const ridge = heel.add(axis.scale(0.15)).add(side.scale(0.13));
             steel.tri(front, heel, ridge, 0x839691);
@@ -1134,16 +1364,20 @@ fn handGear(p: Paper, item: hero_action.Weapon, grip: V, axis: V, offhand: bool)
         },
         .wand, .staff => {
             const staff = item == .staff;
-            const top = grip.add(axis.scale(if (staff) 0.96 else 0.37));
-            const foot = grip.subtract(axis.scale(if (staff) 0.49 else 0.07));
-            const radius: f32 = if (staff) 0.056 else 0.029;
+            const top = grip.add(axis.scale(if (staff) staff_top else wand_top));
+            const foot = grip.subtract(axis.scale(if (staff) staff_foot else 0.07));
+            const radius: f32 = if (staff) staff_radius else wand_radius;
             p.rod(foot, top, radius, radius * 0.65, wood);
             const crown = top.add(axis.scale(2.3 * radius));
             p.rod(top, crown, radius * 0.55, radius * 1.35, 0xcd9254);
-            p.rod(crown, crown.add(axis.scale(2 * radius)), radius * 1.35, 0.003, 0xf9c377);
+            p.rod(crown, focusCrown(grip, axis, staff), radius * 1.35, 0.003, 0xf9c377);
         },
-        .hookshot => {
+        .hookshot, .barbed_hookshot => {
             hookshot.launcher(p, steel, grip, axis);
+            if (item == .barbed_hookshot) {
+                const barrel = hookshot.muzzle(grip, axis);
+                steel.rod(along(barrel, axis, -0.11), barrel, 0.097, 0.087, 0xa43b38);
+            }
             var loaded = steel;
             loaded.alpha = calc.fadeByte(p.alpha, r.hook_opacity);
             loaded.shadow_opacity = calc.fromByte(loaded.alpha);
@@ -1247,7 +1481,7 @@ fn emit(figure: Paper) void {
     head(upper);
     hat(upper.painted(.hat), lavender);
     if (figure.map.rig.lantern) beltLantern(p);
-    if (rig.weapon) |weapon| handGear(faded(p, rig.weapon_opacity), weapon, grip, main_axis, false);
+    if (rig.weapon) |weapon| handGear(faded(p, rig.weapon_opacity), weapon, along(grip, main_axis, rig.spear_slide), main_axis, false);
     if (rig.off_weapon) |weapon| handGear(faded(p, rig.off_opacity), weapon, hand, off_axis, true);
     if (rig.flask) |flask| {
         p = faded(p, flask.opacity);
@@ -1281,8 +1515,8 @@ test "the wake-up lifts the hero from the ground and settles the head shake back
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
-    const actors = @import("art.zig").Actors;
-    const idle = actors.init(&g, area).rig;
+    defer g.deinit();
+    const idle = @import("figure_pose.zig").heroRig(&g, area);
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     var yaw_min: f32 = 0;
@@ -1294,7 +1528,7 @@ test "the wake-up lifts the hero from the ground and settles the head shake back
     for (0..sim_time.ticksOf(motion.Wake.rise_time) + 1) |sample| {
         const age = @as(f32, @floatFromInt(sample)) * sim_time.tick;
         g.script.wake = .{ .elapsed = age, .rise = age };
-        const rig = actors.init(&g, area).rig;
+        const rig = @import("figure_pose.zig").heroRig(&g, area);
         if (sample == 0) {
             try std.testing.expect(@abs(rig.frame.y.y) < 0.1);
             try std.testing.expect(rig.point(v(0, head_pivot_y, 0)).y < 0.4);
@@ -1354,7 +1588,7 @@ test "the wake-up lifts the hero from the ground and settles the head shake back
     try std.testing.expect(planted != null and supported != null);
     try std.testing.expect(shoulder_at_release - shoulder_at_plant.? > 0.22);
     try std.testing.expect(yaw_min < -0.15 and yaw_max > 0.15);
-    const standing = actors.init(&g, area).rig;
+    const standing = @import("figure_pose.zig").heroRig(&g, area);
     try std.testing.expectEqual(idle.frame, standing.frame);
     try std.testing.expectEqual(idle.legs, standing.legs);
     try std.testing.expectEqual(idle.grip, standing.grip);
@@ -1366,12 +1600,14 @@ test "raising a flask or the guard eases the head from its current pose" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     g.motion.look_up = 0.5;
     const raised = Rig.init(&g, 0, 0, melee.carry, area).head.radians();
     g.start(.drink);
     g.drinking = .life;
     try std.testing.expectApproxEqAbs(raised, Rig.init(&g, 0, 0, melee.carry, area).head.radians(), 0.001);
 
+    g.deinit();
     g = sim.Game.fresh(area);
     const lean = 0.5;
     const running = Rig.init(&g, lean, 0, melee.carry, area).head.radians();
@@ -1385,9 +1621,9 @@ test "a drink holds the flask to the lips through every gulp and moves without s
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
+    defer g.deinit();
     g.clearFoes();
-    const actors = @import("art.zig").Actors;
-    const idle = actors.init(&g, area).rig;
+    const idle = @import("figure_pose.zig").heroRig(&g, area);
     g.start(.drink);
     g.drinking = .life;
     const ticks = sim_time.ticksOf(hero_action.drink_time);
@@ -1396,7 +1632,7 @@ test "a drink holds the flask to the lips through every gulp and moves without s
     for (0..ticks + 1) |i| {
         const t = calc.number(i) / calc.number(ticks);
         g.current.timer = g.current.duration * (1 - t);
-        const r = actors.init(&g, area).rig;
+        const r = @import("figure_pose.zig").heroRig(&g, area);
         const arm = Arm.solve(r.torso(melee.shoulderSocket(1)), r.grip, r.axis, 1);
         try std.testing.expectApproxEqAbs(melee.forearm_length, rl.math.vector3Distance(arm.elbow, arm.wrist), 0.001);
         for (r.legs) |leg| try std.testing.expectApproxEqAbs(motion.Motion.shin_length, rl.math.vector3Distance(leg.knee, leg.ankle), 0.001);
@@ -1410,7 +1646,7 @@ test "a drink holds the flask to the lips through every gulp and moves without s
         }
     }
     try std.testing.expect(highest > idle.grip.y + 0.6);
-    const settled = actors.init(&g, area).rig;
+    const settled = @import("figure_pose.zig").heroRig(&g, area);
     try std.testing.expect(settled.flask.?.opacity == 0 and settled.weapon_opacity == idle.weapon_opacity);
     try std.testing.expect(rl.math.vector3Distance(settled.grip, idle.grip) < 0.001);
     try std.testing.expectApproxEqAbs(idle.head.radians(), settled.head.radians(), 0.001);
@@ -1421,12 +1657,13 @@ test "the bow clears the ground from standing to seated at a crystal" {
     defer area.destroy();
     const forward = v(0, 0, 1);
     var g = sim.Game.with(.{ .pos = calc.zero, .face = forward, .loadout = progression.Loadout{ .right_slot = 1 } }, area);
+    defer g.deinit();
     g.resting = .{ .crystal = 0, .from = calc.zero, .seat = calc.zero, .face_from = forward, .face_to = forward };
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     for (0..9) |sample| {
         g.resting.?.age = @as(f32, @floatFromInt(sample)) / 8 * rest_model.sit_time;
-        const rig = @import("art.zig").Actors.init(&g, area).rig;
+        const rig = @import("figure_pose.zig").heroRig(&g, area);
         dress(&rig, false, &mesh);
         for (mesh.vertices.items) |vertex| try std.testing.expect(vertex.p.y >= -0.003);
     }
@@ -1435,18 +1672,18 @@ test "the bow clears the ground from standing to seated at a crystal" {
 test "texture rides with the hero's legs, arms, cape and sword instead of sliding over them" {
     const area = try arena.testArena();
     defer area.destroy();
-    const art = @import("art.zig");
     var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
+    defer g.deinit();
     g.clearFoes();
     var still = paper.Mesh{};
     defer still.deinit();
     var moving = paper.Mesh{};
     defer moving.deinit();
-    dress(&art.Actors.init(&g, area).rig, false, &still);
+    dress(&@import("figure_pose.zig").heroRig(&g, area), false, &still);
     for (0..40) |_| g.update(.{ .move = v(1, 0, 0.4), .aim = v(0, 0, 1) }, area);
     g.update(.{ .attack = true, .aim = v(0, 0, 1) }, area);
     for (0..12) |_| g.update(.{ .move = v(1, 0, 0.4) }, area);
-    const pose = art.Actors.init(&g, area).rig;
+    const pose = @import("figure_pose.zig").heroRig(&g, area);
     dress(&pose, false, &moving);
     try paper.expectPaintedOn(still.vertices.items, moving.vertices.items);
     dress(&pose, false, &still);
@@ -1457,6 +1694,7 @@ test "hip lantern stays suspended at fixed length as the hero moves and guards" 
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     for (0..36) |_| g.update(.{ .guard = true, .move = v(1, 0, 0) }, area);
     const r = Rig.init(&g, 0.19, 0.03, .{ .yaw = 0.4, .pitch = 0.6, .reach = 1 }, area);
     const pin = r.point(r.torso(Rig.hook));
@@ -1471,6 +1709,7 @@ test "sidestep pushes off the trailing boot, clears the ground and lands on the 
     defer area.destroy();
     for ([_]f32{ -1, 1 }) |dir| for ([_]f32{ motion.guard_speed, motion.walk_speed, motion.sprint_speed }) |speed| {
         var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
+        defer g.deinit();
         const guard = speed == motion.guard_speed;
         const delta = v(dir * speed * sim_time.tick, 0, 0);
         const ticks = sim_time.ticksOf(1);
@@ -1524,13 +1763,13 @@ test "sidestep pushes off the trailing boot, clears the ground and lands on the 
 test "directional gait keeps both leg segments rigid and the carried sword above ground" {
     const area = try arena.testArena();
     defer area.destroy();
-    const art = @import("art.zig");
     for ([_]V{ v(0, 0, 0.46), v(0, 0, 1), v(0, 0, -1), v(1, 0, 0), v(-0.7, 0, 0.7) }) |move| {
         var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
+        defer g.deinit();
         g.clearFoes();
         for (0..120) |_| {
             g.update(.{ .move = move, .aim = v(0, 0, 1) }, area);
-            const r = art.Actors.init(&g, area).rig;
+            const r = @import("figure_pose.zig").heroRig(&g, area);
             for (r.legs) |leg| {
                 try std.testing.expectApproxEqAbs(motion.Motion.thigh_length, rl.math.vector3Distance(leg.hip, leg.knee), 0.0001);
                 try std.testing.expectApproxEqAbs(motion.Motion.shin_length, rl.math.vector3Distance(leg.knee, leg.ankle), 0.0001);
@@ -1543,12 +1782,12 @@ test "directional gait keeps both leg segments rigid and the carried sword above
 test "sitting cross-legged keeps bones rigid, crosses the shins and keeps boots, knees, blade and buckler off the ground" {
     const area = try arena.testArena();
     defer area.destroy();
-    const art = @import("art.zig");
     const forward = v(0, 0, 1);
     var g = sim.Game.with(.{ .pos = calc.zero, .face = forward, .resting = rest_model.Rest{ .crystal = 0, .from = calc.zero, .seat = calc.zero, .face_from = forward, .face_to = forward } }, area);
+    defer g.deinit();
     for (0..21) |i| {
         g.resting.?.age = @as(f32, @floatFromInt(i)) / 20 * rest_model.sit_time;
-        const r = art.Actors.init(&g, area).rig;
+        const r = @import("figure_pose.zig").heroRig(&g, area);
         for (r.legs) |leg| {
             try std.testing.expectApproxEqAbs(motion.Motion.thigh_length, rl.math.vector3Distance(leg.hip, leg.knee), 0.0001);
             try std.testing.expectApproxEqAbs(motion.Motion.shin_length, rl.math.vector3Distance(leg.knee, leg.ankle), 0.0001);
@@ -1565,7 +1804,7 @@ test "sitting cross-legged keeps bones rigid, crosses the shins and keeps boots,
         }
         for (0..25) |j| try std.testing.expect(!inBuckler(shield, center, r.bladePoint(@as(f32, @floatFromInt(j)) / 24)));
     }
-    const r = art.Actors.init(&g, area).rig;
+    const r = @import("figure_pose.zig").heroRig(&g, area);
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     dress(&r, false, &mesh);
@@ -1595,8 +1834,8 @@ fn inBuckler(shield: Shield, center: V, p: V) bool {
 test "guard and parry extend the buckler in either hand" {
     const area = try arena.testArena();
     defer area.destroy();
-    const art = @import("art.zig");
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     for ([_]hero_action.Action{ .idle, .parry }) |action| {
         g.current.action = action;
         g.current.duration = 1;
@@ -1604,12 +1843,12 @@ test "guard and parry extend the buckler in either hand" {
         g.motion.guard = if (action == .idle) 1 else 0;
 
         g.restoreCharacter(.{});
-        const left = art.Actors.init(&g, area).rig;
+        const left = @import("figure_pose.zig").heroRig(&g, area);
         const left_shield = Shield.init(&left, .left);
         const left_center = along(left.hand, left_shield.normal, Shield.offset);
 
         g.restoreCharacter(.{ .loadout = .{ .right = .{ .buckler, .bow }, .left = .{ .sword, .wand } } });
-        const right = art.Actors.init(&g, area).rig;
+        const right = @import("figure_pose.zig").heroRig(&g, area);
         const right_shield = Shield.init(&right, .right);
         const right_center = along(right.grip, right_shield.normal, Shield.offset);
 
@@ -1619,24 +1858,137 @@ test "guard and parry extend the buckler in either hand" {
     }
 }
 
+test "empty hands hang evenly and swing opposite each other" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const pose = @import("figure_pose.zig");
+    var g = sim.Game.with(.{ .loadout = progression.Loadout{ .right = @splat(.empty), .left = @splat(.empty) } }, area);
+    defer g.deinit();
+    const idle = pose.heroRig(&g, area);
+    try std.testing.expect(idle.grip.y < 0.66 and idle.grip.x > 0.4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), rl.math.vector3Distance(idle.hand, melee.inHand(idle.grip, true)), 0.001);
+    for ([_]f32{ motion.walk_speed, motion.sprint_speed }) |speed| {
+        for (0..24) |i| {
+            g.motion = .{ .moving = 1, .speed = speed, .gait = @as(f32, @floatFromInt(i)) / 24 };
+            const r = pose.heroRig(&g, area);
+            const swing = g.motion.armSwing();
+            if (@abs(swing) > 0.5) try std.testing.expect((r.grip.z - r.hand.z) * swing > 0.08);
+            for ([_]f32{ 1, -1 }, [_]V{ r.grip, r.hand }, [_]V{ r.mainHandAxis(), r.offHandAxis() }) |side, hand, axis| {
+                const arm = Arm.posed(&r, hand, axis, side).arm;
+                try std.testing.expectApproxEqAbs(melee.forearm_length, rl.math.vector3Distance(arm.elbow, arm.wrist), 0.001);
+            }
+        }
+    }
+}
+
+test "the hero's trunk carries a guard or a sprint into every action and out of a swing" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const pose = @import("figure_pose.zig");
+    const trunk = struct {
+        fn of(g: *const sim.Game, a: *arena.Arena) [5]V {
+            const r = pose.heroRig(g, a);
+            return .{ r.frame.origin, r.frame.y, r.frame.vector(r.chest(v(0, 1, 0)).subtract(r.chest(calc.zero))), r.frame.vector(r.chest(v(1, 0, 0)).subtract(r.chest(calc.zero))), r.frame.point(r.torso(r.headLocal(v(0, 0.3, 0.3)))) };
+        }
+        fn expectNear(a: [5]V, b: [5]V, limit: f32) !void {
+            for (a, b) |from, to| if (from.distance(to) > limit) {
+                std.debug.print("trunk moved {d:.4}\n", .{from.distance(to)});
+                return error.TrunkSnaps;
+            };
+        }
+    };
+    const guarding = motion.Motion{ .guard = 1 };
+    const sprinting = motion.Motion{ .moving = 1, .speed = motion.sprint_speed, .gait = 0.2 };
+    const strafing = motion.Motion{ .moving = 1, .speed = motion.walk_speed, .gait = 0.2, .forward = 0, .lateral = 1 };
+    var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
+    defer g.deinit();
+    g.clearFoes();
+    for ([_]motion.Motion{ guarding, sprinting, strafing }) |moving| {
+        g.motion = moving;
+        g.current = .{};
+        const before = trunk.of(&g, area);
+        for (std.enums.values(hero_action.Action)) |action| {
+            if (action == .idle) continue;
+            errdefer std.debug.print("starting {s} at guard {d} speed {d}\n", .{ @tagName(action), moving.guard, moving.speed });
+            g.current = .{ .action = action, .duration = 1, .timer = 1 };
+            try trunk.expectNear(before, trunk.of(&g, area), 0.001);
+        }
+        g.current = .{};
+        var last = before;
+        for (0..sim_time.ticksOf(hero_action.chain_window)) |i| {
+            g.current.chain = @as(f32, @floatFromInt(i)) * sim_time.tick;
+            const next = trunk.of(&g, area);
+            errdefer std.debug.print("returning at {d:.3}\n", .{g.current.chain});
+            try trunk.expectNear(last, next, 0.05);
+            last = next;
+        }
+    }
+}
+
+test "the bow leaves the string hand free until the draw" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const pose = @import("figure_pose.zig");
+    var g = sim.Game.with(.{ .loadout = progression.Loadout{ .right = .{ .bow, .empty }, .left = @splat(.empty) } }, area);
+    defer g.deinit();
+    const lowered = pose.heroRig(&g, area);
+    try std.testing.expect(lowered.grip.y < 0.66 and lowered.freeHand(1) == 1 and lowered.freeHand(-1) == 0);
+    g.current = .{ .weapon = .bow, .action = .charged_shot, .duration = 1 };
+    g.current.timer = 1 - g.current.action.shot().?.weight.contact;
+    const drawn = pose.heroRig(&g, area);
+    try std.testing.expect(drawn.freeHand(1) == 0 and drawn.freeHand(-1) == 0);
+    g.current.timer = 0;
+    const settled = pose.heroRig(&g, area);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), rl.math.vector3Distance(lowered.grip, settled.grip), 0.001);
+}
+
+test "spear and poleaxe use two hands while an upright staff leaves one hand free throughout a stride" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]hero_action.Weapon{ .spear, .poleaxe, .staff }) |weapon| {
+        var g = sim.Game.with(.{ .loadout = progression.Loadout{ .right = .{ weapon, .empty }, .left = @splat(.empty) } }, area);
+        defer g.deinit();
+        for ([_]f32{ 0, motion.walk_speed, motion.sprint_speed }) |speed| {
+            for (0..16) |i| {
+                g.motion = .{ .moving = if (speed > 0) 1 else 0, .speed = speed, .gait = @as(f32, @floatFromInt(i)) / 16 };
+                const r = @import("figure_pose.zig").heroRig(&g, area);
+                if (weapon == .staff) {
+                    try std.testing.expect(r.frame.vector(r.axis).y > 0.9999);
+                    try std.testing.expect(r.grip.x > 0.47 and r.hand.x < -0.32);
+                    try std.testing.expect(r.freeHand(-1) > 0.999);
+                    try std.testing.expect(r.point(r.grip).y - staff_foot >= g.pos.y);
+                    continue;
+                }
+                if (weapon == .spear) {
+                    try std.testing.expect(r.hand.x < -0.21 and r.axis.z > 0.93);
+                } else try std.testing.expect(r.hand.z > 0.23 and r.hand.x < 0);
+                try std.testing.expectApproxEqAbs(@as(f32, 0), r.freeHand(-1), 0.001);
+                const offset = r.grip.subtract(r.hand);
+                try std.testing.expect(rl.math.vector3Length(rl.math.vector3CrossProduct(offset, r.axis)) < 0.001);
+            }
+        }
+    }
+}
+
 test "a sole left weapon is drawn and used in its owning hand" {
     const area = try arena.testArena();
     defer area.destroy();
-    const actors = @import("art.zig").Actors;
     var g = sim.Game.with(.{ .loadout = progression.Loadout{ .right = @splat(.empty), .left = .{ .sword, .buckler } } }, area);
+    defer g.deinit();
     g.clearFoes();
-    const idle = actors.init(&g, area).rig;
+    const idle = @import("figure_pose.zig").heroRig(&g, area);
     try std.testing.expectEqual(@as(?hero_action.Weapon, null), idle.weapon);
     try std.testing.expectEqual(@as(?hero_action.Weapon, .sword), idle.off_weapon);
 
     g.update(.{ .attack = true }, area);
-    const swinging = actors.init(&g, area).rig;
+    const swinging = @import("figure_pose.zig").heroRig(&g, area);
     try std.testing.expect(g.current.action == .swing and swinging.left_attack);
     try std.testing.expectEqual(@as(?hero_action.Weapon, .sword), swinging.off_weapon);
 
+    g.deinit();
     g = sim.Game.with(.{ .loadout = progression.Loadout{ .right = @splat(.empty), .left = .{ .buckler, .sword } } }, area);
     for (0..24) |_| g.update(.{ .guard = true }, area);
-    const guarding = actors.init(&g, area).rig;
+    const guarding = @import("figure_pose.zig").heroRig(&g, area);
     try std.testing.expectEqual(@as(?hero_action.Weapon, null), guarding.weapon);
     try std.testing.expectEqual(@as(?hero_action.Weapon, .buckler), guarding.off_weapon);
     try std.testing.expect(guarding.hand.z > guarding.grip.z);
@@ -1645,8 +1997,8 @@ test "a sole left weapon is drawn and used in its owning hand" {
 test "left sword swings mirror the shoulder rotation and preserve arm lengths" {
     const area = try arena.testArena();
     defer area.destroy();
-    const art = @import("art.zig");
     var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1), .current = sim.CurrentAction{ .duration = 1 } }, area);
+    defer g.deinit();
     const samples = [_]struct { action: hero_action.Action, cut: melee.Cut, progress: f32 }{
         .{ .action = .swing, .cut = .fore, .progress = 0.45 },
         .{ .action = .swing, .cut = .back, .progress = 0.63 },
@@ -1658,11 +2010,11 @@ test "left sword swings mirror the shoulder rotation and preserve arm lengths" {
         g.current.timer = 1 - sample.progress;
         g.restoreCharacter(.{});
         g.current.left = false;
-        const right = art.Actors.init(&g, area).rig;
+        const right = @import("figure_pose.zig").heroRig(&g, area);
 
         g.restoreCharacter(.{ .loadout = .{ .right = .{ .buckler, .bow }, .left = .{ .sword, .wand } } });
         g.current.left = true;
-        const left = art.Actors.init(&g, area).rig;
+        const left = @import("figure_pose.zig").heroRig(&g, area);
         const shoulder = left.torso(melee.shoulderSocket(-1));
         const mirrored_shoulder = melee.inHand(right.torso(melee.shoulderSocket(1)), true);
         try std.testing.expect(rl.math.vector3Distance(shoulder, mirrored_shoulder) < 1e-5);
@@ -1675,20 +2027,20 @@ test "left sword swings mirror the shoulder rotation and preserve arm lengths" {
 test "off-hand sword geometry follows contact and its steel keeps the rest layout" {
     const area = try arena.testArena();
     defer area.destroy();
-    const art = @import("art.zig");
     var g = sim.Game.with(.{
         .loadout = progression.Loadout{ .right = .{ .buckler, .bow }, .left = .{ .sword, .wand } },
         .current = sim.CurrentAction{ .duration = 1 },
     }, area);
+    defer g.deinit();
     var idle_mesh = paper.Mesh{};
     defer idle_mesh.deinit();
-    const idle = art.Actors.init(&g, area).rig;
+    const idle = @import("figure_pose.zig").heroRig(&g, area);
     dress(&idle, false, &idle_mesh);
 
     g.current.action = .heavy;
     g.current.left = true;
     g.current.timer = 0.42;
-    const active = art.Actors.init(&g, area).rig;
+    const active = @import("figure_pose.zig").heroRig(&g, area);
     var active_mesh = paper.Mesh{};
     defer active_mesh.deinit();
     dress(&active, false, &active_mesh);
@@ -1717,13 +2069,25 @@ test "arms keep their bone lengths and the blade clears the floor and buckler du
     const area = try arena.testArena();
     defer area.destroy();
     const art = @import("art.zig");
-    for ([_]hero_action.Action{ .idle, .swing, .heavy, .roll }) |action| {
-        var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1), .current = sim.CurrentAction{ .action = action, .duration = 1 } }, area);
+    const Sample = struct { action: hero_action.Action, follow: ?melee.Cut = null };
+    for ([_]Sample{
+        .{ .action = .idle },                   .{ .action = .swing },                  .{ .action = .heavy },                  .{ .action = .roll },
+        .{ .action = .heavy, .follow = .back }, .{ .action = .heavy, .follow = .fore }, .{ .action = .swing, .follow = .back }, .{ .action = .swing, .follow = .fore },
+        .{ .action = .idle, .follow = .back },  .{ .action = .idle, .follow = .fore },
+    }) |sample| {
+        const action = sample.action;
+        var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1), .current = sim.CurrentAction{ .action = action, .duration = 1, .cut = sample.follow orelse .fore } }, area);
+        defer g.deinit();
+        if (sample.follow != null and action.strike() != null) g.current.strike_link = 1;
         for (0..101) |i| {
             const t = @as(f32, @floatFromInt(i)) / 100;
             g.current.timer = 1 - t;
-            g.motion.guard = if (action == .idle) t else 0;
-            const actors = art.Actors.init(&g, area);
+            if (action == .idle) {
+                if (sample.follow != null) g.current.chain = hero_action.chain_window * (1 - t) else g.motion.guard = t;
+            }
+            errdefer std.debug.print("pose sample {any}\n", .{sample});
+            var actors = art.Actors.init(&g, area);
+            defer actors.deinit();
             const rig = &actors.rig;
             const shield = Shield.init(rig, .left);
             for ([_]f32{ 1, -1 }, [_]V{ rig.grip, rig.hand }, [_]V{ rig.axis, shield.handle }) |side, hand, axis| {
@@ -1752,23 +2116,306 @@ test "arms keep their bone lengths and the blade clears the floor and buckler du
     }
 }
 
+test "ladder ascent and descent keep a boot and a glove on the rungs and step across the lip" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    try @import("game_fixture.zig").onTerrainMap(area);
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    g.clearFoes();
+    const l = area.groundMap().ladders.constSlice()[0];
+    const ladder = arena.terrain.Ladder;
+    g.pos = l.endpoint(.foot);
+    g.face = v(l.dx, 0, l.dz);
+    const first = arena.floor_y + l.low + ladder.first_rung;
+    for ([_]bool{ true, false }) |up| {
+        g.update(.{ .interact = true }, area);
+        try std.testing.expect(g.climb != null);
+        var previous = g.figurePosition();
+        var plants = [_]usize{ 0, 0 };
+        var grips = [_]usize{ 0, 0 };
+        for (0..sim_time.ticksOf((l.high - l.low) / arena.terrain.climb_speed) + 2) |_| {
+            if (g.climb == null) break;
+            g.update(.{ .move = v(0, 0, if (up) -1 else 1) }, area);
+            const rig = @import("figure_pose.zig").heroRig(&g, area);
+            errdefer std.debug.print("ladder up={} feet={any} figure={any} previous={any}\n", .{ up, g.pos, g.figurePosition(), previous });
+            try std.testing.expect(g.figurePosition().distance(previous) < 0.05);
+            previous = g.figurePosition();
+            const climb = arena.Climb.pose(g.climb, area);
+            if (climb.travel < 0.36 or climb.remaining < 1.11) continue;
+            try std.testing.expect(rig.weapon_opacity == 0 and rig.off_opacity == 0);
+            const frame = melee.bodyFrame(g.pos, g.face, 0, 0);
+            for (rig.legs, [_]V{ rig.hand, rig.grip }, leg_sides, 0..) |leg, hand, side, i| {
+                try std.testing.expectApproxEqAbs(motion.Motion.thigh_length, leg.hip.distance(leg.knee), 0.001);
+                try std.testing.expectApproxEqAbs(motion.Motion.shin_length, leg.knee.distance(leg.ankle), 0.001);
+                if (climb.rungPhase(side) <= ladder.rung_spacing) {
+                    const at = rig.point(leg.ankle);
+                    const rung = (at.y - sole_drop - ladder.rung_thickness / 2 - first) / ladder.rung_spacing;
+                    try std.testing.expectApproxEqAbs(@round(rung), rung, 0.01);
+                    plants[i] += 1;
+                }
+                var arms = climb;
+                arms.travel += 0.12;
+                if (arms.rungPhase(-side) <= ladder.rung_spacing) {
+                    const at = rig.point(hand);
+                    const rung = (at.y - first) / ladder.rung_spacing;
+                    try std.testing.expectApproxEqAbs(@round(rung), rung, 0.01);
+                    try std.testing.expectApproxEqAbs(ladder.grip_reach, at.subtract(g.pos).dotProduct(frame.z), 0.004);
+                    grips[i] += 1;
+                }
+            }
+        }
+        try std.testing.expect(g.climb == null);
+        for (plants, grips) |feet, hands| try std.testing.expect(feet > 15 and hands > 15);
+        try std.testing.expectEqual(l.endpoint(if (up) .top else .foot), g.pos);
+    }
+}
+
+test "spear feeds through the guide hand without a wrist reversal at the shoulder" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]hero_action.Action{ .swing, .heavy }) |action| {
+        var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right = .{ .spear, .empty } } }, area);
+        defer g.deinit();
+        g.clearFoes();
+        const pose = @import("figure_pose.zig");
+        var last = pose.heroRig(&g, area);
+        const weight = hero_action.strikeWeight(.spear, action).?;
+        var feed: f32 = 0;
+        g.start(action);
+        var walking = false;
+        while (g.current.action == action) {
+            @import("game_attack.zig").advanceAction(&g, .{}, &walking, area);
+            const r = pose.heroRig(&g, area);
+            const u = g.actionProgress();
+            errdefer std.debug.print("{s} at {d:.3}\n", .{ @tagName(action), u });
+            try std.testing.expect(r.grip.distance(last.grip) < 0.11);
+            try std.testing.expect(r.hand.distance(last.hand) < 0.11);
+            try std.testing.expect(r.grip.distance(r.hand) > 0.21);
+            if (u >= weight.contact - 0.17 and u < weight.contact + 0.16) {
+                const tip = r.point(r.bladePoint(1));
+                try std.testing.expect(@abs(tip.y - 1.02) < 0.115 and @abs(tip.x) < 0.12);
+                feed = @max(feed, r.spear_slide);
+            }
+            last = r;
+        }
+        try std.testing.expect(feed > 0.09);
+    }
+}
+
+test "bow string clears the fingers while the bow arm stays up" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right = .{ .bow, .empty } } }, area);
+    defer g.deinit();
+    g.bow_direction = g.face;
+    const pose = @import("figure_pose.zig");
+    for ([_]hero_action.Action{ .quick_shot, .charged_shot }) |action| {
+        const contact = action.shot().?.weight.contact;
+        g.current = .{ .weapon = .bow, .action = action, .duration = 1, .timer = 1 - contact };
+        const drawn = pose.heroRig(&g, area);
+        try std.testing.expect(drawn.grip.distance(drawn.bowNock()) < 0.061);
+        g.current.timer -= 0.098;
+        const loose = pose.heroRig(&g, area);
+        try std.testing.expect(loose.grip.z < drawn.grip.z - 0.15);
+        try std.testing.expect(loose.hand.distance(drawn.hand) < 0.01);
+        try std.testing.expectApproxEqAbs(bow.rest_pull, loose.bow_draw, 0.001);
+        try std.testing.expect(loose.nock_opacity == 0);
+    }
+}
+
+test "spear lunge plants the front boot and takes no step into a wall" {
+    for ([_]bool{ false, true }) |blocked| {
+        var map = @import("world.zig").World{};
+        defer map.deinit();
+        if (blocked) _ = try map.add(.{ .kind = .wall, .x = 0, .z = arena.actor_radius + 0.105, .shape = .{ .w = 3, .d = 0.2, .top = 2 } });
+        const area = try @import("game_fixture.zig").loadedArena(&map);
+        defer area.destroy();
+        var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right = .{ .spear, .empty } } }, area);
+        defer g.deinit();
+        const weight = hero_action.strikeWeight(.spear, .heavy).?;
+        g.start(.heavy);
+        var peak: f32 = 0;
+        var planted: ?f32 = null;
+        for (0..sim_time.ticksOf(weight.time * 0.75)) |_| {
+            var walking = false;
+            @import("game_attack.zig").advanceAction(&g, .{}, &walking, area);
+            const rig = @import("figure_pose.zig").heroRig(&g, area);
+            const foot = rig.point(rig.legs[1].ankle);
+            const rear = rig.point(rig.legs[0].ankle);
+            const phase = melee.advanceFraction(g.actionProgress(), weight.contact);
+            if (!blocked and phase > 0 and phase < 1) {
+                const support = if (phase < 0.5) rear else foot;
+                errdefer std.debug.print("step {d} support {any}\n", .{ phase, support });
+                try std.testing.expectApproxEqAbs(g.pos.y + sole_drop, support.y, 0.005);
+                try std.testing.expectApproxEqAbs(if (phase < 0.5) -ankle_fore else weight.advance + ankle_fore, support.z, 0.005);
+            }
+            peak = @max(peak, foot.y - g.pos.y - sole_drop);
+            if (!blocked and phase > 0.50) {
+                if (planted) |z| try std.testing.expectApproxEqAbs(z, foot.z, 0.005);
+                planted = foot.z;
+            }
+        }
+        if (blocked) {
+            try std.testing.expect(g.current.step_distance < 0.02 and peak < 0.04);
+        } else {
+            try std.testing.expectApproxEqAbs(weight.advance, g.current.step_distance, 0.001);
+            try std.testing.expect(planted != null and peak > 0.08);
+        }
+    }
+}
+
+test "a turn at full draw pivots around one fixed boot" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right = .{ .bow, .empty } } }, area);
+    defer g.deinit();
+    g.current = .{ .weapon = .bow, .action = .charged_shot, .duration = 1, .timer = 1 - hero_action.charged_shot.weight.contact };
+    const pose = @import("figure_pose.zig");
+    var previous = pose.heroRig(&g, area);
+    var lifted = [_]bool{ false, false };
+    for (1..121) |i| {
+        const before = g.face;
+        g.face = calc.heading(calc.number(i) * std.math.tau / 120, 0);
+        g.bow_direction = g.face;
+        g.motion.step(calc.zero, g.face, before, .{ .pivot = true }, 0, calc.number(i) * sim_time.tick, sim_time.tick);
+        const rig = pose.heroRig(&g, area);
+        var fixed = false;
+        for (rig.legs, previous.legs, 0..) |leg, last, k| {
+            const foot = rig.point(leg.ankle);
+            if (foot.y > sole_drop + 0.042) lifted[k] = true;
+            if (foot.y < sole_drop + 0.01 and calc.distXZ(foot, previous.point(last.ankle)) < 0.001) fixed = true;
+        }
+        errdefer std.debug.print("pivot tick {}\n", .{i});
+        try std.testing.expect(fixed);
+        previous = rig;
+    }
+    try std.testing.expect(lifted[0] and lifted[1]);
+}
+
+test "stationary casts and blocks absorb weight without dragging either sole" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]hero_action.Weapon{ .wand, .staff, .buckler }) |weapon| {
+        var g = sim.Game.with(.{ .loadout = progression.Loadout{ .right = .{ weapon, .empty }, .left = @splat(.empty) } }, area);
+        defer g.deinit();
+        const pose = @import("figure_pose.zig");
+        const rest = pose.heroRig(&g, area);
+        if (weapon == .buckler) {
+            g.motion.guard = 1;
+            g.motion.react(.block);
+        } else g.current = .{ .action = .cast, .duration = 1, .weapon = weapon };
+        var lowest: f32 = 0;
+        for (0..101) |i| {
+            const t = calc.number(i) / 100;
+            g.current.timer = 1 - t;
+            g.motion.reaction_age = t * motion.reaction_time;
+            const rig = pose.heroRig(&g, area);
+            for (rig.legs, rest.legs) |leg, standing| {
+                const at = rig.point(leg.ankle);
+                const start = rest.point(standing.ankle);
+                lowest = @max(lowest, rest.point(standing.hip).y - rig.point(leg.hip).y);
+                errdefer std.debug.print("{s} sample {} ankle {any}, rest {any}\n", .{ @tagName(weapon), i, at, start });
+                try std.testing.expect(calc.distXZ(at, start) < 0.006);
+                try std.testing.expect(@abs(at.y - g.pos.y - sole_drop) < 0.006);
+            }
+        }
+        try std.testing.expect(lowest > 0.085);
+    }
+}
+
+test "Firebolt leaves the actual glove and crown pose in either hand" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    const area = try @import("game_fixture.zig").loadedArena(&map);
+    defer area.destroy();
+    for ([_]hero_action.Weapon{ .wand, .wand, .staff }, [_]bool{ false, true, false }) |weapon, left| {
+        const gear = if (left) progression.Loadout{ .left = .{ .wand, .empty } } else progression.Loadout{ .right = .{ weapon, .empty } };
+        var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0.6, 0, 0.8), .loadout = gear, .memorized = .firebolt }, area);
+        defer g.deinit();
+        g.current = .{ .weapon = weapon, .action = .cast, .duration = 1, .timer = 1 - hero_action.cast_release, .left = left };
+        const rig = @import("figure_pose.zig").heroRig(&g, area);
+        @import("game_projectiles.zig").fireBolt(&g, area);
+        var bolt = g.firebolts.constSlice()[0];
+        try std.testing.expect(bolt.center().distance(rig.spellFocus()) < 0.0001);
+        try std.testing.expect(bolt.center().distance(g.current.cast_origin.?) < 0.0001);
+        try std.testing.expectEqual(weapon == .staff, bolt.staff);
+        for (0..4) |_| _ = bolt.advance(&.{}, area);
+        try std.testing.expect(bolt.opacity() > 0.8);
+    }
+}
+
+test "wand and staff channel above the hat before following through" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]hero_action.Weapon{ .wand, .wand, .staff }, [_]bool{ false, true, false }) |weapon, left| {
+        const loadout = if (left) progression.Loadout{ .left = .{ .wand, .empty } } else progression.Loadout{ .right = .{ weapon, .empty } };
+        var g = sim.Game.with(.{ .loadout = loadout, .face = v(0, 0, 1) }, area);
+        defer g.deinit();
+        g.current = .{ .weapon = weapon, .action = .cast, .duration = 1, .left = left };
+        var raised: V = undefined;
+        for (0..101) |i| {
+            g.current.timer = 1 - calc.number(i) / 100;
+            const rig = @import("figure_pose.zig").heroRig(&g, area);
+            const focus = rig.spellFocus();
+            errdefer std.debug.print("cast {s} left={} sample={}\n", .{ @tagName(weapon), left, i });
+            if (weapon == .staff) {
+                try std.testing.expect(rig.frame.vector(rig.axis).y > 0.9999);
+                if (i >= 21 and i <= 80) {
+                    const span = rig.grip.subtract(rig.hand);
+                    try std.testing.expect(span.crossProduct(rig.axis).length() < 0.002);
+                    try std.testing.expect(span.y >= 0.18 and span.y <= 0.44);
+                    try std.testing.expect(rig.freeHand(-1) < 0.001);
+                }
+                if (i == 0 or i == 100) try std.testing.expect(rig.freeHand(-1) > 0.999 and rig.grip.x > 0.47);
+            }
+            if (i == 36) {
+                raised = focus;
+                try std.testing.expect(focus.y > rig.crown().y + 0.11);
+                try std.testing.expect(if (left) rig.off_axis.y > 0.88 else rig.axis.y > 0.88);
+            }
+            if (i >= 36 and i <= 42) try std.testing.expect(focus.distance(raised) < 0.005);
+            if (i == 58 and weapon == .staff) {
+                try std.testing.expect(focus.y >= raised.y and focus.y > rig.crown().y + 0.32);
+                try std.testing.expect(focus.z > 0.35);
+            } else if (i == 58) {
+                try std.testing.expect(focus.z > raised.z + 0.35 and focus.y < raised.y - 0.38);
+                try std.testing.expect(@abs(focus.y - g.pos.y - 0.95) < 0.18);
+                try std.testing.expect(if (left) rig.off_axis.z > 0.92 else rig.axis.z > 0.92);
+            }
+        }
+    }
+}
+
 test "heavy weapons stay within the reach of both arms through a swing" {
     const area = try arena.testArena();
     defer area.destroy();
-    const actors = @import("art.zig").Actors;
     for ([_]hero_action.Weapon{ .mace, .spear, .poleaxe }) |weapon| {
         var g = sim.Game.with(.{
             .loadout = progression.Loadout{ .right = .{ weapon, .empty }, .left = @splat(.empty) },
             .current = sim.CurrentAction{ .weapon = weapon },
         }, area);
+        defer g.deinit();
         for ([_]hero_action.Action{ .idle, .swing, .heavy }) |action| {
             g.current.action = action;
             g.current.duration = 1;
             for (0..101) |i| {
                 g.current.timer = @as(f32, @floatFromInt(i)) / 100;
-                const rig = actors.init(&g, area).rig;
+                const rig = @import("figure_pose.zig").heroRig(&g, area);
                 const angles = [_]V{ rig.mainHandAxis(), rig.offHandAxis() };
                 const grips = [_]V{ rig.grip, rig.hand };
+                errdefer std.debug.print("{s} {s} sample={}\n", .{ @tagName(weapon), @tagName(action), i });
+                if (weapon.twoHanded()) try std.testing.expect(rig.hand.subtract(rig.grip).crossProduct(rig.axis).length() < 0.002);
+                if (action != .idle) {
+                    const t = g.actionProgress();
+                    const tip = rig.point(rig.bladePoint(1));
+                    try std.testing.expect(tip.y >= g.pos.y);
+                    const active = melee.swing(action == .heavy);
+                    if (t >= active.start and t <= active.end) {
+                        const edge = melee.CuttingEdge.forAttack(g.pos, g.face, weapon, t, .{ .strong = action == .heavy, .left = false }, g.motion.breathLift()).?;
+                        try std.testing.expect(edge.to.distance(tip) < 0.001);
+                    }
+                }
                 for ([_]f32{ 1, -1 }, grips, angles) |side, grip, axis| {
                     const arm = Arm.solve(rig.torso(melee.shoulderSocket(side)), grip, axis, side);
                     try std.testing.expectApproxEqAbs(melee.upper_arm_length, rl.math.vector3Distance(arm.shoulder, arm.elbow), 0.001);
@@ -1782,12 +2429,12 @@ test "heavy weapons stay within the reach of both arms through a swing" {
 test "both toes point forward through walk and run" {
     const area = try arena.testArena();
     defer area.destroy();
-    const art = @import("art.zig");
     for ([_]bool{ false, true }) |running| {
         var g = sim.Game.with(.{ .face = v(1, 0, 0) }, area);
+        defer g.deinit();
         for (0..180) |_| {
             g.update(.{ .move = v(1, 0, 0), .run = running }, area);
-            const r = art.Actors.init(&g, area).rig;
+            const r = @import("figure_pose.zig").heroRig(&g, area);
             for (r.legs) |leg| {
                 const sole = bootRim(leg, -sole_drop);
                 const heel = r.point(rl.math.vector3Lerp(sole[3], sole[4], 0.5));
@@ -1836,9 +2483,10 @@ test "the heavy swing clears the hat through the lift and follow-through" {
         const join = paper.join;
     };
     var g = sim.Game.with(.{ .current = sim.CurrentAction{ .action = .heavy, .duration = 1 } }, area);
+    defer g.deinit();
     for (0..201) |i| {
         g.current.timer = 1 - @as(f32, @floatFromInt(i)) / 200;
-        const r = @import("art.zig").Actors.init(&g, area).rig;
+        const r = @import("figure_pose.zig").heroRig(&g, area);
         var probe = Probe{ .rig = &r };
         hat(&probe, plum);
         if (probe.hit) {
@@ -1868,11 +2516,12 @@ test "the hat clears the ground during a roll out of a guarded strafe" {
         const join = paper.join;
     };
     var g = sim.Game.with(.{ .pos = calc.zero, .face = v(0, 0, 1) }, area);
+    defer g.deinit();
     g.clearFoes();
     for (0..68) |_| g.update(.{ .guard = true, .move = v(1, 0, 0), .aim = v(0, 0, 1) }, area);
     g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);
     while (g.current.action == .roll) {
-        const r = @import("art.zig").Actors.init(&g, area).rig;
+        const r = @import("figure_pose.zig").heroRig(&g, area);
         var probe = FloorProbe{ .rig = &r };
         hat(&probe, plum);
         try std.testing.expect(probe.min_y >= arena.floor_y);

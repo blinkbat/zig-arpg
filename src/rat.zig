@@ -164,7 +164,6 @@ pub const Pose = struct {
     shadow_opacity: f32 = 1,
     fitting: wardrobe.Fitting = .{},
 
-    pub const part = .fur;
     pub const layout = .rats;
 
     const Pen = paper.Figure(paper.Critter);
@@ -172,10 +171,6 @@ pub const Pose = struct {
 
     fn tinted(s: Pose, pigment: u24) u24 {
         return paper.tintChannels(pigment, .{ (1 + 0.07 * s.warmth) * s.shade, s.shade, (1 - 0.09 * s.warmth) * s.shade });
-    }
-
-    pub fn still(s: Pose) Pose {
-        return .{ .pos = s.pos, .yaw = s.yaw, .scale = s.scale, .shade = s.shade, .warmth = s.warmth, .fitting = s.fitting };
     }
 
     pub fn append(s: Pose, mesh: *paper.Mesh) void {

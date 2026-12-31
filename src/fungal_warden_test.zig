@@ -1,7 +1,6 @@
 const std = @import("std");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
-const combat = @import("combat.zig");
 const fixture = @import("game_fixture.zig");
 const foes = @import("foe.zig");
 const fungal = @import("fungal_warden.zig");
@@ -23,6 +22,8 @@ const v = V.init;
 const expect = std.testing.expect;
 const tick = time.tick;
 const ticksOf = time.ticksOf;
+
+const triangle_budget = 6300;
 
 const Yard = struct {
     area: *arena.Arena,
@@ -46,17 +47,7 @@ const Yard = struct {
     }
 
     fn meet(y: *Yard, distance: f32) void {
-        y.g.resetEncounter();
-        y.g.pos = v(0, 0, distance);
-        y.g.face = v(0, 0, -1);
-        y.g.current = .{};
-        y.g.velocity = calc.zero;
-        y.g.guard = false;
-        y.g.feel.flash = 0;
-        y.g.state = .playing;
-        y.g.traveler.hp = hero.max_hp;
-        y.g.traveler.stamina = 100;
-        y.g.traveler.ailments = .{};
+        fixture.resetDuel(&y.g, v(0, 0, distance), v(0, 0, -1));
         const f = y.boss();
         f.* = .spawn(.fungal_warden, calc.zero);
         f.initMotion(y.area);
@@ -78,7 +69,7 @@ const Yard = struct {
     }
 
     fn lost(y: *const Yard) u32 {
-        return @as(u32, hero.max_hp) - y.g.traveler.hp;
+        return fixture.healthLost(&y.g);
     }
 };
 
@@ -98,13 +89,7 @@ test "his mesh stays inside its bounds, on the ground and within a boss's triang
         f.fungal_motion.?.follow(f);
         const pose = fungal.Pose.swinging(f);
         fungal.dress(pose, false, &mesh);
-        try expect(!mesh.out_of_memory);
-        const box = pose.bounds();
-        for (mesh.vertices.items) |vertex| {
-            try expect(std.math.isFinite(vertex.p.x + vertex.p.y + vertex.p.z));
-            try expect(vertex.p.distance(box.center) <= box.radius);
-            try expect(vertex.p.y > f.pos.y - 0.12);
-        }
+        try expect(try fixture.expectMeshFits(&mesh, pose.bounds(), triangle_budget) > f.pos.y - 0.12);
     };
 }
 
@@ -123,9 +108,7 @@ test "every Generator option reshapes him inside his bounds and triangle budget,
             if (std.meta.eql(recipe, fungal.Recipe{})) break;
             const pose = previewed(recipe, .{ .size = size, .seed = 7 * row });
             fungal.dress(pose, false, &mesh);
-            try expect(!mesh.out_of_memory and mesh.vertices.items.len / 3 <= 6300);
-            const box = pose.bounds();
-            for (mesh.vertices.items) |vertex| try expect(box.contains(vertex.p) and vertex.p.y > -0.12 * size);
+            try expect(try fixture.expectMeshFits(&mesh, pose.bounds(), triangle_budget) > -0.12 * size);
             if (mesh.vertices.items.len != plain.len) continue;
             var moved = false;
             for (mesh.vertices.items, plain) |a, b| moved = moved or !std.meta.eql(a.p, b.p) or !std.meta.eql(a.c, b.c);
@@ -188,6 +171,8 @@ test "his pose never jumps between beats" {
             const now = fungal.Pose.of(f, false, 0);
             const pace: f32 = if (move == .whip or move == .slaps or move == .summon) 1 else 0.25;
             try expect(before.head().origin.distance(now.head().origin) < 0.2);
+            const crown = v(0, 1.6, 0);
+            try expect(before.head().point(crown).distance(now.head().point(crown)) < @as(f32, if (move == .spores) 0.4 else 0.25));
             for (before.limbs(), now.limbs()) |past, limb| for (past, limb) |then, here| try expect(then.distance(here) < pace);
             before = now;
             f.timer -= tick;
@@ -355,7 +340,7 @@ test "a landing foot throws up the ground and leaves a dent, and only splashes i
             const map = try std.testing.allocator.create(world.World);
             defer std.testing.allocator.destroy(map);
             map.* = .{};
-            @memset(&map.terrain.water, @import("terrain.zig").WaterKind.clear.storeShallow());
+            map.fill(.water, @import("terrain.zig").WaterKind.clear.storeShallow());
             try y.area.loadEditor(map);
         }
         y.meet(2.4);
@@ -364,9 +349,7 @@ test "a landing foot throws up the ground and leaves a dent, and only splashes i
         y.finish();
         var dents: usize = 0;
         for (y.g.fx.stains) |stain| dents += @intFromBool(stain.mark == .dent and stain.life > 0);
-        var chips: usize = 0;
-        for (y.g.fx.particles) |particle| chips += @intFromBool(particle.kind == .stone_chip and particle.life > 0);
-        try expect(dents == @intFromBool(!wet) and (chips > 0) == !wet);
+        try expect(dents == @intFromBool(!wet) and (fixture.particles(&y.g.fx, .stone_chip) > 0) == !wet);
     }
 }
 
@@ -382,7 +365,7 @@ test "the whip only lashes at close range and a shield stops it" {
     const f = y.boss();
     while (f.state == .windup) y.g.update(.{ .guard = true }, y.area);
     try std.testing.expectEqual(0, y.lost());
-    try expect(y.g.traveler.stamina < 100);
+    try expect(y.g.traveler.stamina < hero.max_stamina);
 }
 
 test "from as close as he picks them the whip and stomp land on a hero who stands still, however he walked up" {
@@ -550,7 +533,7 @@ test "his feet gather under him while he stands to attack, one at a time" {
     for (m.feet, fungal.planted(f.pos, f.face, 1)) |foot, home| try expect(calc.distXZ(foot, home) < 0.45);
 }
 
-test "his spore balls hurt, burst into confusing gas and leave a walking hero alone" {
+test "his spore balls hurt and burst into confusing gas" {
     var y = try Yard.open();
     defer y.close();
     y.begin(.spores, 5);

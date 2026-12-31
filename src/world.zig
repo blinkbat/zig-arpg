@@ -54,6 +54,7 @@ pub const World = struct {
         w.placements.deinit(gpa);
         w.script.deinit();
         w.areas.deinit();
+        w.terrain.deinit();
         w.* = .{};
     }
 
@@ -68,6 +69,7 @@ pub const World = struct {
     pub fn cloneGeometry(w: *const World) !World {
         var copy = w.*;
         copy.placements = try w.placements.clone(gpa);
+        copy.terrain = w.terrain.clone();
         copy.script = .{};
         copy.areas = .{};
         return copy;
@@ -83,6 +85,15 @@ pub const World = struct {
 
     pub fn floor(w: *const World) Floor {
         return .of(w.floor_w, w.floor_d);
+    }
+
+    pub fn cells(w: *const World) terrain.Window.Each {
+        return terrain.Extent.enclosing(.floor(w.halfX(), w.halfZ())).window().cells();
+    }
+
+    pub fn fill(w: *World, comptime layer: terrain.Grid.Layer, value: terrain.Grid.Value(layer)) void {
+        const stored = &@field(w.terrain, @tagName(layer));
+        stored.fill(stored.extent.including(.floor(w.halfX(), w.halfZ())).window(), value);
     }
 
     pub fn setName(w: *World, name: []const u8) void {

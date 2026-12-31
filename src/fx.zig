@@ -129,12 +129,22 @@ pub const Particle = struct {
     max_life: f32 = 1,
     kind: Kind = .dust,
     bounced: bool = false,
+    landed_life: f32 = 0,
     seed: f32 = 0,
     // Liquid keeps the dye of the pool it left.
     source: V = zero,
 
     pub fn settled(p: Particle) bool {
         return p.bounced and p.velocity.y == 0 and p.velocity.x == 0 and p.velocity.z == 0;
+    }
+
+    const spin = 10;
+
+    pub fn tumble(p: Particle) f32 {
+        const turned = (p.max_life - @max(p.life, p.landed_life)) * spin + p.seed;
+        if (!p.settled()) return turned;
+        const left = spin * (p.landed_life - p.life);
+        return turned + std.math.clamp(std.math.pi * @round(turned / std.math.pi) - turned, -left, left);
     }
 
     pub fn visualLife(p: Particle, area: *arena.Arena) f32 {
@@ -682,7 +692,7 @@ pub const Effects = struct {
                 const g = area.groundMap();
                 const on_deck = surface > area.floorAt(contact.x, contact.z);
                 const slope_speed = if (on_deck) 0 else if (g.surfaceCell(contact.x, contact.z)) |i|
-                    g.cells[i].gx * p.velocity.x + g.cells[i].gz * p.velocity.z
+                    g.cells.at(i).gx * p.velocity.x + g.cells.at(i).gz * p.velocity.z
                 else
                     0;
                 p.velocity.y = b.keep * slope_speed + b.up * (slope_speed - p.velocity.y);
@@ -690,6 +700,7 @@ pub const Effects = struct {
                 p.velocity.z *= b.keep;
             } else if (style.settle) {
                 p.velocity = zero;
+                p.landed_life = p.life;
             } else p.life = 0;
         }
     }
@@ -780,14 +791,29 @@ test "an uphill spark bounces where its flight meets the ramp" {
     try std.testing.expect(rising.y > area.floorAt(rising.x, rising.z));
 }
 
+test "thrown debris keeps its spin into a landing and comes to rest flat" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const dt = @import("sim_time.zig").tick;
+    var e = Effects{};
+    for (e.particles[0..16], 0..) |*p, i| p.* = .{ .kind = .board, .pos = v(0, arena.floor_y + 0.4, 0), .velocity = v(0, 2, 0), .life = 3, .max_life = 3, .seed = 0.39 * @as(f32, @floatFromInt(i)) };
+    while (e.particles[0].life > 1) {
+        var before: [16]f32 = undefined;
+        for (&before, e.particles[0..16]) |*angle, p| angle.* = p.tumble();
+        e.update(dt, area);
+        for (before, e.particles[0..16]) |angle, p| try std.testing.expect(@abs(p.tumble() - angle) <= Particle.spin * dt + 0.0001);
+    }
+    for (e.particles[0..16]) |p| try std.testing.expect(p.settled() and @abs(@sin(p.tumble())) < 0.0001);
+}
+
 test "a slam stain needs support inside its footprint at a faceted pit" {
     const area = try arena.testArena();
     defer area.destroy();
     var map = @import("world.zig").World{};
     const pit = @import("terrain.zig").cellAt(0.25, 0.25).?;
-    map.terrain.levels[pit] = -1;
+    map.terrain.levels.put(pit, -1);
     try area.loadEditor(&map);
-    try std.testing.expect(area.groundMap().corners[pit] != 0);
+    try std.testing.expect(area.groundMap().corners.at(pit) != 0);
     try std.testing.expect(area.rise(0.25, 0.25) < area.rise(-0.03, -0.03));
     var e = Effects{};
     const center = v(-0.03, 0, -0.03);

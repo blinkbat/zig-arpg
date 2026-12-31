@@ -18,11 +18,13 @@ const nav = @import("arena_navigation.zig");
 const masonry = @import("masonry.zig");
 const Placing = @import("placing.zig").Placing;
 const scenery = @import("scenery.zig");
+const sim_time = @import("sim_time.zig");
 const wardrobe = @import("wardrobe.zig");
 const world = @import("world.zig");
 const wreck = @import("wreck.zig");
 
 const Arena = arena.Arena;
+const Block = masonry.Block;
 const max_gates = arena.max_gates;
 const DropBoulder = arena_props.DropBoulder;
 const Layout = arena_layout.Layout;
@@ -72,6 +74,8 @@ test "a reset layout holds only its defaults" {
         if (comptime @typeInfo(field.type) == .@"struct" and @hasDecl(field.type, "clear")) {
             if (comptime @hasField(field.type, "len")) {
                 try std.testing.expectEqual(0, slot.len);
+            } else if (field.type == @import("list.zig").Flags) {
+                try std.testing.expectEqual(0, slot.count());
             } else if (comptime @hasDecl(field.type, "isEmpty")) {
                 try std.testing.expect(slot.isEmpty());
             } else try std.testing.expect(!slot.built);
@@ -287,6 +291,90 @@ test "bucketed collision answers match a full scan on flat and rough maps" {
     }
 }
 
+test "a local change leaves blocks, ladders and sight as a full rebuild would" {
+    var map = try map_bundle.loadBundled(map_bundle.startingName() orelse map_bundle.fixture_map);
+    defer map.deinit();
+    const area = try Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    for (area.groundMap().ladders.constSlice()) |ladder| {
+        const foot = ladder.endpoint(.foot);
+        const top = ladder.endpoint(.top);
+        _ = try map.add(.{ .kind = .explosive_barrel, .x = foot.x, .z = foot.z });
+        _ = try map.add(.{ .kind = .explosive_barrel, .x = top.x + 0.2, .z = top.z });
+    }
+    try area.load(&map);
+    const layout = area.loaded_layout;
+    try std.testing.expect(layout.kegs.len > 0 and layout.fragile.len > 0 and layout.drop_boulders.len > 0);
+    var prng = std.Random.DefaultPrng.init(3);
+    const random = prng.random();
+    var blocks = std.ArrayList(Block).init(std.testing.allocator);
+    defer blocks.deinit();
+    var toggled: usize = 0;
+    for (0..160) |_| {
+        const version = area.version();
+        for (0..random.intRangeAtMost(usize, 1, 3)) |_| switch (random.uintLessThan(u8, 3)) {
+            0 => {
+                const keg = &layout.kegs.slice()[random.uintLessThan(usize, layout.kegs.len)];
+                keg.state = if (keg.stands()) .{ .blown = 0 } else .standing;
+            },
+            1 => {
+                const prop = &layout.fragile.slice()[random.uintLessThan(usize, layout.fragile.len)];
+                prop.broken = !prop.broken;
+            },
+            else => {
+                const boulder = &layout.drop_boulders.slice()[random.uintLessThan(usize, layout.drop_boulders.len)];
+                boulder.age = if (boulder.drops and boulder.age == null) boulder.duration() else null;
+                boulder.drops = true;
+            },
+        };
+        var usable: [terrain.max_ladders]bool = undefined;
+        const ladders = area.groundMap().ladders.constSlice();
+        for (ladders, usable[0..ladders.len]) |ladder, *was| was.* = ladder.usable;
+        area.updateBreakableCollision();
+        try std.testing.expectEqual(version + 1, area.version());
+
+        blocks.clearRetainingCapacity();
+        try blocks.appendSlice(layout.blocks.constSlice()[0..layout.static_blocks]);
+        for (layout.drop_boulders.constSlice()) |*b| if (b.solid and b.stands()) try blocks.append(b.prop.box);
+        try std.testing.expectEqual(blocks.items.len - layout.static_blocks, layout.landedBoulderBlocks().len);
+        for (layout.kegs.constSlice()) |*k| if (k.solid and k.stands()) try blocks.append(k.box);
+        for (layout.fragile.constSlice()) |*p| if (p.solid and !p.broken) try blocks.append(p.box);
+        try std.testing.expectEqualSlices(Block, blocks.items, area.blocks());
+
+        for (ladders, usable[0..ladders.len]) |ladder, was| {
+            var fresh = ladder;
+            _ = area.groundMap().closeLadder(&fresh, @as(*const Layout, layout), clearOfProps);
+            try std.testing.expectEqual(fresh.usable, ladder.usable);
+            toggled += @intFromBool(was != ladder.usable);
+        }
+
+        for (0..40) |_| {
+            const p = nearSomething(random, area);
+            var near = layout.blocksNear(p, p, actor_radius);
+            var listed: ?usize = null;
+            for (blocks.items, 0..) |box, i| {
+                if (!buckets.Rect.around(p.x, p.z, actor_radius, actor_radius).overlaps(Layout.blockRect(box))) continue;
+                while (listed == null or listed.? < i) listed = near.next() orelse return error.BlockNotFound;
+                try std.testing.expectEqual(i, listed.?);
+            }
+        }
+
+        const eye = floor_y + random.float(f32) * 3;
+        const local = try std.testing.allocator.dupe(Block, area.sightBlocksAt(eye, .observer));
+        defer std.testing.allocator.free(local);
+        for (&area.observer_sections) |*section| {
+            section.generation = null;
+            section.layout = null;
+        }
+        try std.testing.expectEqualSlices(Block, area.sightBlocksAt(eye, .observer), local);
+        if (random.boolean()) for (&area.observer_sections) |*section| {
+            section.eye = floor_y + terrain.eye_lift;
+        };
+    }
+    try std.testing.expect(toggled > 0);
+}
+
 test "descending strikes stop at a flat floor as they do on a level patch of rough ground" {
     var map = world.World{};
     defer map.deinit();
@@ -294,7 +382,7 @@ test "descending strikes stop at a flat floor as they do on a level patch of rou
     defer scene.destroy();
     const far_cell = terrain.cellAt(4, 4).?;
     for ([_]i8{ 0, 1 }) |level| {
-        map.terrain.levels[far_cell] = level;
+        map.terrain.levels.put(far_cell, level);
         try scene.loadEditor(&map);
         try std.testing.expectEqual(level == 0, scene.groundMap().flat);
         const start = v(0, floor_y + 0.5, 0);
@@ -474,8 +562,8 @@ test "a bridge allows a shore slide off the end and a drop into a dry trench" {
     defer map.deinit();
     for ([_]f32{ 2.75, 3.25, 3.75, 4.25 }) |x| {
         const cell = terrain.cellAt(x, -1.75).?;
-        map.terrain.levels[cell] = -1;
-        map.terrain.water[cell] = 0;
+        map.terrain.levels.put(cell, -1);
+        map.terrain.water.put(cell, 0);
     }
     const scene = try Arena.create();
     defer scene.destroy();
@@ -596,10 +684,8 @@ test "observers at two eye heights keep both sight sections between calls" {
         try std.testing.expectEqual(first.ptr, scene.sightBlocksAt(low, .observer).ptr);
         try std.testing.expectEqual(second.ptr, scene.sightBlocksAt(high, .observer).ptr);
     }
-    try std.testing.expectEqual(low, scene.sight_sections[0].eye);
-    try std.testing.expectEqual(high, scene.observer_spare.eye);
     try std.testing.expectEqual(first.ptr, scene.sightBlocksAt(high + 0.5, .observer).ptr);
-    try std.testing.expectEqual(high, scene.observer_spare.eye);
+    try std.testing.expectEqual(second.ptr, scene.sightBlocksAt(high, .observer).ptr);
 }
 
 test "sight follows the arch opening below standing body height" {
@@ -624,7 +710,7 @@ test "a ladder needs room to step off on the floor before a body can mount or ro
     _ = try w.add(.{ .kind = .ladder, .x = 3.25, .z = 0.25, .yaw = 90 });
     for (0..terrain.side) |j| for (0..terrain.side) |i| {
         const c = terrain.index(i, j);
-        if (terrain.center(c)[0] >= 3.5) w.terrain.levels[c] = 1;
+        if (terrain.center(c)[0] >= 3.5) w.terrain.levels.put(c, 1);
     };
     try scene.load(&w);
     const from = v(3.5 - actor_radius, 0, 0.25);
@@ -659,7 +745,7 @@ test "a rising iron gate frees a ladder on the tick it clears the landing" {
     try std.testing.expect(!ladder.usable);
     area.openGate(0);
     for (0..120) |_| {
-        area.advanceGates(@import("sim_time.zig").tick);
+        area.advanceGates(sim_time.tick);
         const box = area.gates()[0].overhead().?;
         try std.testing.expectEqual(!arena.Gate.spansBody(box, foot.y), ladder.usable);
     }
@@ -687,7 +773,7 @@ test "a landed boulder closes a ladder and a climber returns to its clear end" {
     var occupied = OccupiedLadders.initEmpty();
     occupied.set(climb.ladder);
     const landings = area.advanceBouldersWithClimbers(.{ .hero = v(-3, 0, 0), .ladders = occupied }, DropBoulder.fall_time);
-    try std.testing.expect(area.hasPendingBoulders());
+    try std.testing.expect(!area.dropBoulders()[1].landed());
     try std.testing.expect(landings.isSet(0) and !landings.isSet(1));
     try std.testing.expect(area.ladderStart(from, heading) == null);
     const full_climb = terrain.step / terrain.climb_speed;
@@ -695,9 +781,9 @@ test "a landed boulder closes a ladder and a climber returns to its clear end" {
     try std.testing.expect(area.climbStep(&climb, &pos, &face, full_climb));
     try std.testing.expectEqual(from, pos);
     try std.testing.expect(area.advanceBoulders(v(-3, 0, 0), DropBoulder.fall_time).isSet(1));
-    try std.testing.expect(!area.hasPendingBoulders());
+    for (area.dropBoulders()) |*boulder| try std.testing.expect(boulder.landed());
     area.resetBoulders();
-    try std.testing.expect(area.hasPendingBoulders());
+    for (area.dropBoulders()) |*boulder| try std.testing.expect(!boulder.landed());
     try std.testing.expect(area.ladderStart(from, heading) != null);
 }
 
@@ -754,7 +840,10 @@ test "a raised ladder folds at the lip, reaches the ground and carries a climber
         _ = try fixture.ladderCliff(&map, true);
         const base = terrain.min_level;
         const plateau = base + @as(i8, @intCast(levels));
-        for (&map.terrain.levels) |*level| level.* = if (level.* == 0) base else plateau;
+        var painted = map.cells();
+        while (painted.next()) |c| {
+            map.terrain.levels.put(c, if (map.terrain.levels.at(c) == 0) base else plateau);
+        }
         try area.load(&map);
         const ladder = area.groundMap().ladders.constSlice()[0];
         const stack = ladder.stack();
@@ -783,7 +872,7 @@ test "a raised ladder folds at the lip, reaches the ground and carries a climber
         var pos = ladder.endpoint(.foot);
         var face = v(ladder.dx, 0, ladder.dz);
         var climb = area.ladderReach(pos).?;
-        const dt = 1.0 / 60.0;
+        const dt = sim_time.tick;
         var elapsed: f32 = 0;
         while (!area.climbStep(&climb, &pos, &face, dt)) elapsed += dt;
         try std.testing.expectEqual(ladder.endpoint(.top), pos);
@@ -840,7 +929,7 @@ test "the floor edge cannot squeeze a moving body into a cliff" {
     defer scene.destroy();
     var w = world.World{ .floor_w = 8, .floor_d = 8 };
     defer w.deinit();
-    w.terrain.levels[terrain.cellAt(3.25, 0.25).?] = 1;
+    w.terrain.levels.put(terrain.cellAt(3.25, 0.25).?, 1);
     _ = try w.add(.{ .kind = .ladder, .x = 3.25, .z = -0.25 });
     try scene.load(&w);
     const from = v(w.halfX() - actor_radius, 0, -0.34);
@@ -860,7 +949,7 @@ test "a body walks off a ledge into a pit it fits but never wedges into a narrow
         if (@abs(m[0]) > w.halfX() or @abs(m[1]) > w.halfZ()) continue;
         const slot = m[0] > 0 and m[0] < terrain.cell and @abs(m[1]) < 2;
         const pit = m[0] < -1.5;
-        w.terrain.levels[terrain.index(i, j)] = if (slot or pit) 0 else 1;
+        w.terrain.levels.put(terrain.index(i, j), if (slot or pit) 0 else 1);
     };
     try std.testing.expect(terrain.cell < 2 * actor_radius);
     try scene.load(&w);
@@ -891,7 +980,7 @@ test "on rough ground a walking body always ends its step standing where it fits
         for (0..terrain.side) |j| for (0..terrain.side) |i| {
             const m = terrain.center(terrain.index(i, j));
             if (@abs(m[0]) > w.halfX() or @abs(m[1]) > w.halfZ()) continue;
-            w.terrain.levels[terrain.index(i, j)] = levels[rand.uintLessThan(usize, levels.len)];
+            w.terrain.levels.put(terrain.index(i, j), levels[rand.uintLessThan(usize, levels.len)]);
         };
         for (0..3) |_| {
             const yaw: f32 = @floatFromInt(90 * rand.uintLessThan(u32, 4));
@@ -1063,7 +1152,7 @@ test "a fully buried trunk leaves the start and pursuit path clear" {
     try std.testing.expectEqual(terrain.step, area.rise(0.005, 0));
     try std.testing.expect(!area.loaded_layout.buried_trunks.isSet(0));
 
-    @memset(&map.terrain.levels, 0);
+    map.fill(.levels, 0);
     map.placements.items[0].x = 0;
     map.placements.items[0].lift = 0;
     try area.load(&map);
@@ -1406,10 +1495,13 @@ test "a seated brazier carries its light, strikes and walking footprint through 
 
 const lit_scenery = [_]struct { kind: map_placement.Kind, holder: wardrobe.Part }{
     .{ .kind = .campfire, .holder = .campfire_logs },
+    .{ .kind = .smoldering_campfire, .holder = .smoldering_logs },
     .{ .kind = .lantern_post, .holder = .lantern_post_iron },
     .{ .kind = .wagon, .holder = .wagon_brass },
     .{ .kind = .wunda, .holder = .wunda_staff },
 };
+
+const candlelit = [_]map_placement.Kind{ .candles, .melting_candles, .candelabra, .ritual_stand };
 
 test "scenery fires burn inside the part that holds them, however the prop is posed" {
     const scene = try testArena();
@@ -1446,23 +1538,34 @@ test "scenery fires burn inside the part that holds them, however the prop is po
     };
 }
 
-test "a wagon and a tent hide what stands behind them while their lamps light the open side" {
+test "a wagon and a tent hide what stands behind them while lit scenery lights the open side" {
     const scene = try testArena();
     defer scene.destroy();
     for ([_]struct { kind: map_placement.Kind, sight: f32 }{
         .{ .kind = .wagon, .sight = blocked_sight },
         .{ .kind = .tent, .sight = blocked_sight },
         .{ .kind = .campfire, .sight = clear_sight },
+        .{ .kind = .smoldering_campfire, .sight = clear_sight },
         .{ .kind = .lantern_post, .sight = clear_sight },
         .{ .kind = .luido, .sight = clear_sight },
         .{ .kind = .wunda, .sight = clear_sight },
         .{ .kind = .wolf, .sight = clear_sight },
+        .{ .kind = .candles, .sight = clear_sight },
+        .{ .kind = .melting_candles, .sight = clear_sight },
+        .{ .kind = .candelabra, .sight = clear_sight },
+        .{ .kind = .ritual_stand, .sight = clear_sight },
+        .{ .kind = .small_snag, .sight = clear_sight },
+        .{ .kind = .large_tombstone, .sight = clear_sight },
+        .{ .kind = .small_tombstone, .sight = clear_sight },
+        .{ .kind = .crumbled_tombstone, .sight = clear_sight },
+        .{ .kind = .broken_wagon, .sight = clear_sight },
     }) |case| {
         var w = world.World{};
         defer w.deinit();
         _ = try w.add(.{ .kind = case.kind, .x = 0, .z = 0 });
         try scene.load(&w);
         try std.testing.expectEqual(case.sight, scene.sight().sightTransmission(v(-4, 0, 0.2), v(4, 0, 0.2)).object);
+        try std.testing.expectEqual(@intFromBool(arena.litKind(case.kind)), scene.braziers().len);
         for (scene.braziers()) |fire| {
             const ahead = v(fire.pos.x, 0, fire.pos.z + 4);
             try std.testing.expectEqual(clear_sight, scene.sight().sightTransmission(v(fire.pos.x, 0, fire.pos.z), ahead).object);
@@ -1471,9 +1574,52 @@ test "a wagon and a tent hide what stands behind them while their lamps light th
     }
 }
 
+test "a smoldering campfire blocks feet but cannot kindle arrows or be lit or extinguished" {
+    const scene = try testArena();
+    defer scene.destroy();
+    var w = world.World{};
+    defer w.deinit();
+    _ = try w.add(.{ .kind = .smoldering_campfire, .x = 0, .z = 0 });
+    try scene.load(&w);
+    try std.testing.expectEqual(wardrobe.Model.Group.props, wardrobe.Model.smoldering_campfire.group());
+    try std.testing.expect(!scene.clearWalk(v(-2, 0, 0), v(2, 0, 0)));
+    const fire = scene.braziers()[0];
+    try std.testing.expect(!fire.switchable() and fire.source() == null and fire.catches() == null);
+    try std.testing.expect(!fire.reacts(null) and !fire.reacts(.fire) and !fire.reacts(.frost));
+    try std.testing.expect(!fire.flames() and fire.fire().smoke > 0);
+    try std.testing.expect(fire.sightShare() > 0 and fire.sightShare() < 1);
+}
+
+test "candle flames follow their wicks however the prop is posed" {
+    const candles = @import("candles.zig");
+    for (candlelit) |kind| {
+        const p = map_placement.Placement{ .kind = kind, .x = 3, .z = -2, .yaw = 40, .lean = 15, .lean_dir = 70, .scale = 1.3, .lift = 0.4, .seed = 5 };
+        const fire = arena.brazierOf(p);
+        for (candles.row(candles.holderOf(kind).?, .{}, p.seed).constSlice()) |candle| {
+            try std.testing.expect(fire.onMesh(candle.wick()).distance(Placing.of(p).apply(candle.wick())) < 0.001);
+        }
+    }
+}
+
+test "candles light the ground but arrows neither catch, light nor snuff them, and only those on the floor let feet through" {
+    const scene = try testArena();
+    defer scene.destroy();
+    for (candlelit) |kind| {
+        var w = world.World{};
+        defer w.deinit();
+        _ = try w.add(.{ .kind = kind, .x = 0, .z = 0, .scale = 1.2, .lift = 0.3 });
+        try scene.load(&w);
+        const fire = scene.braziers()[0];
+        try std.testing.expect(fire.flames() and fire.fire().light > 0 and fire.fire().smoke == 0);
+        try std.testing.expect(!fire.switchable() and fire.source() == null and fire.catches() == null);
+        try std.testing.expect(!fire.reacts(null) and !fire.reacts(.fire) and !fire.reacts(.frost));
+        try std.testing.expectEqual(kind.decor(), scene.clearWalk(v(-2, 0, 0), v(2, 0, 0)));
+    }
+}
+
 test "lit scenery counts toward the fires a map can hold" {
     var census = arena.PlacementCensus{};
-    for (0..arena.max_braziers) |i| census.add(lit_scenery[i % lit_scenery.len].kind);
+    for (0..arena.max_braziers) |i| census.add(if (i % 2 == 0) candlelit[i / 2 % candlelit.len] else lit_scenery[i / 2 % lit_scenery.len].kind);
     try std.testing.expectEqual(arena.max_braziers, census.counts.get(.braziers));
     try std.testing.expect(census.full(.wunda) and census.full(.brazier) and !census.full(.tent));
 }

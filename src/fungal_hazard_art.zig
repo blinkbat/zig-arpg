@@ -165,7 +165,101 @@ pub const Lit = struct {
     }
 };
 
+const PuffSight = struct { body: Lit, ground: f32 };
+
+const hairs = 11;
+const PuffLayers = std.BoundedArray(effect_layer.Layer, 12 + 3 + hairs * 2);
+
+fn seedTuft(layers: *PuffLayers, p: hazards.Puff, plane: paper.Basis, forward: V, color: u24, shown: f32) void {
+    const t = p.phase + p.age * 3.1;
+    const open = calc.ease(p.age, 0.11, hazards.Puff.rise);
+    const tilt = 0.53 * @sin(t) + 0.17 * @sin(1.7 * t);
+    const up = plane.y.scale(@cos(tilt)).add(plane.x.scale(@sin(tilt)));
+    const across = plane.x.scale(@cos(tilt)).subtract(plane.y.scale(@sin(tilt)));
+    const seed = p.pos();
+    const stem = 0.18 + 0.12 * open;
+    const hub = seed.add(up.scale(stem));
+    const silk = ink(0xffefc9, shown);
+    layers.appendAssumeCapacity(.vapor(seed.lerp(hub, 0.5), across.scale(0.023), up.scale(0.62 * stem), silk, forward));
+    layers.appendAssumeCapacity(.vapor(seed, across.scale(0.068), up.scale(0.134), ink(color, shown), forward));
+    layers.appendAssumeCapacity(.vapor(hub, across.scale(0.054), up.scale(0.054), silk, forward));
+    for (0..hairs) |i| {
+        const u = number(i) / (hairs - 1);
+        const a = (u - 0.5) * (0.44 + 2.5 * open) + 0.05 * @sin(t + 8 * u);
+        const axis = up.scale(@cos(a)).add(across.scale(@sin(a)));
+        const side = across.scale(@cos(a)).subtract(up.scale(@sin(a)));
+        const length = (0.12 + open * (0.18 + 0.05 * calc.scatter(i))) * (1 + 0.07 * @sin(t + 11 * u));
+        const spine = axis.scale(length);
+        layers.appendAssumeCapacity(.vapor(hub.add(spine.scale(0.48)), side.scale(0.016), spine.scale(0.56), ink(0xffedbd, 0.82 * shown), forward));
+        layers.appendAssumeCapacity(.vapor(hub.add(spine), side.scale(0.046), axis.scale(0.088), ink(0xfff9ed, 0.75 * shown), forward));
+    }
+}
+
+fn puffLayers(p: hazards.Puff, sight: PuffSight, plane: paper.Basis, forward: V) PuffLayers {
+    const color = sight.body.color;
+    const bloom = p.bloom();
+    const t = p.phase + 2.2 * p.age;
+    const amber = wardrobe.blendHex(color, 0xffaa46, 0.62);
+    var layers: PuffLayers = .{};
+    if (sight.ground > 0) {
+        const r = lerp(0.24, hazards.Puff.reach(), calc.ease(p.age, hazards.Puff.rise, p.flight));
+        const shade = wardrobe.blendHex(0x52203e, color, bloom);
+        layers.appendAssumeCapacity(.vapor(p.to.add(v(0, 0.035, 0)), v(r, 0, 0), v(0, 0, -r), ink(shade, 0.58 * sight.ground), forward));
+    }
+    if (sight.body.shown <= 0) return layers;
+    if (bloom < 1) seedTuft(&layers, p, plane, forward, amber, sight.body.shown * (1 - bloom));
+    const shown = sight.body.shown * bloom;
+    if (shown <= 0) return layers;
+    const middle = p.pos();
+    const radius = lerp(0.19, hazards.Puff.reach(), bloom) * (1 + 0.045 * @sin(t * 2));
+    for (0..5) |i| {
+        const a = t * 0.58 + tau * number(i) / 5;
+        const ring = calc.heading(a, 0).scale(radius * 0.49);
+        const center = middle.add(ring).add(v(0, radius * (0.15 + 0.12 * @sin(t + a)), 0));
+        const size = radius * (0.51 + 0.12 * @cos(a + p.phase));
+        layers.appendAssumeCapacity(.vapor(center, plane.x.scale(size), plane.y.scale(size), ink(amber, 0.61 * shown), forward));
+        const mote = middle.add(ring.scale(1.6)).add(v(0, radius * (0.78 + 0.48 * @sin(a + t)), 0));
+        const dot = 0.03 + 0.021 * @cos(t + a);
+        layers.appendAssumeCapacity(.vapor(mote, plane.x.scale(dot), plane.y.scale(dot), ink(0xffde91, shown), forward));
+    }
+    const core = radius * lerp(0.83, 0.54, bloom);
+    layers.appendAssumeCapacity(.vapor(middle, plane.x.scale(core), plane.y.scale(core), ink(wardrobe.blendHex(0xffebb3, color, bloom), shown * (1 - 0.33 * bloom)), forward));
+    return layers;
+}
+
+test "spore puffs fade separately from their landing shadows and open on contact" {
+    var puff = hazards.Puff{ .from = v(0, 3, 0), .to = v(0, 0, 4), .peak = 2, .phase = 1, .flight = 4, .source = .{} };
+    const forward = v(0, -0.8, -0.6);
+    const plane = effect_layer.facing(forward);
+    const body = Lit{ .shown = 0.5, .color = 0xd45b45 };
+    try std.testing.expect(puff.shown() == 0);
+    puff.age = 0.06;
+    try std.testing.expect(puff.shown() > 0 and puff.shown() < 1);
+    puff.age = hazards.Puff.rise;
+    try std.testing.expect(puff.pos().y == 5 and puff.bloom() == 0);
+    try std.testing.expect(puffLayers(puff, .{ .body = .{}, .ground = 0 }, plane, forward).len == 0);
+    try std.testing.expect(puffLayers(puff, .{ .body = .{}, .ground = 0.5 }, plane, forward).len == 1);
+    const tuft = puffLayers(puff, .{ .body = body, .ground = 0 }, plane, forward);
+    try std.testing.expect(tuft.len == 3 + 2 * hairs);
+    const tips = tuft.constSlice();
+    const left = tips[4].shape.vapor;
+    const right = tips[tips.len - 1].shape.vapor;
+    try std.testing.expect(left[0].subtract(right[0]).length() > 0.55);
+    puff.age = puff.flight + 0.13;
+    const settling = puffLayers(puff, .{ .body = body, .ground = 0.5 }, plane, forward);
+    try std.testing.expect(settling.len == settling.capacity());
+    puff.age = puff.flight + 0.3;
+    const layers = puffLayers(puff, .{ .body = body, .ground = 0.5 }, plane, forward);
+    try std.testing.expect(puff.bloom() == 1 and layers.len == 12);
+    for (layers.constSlice()) |layer| try std.testing.expect(layer.color.a > 0 and layer.color.a < 130);
+    puff.age = puff.flight + hazards.Puff.linger + 0.25;
+    try std.testing.expect(puff.shown() > 0 and puff.shown() < 1);
+    puff.age += 0.5;
+    try std.testing.expect(puff.shown() == 0);
+}
+
 pub const Visibility = struct {
+    puffs: [Fungi.puff_capacity]PuffSight = undefined,
     shrooms: [Fungi.shroom_capacity]Lit = undefined,
     balls: [Fungi.ball_capacity]Lit = undefined,
     flares: [Fungi.flare_capacity]Lit = undefined,
@@ -176,6 +270,13 @@ pub const Visibility = struct {
         const h = &g.fungi;
         for (h.shrooms.constSlice(), 0..) |s, i| {
             out.shrooms[i] = if (poses[i]) |pose| .{ .shown = s.shown() * pose.shadow_opacity, .color = pose.glow } else .{};
+        }
+        for (h.puffs.constSlice(), 0..) |p, i| {
+            const shown = p.shown();
+            out.puffs[i] = .{
+                .body = .{ .shown = effect_visibility.visibleOpacity(g, p.pos(), shown, fade, area), .color = cuts.dyed(p.source.fitting, .morel_folds, looks) },
+                .ground = effect_visibility.visibleOpacity(g, p.to, shown * calc.ease(p.age, 0.33, 0.88), fade, area),
+            };
         }
         for (h.balls.constSlice(), 0..) |b, i| out.balls[i] = .{ .shown = effect_visibility.selfLitOpacity(g, b.pos(), b.shown(), fade, area), .color = cuts.dyed(b.source.fitting, .neruj_spores, looks) };
         for (h.flares.constSlice(), 0..) |f, i| out.flares[i] = .{ .shown = effect_visibility.selfLitOpacity(g, f.pos, 1, fade, area), .color = cuts.dyed(f.source.fitting, f.strain.crystal(), looks) };
@@ -215,7 +316,7 @@ pub fn ink(color: u24, alpha: f32) rl.Color {
 
 pub fn draw(g: *const game.Game, visibility: *const Visibility, forward: V, region: ?*const Region) void {
     const h = &g.fungi;
-    if (h.shrooms.len + h.balls.len + h.flares.len == 0) return;
+    if (h.shrooms.len + h.balls.len + h.flares.len + h.puffs.len == 0) return;
     canvas.texCoord(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow);
     defer canvas.texCoord(0, 0);
     const plane = effect_layer.facing(forward);
@@ -235,6 +336,12 @@ pub fn draw(g: *const game.Game, visibility: *const Visibility, forward: V, regi
         const size = s.size * Shroom.reach * lerp(0.6, 1.25, calc.ease(t, 0, 1));
         if (!effect_layer.reachesRegion(region, .{ .center = at, .radius = size })) continue;
         groundHalo(at, s.pos.y, size, ink(wardrobe.blendHex(lit.color, frost, 1 - t), 0.85 * lit.shown), plane, forward);
+    }
+    for (h.puffs.constSlice(), 0..) |p, i| {
+        const sight = visibility.puffs[i];
+        if (sight.body.shown == 0 and sight.ground == 0) continue;
+        const layers = puffLayers(p, sight, plane, forward);
+        effect_layer.paintLayers(layers.constSlice(), forward, region);
     }
     for (h.balls.constSlice(), 0..) |b, i| {
         const lit = visibility.balls[i];

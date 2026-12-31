@@ -12,7 +12,6 @@ const cellAt = terrain.cellAt;
 const actor_radius = terrain.actor_radius;
 const Ground = terrain.Ground;
 const Paths = terrain.Paths;
-const rise_tiles = terrain.rise_tiles;
 const paint = terrain.paint;
 const Rect = terrain.Rect;
 const side = terrain.side;
@@ -34,7 +33,6 @@ const center = terrain.center;
 const water_drop = terrain.water_drop;
 const floorCell = terrain.floorCell;
 const level_count = terrain.level_count;
-const tileIndex = terrain.tileIndex;
 const cell = terrain.cell;
 const half = terrain.half;
 const Point = terrain.Point;
@@ -77,11 +75,11 @@ test "cliff placement before a terrain rebuild accounts for the shallow bed" {
     defer map.deinit();
     const east = cellAt(0.75, 0.25).?;
     const north = cellAt(0.25, 0.75).?;
-    map.terrain.levels[east] = 1;
-    map.terrain.levels[north] = 1;
-    map.terrain.water[east] = WaterKind.clear.storeShallow();
-    const ground = try std.testing.allocator.create(Ground);
-    defer std.testing.allocator.destroy(ground);
+    map.terrain.levels.put(east, 1);
+    map.terrain.levels.put(north, 1);
+    map.terrain.water.put(east, WaterKind.clear.storeShallow());
+    const ground = try Ground.create();
+    defer ground.destroy();
     ground.buildEditorSurface(&map);
     const rebuilt = facingUp(&map, ground, 0.25, 0.25);
     try std.testing.expectEqual(masonry.Turn.yawFacing(0, 1), rebuilt.?);
@@ -91,7 +89,7 @@ test "cliff placement before a terrain rebuild accounts for the shallow bed" {
 const test_radius = actor_radius;
 
 fn testGround(w: *const world.World) *Ground {
-    const g = std.testing.allocator.create(Ground) catch @panic("OOM");
+    const g = Ground.create() catch @panic("OOM");
     g.build(w);
     return g;
 }
@@ -99,7 +97,7 @@ fn testGround(w: *const world.World) *Ground {
 test "zero route budget leaves an undiscovered query off the live frontier" {
     const map = world.World{};
     const ground = testGround(&map);
-    defer std.testing.allocator.destroy(ground);
+    defer ground.destroy();
     const paths = try std.testing.allocator.create(Paths);
     defer std.testing.allocator.destroy(paths);
     paths.* = .{};
@@ -113,7 +111,7 @@ test "zero route budget leaves an undiscovered query off the live frontier" {
     try std.testing.expectEqual(@as(?usize, null), paths.toward);
     try std.testing.expectEqual(first, paths.frontier.peek().?);
     try std.testing.expect(try paths.reach(goal, &spare));
-    try std.testing.expect(paths.final.isSet(goal));
+    try std.testing.expect(paths.settled(goal));
     try std.testing.expect(try paths.reach(goal, &spare));
 
     paths.frontier.items[0].d += 1;
@@ -126,13 +124,13 @@ test "editor surface skips sight bounds and keeps ramp, cliff and water data" {
     var map = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer map.deinit();
     const outside = cellAt(95.25, 95.25).?;
-    map.terrain.levels[outside] = max_level;
-    map.terrain.water[outside] = 0;
-    const full = try std.testing.allocator.create(Ground);
-    defer std.testing.allocator.destroy(full);
+    map.terrain.levels.put(outside, max_level);
+    map.terrain.water.put(outside, 0);
+    const full = try Ground.create();
+    defer full.destroy();
     full.buildSurface(&map);
-    const preview = try std.testing.allocator.create(Ground);
-    defer std.testing.allocator.destroy(preview);
+    const preview = try Ground.create();
+    defer preview.destroy();
     preview.buildEditorSurface(&map);
     try std.testing.expectEqual(full.flat, preview.flat);
     try std.testing.expectEqual(full.lowest, preview.lowest);
@@ -140,10 +138,10 @@ test "editor surface skips sight bounds and keeps ramp, cliff and water data" {
     try std.testing.expect(full.stranded_water and preview.stranded_water);
     try std.testing.expectEqual(full.water_window, preview.water_window);
     try std.testing.expectEqualDeep(full.ladders.constSlice(), preview.ladders.constSlice());
-    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&full.corners), std.mem.asBytes(&preview.corners));
+    try std.testing.expect(full.corners.eql(&preview.corners));
     const full_rows: [side]Ground.ShapeRow = @splat(.{ .first = 0, .end = side });
     full.buildCorners(map.placements.items, &full_rows);
-    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&full.corners), std.mem.asBytes(&preview.corners));
+    try std.testing.expect(full.corners.eql(&preview.corners));
     try std.testing.expect(preview.staysBelowUntil(.{ 0, 0 }, 1, 0, 0, preview.highest) == null);
 }
 
@@ -153,21 +151,29 @@ test "each tile's rise bound is the highest cell in it and the ring around it, o
     for ([_]f32{ 60.25, terrain_grid.max_floor }) |extent| {
         var w = world.World{ .floor_w = extent, .floor_d = extent };
         defer w.deinit();
-        for (&w.terrain.levels) |*level| level.* = if (random.uintLessThan(u8, 9) == 0) random.intRangeAtMost(i8, -3, 3) else 0;
+        var painted = w.cells();
+        while (painted.next()) |c| {
+            w.terrain.levels.put(c, if (random.uintLessThan(u8, 9) == 0) random.intRangeAtMost(i8, -3, 3) else 0);
+        }
         _ = try w.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 1.5, .d = 1 } });
         const g = testGround(&w);
-        defer std.testing.allocator.destroy(g);
+        defer g.destroy();
         const on_floor = g.floorWindow();
-        for (0..rise_tiles) |tj| for (0..rise_tiles) |ti| {
+        const tiles = on_floor.grow(2 * terrain.rise_tile);
+        for (tiles.j0 / terrain.rise_tile..tiles.j1 / terrain.rise_tile + 1) |tj| for (tiles.i0 / terrain.rise_tile..tiles.i1 / terrain.rise_tile + 1) |ti| {
             const around = Ground.riseWindow(ti, tj);
             const past_edge = around.i0 < on_floor.i0 or around.i1 > on_floor.i1 or around.j0 < on_floor.j0 or around.j1 > on_floor.j1;
+            const stored = g.extent();
+            if (stored.slot(index(ti * terrain.rise_tile, tj * terrain.rise_tile)) == null) {
+                try std.testing.expectEqual(0, g.rise_bounds.at(ti, tj));
+                continue;
+            }
             var bound: f32 = if (past_edge) 0 else -std.math.inf(f32);
             for (around.j0..around.j1 + 1) |j| for (around.i0..around.i1 + 1) |i| {
                 const c = index(i, j);
-                bound = @max(bound, g.cells[c].upperBound());
+                bound = @max(bound, g.cells.at(c).upperBound());
             };
-            const at = tileIndex(ti, tj);
-            try std.testing.expectEqual(bound, g.rise_bounds[at]);
+            try std.testing.expectEqual(bound, g.rise_bounds.at(ti, tj));
         };
     }
 }
@@ -178,13 +184,13 @@ test "paint left past a shrunk floor leaves the floor flat" {
     paint(&w, 14, 18, -2, 2, 3);
     paint(&w, -18, -14, -2, 2, -2);
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(g.flat);
     try std.testing.expectEqual(@as(f32, 0), g.lowest);
     try std.testing.expectEqual(@as(f32, 0), g.highest);
     paint(&w, 9.6, 10, -2, 2, 1);
     const edge = testGround(&w);
-    defer std.testing.allocator.destroy(edge);
+    defer edge.destroy();
     try std.testing.expect(!edge.flat and edge.highest > 0);
     try std.testing.expectEqual(@as(f32, 0), edge.rise(16, 0));
     try std.testing.expectEqual(@as(?usize, null), edge.surfaceCell(16, 0));
@@ -217,10 +223,10 @@ test "placements at each floor boundary stand on its visible terrain" {
         const h = extent / 2;
         for ([_]f32{ -h, h }) |x| for ([_]f32{ -h, h }) |z| {
             const inside = cellAt(x - std.math.sign(x) * 0.01, z - std.math.sign(z) * 0.01).?;
-            w.terrain.levels[inside] = 1;
+            w.terrain.levels.put(inside, 1);
         };
         const g = testGround(&w);
-        defer std.testing.allocator.destroy(g);
+        defer g.destroy();
         for ([_]f32{ -h, h }) |x| for ([_]f32{ -h, h }) |z| {
             try std.testing.expectEqual(step, g.seat(.{ .kind = .tree, .x = x, .z = z }).lift);
         };
@@ -233,7 +239,7 @@ test "a beveled pond bank and cliff agree with point queries and body clearance 
     defer w.deinit();
     paint(&w, 0, 3, 0, 3, -1);
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(g.fill(&w.terrain, cellAt(1, 1).?));
     g.build(&w);
     try std.testing.expect(!g.wet(0.08, 0.08));
@@ -268,13 +274,13 @@ test "dry terrace junctions round toward the nearer level on either axis" {
     const across_z = cellAt(0.25, -0.25).?;
     const diagonal = cellAt(-0.25, -0.25).?;
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
-    w.terrain.levels[high] = 3;
+    defer g.destroy();
+    w.terrain.levels.put(high, 3);
     for ([_]usize{ across_x, across_z }) |middle| {
-        w.terrain.levels[across_x] = 0;
-        w.terrain.levels[across_z] = 0;
-        w.terrain.levels[middle] = 2;
-        w.terrain.levels[diagonal] = 1;
+        w.terrain.levels.put(across_x, 0);
+        w.terrain.levels.put(across_z, 0);
+        w.terrain.levels.put(middle, 2);
+        w.terrain.levels.put(diagonal, 1);
         g.build(&w);
         const bend_ = g.bend(high, 0).?;
         try std.testing.expectEqual(middle, bend_.outside);
@@ -284,13 +290,13 @@ test "dry terrace junctions round toward the nearer level on either axis" {
         try std.testing.expect(g.clear(0.01, 0.01, 0.005, 2 * step + climb));
         try std.testing.expect(!g.clear(0.15, 0.15, 0.005, 2 * step + climb));
     }
-    w.terrain.levels[across_z] = 0;
+    w.terrain.levels.put(across_z, 0);
     g.build(&w);
     try std.testing.expectEqual(@as(f32, 0), g.rise(0.01, 0.01));
     try std.testing.expectEqual(@as(f32, 0), g.rise(-0.01, -0.01));
 
-    w.terrain.levels[diagonal] = -1;
-    w.terrain.water[diagonal] = 0;
+    w.terrain.levels.put(diagonal, -1);
+    w.terrain.water.put(diagonal, 0);
     g.build(&w);
     try std.testing.expectEqual(@as(f32, 0), g.rise(0.01, 0.01));
     try std.testing.expect(!g.wet(0.01, 0.01) and g.wet(-0.01, -0.01));
@@ -303,11 +309,11 @@ test "two ponds that touch diagonally keep separate faceted banks and drain inde
     const a = cellAt(-0.25, -0.25).?;
     const b = cellAt(0.25, 0.25).?;
     for ([_]usize{ a, b }) |c| {
-        w.terrain.levels[c] = -1;
-        w.terrain.water[c] = 0;
+        w.terrain.levels.put(c, -1);
+        w.terrain.water.put(c, 0);
     }
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(g.wet(-0.25, -0.25) and g.wet(0.25, 0.25));
     try std.testing.expect(!g.wet(-0.02, -0.02) and !g.wet(0.02, 0.02));
     try std.testing.expect(g.clear(0, 0, 0.02, climb));
@@ -332,7 +338,7 @@ test "a ramp across a one-step cliff climbs from the low ground to the high grou
     paint(&w, -32, 32, 2, 32, 1);
     _ = try w.add(.{ .kind = .ramp, .x = 0, .z = 2, .yaw = 90, .shape = .{ .w = 1.5, .d = 1 } });
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expectEqual(@as(f32, 0), g.rise(0, 0.4));
     try std.testing.expectApproxEqAbs(@as(f32, 0), g.lowest, 0.0001);
     try std.testing.expectApproxEqAbs(step, g.highest, 0.0001);
@@ -358,7 +364,7 @@ test "a ramp emerges from water within a cell for picking, clearance and routing
     paint(&w, -4, 4, -3, 3, -1);
     _ = try w.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 1.5, .d = 1 } });
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     const shore = waterlineX(g, 0.25, 4, 6, 0);
     const c = cellAt(shore, 0.25).?;
     const wet_x = shore - (shore - (center(c)[0] - cell / 2)) / 4;
@@ -388,10 +394,10 @@ test "a diagonal route cannot cross the low bevel between raised cells" {
     defer map.deinit();
     const a = cellAt(-0.25, -0.25).?;
     const b = cellAt(0.25, 0.25).?;
-    map.terrain.levels[a] = 1;
-    map.terrain.levels[b] = 1;
+    map.terrain.levels.put(a, 1);
+    map.terrain.levels.put(b, 1);
     const g = testGround(&map);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(Paths.open(g, a) and Paths.open(g, b));
     try std.testing.expect(!g.direct(.{ -0.25, step, -0.25 }, .{ 0.25, 0.25 }));
     try std.testing.expectEqual(@as(?usize, null), Paths.move(g, a, 1, 1));
@@ -405,7 +411,7 @@ test "direct walkers share grid indices without changing terrain or floor-edge s
     paint(&map, 4, 8, 4, 8, 1);
     _ = try map.add(.{ .kind = .ramp, .x = 4, .z = 6, .shape = .{ .w = 2, .d = 1 } });
     const g = testGround(&map);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(g.fillAt(&map.terrain, 0, 0, .clear));
     g.build(&map);
     g.route_blocked.set(cellAt(-5, -5).?);
@@ -437,7 +443,7 @@ test "a body on the dry strip of a flooded ramp cell routes from the open cell l
     paint(&w, -4, 4, -3, 3, -1);
     _ = try w.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 1.5, .d = 1 } });
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(g.fillAt(&w.terrain, 0, 0, .clear));
     g.build(&w);
     const radius = test_radius;
@@ -455,7 +461,7 @@ test "a body on the dry strip of a flooded ramp cell routes from the open cell l
     var route = Paths{};
     defer route.deinit();
     try route.build(g, cellAt(7.75, 2.25).?, false);
-    try std.testing.expect(!std.math.isInf(route.dist[anchor]));
+    try std.testing.expect(!std.math.isInf(route.distance(anchor)));
 }
 
 test "a body is walled off by the cliff, strides up the ramp and the flow field routes over it" {
@@ -464,7 +470,7 @@ test "a body is walled off by the cliff, strides up the ramp and the flow field 
     paint(&w, -32, 32, 2, 32, 1);
     _ = try w.add(.{ .kind = .ramp, .x = 6, .z = 2, .yaw = 90, .shape = .{ .w = 1.5, .d = 1 } });
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     var x: f32 = 0;
     var z: f32 = 1.9;
     _ = g.push(&x, &z, test_radius, climb);
@@ -482,8 +488,8 @@ test "a body is walled off by the cliff, strides up the ramp and the flow field 
     var crossed_at: ?f32 = null;
     for (0..200) |_| {
         if (c == goal) break;
-        const n = paths.next[c];
-        if (g.cells[n].y > 0.5 and crossed_at == null) crossed_at = center(n)[0];
+        const n = paths.after(c);
+        if (g.cells.at(n).y > 0.5 and crossed_at == null) crossed_at = center(n)[0];
         c = n;
     }
     try std.testing.expectEqual(goal, c);
@@ -496,7 +502,7 @@ test "a body is walled off by the cliff, strides up the ramp and the flow field 
     var walked = cellAt(0, 0).?;
     try std.testing.expect(try partial.reach(walked, null));
     try std.testing.expect(partial.frontier.count() > 0);
-    try std.testing.expect(partial.touched.?.items.len < paths.touched.?.items.len);
+    try std.testing.expect(partial.touched.items.len < paths.touched.items.len);
     for ([_]usize{ cellAt(12, 0).?, cellAt(-9, 1).?, cellAt(0, 0).? }) |from| {
         while (true) {
             var spare: usize = 53;
@@ -504,10 +510,10 @@ test "a body is walled off by the cliff, strides up the ramp and the flow field 
             try std.testing.expectEqual(0, spare);
         }
         walked = from;
-        while (walked != goal) : (walked = partial.next[walked]) {
-            const next = partial.next[walked];
-            try std.testing.expectApproxEqAbs(paths.dist[walked], partial.dist[walked], 0.001);
-            try std.testing.expect(partial.dist[next] < partial.dist[walked]);
+        while (walked != goal) : (walked = partial.after(walked)) {
+            const next = partial.after(walked);
+            try std.testing.expectApproxEqAbs(paths.distance(walked), partial.distance(walked), 0.001);
+            try std.testing.expect(partial.distance(next) < partial.distance(walked));
         }
     }
 }
@@ -516,12 +522,13 @@ test "a submerged path cannot cross a step between wet cells" {
     var w = world.World{};
     defer w.deinit();
     paint(&w, 0, 1, -2, 2, 1);
-    for (&w.terrain.water, 0..) |*water, c| {
+    var painted = w.cells();
+    while (painted.next()) |c| {
         const x, const z = center(c);
-        if (@abs(x) < 2 and @abs(z) < 2) water.* = WaterKind.clear.storeShallow();
+        if (@abs(x) < 2 and @abs(z) < 2) w.terrain.water.put(c, WaterKind.clear.storeShallow());
     }
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     const low = Point{ -0.25, 0.25 };
     const high = Point{ 0.25, 0.25 };
     try std.testing.expect(g.wet(low[0], low[1]) and g.wet(high[0], high[1]));
@@ -537,26 +544,27 @@ test "ponds keep their drop beside shallows and fish cannot swim up the spill" {
         defer w.deinit();
         paint(&w, -5, -1, -2, 2, -1);
         paint(&w, 2, 6, -2, 2, -1);
-        for (&w.terrain.levels, &w.terrain.water, 0..) |level, *water, c| {
+        var painted = w.cells();
+        while (painted.next()) |c| {
             const x, const z = center(c);
-            if (level == -1) water.* = kind.store(0) else if (x > -1 and x < 0.5 and @abs(z) < 2) water.* = kind.storeShallow();
+            if (w.terrain.levels.at(c) == -1) w.terrain.water.put(c, kind.store(0)) else if (x > -1 and x < 0.5 and @abs(z) < 2) w.terrain.water.put(c, kind.storeShallow());
         }
         const g = testGround(&w);
-        defer std.testing.allocator.destroy(g);
-        const shallow = (&g.cells)[cellAt(0, 0).?];
+        defer g.destroy();
+        const shallow = g.cells.at(cellAt(0, 0).?);
         try std.testing.expect(shallow.shallow and shallow.wet);
-        try std.testing.expectEqual(waterRise(0), (&g.cells)[cellAt(-3, 0).?].water);
+        try std.testing.expectEqual(waterRise(0), g.cells.at(cellAt(-3, 0).?).water);
         try std.testing.expectEqual(levelRise(0), shallow.water);
         try std.testing.expectEqual(waterRise(0), g.top(-3, 0));
         try std.testing.expectEqual(kind != .lava, g.swimmable(-3, 0));
         try std.testing.expectEqual(kind != .lava, g.submergedSegment(.{ -3, 0 }, .{ -2.75, 0.25 }));
         try std.testing.expectEqual(kind != .lava, g.submergedSegment(.{ -3, 0 }, .{ -2, 0 }));
         try std.testing.expect(!g.submergedSegment(.{ -3, 0 }, .{ 0, 0 }));
-        try std.testing.expectEqual(waterRise(0), (&g.cells)[cellAt(4, 0).?].water);
-        w.terrain.water[cellAt(4, 0).?] = dry;
+        try std.testing.expectEqual(waterRise(0), g.cells.at(cellAt(4, 0).?).water);
+        w.terrain.water.put(cellAt(4, 0).?, dry);
         g.build(&w);
         try std.testing.expect(g.stranded_water and !g.wet(3, 0));
-        try std.testing.expectEqual(waterRise(0), (&g.cells)[cellAt(-3, 0).?].water);
+        try std.testing.expectEqual(waterRise(0), g.cells.at(cellAt(-3, 0).?).water);
     }
 }
 
@@ -567,11 +575,11 @@ test "water blocks at any height and a ladder joins the foot of a cliff to its t
     paint(&w, -6, 6, -10, -4, -1);
     _ = try w.add(.{ .kind = .ladder, .x = 0.25, .z = 1.75, .yaw = 0 });
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(g.fill(&w.terrain, cellAt(0, -6).?));
     g.build(&w);
     try std.testing.expect(g.wet(0, -6));
-    try std.testing.expectApproxEqAbs(-water_drop, (&g.cells)[cellAt(0, -6).?].water, 0.0001);
+    try std.testing.expectApproxEqAbs(-water_drop, g.cells.at(cellAt(0, -6).?).water, 0.0001);
     var x: f32 = 0;
     var z: f32 = -3.9;
     _ = g.push(&x, &z, test_radius, 100);
@@ -584,10 +592,32 @@ test "water blocks at any height and a ladder joins the foot of a cliff to its t
     defer paths.deinit();
     const goal = cellAt(0, 5).?;
     try paths.build(g, goal, false);
-    try std.testing.expect(std.math.isInf(paths.dist[cellAt(0, 0).?]));
+    try std.testing.expect(std.math.isInf(paths.distance(cellAt(0, 0).?)));
     try paths.build(g, goal, true);
-    try std.testing.expectEqual(@as(i8, 0), paths.via[l.foot]);
-    try std.testing.expect(!std.math.isInf(paths.dist[cellAt(-5, 0).?]));
+    try std.testing.expectEqual(@as(?usize, 0), paths.ladderFrom(l.foot));
+    try std.testing.expect(!std.math.isInf(paths.distance(cellAt(-5, 0).?)));
+}
+
+test "distant ladders do not multiply a region walk's grid budget" {
+    var w = world.World{ .floor_w = 32, .floor_d = 32 };
+    defer w.deinit();
+    for (0..24) |i| _ = try w.add(.{ .kind = .ladder, .x = @as(f32, @floatFromInt(i)) - 12, .z = 10 });
+    const g = testGround(&w);
+    defer g.destroy();
+    try std.testing.expectEqual(24, g.ladders.len);
+    var r = terrain_paths.Regions{};
+    defer r.deinit();
+    const middle = cellAt(0, 0).?;
+    var first: ?u32 = null;
+    for ([_]bool{ false, true }) |ladders| {
+        try r.begin(terrain_paths.searchArea(g, middle), ladders);
+        var spare: usize = 1;
+        try std.testing.expect(!try r.advance(g, &spare));
+        if (first) |count| try std.testing.expectEqual(count, r.walk.?.next_rank);
+        first = r.walk.?.next_rank;
+        try std.testing.expect(try r.advance(g, null));
+        try std.testing.expect(r.reaches(g, cellAt(-10, -10).?, middle));
+    }
 }
 
 test "a pit is its own region and region links built in installments tell every reachable start without a search" {
@@ -595,16 +625,16 @@ test "a pit is its own region and region links built in installments tell every 
     defer w.deinit();
     paint(&w, -2, 2, -2, 2, -1);
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     const r = try std.testing.allocator.create(terrain_paths.Regions);
     defer std.testing.allocator.destroy(r);
     r.* = .{};
     defer r.deinit();
-    try r.build(g, false);
+    try r.build(g, cellAt(0.25, 0.25).?, false);
     const pit = cellAt(0.25, 0.25).?;
     const rim = cellAt(4.25, 0.25).?;
-    try std.testing.expect(r.of[pit] != r.of[rim]);
-    try std.testing.expectEqual(r.of[rim], r.of[cellAt(-6.25, 3.75).?]);
+    try std.testing.expect(r.regionOf(pit) != r.regionOf(rim));
+    try std.testing.expectEqual(r.regionOf(rim), r.regionOf(cellAt(-6.25, 3.75).?));
     try std.testing.expect(!r.reaches(g, pit, rim) and r.reaches(g, rim, pit));
     try std.testing.expectEqual(1, r.links.items.len);
     const a = try std.testing.allocator.create(Paths);
@@ -630,7 +660,8 @@ test "a pit is its own region and region links built in installments tell every 
         _ = try rough.add(.{ .kind = .ladder, .x = rand.float(f32) * 16 - 8, .z = rand.float(f32) * 16 - 8, .yaw = 90 * @as(f32, @floatFromInt(rand.uintLessThan(u8, 4))) });
         g.build(&rough);
         for ([_]bool{ false, true }) |ladders| {
-            r.begin(ladders);
+            const middle = cellAt(0, 0).?;
+            try r.begin(terrain_paths.searchArea(g, middle), ladders);
             while (true) {
                 var spare: usize = 97;
                 if (try r.advance(g, &spare)) break;
@@ -648,7 +679,7 @@ test "a pit is its own region and region links built in installments tell every 
                 try a.build(g, goal, ladders);
                 for (0..400) |_| {
                     const start = cellAt(rand.float(f32) * 30 - 15, rand.float(f32) * 30 - 15).?;
-                    try std.testing.expectEqual(!std.math.isInf(a.dist[start]), r.reaches(g, start, goal));
+                    try std.testing.expectEqual(!std.math.isInf(a.distance(start)), r.reaches(g, start, goal));
                 }
             }
         }
@@ -660,7 +691,7 @@ test "a ladder keeps its cliff landing square" {
     defer w.deinit();
     paint(&w, 0, 3, 0, 3, 1);
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     const top = cellAt(0.25, 0.25).?;
     try std.testing.expect(g.bend(top, 0) != null);
     const ladder = try w.add(.{ .kind = .ladder, .x = 0.25, .z = -0.25 });
@@ -692,14 +723,14 @@ test "a fill rises to the highest level its rim holds and is refused where the b
     paint(&w, -4, 4, -4, 4, -1);
     paint(&w, 10, 32, -2, 2, -1);
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(g.fill(&w.terrain, cellAt(0, 0).?));
     const water = &w.terrain.water;
-    try std.testing.expectEqual(@as(i8, 2), water[cellAt(0, 0).?]);
-    try std.testing.expectEqual(dry, water[cellAt(-5, 0).?]);
-    try std.testing.expectEqual(dry, water[cellAt(-8, 0).?]);
+    try std.testing.expectEqual(@as(i8, 2), water.at(cellAt(0, 0).?));
+    try std.testing.expectEqual(dry, water.at(cellAt(-5, 0).?));
+    try std.testing.expectEqual(dry, water.at(cellAt(-8, 0).?));
     try std.testing.expect(!g.fill(&w.terrain, cellAt(15, 0).?));
-    try std.testing.expectEqual(dry, water[cellAt(15, 0).?]);
+    try std.testing.expectEqual(dry, water.at(cellAt(15, 0).?));
     g.build(&w);
     try std.testing.expect(g.wet(0, 0) and !g.wet(-5, 0));
     try std.testing.expectApproxEqAbs(waterRise(2), g.top(0, 0), 0.0001);
@@ -714,9 +745,9 @@ test "freestanding water dries, a drain empties one body, and cutting a rim drai
     defer w.deinit();
     paint(&w, -6, -2, -2, 2, -1);
     paint(&w, 2, 6, -2, 2, -1);
-    w.terrain.water[cellAt(-15, -15).?] = 1;
+    w.terrain.water.put(cellAt(-15, -15).?, 1);
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(!g.wet(-15, -15));
     try std.testing.expect(g.fill(&w.terrain, cellAt(-4, 0).?) and g.fill(&w.terrain, cellAt(4, 0).?));
     g.build(&w);
@@ -737,17 +768,17 @@ test "water does not spread across the dry crest of a partly submerged ramp" {
     paint(&w, -2, 0.5, -1.5, 1.5, -1);
     _ = try w.add(.{ .kind = .ramp, .x = 1.5, .z = 0, .shape = .{ .w = 1.5, .d = 0.5 } });
     const disconnected = cellAt(3.25, -0.25).?;
-    w.terrain.levels[disconnected] = -1;
+    w.terrain.levels.put(disconnected, -1);
     const basin = cellAt(-0.75, -0.25).?;
     const upper_ramp = cellAt(2.75, -0.25).?;
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(g.fill(&w.terrain, basin));
-    try std.testing.expectEqual(@as(i8, 2), w.terrain.water[upper_ramp]);
-    try std.testing.expectEqual(dry, w.terrain.water[disconnected]);
+    try std.testing.expectEqual(@as(i8, 2), w.terrain.water.at(upper_ramp));
+    try std.testing.expectEqual(dry, w.terrain.water.at(disconnected));
     g.build(&w);
-    try std.testing.expect(g.cells[basin].wet and g.cells[upper_ramp].wet);
-    try std.testing.expect(!g.cells[disconnected].wet);
+    try std.testing.expect(g.cells.at(basin).wet and g.cells.at(upper_ramp).wet);
+    try std.testing.expect(!g.cells.at(disconnected).wet);
 }
 
 test "a ramp holds a pond below its dry crest at the floor rim" {
@@ -757,9 +788,9 @@ test "a ramp holds a pond below its dry crest at the floor rim" {
     paint(&w, -2, 0.5, -1.5, 1.5, -1);
     _ = try w.add(.{ .kind = .ramp, .x = 1.5, .z = 0, .shape = .{ .w = 1.5, .d = 0.5 } });
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(g.fill(&w.terrain, cellAt(-0.75, -0.25).?));
-    try std.testing.expectEqual(@as(i8, 2), w.terrain.water[cellAt(2.75, -0.25).?]);
+    try std.testing.expectEqual(@as(i8, 2), w.terrain.water.at(cellAt(2.75, -0.25).?));
     g.build(&w);
     const shore = waterlineX(g, -0.25, 1.5, 3, 2);
     const wet_x = shore - cell / 8;
@@ -776,23 +807,23 @@ test "a higher pond pours over its level rim until the lower pond catching it dr
     defer w.deinit();
     paint(&w, -2, 3, -2, 2, 2);
     const low = cellAt(0.25, 0.25).?;
-    w.terrain.levels[low] = -1;
-    w.terrain.water[low] = 0;
+    w.terrain.levels.put(low, -1);
+    w.terrain.water.put(low, 0);
     for (low + 1..low + 3) |c| {
-        w.terrain.levels[c] = 0;
-        w.terrain.water[c] = 1;
+        w.terrain.levels.put(c, 0);
+        w.terrain.water.put(c, 1);
     }
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     try std.testing.expect(g.pouring() and !g.stranded_water);
     try std.testing.expect(g.falls.containsCell(low) and g.falls.cellCount() == 1);
-    try std.testing.expect(g.cells[low].wet and g.cells[low + 1].pours(g.cells[low]));
-    try std.testing.expect(!g.cells[low].pours(g.cells[low + 1]) and !g.cells[low + 1].pours(g.cells[low + 2]));
+    try std.testing.expect(g.cells.at(low).wet and g.cells.at(low + 1).pours(g.cells.at(low)));
+    try std.testing.expect(!g.cells.at(low).pours(g.cells.at(low + 1)) and !g.cells.at(low + 1).pours(g.cells.at(low + 2)));
     try std.testing.expect(!g.submergedSegment(center(low + 1), center(low)));
-    w.terrain.water[low] = dry;
+    w.terrain.water.put(low, dry);
     g.build(&w);
     try std.testing.expect(!g.pouring() and g.stranded_water);
-    try std.testing.expect(!g.cells[low + 1].wet and !g.cells[low + 2].wet);
+    try std.testing.expect(!g.cells.at(low + 1).wet and !g.cells.at(low + 2).wet);
 }
 
 test "filling a terrace above a pond pours into it and draining the pond empties every terrace above" {
@@ -803,7 +834,7 @@ test "filling a terrace above a pond pours into it and draining the pond empties
         paint(&w, -2, 6, -2, 2, -2);
         paint(&w, 2, 6, -2, 2, -3);
         const g = testGround(&w);
-        defer std.testing.allocator.destroy(g);
+        defer g.destroy();
         const terraces = [_][2]f32{ .{ 4, 0 }, .{ 0, 0 }, .{ -4, 0 } };
         for (terraces, 0..) |at, i| {
             try std.testing.expect(g.fillAt(&w.terrain, at[0], at[1], kind));
@@ -813,7 +844,7 @@ test "filling a terrace above a pond pours into it and draining the pond empties
         }
         for (terraces, 0..) |at, i| {
             const level: i8 = @as(i8, @intCast(i)) - 2;
-            try std.testing.expectEqual(waterRise(level), (&g.cells)[cellAt(at[0], at[1]).?].water);
+            try std.testing.expectEqual(waterRise(level), g.cells.at(cellAt(at[0], at[1]).?).water);
         }
         try std.testing.expect(g.drain(&w.terrain, cellAt(4, 0).?));
         g.build(&w);
@@ -825,9 +856,10 @@ test "filling a terrace above a pond pours into it and draining the pond empties
 test "a fill starting at the floor edge stops at its first cell" {
     const w = world.World{};
     const g = testGround(&w);
-    defer std.testing.allocator.destroy(g);
+    defer g.destroy();
     var spread = Spread{};
+    defer spread.deinit();
     spread.run(g, floorCell(w.halfX(), 0, g.hx, g.hz).?, waterRise(1), false);
     try std.testing.expect(spread.leaked);
-    try std.testing.expectEqual(@as(usize, 1), spread.len);
+    try std.testing.expectEqual(@as(usize, 1), spread.cells.items.len);
 }

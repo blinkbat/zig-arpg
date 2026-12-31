@@ -77,6 +77,7 @@ pub fn placementBound(p: Placement) Bounds {
         .crystal => .{ crystal_model.height, crystal_model.cluster_half },
         .bird => .{ 0.64 * s, 0.54 * s },
         .rat => .{ 0.2 * s, 0.3 * s },
+        .dragonfly => .{ 0.2 * s, @import("dragonfly_perch.zig").wing_length * s },
         .fish => .{ 0.3, fish.tether * s },
         .fireflies => .{ 2 * firefly.flight_height, @max(0.35, firefly.flight_radius * s) },
         .arch, .pier, .wall => .{ p.shape.top, @max(p.shape.w, p.shape.top / 2) },
@@ -131,8 +132,8 @@ test "a folded ladder is picked at the lip where it hangs" {
     var map = world.World{};
     defer map.deinit();
     const id = try @import("game_fixture.zig").ladderCliff(&map, true);
-    const ground = try std.heap.page_allocator.create(terrain.Ground);
-    defer std.heap.page_allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.buildEditorSurface(&map);
     const p = map.get(id).?;
     const ladder = ground.ladders.get(0);
@@ -230,8 +231,8 @@ pub fn mapGroundHit(ray: rl.Ray, ground: *const terrain.Ground) ?V {
 test "a map ray ignores retained terrain beyond the resized floor" {
     var map = world.World{ .floor_w = 8, .floor_d = 8 };
     defer map.deinit();
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.build(&map);
     const outside = rl.Ray{ .position = v(5, 4, 0), .direction = v(0, -1, 0) };
     try std.testing.expect(mapGroundHit(outside, ground) == null);
@@ -252,8 +253,8 @@ test "a descending ray below the flat datum picks the basin below it" {
     var map = world.World{};
     defer map.deinit();
     terrain.paint(&map, -4, 4, -4, 4, -2);
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.build(&map);
     const ray = rl.Ray{ .position = v(0.25, arena.floor_y - terrain.step, 0.25), .direction = v(0, -1, 0) };
     const hit = groundHit(ray, ground).?;
@@ -264,8 +265,8 @@ test "a ray through the datum can miss a lowered floor edge" {
     var map = world.World{ .floor_w = 8, .floor_d = 8 };
     defer map.deinit();
     terrain.paint(&map, 2, 6, -2, 2, -1);
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.build(&map);
     const diagonal = @sqrt(@as(f32, 0.5));
     const ray = rl.Ray{ .position = v(2.75, arena.floor_y + 1, 0.25), .direction = v(diagonal, -diagonal, 0) };

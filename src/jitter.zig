@@ -37,7 +37,9 @@ fn leanLimit(kind: Kind) f32 {
     if (!kind.has(.lean) or interlocks(kind)) return 0;
     return switch (kind) {
         .tree, .bush => 4,
-        .snag, .fungal_snag => 8,
+        .snag, .fungal_snag, .small_snag => 8,
+        .small_tombstone => 9,
+        .large_tombstone, .crumbled_tombstone => 4,
         .grass => 12,
         .arch, .pier, .wall => 2,
         .brazier, .frost_bowl => 3,
@@ -46,8 +48,8 @@ fn leanLimit(kind: Kind) f32 {
         .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs => unreachable,
         .shipwreck => 2,
         .plank, .crate, .barrel, .explosive_barrel, .floating_plank, .floating_crate, .floating_barrel => 3,
-        .luido, .wunda, .wolf, .wagon, .lantern_post, .log_seat, .weapon_rack, .goods_table, .hook_pole => 2,
-        .tent, .campfire, .bedroll => 1,
+        .luido, .wunda, .wolf, .wagon, .lantern_post, .log_seat, .weapon_rack, .goods_table, .hook_pole, .broken_wagon, .candelabra, .ritual_stand => 2,
+        .tent, .campfire, .smoldering_campfire, .bedroll, .candles, .melting_candles => 1,
         .sack => 4,
         .small_rocks => 6,
         .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs => 10,
@@ -58,7 +60,7 @@ fn leanLimit(kind: Kind) f32 {
 fn scaleRange(kind: Kind) Range {
     return switch (kind) {
         .tree, .bush => .{ .lo = 0.78, .hi = 1.28 },
-        .snag, .fungal_snag => .{ .lo = 0.85, .hi = 1.20 },
+        .snag, .fungal_snag, .small_snag => .{ .lo = 0.85, .hi = 1.20 },
         .grass => .{ .lo = 0.80, .hi = 1.25 },
         .brazier, .frost_bowl => .{ .lo = 0.95, .hi = 1.05 },
         .stalagmite, .rock_shelf, .crystal_growth, .floor_crystals, .wall_crystals => .{ .lo = 0.8, .hi = 1.16 },
@@ -72,10 +74,11 @@ fn scaleRange(kind: Kind) Range {
         .rat => .{ .lo = 0.88, .hi = 1.14 },
         .fish => .{ .lo = 0.8, .hi = 1.2 },
         .fireflies => .{ .lo = 0.8, .hi = 1.2 },
+        .dragonfly => .{ .lo = 0.9, .hi = 1.12 },
         .shipwreck => .{ .lo = 0.9, .hi = 1.1 },
         .plank, .crate, .barrel, .explosive_barrel, .floating_plank, .floating_crate, .floating_barrel => .{ .lo = 0.75, .hi = 1.25 },
-        .log_seat, .sack => .{ .lo = 0.85, .hi = 1.15 },
-        .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .standing_torch, .wall_torch, .great_twinned_toad, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .lantern_post, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole, .huddled_corpse, .lying_corpse, .pointing_corpse, .huddled_skeleton, .lying_skeleton, .pointing_skeleton => unscaled,
+        .log_seat, .sack, .large_tombstone, .small_tombstone, .crumbled_tombstone, .candles, .melting_candles => .{ .lo = 0.85, .hi = 1.15 },
+        .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .standing_torch, .wall_torch, .great_twinned_toad, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .smoldering_campfire, .lantern_post, .weapon_rack, .goods_table, .bedroll, .ricochet_stone, .hook_pole, .huddled_corpse, .lying_corpse, .pointing_corpse, .huddled_skeleton, .lying_skeleton, .pointing_skeleton, .broken_wagon, .candelabra, .ritual_stand, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => unscaled,
         inline else => |k| if (comptime k.resizable()) @compileError("Missing jitter scale range for " ++ @tagName(k)) else unscaled,
     };
 }
@@ -196,11 +199,14 @@ pub const Footprint = struct {
 
 const Rect = terrain.Rect;
 
+pub fn reachOf(p: Placement, floor: terrain_grid.Floor) Rect {
+    return footprint(p, floor).extent();
+}
+
 pub const tuft_radius: f32 = 0.15;
 
-const brawler = @import("fungal_brawler.zig");
-
 pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
+    @setEvalBranchQuota(10_000);
     var f = Footprint{};
     switch (p.kind) {
         .tree, .bush, .snag, .fungal_snag => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = arena.treeOf(p).footRadius() } }),
@@ -213,7 +219,6 @@ pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
             for (centipede.restingBody(.init(p.x, 0, p.z), arena.facingOf(p.yaw))) |joint|
                 f.add(.{ .circle = .{ .x = joint.x, .z = joint.z, .r = centipede.girth } });
         },
-        .fungal_oaf, .fungal_ravager => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = brawler.physique(brawler.Breed.of(p.kind).?).girth() } }),
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
         .brazier, .standing_torch, .wall_torch, .frost_bowl => {
             const bowl = arena.brazierOf(p);
@@ -239,7 +244,7 @@ pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
             if (gate.panel()) |panel| f.add(.{ .box = panel });
         },
         // Landforms support placements. Fish ignore submerged objects.
-        .fish, .fireflies, .location => {},
+        .fish, .fireflies, .dragonfly, .location => {},
         inline else => |k| if (comptime k.prop()) {
             const prop = arena.propOf(p);
             f.add(.{ .box = prop.box });
@@ -281,7 +286,7 @@ test "basalt pieces place upright at one turn and size and a reroll keeps the po
 }
 
 test "foe footprints agree with live girth at each placement scale" {
-    for ([_]Kind{ .great_twinned_toad, .fungal_warden, .slime }) |kind| {
+    for ([_]Kind{ .great_twinned_toad, .fungal_warden, .slime, .fungal_oaf, .fungal_ravager }) |kind| {
         for ([_]f32{ 0.75, 1, 2 }) |scale| {
             const p = Placement{ .kind = kind, .x = 0, .z = 0, .scale = scale };
             const foe = foe_model.Foe.fromSpawn(arena.spawnOf(p));
@@ -418,18 +423,36 @@ pub fn check(map: *const world.World, candidate: Placement, ignore: []const u32)
     return .ok;
 }
 
+pub const Neighbors = struct {
+    map: *const world.World,
+    census: *const Census,
+    ids: []const u32,
+    reaches: []const Rect,
+
+    pub fn check(near: Neighbors, candidate: Placement, ignore: []const u32) Refusal {
+        const floor = near.map.floor();
+        const mine = switch (Candidate.of(near.census, candidate, floor)) {
+            .done => |r| return r,
+            .foot => |c| c,
+        };
+        for (near.reaches, near.ids, 0..) |reach, id, i| {
+            if (!mine.reach.overlaps(reach) or std.mem.indexOfScalar(u32, ignore, id) != null) continue;
+            if (mine.sitsIn(id, reach, footprint(near.map.placements.items[i], floor).slice())) return .overlap;
+        }
+        return .ok;
+    }
+};
+
 pub const Standing = struct {
     entries: std.ArrayListUnmanaged(Entry) = .{},
     shapes: std.ArrayListUnmanaged(Shape) = .{},
     ignored: []u32 = &.{},
     census: Census = .{},
     floor: terrain_grid.Floor = terrain_grid.largest_floor,
-    grid: ?*Grid = null,
+    grid: buckets.Buckets = .{},
 
     const min_indexed = 128;
-    const max_indexed = 4096;
-    const min_indexed_checks = 16;
-    const Grid = buckets.Buckets(max_indexed);
+    pub const min_indexed_checks = 16;
 
     const Entry = struct {
         id: u32,
@@ -456,17 +479,17 @@ pub const Standing = struct {
         var s = Standing{};
         errdefer s.deinit(allocator);
         try s.load(allocator, map, ignore);
-        if (checks >= min_indexed_checks) s.buildGrid(allocator);
+        if (checks >= min_indexed_checks) s.buildGrid();
         return s;
     }
 
     pub fn refill(s: *Standing, allocator: std.mem.Allocator, map: *const world.World, ignore: []const u32) !void {
         try s.load(allocator, map, ignore);
-        s.buildGrid(allocator);
+        s.buildGrid();
     }
 
     fn load(s: *Standing, allocator: std.mem.Allocator, map: *const world.World, ignore: []const u32) !void {
-        if (s.grid) |grid| grid.built = false;
+        s.grid.clear();
         try s.entries.ensureTotalCapacity(allocator, map.placements.items.len);
         if (s.ignored.len < ignore.len) {
             allocator.free(s.ignored);
@@ -491,10 +514,8 @@ pub const Standing = struct {
         }
     }
 
-    fn buildGrid(s: *Standing, allocator: std.mem.Allocator) void {
-        if (s.entries.items.len < min_indexed or s.entries.items.len > max_indexed) return;
-        if (s.grid == null) s.grid = allocator.create(Grid) catch return;
-        s.grid.?.build(s.entries.items, Entry.rect);
+    fn buildGrid(s: *Standing) void {
+        if (s.entries.items.len >= min_indexed) s.grid.build(s.entries.items, Entry.rect);
     }
 
     fn orderId(id: u32, item: u32) std.math.Order {
@@ -505,7 +526,7 @@ pub const Standing = struct {
         s.entries.deinit(allocator);
         s.shapes.deinit(allocator);
         allocator.free(s.ignored);
-        if (s.grid) |grid| allocator.destroy(grid);
+        s.grid.deinit();
         s.* = .{};
     }
 
@@ -515,8 +536,8 @@ pub const Standing = struct {
             .foot => |c| c,
         };
         const overlap = Overlap{ .standing = s, .mine = &mine };
-        if (s.grid) |grid| {
-            return if (grid.anyNear(mine.reach, 0, s.entries.items.len, overlap, Overlap.hit)) .overlap else .ok;
+        if (s.grid.built) {
+            return if (s.grid.anyNear(mine.reach, 0, s.entries.items.len, overlap, Overlap.hit)) .overlap else .ok;
         }
         for (0..s.entries.items.len) |i| if (overlap.hit(i)) return .overlap;
         return .ok;
@@ -607,10 +628,10 @@ test "footprints built once for a moving group refuse exactly what a fresh check
     var standing = try Standing.init(std.testing.allocator, &map, &.{}, 400);
     defer standing.deinit(std.testing.allocator);
     try standing.refill(std.testing.allocator, &map, moving.items);
-    try std.testing.expect(standing.grid.?.built);
+    try std.testing.expect(standing.grid.built);
     var still_standing = try Standing.init(std.testing.allocator, &map, &.{}, 1);
     defer still_standing.deinit(std.testing.allocator);
-    try std.testing.expect(still_standing.grid == null);
+    try std.testing.expect(!still_standing.grid.built);
     var refused: usize = 0;
     for (0..400) |i| {
         var p = roll(kinds[i % kinds.len], random, random.float(f32) * 16 - 8, random.float(f32) * 16 - 8);
@@ -622,11 +643,12 @@ test "footprints built once for a moving group refuse exactly what a fresh check
         try std.testing.expectEqual(check(&map, p, &.{}), still_standing.check(p));
     }
     try std.testing.expect(refused > 0);
-    for (map.placements.items.len..Standing.max_indexed + 1) |_| {
+    const crowd = 5000;
+    for (0..crowd) |_| {
         _ = try map.add(.{ .kind = .grass, .x = 15, .z = 15 });
     }
     try standing.refill(std.testing.allocator, &map, &.{});
-    try std.testing.expect(!standing.grid.?.built);
+    try std.testing.expect(standing.grid.built);
     try std.testing.expectEqual(Refusal.overlap, standing.check(.{ .kind = .grass, .x = 15, .z = 15 }));
 }
 
@@ -636,12 +658,12 @@ test "a census refuses exactly what counting the map refuses" {
     for (0..arena.max_braziers - 1) |i| _ = try map.add(.{ .kind = .brazier, .x = @as(f32, @floatFromInt(i)) * 2, .z = 0 });
     var spawns: usize = 0;
     const slime_slots = foes.Kind.slime.slotsNeeded();
-    while (spawns + slime_slots <= foes.slots - 1) : (spawns += slime_slots) _ = try map.add(.{ .kind = .slime, .x = 0, .z = 4 });
+    while (spawns + slime_slots <= foes.max_slots - 1) : (spawns += slime_slots) _ = try map.add(.{ .kind = .slime, .x = 0, .z = 4 });
     var census = Census.of(&map);
     for (std.enums.values(Kind)) |kind| {
         var counted = map.placements.items.len;
         for (map.placements.items) |p| counted -= @intFromBool(arena.PlacementCap.of(p.kind) != arena.PlacementCap.of(kind) or arena.PlacementCap.of(kind) == null);
-        const by_hand = if (arena.PlacementCap.of(kind)) |cap| counted + 1 > cap.limit() or (cap == .spawns and spawns + arena.foeKind(kind).?.slotsNeeded() > foes.slots) else false;
+        const by_hand = if (arena.PlacementCap.of(kind)) |cap| counted + 1 > cap.limit() or (cap == .spawns and spawns + arena.foeKind(kind).?.slotsNeeded() > foes.max_slots) else false;
         try std.testing.expectEqual(by_hand, census.full(kind));
     }
     _ = try map.add(.{ .kind = .brazier, .x = 40, .z = 0 });
@@ -671,6 +693,6 @@ test "foes are refused once their splits would overflow the foe slots" {
     while (!Census.of(&map).full(.slime)) _ = try map.add(.{ .kind = .slime, .x = 0, .z = 0 });
     var spawns: std.BoundedArray(arena.Spawn, arena.max_spawns) = .{};
     for (map.placements.items) |p| try spawns.append(arena.spawnOf(p));
-    try std.testing.expect(arena.spawnSlotsNeeded(spawns.constSlice()) <= foes.slots);
-    try std.testing.expect(arena.spawnSlotsNeeded(spawns.constSlice()) + spawns.get(0).kind.slotsNeeded() > foes.slots);
+    try std.testing.expect(arena.spawnSlotsNeeded(spawns.constSlice()) <= foes.max_slots);
+    try std.testing.expect(arena.spawnSlotsNeeded(spawns.constSlice()) + spawns.get(0).kind.slotsNeeded() > foes.max_slots);
 }

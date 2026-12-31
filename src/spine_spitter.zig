@@ -51,6 +51,8 @@ pub const Pose = struct {
     stride: f32 = 0,
     pace: f32 = 0,
     retract: f32 = 0,
+    fidget: f32 = 0,
+    flinch: @import("foe.zig").Recoil = .{},
     sleep: f32 = 0,
     shot: paper.Strike = .idle,
     pitch: f32 = 0,
@@ -84,9 +86,9 @@ pub const Pose = struct {
     }
 
     fn liveMotion(p: Pose) Motion {
-        var m = Motion{ .retract = p.retract };
+        var m = Motion{ .retract = @max(p.retract, 0.42 * p.flinch.follow), .kick = 0.92 * p.flinch.kick - 0.21 * p.flinch.rebound };
         switch (p.shot) {
-            .idle => {},
+            .idle => m.rock = p.fidget,
             .windup => |t| {
                 m.brace = calc.ease(t, 0, 0.26);
                 m.thrust = calc.ease(t, 0.84, 1);
@@ -95,9 +97,13 @@ pub const Pose = struct {
             .recover => |t| {
                 m.brace = 1 - calc.ease(t, 0.35, 0.84);
                 m.thrust = 1 - calc.ease(t, 0, 0.13);
-                m.kick = calc.ease(t, 0, 0.12) * (1 - calc.ease(t, 0.12, 0.41));
+                m.kick += calc.window(t, 0, 0.12, 0.12, 0.41) - 0.32 * calc.window(t, 0.32, 0.49, 0.49, 0.74);
+                m.rock = calc.window(t, 0.06, 0.26, 0.27, 0.51) - 0.48 * calc.window(t, 0.41, 0.58, 0.61, 0.86);
+                m.flick = calc.window(t, 0.12, 0.33, 0.35, 0.62) - 0.55 * calc.window(t, 0.49, 0.69, 0.71, 1);
             },
         }
+        m.rock += 0.36 * p.flinch.follow - 0.16 * p.flinch.rebound;
+        m.flick += 0.49 * p.flinch.side;
         if (m.brace == 1) return m;
         const gait = p.pace * (1 - m.brace);
         m.neck = gait * @sin(p.stride);
@@ -124,6 +130,8 @@ const Motion = struct {
     charge: f32 = 0,
     thrust: f32 = 0,
     kick: f32 = 0,
+    rock: f32 = 0,
+    flick: f32 = 0,
     neck: f32 = 0,
     belly: f32 = 0,
     heel: f32 = 0,
@@ -140,8 +148,8 @@ const Motion = struct {
 
     fn shell(m: Motion) ShellMotion {
         return .{
-            .roll = .of(0.085 * m.belly + 0.11 * m.slump),
-            .pitch = .of(-0.12 * m.belly - 0.22 * m.charge + 0.13 * m.thrust - 0.12 * m.kick + 0.20 * m.slump),
+            .roll = .of(0.085 * m.belly + 0.11 * m.slump + 0.16 * m.rock - 0.34 * m.flick),
+            .pitch = .of(-0.12 * m.belly - 0.22 * m.charge + 0.13 * m.thrust - 0.12 * m.kick + 0.20 * m.slump - 0.32 * m.rock),
             .shift = v(0.035 * m.belly, 0.085 * m.belly + 0.064 * m.charge - 0.09 * m.kick - 0.17 * m.slump - 0.21 * m.retract, 0.09 * m.belly - 0.19 * m.charge + 0.15 * m.thrust - 0.14 * m.kick),
         };
     }
@@ -218,9 +226,9 @@ fn dressBody(pose: Pose, m: Motion, p: Figure) void {
     const mouth = m.mouth();
     const gape = 0.16 + 0.20 * m.charge + 0.19 * m.thrust - 0.105 * m.kick - 0.065 * m.slump;
     const tilt = calc.Rotation.of(-pose.pitch * m.brace - 0.28 * m.charge + 0.20 * m.kick + 0.24 * m.slump);
-    const tail = v(0.065 * m.tail, 0.095 + 0.045 * m.tail, -1.62 + 0.12 * m.tail + 0.22 * m.slump);
+    const tail = v(0.065 * m.tail + 0.49 * m.flick, 0.095 + 0.045 * m.tail + 0.22 * @abs(m.flick), -1.62 + 0.12 * m.tail + 0.22 * m.slump);
     const heel_y = 0.145 + 0.045 * m.heel;
-    const heel = footRing(v(0, heel_y, -1.08 + 0.11 * m.heel + 0.09 * m.slump), 0.38 + 0.045 * m.heel, heel_y - 0.015);
+    const heel = footRing(v(0.16 * m.flick, heel_y, -1.08 + 0.11 * m.heel + 0.09 * m.slump), 0.38 + 0.045 * m.heel, heel_y - 0.015);
     const belly_y = 0.23 + 0.07 * m.belly + 0.04 * m.charge;
     const belly = footRing(v(0, belly_y, -0.30 + 0.10 * m.belly - 0.12 * m.charge + 0.08 * m.thrust), 0.64 + 0.065 * m.belly + 0.05 * m.brace, belly_y - 0.01);
     const shoulder_y = 0.30 + 0.13 * m.charge + 0.045 * m.neck - 0.055 * m.kick;
@@ -392,6 +400,25 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     dressShell(pose, m, p);
 }
 
+test "a stagger pulls the spitter's mouth back and settles its shell over a planted foot" {
+    var foe = Foe.spawn(.spine_spitter, calc.zero);
+    foe.state = .chase;
+    const mouth = foe.spitterPose(0).muzzle();
+    foe.staggerFromHit(foe.max_hp);
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    var back: f32 = 0;
+    while (foe.timer > 0) : (foe.timer -= @import("sim_time.zig").tick) {
+        const pose = foe.spitterPose(0);
+        back = @max(back, mouth.z - pose.muzzle().z);
+        dress(pose, false, &mesh);
+        var bottom = std.math.inf(f32);
+        for (mesh.vertices.items) |vertex| bottom = @min(bottom, vertex.p.y);
+        try std.testing.expect(bottom >= 0 and bottom < 0.02 * scale);
+    }
+    try std.testing.expect(back > 0.2 * scale);
+}
+
 test "spitter poses stay grounded and in bounds and the crumble settles" {
     var mesh = paper.Mesh{};
     defer mesh.deinit();
@@ -464,4 +491,9 @@ test "the whole spitter braces, thrusts into the shot and recoils without a pose
     try std.testing.expect(pose.motion().shell().point(shell_center.add(up)).z - loaded_shell.z > 0.55);
     pose.shot = .{ .recover = 0.14 };
     try std.testing.expect(release.z - pose.muzzle().z > 0.50 * scale);
+    pose.shot = .{ .recover = 0.49 };
+    const rebound = pose.muzzle();
+    pose.shot = .{ .recover = 0.75 };
+    pose.pace = 0;
+    try std.testing.expect(rebound.z > pose.muzzle().z + 0.06 * scale);
 }

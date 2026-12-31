@@ -93,16 +93,15 @@ const Amount = struct {
     const choices = std.enums.values(Choice);
 
     fn frame(panel: R) R {
-        return .init(panel.x + (panel.width - 420) / 2, panel.y + (panel.height - 290) / 2, 420, 290);
+        return hud.Dialog.frame(panel, .init(420, 290));
     }
 
     fn arrow(box: R, forward: bool) R {
-        return .init(if (forward) box.x + box.width - 28 - 52 else box.x + 28, box.y + 66, 52, 44);
+        return .init(if (forward) box.x + box.width - hud.Dialog.inset - 52 else box.x + hud.Dialog.inset, box.y + 66, 52, 44);
     }
 
     fn choiceBounds(box: R, choice: Choice) R {
-        const wide = (box.width - 3 * 28) / 2;
-        return .init(box.x + 28 + (wide + 28) * calc.number(@intFromEnum(choice)), box.y + 184, wide, 42);
+        return hud.Dialog.choice(box, 184, 42, Choice, choice);
     }
 
     // Only a fresh press wraps round. A held repeat stops at either end.
@@ -350,9 +349,8 @@ pub fn drawAmount(s: *const State, font: rl.Font, panel: R, pad: bool, alpha: f3
     const amount = s.amount orelse return;
     const shown = alpha * amount.opacity;
     if (shown == 0) return;
-    hud.rect(panel.x, panel.y, panel.width, panel.height, rl.Color.black.fade(0.55 * shown));
     const box = Amount.frame(panel);
-    hud.borderedPanel(box, art.faded(hud.ink, shown));
+    hud.Dialog.draw(panel, box, shown);
     const middle = box.x + box.width / 2;
     hud.center(font, amount.item.name(), middle, box.y + 22, 26, 0, art.faded(hud.ivory, shown));
     for ([_]bool{ false, true }) |forward| button(font, Amount.arrow(box, forward), if (forward) ">" else "<", true, shown);
@@ -388,9 +386,11 @@ fn carrying(count: u16) game.Game {
 
 test "menu use refuses nearby foes and rechecks danger before taking a berry or several fragments" {
     var g = carrying(4);
+    defer g.deinit();
     _ = g.traveler.pouch.add(.murkberry, 2);
     g.traveler.ailments.poison.start(@import("ailments.zig").environmental_poison);
     var s = State{ .index = 1 };
+    g.holdFoes(1);
     g.foes[0] = .spawn(.pib, g.pos);
     s.update(&g, confirm, away, away);
     try std.testing.expect(!s.modal());

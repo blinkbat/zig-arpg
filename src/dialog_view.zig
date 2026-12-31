@@ -91,7 +91,10 @@ const Layout = struct {
     }
 };
 
-pub fn update(rt: *@import("script.zig").Runtime, s: *const script.Script, library: *const portraits.Library, frame: controls.Frame, size: rl.Vector2, dt: f32, preview: bool) void {
+pub fn update(rt: *@import("script.zig").Runtime, w: *const world.World, library: *const portraits.Library, frame: controls.Frame, size: rl.Vector2, dt: f32, scene: ?@import("script.zig").Scene) void {
+    if (rt.active) rt.tickDialogue(w, dt, scene);
+    const s = &w.script;
+    const preview = scene == null;
     rt.fade = hud.fadeToward(rt.fade, rt.active, dt / fade_time);
     if (!rt.active) return;
     if (rt.shop != null) return shop_view.update(rt, frame.menu);
@@ -129,8 +132,7 @@ pub fn step(g: *sim.Game, w: *const world.World, library: *const portraits.Libra
     const rt = &g.script;
     if (!rt.active and rt.fade == 0) return false;
     g.advanceReactionEffects(dt, area);
-    if (rt.active) rt.tickDialogue(w, dt, .{ .hero = g, .area = area });
-    update(rt, &w.script, library, frame, size, dt, false);
+    update(rt, w, library, frame, size, dt, .{ .hero = g, .area = area });
     return true;
 }
 

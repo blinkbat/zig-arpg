@@ -8,6 +8,7 @@ const gen = @import("generation.zig");
 const masonry = @import("masonry.zig");
 const paper = @import("paper.zig");
 const placement = @import("placement.zig");
+const Placing = @import("placing.zig").Placing;
 const Figure = @import("creature_figure.zig").Figure;
 
 pub const post_half: f32 = 0.14;
@@ -24,11 +25,10 @@ pub const Pole = struct {
     catch_radius: f32,
 
     pub fn of(p: placement.Placement) Pole {
-        const foot = v(p.x, masonry.floor_y + p.lift, p.z);
-        const upright = v(foot.x, foot.y + ring_y * p.scale, foot.z);
+        const placing = Placing.of(p);
         return .{
-            .foot = foot,
-            .ring = masonry.tiltPoint(.init(p.x, p.z), foot.y, .degrees(p.lean, p.lean_dir), upright),
+            .foot = placing.apply(calc.zero),
+            .ring = placing.apply(v(0, ring_y, 0)),
             .half = post_half * p.scale,
             .catch_radius = ring_catch * p.scale,
         };

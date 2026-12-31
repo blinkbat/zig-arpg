@@ -20,6 +20,7 @@ const mushroom = @import("mushroom.zig");
 const remains = @import("remains.zig");
 const camp = @import("camp.zig");
 const ricochet = @import("ricochet_stone.zig");
+const small_snag = @import("small_snag.zig");
 
 // Depth is half the box along Z. A null depth makes the box square.
 pub const Solid = struct { half: f32, height: f32, depth: ?f32 = null };
@@ -44,6 +45,7 @@ pub fn solid(kind: Kind) ?Solid {
         .crate => .{ .half = 0.27, .height = 0.54 },
         .barrel, .explosive_barrel => .{ .half = 0.19, .height = 0.66 },
         .ricochet_stone => ricochet.solid,
+        .small_snag => small_snag.solid,
         else => if (camp.pieceOf(kind)) |piece| camp.solid(piece) else mushroom.foot(kind),
     };
 }
@@ -76,13 +78,13 @@ pub fn leaned(p: placement.Placement, upright: masonry.Block) Collision {
     return .{ .box = tilted.bounds(), .prism = tilted };
 }
 
-pub fn collision(p: placement.Placement) ?Collision {
+pub fn boxOf(p: placement.Placement, s: Solid) masonry.Block {
     const bottom = masonry.floor_y + p.lift;
-    const upright = if (p.kind == .shipwreck) wreck.block(p) else box: {
-        const s = solid(p.kind) orelse return null;
-        break :box masonry.Block{ .x = p.x, .z = p.z, .w = s.half * p.scale, .d = (s.depth orelse s.half) * p.scale, .bottom = bottom, .top = bottom + s.height * p.scale, .turn = .of(p.yaw) };
-    };
-    return leaned(p, upright);
+    return .{ .x = p.x, .z = p.z, .w = s.half * p.scale, .d = (s.depth orelse s.half) * p.scale, .bottom = bottom, .top = bottom + s.height * p.scale, .turn = .of(p.yaw) };
+}
+
+pub fn collision(p: placement.Placement) ?Collision {
+    return leaned(p, if (p.kind == .shipwreck) wreck.block(p) else boxOf(p, solid(p.kind) orelse return null));
 }
 
 pub const Extents = struct { height: f32, reach: f32 };
@@ -120,6 +122,7 @@ pub fn extents(kind: Kind) Extents {
         .cattails => .{ .height = 1.45, .reach = 0.3 },
         .flowers => .{ .height = 0.45, .reach = 0.24 },
         .ricochet_stone => ricochet.extents,
+        .small_snag => small_snag.extents,
         .great_twinned_toad => .{ .height = 7.6 * @import("great_twinned_toad.zig").scale, .reach = 5 * @import("great_twinned_toad.zig").scale },
         inline else => |k| if (comptime builtHere(k)) @compileError("Missing scenery extents for " ++ @tagName(k)) else unreachable,
     };
@@ -143,12 +146,14 @@ pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zi
         .cattails => cattails(sink, r),
         .flowers => flowers(sink, r, petalTone(seed), recipes.flowers),
         .ricochet_stone => ricochet.build(r, sink),
+        .small_snag => small_snag.build(seed, recipes.small_snag, sink),
         .great_twinned_toad => @import("great_twinned_toad.zig").place(recipes.great_twinned_toad, seed, sink),
         inline else => |k| if (comptime builtHere(k)) @compileError("Missing scenery build for " ++ @tagName(k)) else unreachable,
     }
 }
 
 fn builtHere(kind: Kind) bool {
+    @setEvalBranchQuota(4000);
     return kind.scenery() and remains.pieceOf(kind) == null and wreck.pieceOf(kind) == null and !mushroom.grows(kind) and camp.pieceOf(kind) == null;
 }
 
@@ -570,7 +575,7 @@ fn bloom(sink: anytype, r: std.Random, center: V, out: V, petal: Color, recipe: 
     }
 }
 
-const Bounds = struct {
+pub const Bounds = struct {
     lo: V = v(std.math.inf(f32), std.math.inf(f32), std.math.inf(f32)),
     hi: V = v(-std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32)),
     reach: f32 = 0,

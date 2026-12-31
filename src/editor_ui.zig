@@ -142,6 +142,20 @@ const hover_trim = col(255, 228, 161, 255);
 pub const field_edge = col(128, 153, 148, 255);
 pub const field_inset = 10;
 pub const field_reserve = field_inset + 34;
+pub const label_above = 11;
+
+pub fn withLabel(box: rl.Rectangle) rl.Rectangle {
+    return .init(box.x, box.y - label_above, box.width, box.height + label_above);
+}
+
+pub fn floatingLabel(font: rl.Font, box: rl.Rectangle, label: [:0]const u8) void {
+    const pad = 4;
+    const size = hud.fitSize(font, label, Size.tab, box.width - 2 * field_inset - 2 * pad);
+    const width = hud.width(font, label, size, 0);
+    const y = withLabel(box).y;
+    hud.rect(box.x + field_inset - pad, y, width + 2 * pad, Size.tab, forest);
+    text(font, label, box.x + field_inset, y, size, moss_ink);
+}
 
 pub const FieldKind = enum { edit, pick, expanded, typing, invalid };
 
@@ -297,25 +311,22 @@ pub fn stepAt(mouse: rl.Vector2, context: anytype, comptime rect: fn (@TypeOf(co
 const Key = @import("editor_input.zig").Key;
 
 const key_verbs = std.EnumArray(Key, [:0]const u8).init(.{
-    .delete = "delete",
-    .copy = "copy",
-    .paste = "paste",
-    .duplicate = "duplicate",
-    .reroll = "re-roll",
-    .undo = "undo",
-    .redo = "redo",
-    .save = "save",
-    .focus = "focus",
-    .playtest = "playtest",
-    .preview = "preview",
-    .isolate = "isolate",
+    .delete = "Delete",
+    .copy = "Copy",
+    .paste = "Paste",
+    .duplicate = "Duplicate",
+    .reroll = "Re-roll",
+    .undo = "Undo",
+    .redo = "Redo",
+    .save = "Save",
+    .focus = "Focus",
+    .playtest = "Playtest",
+    .preview = "Preview",
+    .isolate = "Isolate",
 });
 
 pub fn keyHint(comptime k: Key) [:0]const u8 {
-    comptime {
-        const verb = key_verbs.get(k);
-        return controls.actionHint(k.hint(), std.fmt.comptimePrint("{c}{s}", .{ std.ascii.toUpper(verb[0]), verb[1..] }));
-    }
+    return comptime controls.actionHint(k.hint(), key_verbs.get(k));
 }
 
 pub fn choiceRect(v: hud.View, top: f32, i: usize, layout: ChoiceLayout) rl.Rectangle {

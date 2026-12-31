@@ -105,7 +105,7 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
             f.face = calc.turnToward(f.face, m.rooted, idle_turn_rate * tick);
             wake(f, prey.pos, area);
         },
-        .chase, .returning, .crouch, .dash => pursue(f, prey, peers, area, random),
+        .chase, .fleeing, .returning, .crouch, .dash => pursue(f, prey, peers, area, random),
         .windup => {
             const move = f.lanternMove();
             const aim = lantern.timings.get(move).aim;
@@ -322,13 +322,14 @@ fn clawCrosses(f: *const Foe, before: *const lantern.Rig, prey: Prey) bool {
     return false;
 }
 
+pub const lay_spread = [_]f32{ 1.3, 1.0, 1.6, 0.7, 1.9, 0.4, 2.2 };
+
 fn landing(f: *const Foe, m: *const Lantern, hero: V, area: *arena.Arena) f32 {
-    const spread = [_]f32{ 1.3, 1.0, 1.6, 0.7, 1.9, 0.4, 2.2 };
     const first = if (m.fury) -m.tail else m.tail;
-    for ([_]f32{ first, -first }) |side| for (spread) |angle| {
+    for ([_]f32{ first, -first }) |side| for (lay_spread) |angle| {
         if (clearLanding(f, m, side * angle, hero, area)) return side * angle;
     };
-    return first * spread[0];
+    return first * lay_spread[0];
 }
 
 pub fn clearLanding(f: *const Foe, m: *const Lantern, lay: f32, hero: V, area: *arena.Arena) bool {

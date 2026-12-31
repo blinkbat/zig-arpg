@@ -338,6 +338,10 @@ pub const Span = struct {
         return swing + s.half_width * profile_reach;
     }
 
+    pub fn sweep(s: Span) f32 {
+        return @abs(s.tip.y - s.root.y) + 2 * s.half_width;
+    }
+
     pub fn collisionPose(s: Span) Pose {
         var physical = s;
         physical.rebound = 0;
@@ -508,8 +512,8 @@ pub const Pose = struct {
 };
 
 test "plank bridge picking, sway and headroom follow the deck across both pitches" {
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     var map = try map_bundle.loadBundled(map_bundle.plank_bridges_fixture);
     defer map.deinit();
     ground.buildSurface(&map);
@@ -545,8 +549,8 @@ test "plank bridge picking, sway and headroom follow the deck across both pitche
 }
 
 test "plank bridges stay above a full pond and refuse submerged or steep landings" {
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     ground.buildSurface(&map);
@@ -570,8 +574,8 @@ test "plank bridges stay above a full pond and refuse submerged or steep landing
 }
 
 test "plank bridge meshes scale by adding boards and carry shadow fades at either size limit" {
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.buildSurface(&.{});
     for ([_]map_placement.Kind{ .wood_bridge, .rope_bridge }) |kind| {
         var count: usize = 0;
@@ -732,8 +736,8 @@ test "bridge textures keep their material and surface coordinates through fellin
 }
 
 test "the felling flag reverses both banks even for a large finite yaw" {
-    const ground = try std.testing.allocator.create(terrain.Ground);
-    defer std.testing.allocator.destroy(ground);
+    const ground = try terrain.Ground.create();
+    defer ground.destroy();
     ground.buildSurface(&.{});
     var p = map_placement.Placement{ .kind = .trunk_bridge, .x = 1, .z = 2, .yaw = 1e20, .shape = .{ .w = 3, .d = 1 } };
     try std.testing.expect(map_placement.accepted(p));

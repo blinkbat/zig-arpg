@@ -109,7 +109,14 @@ pub const Command = union(enum) {
                 .triggers => "Choose an event, check conditions and run actions in order.",
                 .flags => "Remember choices or events so later triggers can check them.",
             },
-            .preview => "Play the conversation from the selected line.",
+            .preview => "Play from the selected line with every flag clear.",
+            .enable => "Turn off this trigger to skip it during play. Its conditions and actions stay in place.",
+            .text => |field| switch (field.kind) {
+                .speaker => "Show this name on this line only. Leave it blank to hide the name.",
+                .choice => "Write what the player can choose. The links below decide what happens next.",
+                .title => "Show this text briefly on screen without renaming the area.",
+                else => null,
+            },
             .link_trigger => "Create a trigger that opens this conversation when the hero interacts at a named location.",
             .add_line => "Copy the speaker and portrait. A line with no responses or destination will continue to the new line.",
             .new_branch => "Create a line and make it the destination of this link.",
@@ -130,10 +137,16 @@ pub const Command = union(enum) {
             .edit_portrait => "Change the angle, lighting, filter or expression, or save another version. Every line using the portrait changes with it.",
             .pick => |pick| switch (pick.kind) {
                 .speaker => "Use a saved speaker, or write a name for this line only.",
-                .portrait, .speaker_portrait => "Choose a figure or one of its saved versions, such as an angry one.",
+                .portrait => "Override the portrait for this line only. Other lines keep their expressions.",
+                .speaker_portrait => "Set the portrait for every line using this speaker unless the line has its own portrait.",
                 .branch => "Choose the next line after this one, or end the conversation.",
                 .choice_branch => "Choose where this response leads, or end the conversation.",
                 .choice_flag => "Set a flag when the player chooses this response. Triggers can check it later.",
+                .choice_condition_kind => "Every condition must pass for this response to appear. Changing the test clears its target.",
+                .condition_kind => "Every condition must pass for the trigger to run. Changing the test clears its target.",
+                .condition_target, .choice_condition_target => "Choose the flag or conversation to check. Checking it leaves its state unchanged.",
+                .location => "Choose where the event must happen. Name the location on the map first.",
+                .action_shop => "Choose the shop to open. The next action waits until the shop closes.",
                 .event_line => "Choose the line that fires this trigger. Flags and waits run while the dialogue stays open. Other actions wait for it to close.",
                 .edge => "Only count crossings through this side of the boundary.",
                 .settle_time => "The hero must stay on the new side for this long. Crossing back cancels the event.",
@@ -146,6 +159,14 @@ pub const Command = union(enum) {
     }
 };
 
+pub fn conditionTip(kind: script.ConditionKind) []const u8 {
+    return switch (kind) {
+        .flag_on => "Pass when a response or action has set the flag.",
+        .flag_off => "Pass when the flag is clear, including before it has ever been set.",
+        .finished_dialog => "Pass once the player has finished the chosen conversation.",
+    };
+}
+
 pub fn eventTip(event: script.Event) ?[]const u8 {
     return switch (event) {
         .enter_location, .exit_location => "Use a named location or area. Limit crossings by edge or require time on the new side.",
@@ -154,7 +175,9 @@ pub fn eventTip(event: script.Event) ?[]const u8 {
         .boulders_landed => "Wait for the boulders linked to a placed location to finish falling and rolling.",
         .chest_opened => "Check the position of the chest, regardless of which side the hero stands on.",
         .line_shown => "Fire when the chosen line appears, including when the hero returns to it.",
-        .new_game, .first_movement, .map_start => null,
+        .new_game => "Run when a new game begins. Loading a save skips this event.",
+        .first_movement => "Wait for the player’s first movement in a new game.",
+        .map_start => "Run once when the map starts. This can happen outside a new game.",
     };
 }
 
@@ -168,7 +191,9 @@ pub fn actionTip(action: script.ActionKind) ?[]const u8 {
         .collect_chest_item => "Give the hero the contents of the chest that fired this trigger.",
         .show_title => "Show a temporary title. Area boundaries and names stay unchanged.",
         .wait => "Pause this sequence for the chosen number of seconds.",
-        .set_flag, .clear_flag, .wake_hero => null,
+        .set_flag => "Turn the flag on for conditions in dialogue and triggers.",
+        .clear_flag => "Turn the flag off. Conditions that require it to be clear can now pass.",
+        .wake_hero => "Stop the hero and play the wake-up sequence before continuing.",
     };
 }
 

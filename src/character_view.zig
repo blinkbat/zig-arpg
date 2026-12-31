@@ -7,6 +7,7 @@ const Icon = prompts.Icon;
 const std = @import("std");
 const rl = @import("raylib");
 const game = @import("game.zig");
+const game_attack = @import("game_attack.zig");
 const calc = @import("calc.zig");
 const text_format = @import("text_format.zig");
 const controls = @import("controls.zig");
@@ -236,13 +237,12 @@ const Purchase = struct {
     }
 
     fn frame(p: Panel) rl.Rectangle {
-        return .init(p.x + (p.w - 460) / 2, p.y + (p.h - 228) / 2, 460, 228);
+        return hud.Dialog.frame(p.bounds(), .init(460, 228));
     }
 
     fn choiceBounds(p: Panel, choice: Choice) rl.Rectangle {
         const b = frame(p);
-        const width = (b.width - 3 * 28) / 2;
-        return .init(b.x + 28 + (width + 28) * @as(f32, @floatFromInt(@intFromEnum(choice))), b.y + b.height - 110, width, action_height);
+        return hud.Dialog.choice(b, b.height - 110, action_height, Choice, choice);
     }
 
     fn step(buying: *Purchase, g: *game.Game, input: controls.MenuInput, mouse: V, p: Panel, fade: f32) bool {
@@ -265,9 +265,8 @@ const Purchase = struct {
     fn draw(buying: Purchase, font: rl.Font, p: Panel, pad: bool, alpha: f32) void {
         const shown = alpha * buying.opacity;
         if (shown == 0) return;
-        hud.rect(p.x, p.y, p.w, p.h, rl.Color.black.fade(0.55 * shown));
         const b = frame(p);
-        hud.borderedPanel(b, faded(hud.ink, shown));
+        hud.Dialog.draw(p.bounds(), b, shown);
         const title_text = text_format.Format("Allocate {s}?", .{rules.node_label_max});
         const cost_text = text_format.Format("{d} of {d} Fragments", .{ u16, u16 });
         var title_buf: title_text.Buffer = undefined;
@@ -684,8 +683,9 @@ pub const State = struct {
                 }
                 if ((if (s.memory_pick) rows.constSlice()[s.memory_row] else memorized).spell) |spell| {
                     hud.label(font, spell.name(), p.right(), p.y + 138, 28, 0, ivory);
-                    for (spellNotes(spell), 0..) |line, i| {
-                        hud.label(font, line, p.right(), p.y + 185 + 31 * @as(f32, @floatFromInt(i)), 21, 0, dim);
+                    var notes: SpellNotes = undefined;
+                    for (notes.write(&g.traveler, spell), 0..) |line, i| {
+                        hud.label(font, line, p.right(), p.y + 185 + 31 * @as(f32, @floatFromInt(i)), hud.fitSize(font, line, 21, side_width), 0, dim);
                     }
                 }
             },
@@ -731,15 +731,17 @@ pub const State = struct {
         } else if (s.focus == .root) {
             hud.label(font, "Starting point", p.right(), p.y + 232, 21, 0, faded(hud.ivory, alpha));
         }
+        var status_y: f32 = 270;
         if (node.capstone) |capstone| {
-            const top = p.y + (if (node.bonus == null) @as(f32, 232) else 259);
-            for (capstone.description(), 0..) |line, i| {
-                hud.label(font, line, p.right(), top + 21 * @as(f32, @floatFromInt(i)), 19, 0, faded(hud.gild, alpha));
+            var y: f32 = if (node.bonus == null) 232 else 259;
+            for (capstone.description()) |line| {
+                hud.label(font, line, p.right(), p.y + y, 19, 0, faded(hud.gild, alpha));
+                y += 21;
             }
+            status_y = @max(328, y + 6);
         }
         const owned = g.traveler.passives.has(s.focus);
         const status: [:0]const u8 = if (node.planned()) "Planned effect" else if (owned) "Owned" else if (g.traveler.passives.reachable(s.focus)) "Reachable" else unreachable_node;
-        const status_y: f32 = if (node.capstone == null) 270 else 328;
         hud.label(font, status, p.right(), p.y + status_y, 22, 0, faded(hud.dim, alpha));
         const at_crystal = g.atCrystal();
         if (node_action) |choice| {
@@ -790,14 +792,40 @@ pub fn button(font: rl.Font, bounds: rl.Rectangle, text: [:0]const u8, active: b
     hud.center(font, text, bounds.x + bounds.width / 2, bounds.y + (bounds.height - 23) / 2, 21, 0, faded(if (active) hud.ivory else hud.dim, alpha));
 }
 
-fn spellNotes(spell: rules.Spell) []const [:0]const u8 {
-    return switch (spell) {
-        inline else => |tag| comptime &.{
+const SpellNotes = struct {
+    const cost_text = text_format.Format("Uses {d} stamina and {d} mana.", .{ f32, f64 });
+    const damage_text = text_format.Format("Deals {d} wand or {d} staff damage.", .{ f64, f64 });
+
+    cost: cost_text.Buffer,
+    damage: damage_text.Buffer,
+
+    fn write(notes: *SpellNotes, hero: *const game.Traveler, spell: rules.Spell) [3][:0]const u8 {
+        const base = hero_action.spellTuning(spell).damage;
+        const shown = text_format.tenths;
+        return .{
             "Cast through a wand or staff.",
-            std.fmt.comptimePrint("Uses {d} stamina and {d} mana.", .{ hero_action.cast_stamina, hero_action.spellTuning(tag).mana }),
-            std.fmt.comptimePrint("Deals {d} wand or {d} staff damage.", .{ hero_action.spellTuning(tag).damage.wand, hero_action.spellTuning(tag).damage.staff }),
-        },
-    };
+            cost_text.print(&notes.cost, .{ hero_action.cast_stamina, shown(game_attack.spellManaCost(hero, spell)) }),
+            damage_text.print(&notes.damage, .{ shown(hero.stats.previewDamage(.wand, base.wand, hero.loadout)), shown(hero.stats.previewDamage(.staff, base.staff, hero.loadout)) }),
+        };
+    }
+};
+
+test "the spell page states what the hero's own cast costs and deals" {
+    var hero = game.Traveler{};
+    var notes: SpellNotes = undefined;
+    const plain = notes.write(&hero, .firebolt);
+    try std.testing.expectEqualStrings(std.fmt.comptimePrint("Uses {d} stamina and {d} mana.", .{ hero_action.cast_stamina, hero_action.firebolt.mana }), plain[1]);
+    try std.testing.expectEqualStrings(std.fmt.comptimePrint("Deals {d} wand or {d} staff damage.", .{ hero_action.firebolt.damage.wand, hero_action.firebolt.damage.staff }), plain[2]);
+    hero.loadout.put(.right, 0, .wand);
+    hero.loadout.put(.left, 0, .moth_lantern);
+    try std.testing.expectEqualStrings(std.fmt.comptimePrint("Deals {d} wand or {d} staff damage.", .{ hero_action.firebolt.damage.wand + hero_action.moth_damage, hero_action.firebolt.damage.staff }), notes.write(&hero, .firebolt)[2]);
+    hero.loadout = .{};
+    hero.stats.modifiers = rules.maximum_bonuses.modifiers;
+    var buf: [96]u8 = undefined;
+    const trained = notes.write(&hero, .firebolt);
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "Uses {d} stamina and {d} mana.", .{ hero_action.cast_stamina, text_format.tenths(hero_action.firebolt.mana * hero.stats.factor(.mana_cost)) }), trained[1]);
+    try std.testing.expect(hero.stats.factor(.mana_cost) < 1);
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "Deals {d} wand or {d} staff damage.", .{ text_format.tenths(hero.stats.weaponDamage(.wand, hero_action.firebolt.damage.wand)), text_format.tenths(hero.stats.weaponDamage(.staff, hero_action.firebolt.damage.staff)) }), trained[2]);
 }
 
 fn drawRestRows(font: rl.Font, p: Panel, rows: anytype, selection: usize, alpha: f32) void {
@@ -1001,6 +1029,7 @@ test "a drawn bow locks equipment through release" {
     const area = try @import("arena.zig").testArena();
     defer area.destroy();
     var g = game.Game.with(.{ .loadout = rules.Loadout{ .right_slot = 1 } }, area);
+    defer g.deinit();
     g.clearFoes();
     g.update(.{ .heavy = true }, area);
     try std.testing.expectEqual(hero_action.Action.charged_shot, g.current.action);

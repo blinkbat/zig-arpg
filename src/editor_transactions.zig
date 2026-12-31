@@ -20,6 +20,7 @@ const gpa = std.heap.page_allocator;
 
 const editor_placement = @import("editor_placement.zig");
 const editor = @import("editor.zig");
+const editor_roster = @import("editor_roster.zig");
 const start_id = editor.start_id;
 const Editor = editor.Editor;
 
@@ -117,9 +118,8 @@ pub fn pruneSelection(e: *Editor) void {
 
 // Sorted IDs allow single-pass removal and reinsertion.
 pub fn applyRecords(e: *Editor, records: []const Record, opposite: []const Record, prune_selection: bool) !void {
-    var gone = std.AutoHashMapUnmanaged(u32, void){};
+    var gone = std.ArrayListUnmanaged(usize){};
     defer gone.deinit(gpa);
-    var first_removed = e.map.placements.items.len;
     var returning = std.ArrayListUnmanaged(Placement){};
     defer returning.deinit(gpa);
     const removing = records.len == 0;
@@ -129,25 +129,15 @@ pub fn applyRecords(e: *Editor, records: []const Record, opposite: []const Recor
         if (!removing and r.placement != null) {
             if (index == null) try returning.append(gpa, r.placement.?);
         } else if (index) |i| {
-            try gone.put(gpa, r.id, {});
-            first_removed = @min(first_removed, i);
+            try gone.append(gpa, i);
         }
     }
     const list = &e.map.placements;
-    try list.ensureTotalCapacity(gpa, list.items.len - gone.count() + returning.items.len);
+    try list.ensureTotalCapacity(gpa, list.items.len - gone.items.len + returning.items.len);
     e.replacePresent(records);
-    if (gone.count() > 0) {
-        const items = e.map.placements.items;
-        var kept = first_removed;
-        for (items[first_removed..]) |p| {
-            if (gone.contains(p.id)) {
-                e.touch(p.id, p.kind);
-                continue;
-            }
-            items[kept] = p;
-            kept += 1;
-        }
-        e.map.placements.shrinkRetainingCapacity(kept);
+    if (gone.items.len > 0) {
+        std.mem.sort(usize, gone.items, {}, std.sort.asc(usize));
+        e.removePlacements(gone.items);
         if (prune_selection) e.pruneSelection();
     }
     if (returning.items.len > 0) {
@@ -172,6 +162,13 @@ pub fn applyRecords(e: *Editor, records: []const Record, opposite: []const Recor
             e.touch(p.id, p.kind);
         }
     }
+}
+
+pub fn removePlacements(e: *Editor, gone: []const usize) void {
+    const items = e.map.placements.items;
+    for (gone) |i| e.touch(items[i].id, items[i].kind);
+    editor_roster.closeGaps(Placement, items, gone);
+    e.map.placements.shrinkRetainingCapacity(items.len - gone.len);
 }
 
 pub fn commit(e: *Editor, entry: Entry) !void {
@@ -200,8 +197,10 @@ fn drainStranded(e: *Editor, edits: ?[]CellEdit) !?[]CellEdit {
     if (!g.stranded_water) return edits;
     const out = try strandedEdits(&e.map, g, edits);
     const kept = if (edits) |t| t.len else 0;
-    for (out[kept..]) |edit| e.map.terrain.water[edit.index] = edit.after;
-    e.ground_stale = true;
+    for (out[kept..]) |edit| {
+        e.map.terrain.water.put(edit.index, edit.after);
+        e.followCell(.water, edit.index);
+    }
     if (edits) |t| gpa.free(t);
     return out;
 }
@@ -210,11 +209,14 @@ pub fn strandedEdits(map: *const World, g: *const terrain.Ground, edits: ?[]cons
     var list = std.ArrayListUnmanaged(CellEdit){};
     defer list.deinit(gpa);
     if (edits) |t| try list.appendSlice(gpa, t);
-    var stored = g.water_window.?.cells();
-    while (stored.next()) |c| {
-        const water = map.terrain.water[c];
-        if (water == terrain.dry or terrain.WaterKind.isShallow(water) or g.cells[c].wet) continue;
-        try list.append(gpa, .{ .index = @intCast(c), .layer = .water, .before = water, .after = terrain.dry });
+    var tiles = g.strandedWindows();
+    while (tiles.next()) |window| {
+        var stored = window.cells();
+        while (stored.next()) |c| {
+            const water = map.terrain.water.at(c);
+            if (water == terrain.dry or terrain.WaterKind.isShallow(water) or g.cells.at(c).wet) continue;
+            try list.append(gpa, .{ .index = @intCast(c), .layer = .water, .before = water, .after = terrain.dry });
+        }
     }
     return list.toOwnedSlice(gpa);
 }
@@ -298,7 +300,7 @@ pub fn beginPlacementDrag(e: *Editor) !bool {
     return false;
 }
 
-pub fn dragSelection(e: *Editor, dx: f32, dz: f32, context: anytype, comptime moved: fn (@TypeOf(context), *const Editor, usize, *const Placement) void) void {
+pub fn dragSelection(e: *Editor, dx: f32, dz: f32) void {
     const gesture = e.gesture orelse return;
     const start = gesture.header_before.start;
     const inf = std.math.inf(f32);
@@ -322,10 +324,9 @@ pub fn dragSelection(e: *Editor, dx: f32, dz: f32, context: anytype, comptime mo
     var cliff_moved = false;
     for (gesture.before) |saved| {
         const original = saved.placement orelse continue;
-        const index = e.map.indexOf(saved.id) orelse continue;
-        const p = &e.map.placements.items[index];
-        const x = original.x + shift_x;
-        const z = original.z + shift_z;
+        const p = e.map.get(saved.id) orelse continue;
+        const x = shifted(original.x, shift_x, e.map.halfX());
+        const z = shifted(original.z, shift_z, e.map.halfZ());
         if (p.x == x and p.z == z) continue;
         p.x = x;
         p.z = z;
@@ -334,7 +335,6 @@ pub fn dragSelection(e: *Editor, dx: f32, dz: f32, context: anytype, comptime mo
             cliff_moved = true;
         }
         e.touchGeometry(saved.id, p.kind);
-        moved(context, e, index, p);
     }
     if (cliff_moved) for (gesture.before) |saved| {
         const original = saved.placement orelse continue;
@@ -349,6 +349,11 @@ fn dragShift(delta: f32, low: f32, high: f32, half: f32) f32 {
     const lower = -half - low;
     const upper = half - high;
     return if (lower <= upper) std.math.clamp(delta, lower, upper) else 0;
+}
+
+// Rounding can carry a sum just past the edge its shift was fitted to.
+fn shifted(at: f32, shift: f32, half: f32) f32 {
+    return if (shift == 0) at else std.math.clamp(at + shift, -half, half);
 }
 
 pub fn openGesture(e: *const Editor) ?u32 {
@@ -369,11 +374,11 @@ pub fn endGestureOf(e: *Editor, serial: u32) !void {
 
 pub fn finishPlacementGesture(e: *Editor) !void {
     const gesture = e.gesture orelse return;
-    var group = if (gesture.before.len > 1) try jitter.Standing.init(gpa, &e.map, e.selection.items, gesture.before.len) else null;
-    defer if (group) |*standing| standing.deinit(gpa);
+    var crowd = try editor_placement.Crowd.init(e, e.selection.items, gesture.before.len);
+    defer crowd.deinit();
     for (gesture.before) |old| {
         const p = e.map.at(old.id) orelse continue;
-        const refusal = if (group) |*standing| editor_placement.checkAmong(e, standing, p) else e.check(p, e.selection.items);
+        const refusal = e.wetOr(p, crowd.check(p));
         if (refusal != .ok) {
             try e.cancelGesture();
             return e.refuse(refusal, p.kind);

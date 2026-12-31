@@ -133,7 +133,6 @@ pub const Tool = struct {
 
     pub fn deinit(t: *Tool) void {
         t.border.clear();
-        t.picker.deinit();
     }
 
     fn holding(t: *const Tool) bool {
@@ -267,7 +266,7 @@ pub const Tool = struct {
         if (in.wheel != 0 and !in.over_ui) {
             const grabbed = if (t.hover) |id| e.selected(id) else false;
             if (!grabbed or t.drag != null) {
-                e.orbit.zoom(in.wheel);
+                e.orbit.zoom(in.wheel, e.map.floor());
             } else if (!t.wheel_gesture.foreign(e)) {
                 const w = editor_wheel.wheelEdit(in.wheel, .{ .shift = in.shift, .alt = in.alt, .ctrl = in.ctrl });
                 if (t.wheel_mode != w.field or !t.wheel_gesture.holds(e)) {
@@ -284,7 +283,7 @@ pub const Tool = struct {
             if (in.down or (in.released and !in.over_ui)) {
                 if (d.gesture == null and draggedFrom(d.press, in.mouse)) try t.beginDrag(e);
                 const point = if (d.level) |y| heightHit(in.ray, y) else hit;
-                if (d.ownsGesture(e)) if (point) |h| t.picker.moveDrag(e, h.x - d.from.x, h.z - d.from.z);
+                if (d.ownsGesture(e)) if (point) |h| e.dragSelection(h.x - d.from.x, h.z - d.from.z);
             }
             if (!in.down) {
                 if (d.ownsGesture(e)) try e.finishPlacementGesture();
@@ -377,7 +376,7 @@ pub const Tool = struct {
             return .none;
         }
         if (keyRequest(in)) |request| return request;
-        if (!in.over_ui and in.wheel != 0) e.orbit.zoom(in.wheel);
+        if (!in.over_ui and in.wheel != 0) e.orbit.zoom(in.wheel, e.map.floor());
         return null;
     }
 };
@@ -438,17 +437,14 @@ test "a held ramp drag invalidates ground only when the ramp moves" {
     e.select(id, false);
     try t.beginDrag(&e);
     _ = t.picker.pickAt(&e, fixture.downAt(0, 0), null);
-    const old_bounds = t.picker.bounds_revision;
-    t.picker.moveDrag(&e, 1, 0);
-    try testing.expectEqual(old_bounds, t.picker.bounds_revision);
+    e.dragSelection(1, 0);
     const built = e.groundNow().serial;
     _ = t.picker.pickAt(&e, fixture.downAt(1, 0), null);
-    try testing.expectEqual(e.sceneRevision().geometry, t.picker.bounds_revision.?);
     const revision = e.placement_serial;
-    t.picker.moveDrag(&e, 1, 0);
+    e.dragSelection(1, 0);
     try testing.expectEqual(built, e.groundNow().serial);
     try testing.expectEqual(revision, e.placement_serial);
-    t.picker.moveDrag(&e, 1, 1);
+    e.dragSelection(1, 1);
     try testing.expect(e.groundNow().serial != built);
     try testing.expect(e.placement_serial != revision);
 }
@@ -458,10 +454,11 @@ test "a ramp dragged across a step stays put under a held cursor" {
     defer e.deinit();
     var t = Tool{};
     defer t.deinit();
-    for (0..e.map.terrain.levels.len) |c| {
-        if (terrain.center(c)[0] > 1.5) e.map.terrain.levels[c] = 1;
+    var painted = e.map.cells();
+    while (painted.next()) |c| {
+        if (terrain.center(c)[0] > 1.5) e.map.terrain.levels.put(c, 1);
     }
-    e.ground_stale = true;
+    e.ground_state = .lost;
     const id = try e.place(.{ .kind = .ramp, .x = 0, .z = 0, .shape = jitter.defaultShape(.ramp) });
     e.select(id, false);
     const look = v(-1, -1.11, 0);
@@ -565,7 +562,7 @@ test "dragging a group to the floor edge preserves its spacing and undoes as one
     e.select(b, true);
     e.select(start_id, true);
     try t.beginDrag(&e);
-    t.picker.moveDrag(&e, 6, -6);
+    e.dragSelection(6, -6);
     try e.finishPlacementGesture();
     try testing.expectEqual(v(2, 0, -1), v(e.map.at(a).?.x, 0, e.map.at(a).?.z));
     try testing.expectEqual(v(4, 0, 0), v(e.map.at(b).?.x, 0, e.map.at(b).?.z));
@@ -591,7 +588,7 @@ test "a mixed cliff drag rebuilds the final terrain once" {
     e.select(last, true);
     try tool.beginDrag(&e);
     const before = e.groundNow().serial;
-    tool.picker.moveDrag(&e, 0.5, 0);
+    e.dragSelection(0.5, 0);
     try e.finishPlacementGesture();
     try testing.expectEqual(before + 1, e.groundNow().serial);
     try testing.expectEqual(@as(f32, 0), e.map.at(cave).?.yaw);
@@ -672,10 +669,10 @@ test "placement and paint gestures apply the release position before banking" {
     release.released = true;
     _ = try t.update(&e, release);
     const finish = terrain.cellAt(-2.25, 2.25).?;
-    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[finish]);
+    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover.at(finish));
     try testing.expectEqual(entries + 1, e.history.entries.items.len);
     _ = try e.stepHistory(.{ .undo = true });
-    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[finish]);
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover.at(finish));
 }
 
 test "Escape on release cancels a drag or box without changing selection or history" {
@@ -839,12 +836,12 @@ test "pasting during a cover stroke banks the cover first and stops the held bru
     _ = try tool.update(&e, in);
     try testing.expect(!tool.painting and e.stroke == null);
     try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
-    try testing.expectEqual(@as(i8, 0), e.map.terrain.levels[at]);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.levels.at(at));
     _ = try e.undo();
     try testing.expectEqual(@as(usize, 1), e.map.placements.items.len);
-    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[at]);
+    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover.at(at));
     _ = try e.undo();
-    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[at]);
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover.at(at));
 }
 
 test "a held brush at a fixed point responds to changes in the brush and Shift" {
@@ -862,19 +859,35 @@ test "a held brush at a fixed point responds to changes in the brush and Shift" 
     in.pressed = false;
     e.brush.border = .straight;
     _ = try tool.update(&e, in);
-    try std.testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[at]);
-    try std.testing.expectEqual(terrain.Border.straight, e.map.terrain.border[at]);
+    try std.testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover.at(at));
+    try std.testing.expectEqual(terrain.Border.straight, e.map.terrain.border.at(at));
     in.shift = true;
     _ = try tool.update(&e, in);
-    try std.testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[at]);
-    try std.testing.expectEqual(terrain.Border.inherit, e.map.terrain.border[at]);
+    try std.testing.expectEqual(terrain.Cover.base, e.map.terrain.cover.at(at));
+    try std.testing.expectEqual(terrain.Border.inherit, e.map.terrain.border.at(at));
     in.shift = false;
     _ = try tool.update(&e, in);
     in.down = false;
     _ = try tool.update(&e, in);
     try std.testing.expectEqual(@as(usize, 1), e.history.entries.items.len);
     _ = try e.undo();
-    try std.testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[at]);
+    try std.testing.expectEqual(terrain.Cover.base, e.map.terrain.cover.at(at));
+}
+
+test "a missed eraser stamp reserves no records and a failed drag restores earlier removals" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    const tree = try e.map.add(.{ .kind = .tree, .x = 0, .z = 0 });
+    e.arm(.eraser);
+    e.brush.radius = 0.25;
+    try e.beginStroke();
+    e.paint(4, 4, false);
+    try testing.expectEqual(0, e.erased.capacity);
+    e.paint(0, 0, false);
+    try testing.expect(e.map.get(tree) == null);
+    e.stroke.?.erase_failed = true;
+    try testing.expectError(error.OutOfMemory, e.endStroke());
+    try testing.expect(e.map.get(tree) != null and e.erased.items.len == 0);
 }
 
 test "batched eraser matches individual stamps across chunk boundaries for every shape" {
@@ -913,10 +926,10 @@ test "one eraser drag clears paint, shallows and scenery live and restores them 
     defer t.deinit();
     const c = terrain.cellAt(0.25, 0.25).?;
     const end = terrain.cellAt(2.25, 0.25).?;
-    e.map.terrain.cover[c] = .red_clay;
-    e.map.terrain.border[c] = .jagged;
-    e.map.terrain.water[c] = terrain.WaterKind.clear.storeShallow();
-    e.map.terrain.water[end] = terrain.WaterKind.murkwater.storeShallow();
+    e.map.terrain.cover.put(c, .red_clay);
+    e.map.terrain.border.put(c, .jagged);
+    e.map.terrain.water.put(c, terrain.WaterKind.clear.storeShallow());
+    e.map.terrain.water.put(end, terrain.WaterKind.murkwater.storeShallow());
     const tree = try e.map.add(.{ .kind = .tree, .x = 1.25, .z = 0.25, .seed = 245 });
     const cap = try e.map.add(.{ .kind = .broadcap, .x = 0.25, .z = 0.25 });
     const outside = try e.map.add(.{ .kind = .flowers, .x = 0.25, .z = 0.75 });
@@ -930,28 +943,28 @@ test "one eraser drag clears paint, shallows and scenery live and restores them 
     _ = try t.update(&e, in);
     try testing.expect(e.map.at(cap) == null and e.changes.contains(cap));
     try testing.expect(e.groundNow().shallowsAt(0.25, 0.25) == null);
-    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[c]);
-    try testing.expectEqual(terrain.Border.inherit, e.map.terrain.border[c]);
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover.at(c));
+    try testing.expectEqual(terrain.Border.inherit, e.map.terrain.border.at(c));
     in = fixture.frameAt(2.25, 0.25, .{ .x = 180, .y = 100 });
     in.released = true;
     _ = try t.update(&e, in);
     try testing.expect(e.map.at(tree) == null and e.map.at(outside) != null);
-    try testing.expectEqual(terrain.dry, e.map.terrain.water[end]);
+    try testing.expectEqual(terrain.dry, e.map.terrain.water.at(end));
     try testing.expectEqual(1, e.history.cursor);
     _ = try e.undo();
     try testing.expectEqual(245, e.map.at(tree).?.seed);
     try testing.expectEqual(cap, e.map.placements.items[1].id);
-    try testing.expectEqual(terrain.Cover.red_clay, e.map.terrain.cover[c]);
-    try testing.expectEqual(terrain.Border.jagged, e.map.terrain.border[c]);
-    try testing.expectEqual(terrain.WaterKind.clear.storeShallow(), e.map.terrain.water[c]);
-    try testing.expectEqual(terrain.WaterKind.murkwater.storeShallow(), e.map.terrain.water[end]);
+    try testing.expectEqual(terrain.Cover.red_clay, e.map.terrain.cover.at(c));
+    try testing.expectEqual(terrain.Border.jagged, e.map.terrain.border.at(c));
+    try testing.expectEqual(terrain.WaterKind.clear.storeShallow(), e.map.terrain.water.at(c));
+    try testing.expectEqual(terrain.WaterKind.murkwater.storeShallow(), e.map.terrain.water.at(end));
     try e.beginStroke();
     e.paint(5, 5, false);
     try e.endStroke();
     try testing.expect(e.canRedo());
     _ = try e.redo();
     try testing.expect(e.map.at(tree) == null and e.map.at(cap) == null and e.map.at(outside) != null);
-    try testing.expectEqual(terrain.dry, e.map.terrain.water[c]);
+    try testing.expectEqual(terrain.dry, e.map.terrain.water.at(c));
 }
 
 test "the shallows brushes paint level ground, recolor it and erase with undo" {
@@ -978,7 +991,7 @@ test "the shallows brushes paint level ground, recolor it and erase with undo" {
     defer paths.deinit();
     try paths.start(ground, shallow, false);
     try testing.expect(try paths.reach(dry, null));
-    try testing.expectEqual(shallow, paths.next[dry]);
+    try testing.expectEqual(shallow, paths.after(dry));
     e.arm(.{ .shallows = .murkwater });
     _ = try t.update(&e, in);
     try t.finishGesture(&e);
@@ -1007,43 +1020,43 @@ test "the murkwater tool fills, converts and drains a single pond with undo" {
     const cell = terrain.cellAt(0.25, 0.25).?;
     const far_bank = terrain.cellAt(-1.25, 1.25).?;
     const murkwater = terrain.WaterKind.murkwater.store(0);
-    try testing.expectEqual(murkwater, e.map.terrain.water[cell]);
-    try testing.expectEqual(murkwater, e.map.terrain.water[far_bank]);
+    try testing.expectEqual(murkwater, e.map.terrain.water.at(cell));
+    try testing.expectEqual(murkwater, e.map.terrain.water.at(far_bank));
     try testing.expect(!e.groundNow().wet(5.75, 0.25));
     const height = e.groundNow().surfaceY(0.25, 0.25);
     e.arm(.{ .water = .clear });
     _ = try t.update(&e, in);
-    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[cell]);
-    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[far_bank]);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water.at(cell));
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water.at(far_bank));
     try testing.expectEqual(height, e.groundNow().surfaceY(0.25, 0.25));
     _ = try e.undo();
-    try testing.expectEqual(murkwater, e.map.terrain.water[far_bank]);
+    try testing.expectEqual(murkwater, e.map.terrain.water.at(far_bank));
     e.arm(.{ .water = .murkwater });
     in.shift = true;
     _ = try t.update(&e, in);
     try testing.expect(!e.groundNow().wet(-1.25, 1.25));
     _ = try e.undo();
-    try testing.expectEqual(murkwater, e.map.terrain.water[far_bank]);
+    try testing.expectEqual(murkwater, e.map.terrain.water.at(far_bank));
 }
 
 test "filling the Undercroft pool from the editor leaves the chamber floor dry" {
     var e = Editor.init(null);
     defer e.deinit();
     e.map = try map_bundle.loadBundled(map_bundle.default_cave);
-    @memset(&e.map.terrain.water, terrain.dry);
+    e.map.fill(.water, terrain.dry);
     var t = Tool{};
     defer t.deinit();
     const x: f32 = 2.25;
     const z: f32 = 2.25;
     const pool = terrain.cellAt(x, z).?;
     const chamber = terrain.cellAt(0, -3.75).?;
-    try testing.expectEqual(@as(i8, -1), e.map.terrain.levels[pool]);
-    try testing.expectEqual(@as(i8, 0), e.map.terrain.levels[chamber]);
+    try testing.expectEqual(@as(i8, -1), e.map.terrain.levels.at(pool));
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.levels.at(chamber));
     var input = fixture.frameAt(x, z, .{ .x = 100, .y = 100 });
     input.pressed = true;
     e.arm(.{ .water = .clear });
     _ = try t.update(&e, input);
-    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[pool]);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water.at(pool));
     try testing.expect(e.groundNow().wet(x, z));
     try testing.expect(!e.groundNow().wet(0, -3.75));
     const taken = e.history.entries.items.len;
@@ -1051,14 +1064,15 @@ test "filling the Undercroft pool from the editor leaves the chamber floor dry" 
     try testing.expectEqual(taken, e.history.entries.items.len);
     e.arm(.{ .water = .murkwater });
     _ = try t.update(&e, input);
-    try testing.expectEqual(terrain.WaterKind.murkwater.store(0), e.map.terrain.water[pool]);
-    for (&e.map.terrain.water, &e.map.terrain.levels) |water, level| {
-        if (water != terrain.dry) try testing.expectEqual(@as(i8, -1), level);
+    try testing.expectEqual(terrain.WaterKind.murkwater.store(0), e.map.terrain.water.at(pool));
+    var painted = e.map.cells();
+    while (painted.next()) |c| {
+        if (e.map.terrain.water.at(c) != terrain.dry) try testing.expectEqual(@as(i8, -1), e.map.terrain.levels.at(c));
     }
     _ = try e.undo();
-    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[pool]);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water.at(pool));
     _ = try e.undo();
-    try testing.expectEqual(terrain.dry, e.map.terrain.water[pool]);
+    try testing.expectEqual(terrain.dry, e.map.terrain.water.at(pool));
 }
 
 test "an oblique cover stroke hits the pond bed beneath the cursor" {
@@ -1083,8 +1097,8 @@ test "an oblique cover stroke hits the pond bed beneath the cursor" {
     in.pressed = true;
     in.down = true;
     _ = try t.update(&e, in);
-    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[bed_cell]);
-    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[surface_cell]);
+    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover.at(bed_cell));
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover.at(surface_cell));
 }
 
 test "a cover stroke paints only the cover layer as one undo entry and Shift paints the base cover back" {
@@ -1106,22 +1120,22 @@ test "a cover stroke paints only the cover layer as one undo entry and Shift pai
     try testing.expectEqual(@as(usize, 1), e.history.entries.items.len);
     const painted = terrain.cellAt(1.25, 2.25).?;
     const cover = &e.map.terrain.cover;
-    try testing.expectEqual(terrain.Cover.dirt, cover[terrain.cellAt(0.75, 2.25).?]);
-    try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells[painted].cover);
-    try testing.expectEqual(terrain.Cover.base, cover[terrain.cellAt(1.25, 2.75).?]);
-    try testing.expect(std.mem.allEqual(i8, &e.map.terrain.levels, 0));
+    try testing.expectEqual(terrain.Cover.dirt, cover.at(terrain.cellAt(0.75, 2.25).?));
+    try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells.at(painted).cover);
+    try testing.expectEqual(terrain.Cover.base, cover.at(terrain.cellAt(1.25, 2.75).?));
+    try testing.expect(std.mem.allEqual(i8, e.map.terrain.levels.items, 0));
     in = fixture.frameAt(1.25, 2.25, .{ .x = 100, .y = 100 });
     in.pressed = true;
     in.down = true;
     in.shift = true;
     _ = try t.update(&e, in);
     _ = try t.update(&e, fixture.frameAt(1.25, 2.25, .{ .x = 100, .y = 100 }));
-    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[painted]);
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover.at(painted));
     _ = try e.undo();
-    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[painted]);
+    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover.at(painted));
     _ = try e.undo();
-    try testing.expectEqual(terrain.Cover.base, e.groundNow().cells[painted].cover);
+    try testing.expectEqual(terrain.Cover.base, e.groundNow().cells.at(painted).cover);
     _ = try e.redo();
-    try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells[painted].cover);
+    try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells.at(painted).cover);
     try testing.expectEqual(serial, e.ground.serial);
 }

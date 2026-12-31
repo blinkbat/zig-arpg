@@ -6,7 +6,7 @@ const driver = @import("driver.zig");
 const sim_time = @import("sim_time.zig");
 
 pub const Stage = enum { update, sim, reveal, prep, shadows, world, water, figures, fires, foes, sky, film, overlay, present };
-pub const Event = enum { route_cells, foes, faded, foe_meshes, sun_cache, lamp, rebake, resized, unfocused, editor };
+pub const Event = enum { route_cells, foes, faded, foe_meshes, sun_cache, lamp, rebake, late_chunks, resized, unfocused, editor };
 const stage_count = @typeInfo(Stage).@"enum".fields.len;
 const event_count = @typeInfo(Event).@"enum".fields.len;
 const draw_stages = std.enums.values(Stage)[@intFromEnum(Stage.prep) .. @intFromEnum(Stage.film) + 1];

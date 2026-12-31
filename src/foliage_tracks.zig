@@ -1,4 +1,5 @@
 const std = @import("std");
+const list = @import("list.zig");
 const rl = @import("raylib");
 const art = @import("art.zig");
 const calc = @import("calc.zig");
@@ -60,23 +61,45 @@ fn left(age: f32) f32 {
 
 pub const Tracks = struct {
     hero: Track = .{},
-    foes: [foe_kind.slots]Track = @splat(.{}),
+    foes: []Track = &.{},
+    active: std.StaticBitSet(foe_kind.max_slots) = .initEmpty(),
+
+    pub fn deinit(t: *Tracks) void {
+        list.allocator.free(t.foes);
+    }
+
+    pub fn reset(t: *Tracks) void {
+        t.hero = .{};
+        @memset(t.foes, .{});
+        t.active = .initEmpty();
+    }
+
+    pub fn hold(t: *Tracks, count: usize) void {
+        list.hold(Track, &t.foes, count, .{});
+    }
 
     pub fn gather(t: *Tracks, g: *const game.Game, actors: *const art.Actors) Treads {
         var steps = Steps{};
         t.hero.follow(g.pos, g.face, g.time);
         t.hero.lay(&steps, g.pos, arena.actor_radius, 1, g.time);
-        for (&g.foes, &actors.foes, actors.visibility, &t.foes) |*foe, *actor, shown, *track| {
+        t.hold(g.foes.len);
+        for (actors.visibility, 0..) |shown, i| {
+            if (shown == 0 and !t.active.isSet(i)) continue;
+            const track = &t.foes[i];
+            const foe = &g.foes[i];
+            const actor = &actors.foes[i];
             const weight = shown * (1 - foe.sink());
             if (actor.* == null or weight <= 0 or foe.tune().gait == .float) {
                 track.marks.len = 0;
+                t.active.unset(i);
                 continue;
             }
             const girth = foe.tune().girth;
             if (foe.centipede_motion) |*c| {
-                for (1..c.body.len) |i| steps.add(g.pos, c.body[c.lead.index(i)], c.body[c.lead.index(i - 1)], girth, weight, weight);
+                for (1..c.body.len) |segment| steps.add(g.pos, c.body[c.lead.index(segment)], c.body[c.lead.index(segment - 1)], girth, weight, weight);
                 continue;
             }
+            t.active.set(i);
             track.follow(foe.pos, foe.face, g.time);
             track.lay(&steps, g.pos, girth, weight, g.time);
         }
@@ -154,6 +177,33 @@ const Steps = struct {
         return treads;
     }
 };
+
+test "hidden foes leave no footprints when their slots return" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game.with(.{}, area);
+    defer g.deinit();
+    g.clearFoes();
+    g.vision.revealAll();
+    const i = g.foes.len - 1;
+    g.foes[i] = .spawn(.skeleton_warrior, g.pos);
+    var actors = art.Actors.init(&g, area);
+    defer actors.deinit();
+    var tracks = Tracks{};
+    defer tracks.deinit();
+    actors.visibility[i] = 0.5;
+    _ = tracks.gather(&g, &actors);
+    try std.testing.expect(tracks.active.isSet(i));
+    actors.visibility[i] = 0;
+    _ = tracks.gather(&g, &actors);
+    try std.testing.expect(!tracks.active.isSet(i));
+    try std.testing.expectEqual(0, tracks.foes[i].marks.len);
+    actors.visibility[i] = 1;
+    _ = tracks.gather(&g, &actors);
+    try std.testing.expectEqual(1, tracks.foes[i].marks.len);
+    tracks.reset();
+    try std.testing.expectEqual(0, tracks.active.count());
+}
 
 test "the nearest treads and first omitted rank match a stable sort including ties" {
     var steps = Steps{};

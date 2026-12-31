@@ -22,6 +22,28 @@ const v = V.init;
 const Looks = wardrobe.Looks;
 const draw = play_view.draw;
 
+pub const ticks_per_frame: usize = ticks: {
+    const fps = 30;
+    const rate = sim_time.ticks_per_second / fps;
+    if (rate < 1 or rate != @floor(rate)) @compileError("A film frame must span a whole number of ticks");
+    break :ticks @intFromFloat(rate);
+};
+
+pub fn clipFrame(tick: usize) ?usize {
+    return if (tick % ticks_per_frame == 0) tick / ticks_per_frame else null;
+}
+
+test "film clips sample thirty sequential frames per second starting at tick zero" {
+    var count: usize = 0;
+    for (0..sim_time.ticksOf(1)) |i| {
+        const frame = clipFrame(i) orelse continue;
+        try std.testing.expectEqual(count, frame);
+        count += 1;
+    }
+    try std.testing.expectEqual(30, count);
+    try std.testing.expectEqual(0, clipFrame(0).?);
+}
+
 pub const grove_spot = v(-11, 0, 9);
 pub const crowd_spot = v(9, 0, -7.5);
 pub const terrain_spot = v(-4, 0, 1);
@@ -50,6 +72,18 @@ pub fn waitForTicks(g: *sim.Game, area: *arena.Arena, ticks: usize, context: any
         if (done(context, g)) return;
     }
     return timeout;
+}
+
+pub fn waitForWindup(g: *sim.Game, area: *arena.Arena, f: *const foe_model.Foe, mark: f32) !void {
+    const Windup = struct {
+        foe: *const foe_model.Foe,
+        progress: f32,
+
+        fn reached(w: @This(), _: *const sim.Game) bool {
+            return w.foe.state != .windup or w.foe.attackProgress() >= w.progress;
+        }
+    };
+    try waitFor(g, area, Windup{ .foe = f, .progress = mark }, Windup.reached, error.WindupStalled);
 }
 
 test "capture wait accepts the final tick but never advances beyond the deadline" {
@@ -113,6 +147,7 @@ pub fn unmetered(looks: Looks) menu.State {
 
 pub fn terrainGame(area: *arena.Arena) !sim.Game {
     var g = sim.Game.fresh(area);
+    errdefer g.deinit();
     g.clearFoes();
     g.pos = try fixtureSpot(terrain_spot, area);
     return g;
@@ -266,6 +301,27 @@ pub fn saveSceneAt(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.
     const frame = try captureSceneAt(renderer, g, camera, phase, fx_time, looks, area);
     defer rl.unloadImage(frame);
     try capture_image.saveImage(frame, name);
+}
+
+pub fn captureFade(renderer: *lighting.Renderer, g: *sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena, at: V, comptime name: []const u8) !void {
+    const seconds = vision.TerrainFade.seconds;
+    const edge = vision.side / 2;
+    g.vision.fillRows(0, edge, .blank);
+    g.time += seconds / 2;
+    try saveScene(renderer, g, camera, looks, area, name ++ "-fade-out.png");
+    try expectHalfFaded(renderer, at);
+    g.time += seconds;
+    try drawSceneFrame(renderer, g, camera, looks, area);
+    if (renderer.terrain_fade.opacity(at) != 0) return error.StillVisible;
+    g.vision.fillRows(0, edge, .white);
+    g.time += seconds / 2;
+    try saveScene(renderer, g, camera, looks, area, name ++ "-fade-in.png");
+    try expectHalfFaded(renderer, at);
+    g.time += seconds;
+}
+
+fn expectHalfFaded(renderer: *const lighting.Renderer, at: V) error{NotHalfFaded}!void {
+    if (@abs(renderer.terrain_fade.opacity(at) - 0.5) > 0.01) return error.NotHalfFaded;
 }
 
 pub fn capturePoint(pos: V, camera: rl.Camera3D) rl.Vector2 {

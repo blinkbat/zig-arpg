@@ -12,7 +12,7 @@ const V = rl.Vector3;
 const v = V.init;
 
 // Each fading foe takes two texture units in a compositing pass.
-pub const max_layers = @min(foe_kind.slots, 6);
+pub const max_layers = 6;
 
 // Bottom-left OpenGL pixel coordinates.
 pub const PixelRect = struct {
@@ -95,8 +95,9 @@ pub const FadedFoes = struct {
         region: effect_layer.Region,
         depth: f32,
     };
-    entries: std.BoundedArray(Entry, foe_kind.slots) = .{},
-    batch_ends: std.BoundedArray(usize, foe_kind.slots) = .{},
+    const drawn_fades = foe_kind.max_slots;
+    entries: std.BoundedArray(Entry, drawn_fades) = .{},
+    batch_ends: std.BoundedArray(usize, drawn_fades) = .{},
     layers: usize = 0,
 
     pub fn project(actors: *const art.Actors, camera: rl.Camera3D, screen: *const effect_layer.Region, w: i32, h: i32) FadedFoes {
@@ -228,9 +229,13 @@ test "a disjoint faded foe pass splits only when it skips substantial empty area
 }
 
 test "offscreen fades do not split visible foes across batches" {
-    var actors: art.Actors = undefined;
-    actors.visibility = @splat(0);
     const count = max_layers + 1;
+    var visibility: [count]f32 = @splat(0);
+    var foes: [count]?art.Actors.Foe = @splat(null);
+    var actors: art.Actors = .none;
+    defer actors.deinit();
+    actors.visibility = &visibility;
+    actors.foes = &foes;
     for (0..count) |i| {
         actors.visibility[i] = 0.5;
         const x: f32 = if (i == 0 or i == max_layers) 0 else 100;
@@ -256,6 +261,20 @@ test "offscreen fades do not split visible foes across batches" {
     const visible = FadedFoes.project(&actors, camera, &portrait, 256, 256);
     try std.testing.expectEqual(@as(usize, 1), visible.layers);
     try std.testing.expectEqual(PixelRect.init(0, 0, 256, 256), visible.entries.constSlice()[0].rect);
+}
+
+test "a fading crowd keeps every visible foe beyond the initial slot count" {
+    const count = foe_kind.slots + 1;
+    var actors: art.Actors = .none;
+    defer actors.deinit();
+    actors.room("visibility", count);
+    actors.room("foes", count);
+    @memset(actors.visibility, 0.5);
+    for (actors.foes) |*foe| foe.* = .at(.{ .pib = .{ .pos = v(0, 0, 0), .face = v(0, 0, 1) } });
+    const camera = rl.Camera3D{ .position = v(0, 0, 15), .target = v(0, 0, 0), .up = v(0, 1, 0), .fovy = 10, .projection = .orthographic };
+    const faded = FadedFoes.project(&actors, camera, &.all, 256, 256);
+    try std.testing.expectEqual(count, faded.entries.len);
+    try std.testing.expectEqual(count, faded.batch_ends.constSlice()[faded.batch_ends.len - 1]);
 }
 
 test "visible foes that can overlap stay in the same compositing batch" {

@@ -139,7 +139,6 @@ pub const Pose = struct {
     shadow_opacity: f32 = 1,
     fitting: wardrobe.Fitting = .{},
 
-    pub const part = .plumage;
     pub const layout = .flock;
 
     const Pen = paper.Figure(paper.Critter);
@@ -149,10 +148,6 @@ pub const Pose = struct {
     }
 
     const oval = paper.oval;
-
-    pub fn still(s: Pose) Pose {
-        return .{ .pos = s.pos, .yaw = s.yaw, .scale = s.scale, .shade = s.shade, .fitting = s.fitting };
-    }
 
     pub fn append(s: Pose, mesh: *paper.Mesh) void {
         const p = Pen{ .mesh = mesh, .map = .{ .pos = s.pos, .scale = s.scale, .turn = .of(s.yaw) }, .fitting = s.fitting, .alpha = calc.toByte(s.opacity), .shadow_opacity = s.opacity * s.shadow_opacity };

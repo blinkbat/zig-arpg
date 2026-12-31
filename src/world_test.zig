@@ -6,6 +6,7 @@ const map_placement = @import("placement.zig");
 const world_store = @import("world_store.zig");
 const builtin = @import("builtin");
 const terrain = @import("terrain.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const gen = @import("generation.zig");
 const wardrobe = @import("wardrobe.zig");
 const map_files = @import("map_files.zig");
@@ -133,7 +134,12 @@ test "only Murkwater Basin on the Coast carries the mist and acid rain through a
     var reopened = try parse(data);
     defer reopened.deinit();
     const basin = reopened.areas.named("Murkwater Basin") orelse return error.MissingBasin;
-    try std.testing.expectEqual(basin, reopened.areas.containing(.{ -20, -100 }).?);
+    var cells = reopened.cells();
+    const found = while (cells.next()) |c| {
+        const i, const j = terrain.coords(c);
+        if (reopened.areas.containing(.{ terrain_grid.lattice.center(i), terrain_grid.lattice.center(j) }) == basin) break true;
+    } else false;
+    try std.testing.expect(found);
     for (0..reopened.areas.faces.items.len) |index| {
         try std.testing.expectEqual(index == basin, reopened.areas.atmosphere(index) == .murkwater);
     }
@@ -474,50 +480,57 @@ test "legacy terrain stays at its world coordinates inside the expanded floor" {
     var w = try parse("version: 3\nground: 0 2 0*127\nwater: 64 _*64 1 _*63\ncover: 127 moss*127 dirt\n");
     defer w.deinit();
     const t = &w.terrain;
-    try std.testing.expectEqual(@as(i8, 2), (&t.levels)[terrain.cellAt(-31.75, -31.75).?]);
-    try std.testing.expectEqual(@as(i8, 1), (&t.water)[terrain.cellAt(0.25, 0.25).?]);
-    try std.testing.expectEqual(terrain.Cover.dirt, (&t.cover)[terrain.cellAt(31.75, 31.75).?]);
+    try std.testing.expectEqual(@as(i8, 2), t.levels.at(terrain.cellAt(-31.75, -31.75).?));
+    try std.testing.expectEqual(@as(i8, 1), t.water.at(terrain.cellAt(0.25, 0.25).?));
+    try std.testing.expectEqual(terrain.Cover.dirt, t.cover.at(terrain.cellAt(31.75, 31.75).?));
     for ([_]f32{ -127.75, 127.75 }) |x| for ([_]f32{ -127.75, 127.75 }) |z| {
         const c = terrain.cellAt(x, z).?;
-        try std.testing.expectEqual(@as(i8, 0), w.terrain.levels[c]);
-        try std.testing.expectEqual(terrain.dry, w.terrain.water[c]);
-        try std.testing.expectEqual(terrain.Cover.base, w.terrain.cover[c]);
+        try std.testing.expectEqual(@as(i8, 0), w.terrain.levels.at(c));
+        try std.testing.expectEqual(terrain.dry, w.terrain.water.at(c));
+        try std.testing.expectEqual(terrain.Cover.base, w.terrain.cover.at(c));
     };
 }
 
 test "ground, water and cover rows round-trip as runs and malformed rows are load errors" {
     var w = World{};
     defer w.deinit();
-    for (10..20) |i| w.terrain.levels[terrain.index(i, 5)] = 1;
-    w.terrain.levels[terrain.index(0, terrain.side - 1)] = terrain.min_level;
-    for (30..40) |i| w.terrain.water[terrain.index(i, 6)] = 0;
-    for (40..44) |i| w.terrain.water[terrain.index(i, 6)] = terrain.WaterKind.murkwater.store(-2);
-    w.terrain.water[terrain.index(44, 6)] = terrain.WaterKind.lava.store(-4);
-    w.terrain.water[terrain.index(6, 7)] = terrain.WaterKind.lava.storeShallow();
-    w.terrain.water[terrain.index(4, 7)] = terrain.WaterKind.clear.storeShallow();
-    w.terrain.water[terrain.index(5, 7)] = terrain.WaterKind.murkwater.storeShallow();
-    for (2..6) |i| w.terrain.cover[terrain.index(i, 7)] = .dark_dirt;
-    w.terrain.cover[terrain.index(6, 7)] = .light_grass;
-    for (std.enums.values(terrain.Cover), 0..) |cover, i| w.terrain.cover[terrain.index(i, 9)] = cover;
-    for (std.enums.values(terrain.Border), 0..) |border, i| w.terrain.border[terrain.index(i, 9)] = border;
+    const row = terrain.side / 2 + 1;
+    const from = terrain.side / 2 - 8;
+    for (10..20) |i| w.terrain.levels.put(terrain.index(from + i, row + 5), 1);
+    w.terrain.levels.put(terrain.index(0, terrain.side - 1), terrain.min_level);
+    for (30..40) |i| w.terrain.water.put(terrain.index(from + i, row + 6), 0);
+    for (40..44) |i| w.terrain.water.put(terrain.index(from + i, row + 6), terrain.WaterKind.murkwater.store(-2));
+    w.terrain.water.put(terrain.index(from + 44, row + 6), terrain.WaterKind.lava.store(-4));
+    w.terrain.water.put(terrain.index(from + 6, row + 7), terrain.WaterKind.lava.storeShallow());
+    w.terrain.water.put(terrain.index(from + 4, row + 7), terrain.WaterKind.clear.storeShallow());
+    w.terrain.water.put(terrain.index(from + 5, row + 7), terrain.WaterKind.murkwater.storeShallow());
+    for (2..6) |i| w.terrain.cover.put(terrain.index(from + i, row + 7), .dark_dirt);
+    w.terrain.cover.put(terrain.index(from + 6, row + 7), .light_grass);
+    for (std.enums.values(terrain.Cover), 0..) |cover, i| w.terrain.cover.put(terrain.index(from + i, row + 9), cover);
+    for (std.enums.values(terrain.Border), 0..) |border, i| w.terrain.border.put(terrain.index(from + i, row + 9), border);
     _ = try w.add(.{ .kind = .ramp, .x = 2, .z = -3, .yaw = 90, .shape = .{ .w = 2.5, .d = 1 } });
     _ = try w.add(.{ .kind = .ladder, .x = 4.25, .z = 1.75, .yaw = 180 });
     const written = try map_format.encode(&w);
     defer gpa.free(written);
-    try std.testing.expect(std.mem.indexOf(u8, written, "ground: 5 0*10 1*10 0*492\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, written, "water: 6 _*30 0*10 murk/-2*4 lava/-4 _*467\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, written, "water: 7 _*4 shallow murk-shallow lava-shallow _*505\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, written, "cover: 7 moss*2 dark_dirt*4 light_grass moss*505\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, written, "cover: 8") == null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "ground: 6 2 1*10\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "water: 7 22 0*10 murk/-2*4 lava/-4\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "water: 8 -4 shallow murk-shallow lava-shallow\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "cover: 8 -6 dark_dirt*4 light_grass\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "cover: 9") == null);
     var back = try parse(written);
     defer back.deinit();
-    try std.testing.expect(std.meta.eql(w.terrain, back.terrain));
+    try std.testing.expect(w.terrain.eql(&back.terrain));
     for (w.placements.items, back.placements.items) |a, b| try std.testing.expect(a.same(b));
     try std.testing.expectError(error.ValueOutOfRange, parse("version: 6\nwater: 0 murk/5 _*511\n"));
     for ([_][]const u8{ "ground: 128 0*128", "ground: 0 9*128", "ground: 0 0*129", "water: 0 _*127 5" }) |line| {
         var text: [64]u8 = undefined;
         try std.testing.expectError(error.ValueOutOfRange, parse(try std.fmt.bufPrint(&text, "version: 2\n{s}\n", .{line})));
     }
+    for ([_][]const u8{ "ground: 2048 0 1", "ground: 0 -2049 1", "ground: 0 2047 1*2", "ground: 0 0 9" }) |line| {
+        var text: [64]u8 = undefined;
+        try std.testing.expectError(error.ValueOutOfRange, parse(try std.fmt.bufPrint(&text, "version: 10\n{s}\n", .{line})));
+    }
+    try std.testing.expectError(error.MissingValue, parse("version: 10\nground: 0 0\n"));
     try std.testing.expectError(error.MissingValue, parse("version: 2\nground: 0 0*100\n"));
     try std.testing.expectError(error.ValueOutOfRange, parse("version: 2\nat: ramp 0 0 0 w=0.5 d=1\n"));
     try std.testing.expectError(error.UnknownOption, parse("version: 3\ncover: 0 moss*127 unknown_cover\n"));
@@ -643,10 +656,11 @@ test "unknown keys, kinds and fields are load errors and old versions are refuse
     try std.testing.expectError(error.UnknownOption, parse("version: 2\nat: tree 0 0 0 1 crown=bushy\n"));
     try std.testing.expectError(error.UnknownField, parse("version: 2\nat: snag 0 0 0 1 leafShape=oval\n"));
     try std.testing.expectError(error.UnknownField, parse("version: 2\nat: grass 0 0 0 1 blade=broad\n"));
-    try std.testing.expectError(error.FloorOutOfRange, parse("version: 1\nfloor: 257 10\n"));
+    try std.testing.expectError(error.FloorOutOfRange, parse(comptime std.fmt.comptimePrint("version: 1\nfloor: {d} 10\n", .{terrain_grid.max_floor + 1})));
+    const start_beyond_floor = comptime std.fmt.comptimePrint("start: {d} 0", .{terrain_grid.max_floor / 2 + 1});
     const oversized_tree = std.fmt.comptimePrint("at: tree 0 0 0 {d}", .{max_scale + 1});
     const oversized_arch = comptime std.fmt.comptimePrint("at: arch 0 0 0 1 w={d} d=0.5 top=3", .{limits(.arch, .w).?[1] + 1});
-    for ([_][]const u8{ "start: nan 0", "start: 129 0", "at: pib 300000000 0", "at: tree 0 0 0 1 lean=31", oversized_tree, "at: brazier 0 0 0 1 lift=2", oversized_arch, "at: wall 0 0 inf 1 w=1 d=0.4 top=2", "at: tree 0 0 0 0", "at: arch 1 2", "at: wall 0 0 0 1 w=1.6 d=-0.4 top=2", "at: arch 0 0 0 1 w=1.7 d=0.5 top=3 missing=10" }) |line| {
+    for ([_][]const u8{ "start: nan 0", start_beyond_floor, "at: pib 300000000 0", "at: tree 0 0 0 1 lean=31", oversized_tree, "at: brazier 0 0 0 1 lift=2", oversized_arch, "at: wall 0 0 inf 1 w=1 d=0.4 top=2", "at: tree 0 0 0 0", "at: arch 1 2", "at: wall 0 0 0 1 w=1.6 d=-0.4 top=2", "at: arch 0 0 0 1 w=1.7 d=0.5 top=3 missing=10" }) |line| {
         var text: [96]u8 = undefined;
         try std.testing.expectError(error.ValueOutOfRange, parse(try std.fmt.bufPrint(&text, "version: 1\n{s}\n", .{line})));
     }
@@ -713,10 +727,10 @@ test "every liquid keeps its kind, level and shallows through a save" {
     defer w.deinit();
     var slot: usize = 0;
     for (std.enums.values(terrain.WaterKind)) |kind| {
-        w.terrain.water[terrain.index(slot, 3)] = kind.storeShallow();
+        w.terrain.water.put(terrain.index(slot, 3), kind.storeShallow());
         slot += 1;
         for (0..terrain.level_count) |i| {
-            w.terrain.water[terrain.index(slot, 3)] = kind.store(terrain.levelOfIndex(i));
+            w.terrain.water.put(terrain.index(slot, 3), kind.store(terrain.levelOfIndex(i)));
             slot += 1;
         }
     }
@@ -724,7 +738,7 @@ test "every liquid keeps its kind, level and shallows through a save" {
     defer gpa.free(written);
     var back = try parse(written);
     defer back.deinit();
-    try std.testing.expectEqualSlices(i8, &w.terrain.water, &back.terrain.water);
+    try std.testing.expect(w.terrain.water.eql(&back.terrain.water));
 }
 
 test "old Fungal Brawlers load as the Oaf or the Ravager with their own shape and Looks" {
@@ -755,7 +769,7 @@ test "old Fungal Brawlers load as the Oaf or the Ravager with their own shape an
     try std.testing.expectError(error.UnknownField, parse("version: 9\nat: golem 0 0 brawlerFlesh.red=1\n"));
 }
 
-test "old brain mushroom placements keep their Looks when saved as Split Morels" {
+test "old brain mushroom placements keep their Looks when saved as Creeping Puffballs" {
     var map = try parse("version: 9\nat: brain_mushroom 1 2 45 brainFolds.red=77 brainEyes.green=93\n");
     defer map.deinit();
     const saved = try map_format.encode(&map);

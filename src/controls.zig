@@ -1387,6 +1387,7 @@ test "controller-only menu and combat drive the selected XInput motors through i
     ui.screen = .playing;
 
     var g = @import("game_fixture.zig").duel(area);
+    defer g.deinit();
     g.traveler.fragments = 0;
     Pad.raw.right_y = 32767;
     g.foes[0].timer = 10 * sim_time.tick;
@@ -1489,6 +1490,7 @@ test "B launches on the first tick, holds through landing and releases without a
     defer area.destroy();
     var c = Controls{};
     var g = sim.Game.with(.{ .pos = calc.zero }, area);
+    defer g.deinit();
     const idle = std.mem.zeroes(xi.Gamepad);
     var raw = idle;
     raw.left_x = 32767;

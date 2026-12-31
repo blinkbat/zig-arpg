@@ -1,4 +1,3 @@
-const std = @import("std");
 const V = @import("raylib").Vector3;
 const v = V.init;
 const paper = @import("paper.zig");

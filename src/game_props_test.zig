@@ -13,13 +13,7 @@ const v = @import("raylib").Vector3.init;
 const forward = v(0, 0, 1);
 const ticksOf = @import("sim_time.zig").ticksOf;
 
-fn count(effects: *const fx.Effects, kind: fx.Kind) usize {
-    var n: usize = 0;
-    for (&effects.particles) |*p| {
-        if (p.life > 0 and p.kind == kind) n += 1;
-    }
-    return n;
-}
+const count = fixture.particles;
 
 test "fragile props open on contact, fade, stay gone across travel and return on rest" {
     var map = world.World{};
@@ -222,7 +216,7 @@ test "a crushing blow stops at the rack it breaks" {
             .sporeling => f.windUpMove(sporeling.Move, .bonk),
             .fungal_oaf => f.windUpMove(brawler.Move, .pound),
             .fungal_warden => f.windUpMove(@import("fungal_warden.zig").Move, .slaps),
-            .fungal_devourer => f.windUpMove(@import("fungal_devourer.zig").Move, .inhale),
+            .fungal_devourer => f.windUpMove(@import("fungal_devourer.zig").Move, .headbutt),
             else => f.windUpMove(toad.Move, .second_slam),
         }
         f.timer = @import("sim_time.zig").tick;
@@ -309,7 +303,8 @@ test "each skeleton scatters once and leaves corpses, floating debris and separa
     try expect(g.items.len == 1 and g.items.constSlice()[0].collected == null);
     try expect(area.blocks().len == 1 and area.blocks()[0].x == 2);
     area.advanceProps(0.06);
-    const actors = @import("art.zig").Actors.init(&g, area);
+    var actors = @import("art.zig").Actors.init(&g, area);
+    defer actors.deinit();
     const poses = actors.loosePoses().fragile;
     try expect(poses.len == 3 and mesh.fragile.items.len == poses.len);
     for (poses, mesh.fragile.items, area.fragile()) |pose, item, prop| {
