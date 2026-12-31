@@ -177,6 +177,7 @@ pub fn acquire(hero: *Traveler, loot: Loot) void {
         };
         hero.loot_notices.gain(item, gained);
     }
+    if (loot.note) |note| if (hero.notes.collect(note)) hero.loot_notices.gainNote(note);
 }
 
 pub fn usableItems(hero: *const Traveler, item: Consumable) u16 {

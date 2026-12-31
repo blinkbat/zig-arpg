@@ -1,6 +1,7 @@
 const std = @import("std");
 const text_format = @import("text_format.zig");
 const map_items = @import("map_items.zig");
+const Writer = @import("editor_note.zig").Writer;
 const map_names = @import("map_names.zig");
 const terrain_grid = @import("terrain_grid.zig");
 const rl = @import("raylib");
@@ -309,11 +310,14 @@ pub const ItemPick = struct {
     selected: ?map_items.Item = null,
     index: usize = 0,
     partial: bool = false,
+    writing: ?*Writer = null,
 
     const gpa = std.heap.page_allocator;
     const columns = 3;
     const column_gap = 8;
     const column_width = 232;
+    const cells = map_items.Loot.items.len + 1;
+    pub const note_cell = cells - 1;
 
     pub fn init(e: *const editor.Editor, id: ?u32, action: editor.Action, loot: map_items.Loot) !ItemPick {
         var pick = ItemPick{ .id = id, .action = action, .loot = loot, .initial = loot };
@@ -337,7 +341,13 @@ pub const ItemPick = struct {
     }
 
     pub fn deinit(pick: *ItemPick) void {
+        pick.dropWriter();
         for (&pick.placements.values) |*list| list.deinit(gpa);
+    }
+
+    pub fn dropWriter(pick: *ItemPick) void {
+        if (pick.writing) |writer| writer.close();
+        pick.writing = null;
     }
 
     pub fn scan(pick: *ItemPick, e: *const editor.Editor, name: map_names.Name, map: *const @import("world.zig").World) !void {
@@ -362,7 +372,7 @@ pub const ItemPick = struct {
     }
 
     pub fn box(view: hud.View) rl.Rectangle {
-        const count: f32 = @floatFromInt(std.math.divCeil(usize, map_items.Loot.items.len, columns) catch unreachable);
+        const count: f32 = @floatFromInt(std.math.divCeil(usize, cells, columns) catch unreachable);
         const w = 2 * prompt_inset + columns * column_width + (columns - 1) * column_gap;
         const h = @max(prompt_h, list_top + count * list_pitch + 76 + prompt_footer);
         return .init((view.w - w) / 2, (view.h - h) / 2, w, h);
@@ -386,6 +396,15 @@ pub const ItemPick = struct {
     }
 
     pub fn update(pick: *ItemPick, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
+        if (pick.writing) |writer| {
+            switch (try writer.update(c)) {
+                .writing => return .none,
+                .cancelled => {},
+                .written => |note| pick.loot.note = note,
+            }
+            pick.dropWriter();
+            return .none;
+        }
         if (c.answer == .create) {
             if (pick.ready()) {
                 try e.setLoot(pick.id, pick.loot);
@@ -411,6 +430,11 @@ pub const ItemPick = struct {
             }
             return .none;
         }
+        const note_row = itemButton(c.box, note_cell);
+        if (rl.checkCollisionPointRec(c.mouse, note_row)) {
+            if (ui.stepAt(c.mouse, note_row, lootStep) == false) pick.loot.note = null else pick.writing = try .open(pick.loot.note);
+            return .none;
+        }
         const targets = pick.matches(pick.selected orelse return .none);
         if (targets.len == 0) return .none;
         if (targets.len > 1) {
@@ -428,6 +452,7 @@ pub const ItemPick = struct {
     }
 
     pub fn draw(pick: *const ItemPick, c: PromptPaint) void {
+        if (pick.writing) |writer| return writer.draw(c);
         promptTitle(c.font, c.box, pick.action.label());
         const legend: [:0]const u8 = if (pick.partial) "Placed elsewhere   Some maps could not be checked" else "Placed elsewhere   Select an item to find it";
         const header = promptRow(c.box, c.box.y + 18, Size.title);
@@ -437,21 +462,29 @@ pub const ItemPick = struct {
         for (std.enums.values(map_items.Item), 0..) |item, i| {
             const row = itemButton(c.box, i);
             const count = pick.loot.count(item);
-            const colors = ui.rowColors(count != 0);
-            const minus = lootStep(row, false);
-            const size = hud.fitSize(c.font, item.name(), Size.body, minus.x - row.x - 18);
-            ui.labeledTile(c.font, row, item.name(), 14, colors, size);
+            const size = hud.fitSize(c.font, item.name(), Size.body, lootStep(row, false).x - row.x - 18);
+            drawCell(c, row, item.name(), size, count);
             if (pick.matches(item).len != 0) ui.currentMark(row, 4, 5, count != 0);
-            ui.stepButtons(c.font, row, lootStep, colors);
-            const count_text = text_format.Format("{d}", .{u8});
-            var count_buf: count_text.Buffer = undefined;
-            const label = count_text.print(&count_buf, .{count});
-            const bounds = rl.Rectangle.init(minus.x + minus.width, row.y, lootStep(row, true).x - (minus.x + minus.width), row.height);
-            const count_size = hud.fitSize(c.font, label, Size.small, bounds.width - 2);
-            text(c.font, label, ui.centeredX(c.font, bounds, label, count_size), ui.middleY(bounds, count_size), count_size, colors.ink);
         }
+        const note_row = itemButton(c.box, note_cell);
+        var name: hud.FittedName = undefined;
+        const note_name = if (pick.loot.note) |note| fitName(c.font, &name, note.title(), lootStep(note_row, false).x - note_row.x - 18, Size.body) else "Note";
+        drawCell(c, note_row, note_name, Size.body, @intFromBool(pick.loot.note != null));
         pick.drawPlacement(c);
         c.drawAnswers("Apply", pick.ready());
+    }
+
+    fn drawCell(c: PromptPaint, row: rl.Rectangle, name: [:0]const u8, size: f32, count: u8) void {
+        const colors = ui.rowColors(count != 0);
+        const minus = lootStep(row, false);
+        ui.labeledTile(c.font, row, name, 14, colors, size);
+        ui.stepButtons(c.font, row, lootStep, colors);
+        const count_text = text_format.Format("{d}", .{u8});
+        var count_buf: count_text.Buffer = undefined;
+        const label = count_text.print(&count_buf, .{count});
+        const bounds = rl.Rectangle.init(minus.x + minus.width, row.y, lootStep(row, true).x - (minus.x + minus.width), row.height);
+        const count_size = hud.fitSize(c.font, label, Size.small, bounds.width - 2);
+        text(c.font, label, ui.centeredX(c.font, bounds, label, count_size), ui.middleY(bounds, count_size), count_size, colors.ink);
     }
 
     fn drawPlacement(pick: *const ItemPick, c: PromptPaint) void {
@@ -564,7 +597,7 @@ pub const Prompt = union(enum) {
     }
 
     pub fn dismissible(p: Prompt) bool {
-        return p == .menu or p == .item or p == .favorite_menu;
+        return p == .menu or (p == .item and p.item.writing == null) or p == .favorite_menu;
     }
 
     const Entry = struct { value: *map_names.Name, rules: text_edit.Rules, row: rl.Rectangle };

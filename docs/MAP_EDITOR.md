@@ -87,7 +87,7 @@ area_border: {"title":"Grove","path":[[-4,4],[4,4],[0,10]],"side":"inside"}
 | Fog door | Half the width `w` and height `top` |
 | Bridge, location | Full dimensions `w`, `d` |
 
-- **Loot.** Pickups and chests default to one Cracked Fragment. Use `item=murkberry*3` for three Murkberries, `item=empty_flask` for an Empty Flask, `item=sword` or `item=bow,arrows*12`. Armor tags are `patched_cap`, `padded_vest` and `worn_boots`. Ring tags are the [`Ring`](../src/rings.zig) names, such as `copper_band`. The spell scroll is `firebolt_scroll`. `cracked_soul` is accepted and saves as `cracked_fragment`.
+- **Loot.** Pickups and chests default to one Cracked Fragment. Use `item=murkberry*3` for three Murkberries, `item=empty_flask` for an Empty Flask, `item=sword` or `item=bow,arrows*12`. Armor tags are `patched_cap`, `padded_vest` and `worn_boots`. Ring tags are the [`Ring`](../src/rings.zig) names, such as `copper_band`. The spell scroll is `firebolt_scroll`. `cracked_soul` is accepted and saves as `cracked_fragment`. A pickup or chest can also hold one [note](#notes), written as `note=<title>:<text>` with both parts percent-encoded. `item=none` leaves only the note.
 - **[Weapon variants](SYSTEMS.md#weapon-variants).** Use `barbed_hookshot`, `flame_bow`, `black_widow`, `mirror_shield` or `moth_lantern`. All bows use the same `arrows` stack.
 - **Grid rows.** `ground:`, `water:`, `cover:`, `border:` and `relief:` start with the row and its first cell, both counted from the middle of the floor. `cover: -3 5 sand*4` paints four half-metre cells three rows toward -Z and five cells toward +X. Use `value*count` for runs and `_` for dry cells. Omitted cells are level, dry moss. Unspecified borders inherit nearby styles, then soft. Unspecified relief is `natural`, and the others are `smooth`, `rolling` and `rumpled`.
 - **Water values.** A plain level is clear water. `murk/-1`, `lava/-1` and `soup/-1` set kind and level. `shallow`, `murk-shallow`, `lava-shallow` and `soup-shallow` fill permanently at the local ground level.
@@ -176,6 +176,12 @@ Turn the pointing hand with **Yaw**. It points along +Z at zero degrees. **Re-ro
 | `iron_gate` | Opens from opposite its yaw direction, as the arrow and latch show. **Reverse opening side** turns it. Once raised it allows travel both ways and stays raised. Legacy square stone gateways still load. |
 | `hook_pole` | The [hookshot](SYSTEMS.md#hookshot) reaches `hookshot.reach` from hand to ring, so the pole stands near the far edge with level ground beside its foot. Returning needs another pole on the near side. The hookshot itself is `item=hookshot`. [Pole](../src/hook_pole.zig) · [Example](../worlds/test/test_hookshot.world) |
 | Pickup, chest | Right-click for **Set items** or **Set contents**, or use **Object**. Green rows show the current bundle. A bar marks items in other pickups or chests across maps. Hover for a count and [item details](../src/item_facts.zig). Select an item name, use the arrows to browse matches, then **Go to placement** to select and center the object. **Apply and go to placement** applies quantity changes first. The editor checks the open draft and other saved maps, keeping test maps separate. Each stack counts once. Objects being edited are excluded. |
+
+### Notes
+
+In **Set items** or **Set contents**, choose **Note** below the items, enter any title and text, then **Done** and **Apply**. **Enter** in the text starts a new line. The minus on the Note cell removes it. A new pickup still holds its Cracked Fragment until you step that to zero.
+
+A pickup or chest holds one note, with a title up to 64 bytes and text up to 2048. Plain letters take one byte and accented ones two or more. The player keeps found notes in **Tome → Items**. Rewording a note doesn't refill a pickup or chest already emptied in a save. [Notes](../src/notes.zig) · [Writer](../src/editor_note.zig)
 
 ### Travelers and camp
 

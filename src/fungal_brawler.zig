@@ -10,6 +10,7 @@ const generation = @import("generation.zig");
 const Motion = @import("hero_motion.zig").Motion;
 const model = @import("creature_figure.zig");
 const paper = @import("paper.zig");
+const placement = @import("placement.zig");
 const wardrobe = @import("wardrobe.zig");
 const tick = @import("sim_time.zig").tick;
 
@@ -30,13 +31,11 @@ pub const Breed = enum {
     fungal_ravager,
 
     pub fn of(tagged: anytype) ?Breed {
-        return @import("placement.zig").sameTag(Breed, tagged);
+        return placement.sameTag(Breed, tagged);
     }
 
     pub fn kind(breed: Breed) foes.FoeKind {
-        return switch (breed) {
-            inline else => |b| @field(foes.FoeKind, @tagName(b)),
-        };
+        return placement.sameTag(foes.FoeKind, breed).?;
     }
 };
 pub const Build = struct {
@@ -196,10 +195,8 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
     const arm = move.side().?;
     const now = Pose.of(f, 0).fists()[arm];
     defer @import("game_props.zig").sweep(effects, area, f.pos, old[arm], now, body_frame.fist());
-    if (f.landed or !prey.vulnerable or !combat.torsoStrike(f.pos, f.face, prey.pos, attack.reach, attack.zone.arc, area)) return .{};
     if (!prey.touchedBy(old[arm], now, body_frame.fist())) return .{};
-    f.landed = true;
-    return .{ .hit = f.hitOf(attack, calc.faceToward(f.pos, prey.pos, f.face)) };
+    return .{ .hit = ai.landBlow(f, attack, prey, area) };
 }
 
 const breaks_at = 0.08;
@@ -872,8 +869,7 @@ fn leg(fig: Figure, p: Pose, i: usize) void {
 }
 
 fn emit(p: Pose, flash: bool, mesh: *paper.Mesh) void {
-    const root = Frame{ .x = v(1, 0, 0), .y = up, .z = v(0, 0, 1) };
-    const fig = Figure{ .mesh = mesh, .map = .{ .frame = root, .seed = @as(u32, @truncate(p.build.seed)) +% p.build.recipe.seed_variation, .facet_contrast = 0.74 }, .flash = flash, .fitting = p.fitting };
+    const fig = Figure{ .mesh = mesh, .map = .{ .frame = .level, .seed = @as(u32, @truncate(p.build.seed)) +% p.build.recipe.seed_variation, .facet_contrast = 0.74 }, .flash = flash, .fitting = p.fitting };
     for (0..2) |i| leg(fig, p, i);
     body(fig, p);
     crown(model.framed(fig, p.head()), p);

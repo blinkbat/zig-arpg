@@ -755,6 +755,7 @@ test {
     _ = @import("hero_action.zig");
     _ = @import("ailments.zig");
     _ = @import("loot.zig");
+    _ = @import("notes.zig");
     _ = @import("editor_favorites.zig");
     _ = @import("editor_fields.zig");
     _ = @import("editor_tip.zig");

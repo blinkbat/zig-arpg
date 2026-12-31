@@ -30,7 +30,7 @@ pub const Pose = struct {
         const points = c.points.constSlice();
         if (points.len < 2) return;
         const side = calc.rightXZ(c.dir);
-        const fig = model.Figure{ .mesh = mesh, .map = .{ .frame = .{ .x = v(1, 0, 0), .y = v(0, 1, 0), .z = v(0, 0, 1) }, .seed = c.seed, .facet_contrast = 0.7 }, .shadow_opacity = p.shown };
+        const fig = model.Figure{ .mesh = mesh, .map = .{ .frame = .level, .seed = c.seed, .facet_contrast = 0.7 }, .shadow_opacity = p.shown };
         const lit = fig.painted(earth);
         const reach = Fissure.alongAt(points.len - 1);
         var low: [2]V = undefined;

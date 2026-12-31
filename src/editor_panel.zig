@@ -554,7 +554,7 @@ pub fn actionTip(action: editor.Action) ?[]const u8 {
         .link_door => "Choose a map and a named arrival door or the hero start. Apply to keep the link.",
         .name_location => "Give scripts and falling boulders a name to refer to.",
         .drop_on_location => "Link boulders to a named location. They fall on entry unless a trigger controls the fall.",
-        .set_item, .set_contents => "Combine different items and set their quantities in one bundle.",
+        .set_item, .set_contents => "Combine different items, set their quantities and write a note, all in one bundle.",
         .add_favorite => "Save a reusable copy now, separate from map undo. Names and destination links stay with the original.",
         .objects_only => "Remove terrain cells from the selection. The ground itself stays unchanged.",
         else => null,
@@ -1561,6 +1561,10 @@ pub const Panel = struct {
                 p.prompt.?.link.dropPicker();
                 return .none;
             }
+            if (p.prompt.? == .item and p.prompt.?.item.writing != null) {
+                p.prompt.?.item.dropWriter();
+                return .none;
+            }
             p.closePrompt();
             return .none;
         }
@@ -1643,9 +1647,14 @@ pub const Panel = struct {
             .favorite_menu => |m| for (FavoriteAction.all, 0..) |action, i| {
                 if (action == .remove) hover.offer(menuCell(view, m.screen, FavoriteAction.all.len, i), "Remove this favorite permanently. Placed copies stay on the map.");
             },
-            .item => |*pick| for (map_items.Loot.items, 0..) |item, i| {
-                const row = editor_prompt.ItemPick.itemButton(editor_prompt.ItemPick.box(view), i);
-                if (hover.over(row)) _ = hover.offerLines(row, facts.itemText(item, pick.matches(item).len).constSlice());
+            .item => |*pick| if (pick.writing == null) {
+                const box = editor_prompt.ItemPick.box(view);
+                for (map_items.Loot.items, 0..) |item, i| {
+                    const row = editor_prompt.ItemPick.itemButton(box, i);
+                    if (hover.over(row)) _ = hover.offerLines(row, facts.itemText(item, pick.matches(item).len).constSlice());
+                }
+                const row = editor_prompt.ItemPick.itemButton(box, editor_prompt.ItemPick.note_cell);
+                if (hover.over(row)) _ = hover.offerLines(row, facts.noteText(pick.loot.note).constSlice());
             },
             else => {},
         }
@@ -1909,7 +1918,7 @@ pub const Panel = struct {
             .item => |action| {
                 const total_text = text_format.Format("{d} items", .{u16});
                 var total_buf: total_text.Buffer = undefined;
-                const title = if (at.loot.total() == 1) at.loot.first().?.name() else total_text.print(&total_buf, .{at.loot.total()});
+                const title = if (at.loot.soleName()) |sole| fitName(font, &buf, sole, first.width, Size.body) else total_text.print(&total_buf, .{at.loot.total()});
                 text(font, title, x, heading_y, Size.body, pen);
                 button(font, first, action.label(), ui.rowColors(false), Size.body);
                 if (hover.over(first)) _ = hover.offerLines(first, facts.placementText(&at).?.constSlice());

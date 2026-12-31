@@ -72,6 +72,13 @@ pub const Hit = struct {
     hurt_flash: ?f32 = null,
     dealt_by: ?foes.FoeKind = null,
 };
+
+pub fn landBlow(f: *Foe, blow: foes.Blow, prey: Prey, area: *arena.Arena) ?Hit {
+    if (f.landed or !prey.vulnerable or !torsoStrike(f.pos, f.face, prey.pos, blow.reach, blow.zone.arc, area)) return null;
+    f.landed = true;
+    return f.hitOf(blow, calc.faceToward(f.pos, prey.pos, f.face));
+}
+
 pub const Tremor = struct { at: V, strength: f32, duration: f32 = combat.quake_during };
 pub const Strike = struct { hit: ?Hit = null, tremor: ?Tremor = null, eruption: ?V = null };
 

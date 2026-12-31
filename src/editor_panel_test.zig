@@ -310,6 +310,71 @@ test "right-click loot edits a bundle on either kind and applies it as one undo"
     try std.testing.expect(loaded.placements.items[1].loot.eql(.default));
 }
 
+test "a note takes a typed title and text, edits in place and applies with the rest of the loot" {
+    const Writer = @import("editor_note.zig").Writer;
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .cracked_fragment, .x = 0, .z = 2, .loot = .one(.sword) });
+    e.select(id, false);
+    var panel = Panel{};
+    defer panel.deinit();
+    const view = ui.view(hud.View.reference);
+    const box = ItemPick.box(view);
+    const area = try arena.testArena();
+    defer area.destroy();
+    const cell = itemButton(box, ItemPick.note_cell);
+    const loot = map_items.Loot;
+    try std.testing.expect(cell.y + cell.height <= newButton(box, .create).y and ItemPick.note_cell == loot.items.len);
+    panel.openPrompt(.{ .item = try .init(&e, id, .set_item, .one(.sword)) });
+    const pick = &panel.prompt.?.item;
+    const nowhere = v2(box.x + 2, box.y + 2);
+    const Keys = struct {
+        fn typing(at: editor_input.Input, text: []const u8) !editor_input.Input {
+            var in = editor_input.Input{ .camera = at.camera, .ray = at.ray, .mouse = at.mouse };
+            try in.typed.appendSlice(text);
+            return in;
+        }
+    };
+    const idle = try Keys.typing(clickAt(view, .init(nowhere.x, nowhere.y, 1, 1)), "");
+    var enter = idle;
+    enter.enter = true;
+
+    _ = try panel.updatePrompt(&e, view, clickAt(view, cell), area);
+    _ = try panel.updatePrompt(&e, view, clickAt(view, newButton(box, .create)), area);
+    try std.testing.expect(pick.writing != null);
+    _ = try panel.updatePrompt(&e, view, try Keys.typing(idle, " Prisoner's Diary "), area);
+    _ = try panel.updatePrompt(&e, view, enter, area);
+    _ = try panel.updatePrompt(&e, view, try Keys.typing(idle, "Day 1"), area);
+    _ = try panel.updatePrompt(&e, view, enter, area);
+    _ = try panel.updatePrompt(&e, view, try Keys.typing(idle, "Day 2"), area);
+    _ = try panel.updatePrompt(&e, view, clickAt(view, newButton(box, .create)), area);
+    try std.testing.expect(pick.writing == null and e.map.at(id).?.loot.note == null);
+    try std.testing.expectEqualStrings("Prisoner's Diary", pick.loot.note.?.title());
+    try std.testing.expectEqualStrings("Day 1\nDay 2", pick.loot.note.?.body());
+
+    _ = try panel.updatePrompt(&e, view, clickAt(view, cell), area);
+    const page = Writer.row(box, .body);
+    _ = try panel.updatePrompt(&e, view, clickAt(view, page), area);
+    try std.testing.expect(pick.writing.?.focus == .body);
+    var escape = idle;
+    escape.escape = true;
+    _ = try panel.updatePrompt(&e, view, escape, area);
+    try std.testing.expect(panel.prompt != null and pick.writing == null);
+    try std.testing.expectEqualStrings("Day 1\nDay 2", pick.loot.note.?.body());
+
+    _ = try panel.updatePrompt(&e, view, enter, area);
+    try std.testing.expect(panel.prompt == null);
+    const stored = e.map.at(id).?.loot;
+    try std.testing.expect(stored.count(.sword) == 1 and stored.total() == 2);
+    try std.testing.expectEqualStrings("Prisoner's Diary", stored.note.?.title());
+    _ = try e.undo();
+    try std.testing.expect(e.map.at(id).?.loot.eql(.one(.sword)));
+
+    panel.openPrompt(.{ .item = try .init(&e, id, .set_item, stored) });
+    _ = try panel.updatePrompt(&e, view, clickAt(view, lootStep(cell, false)), area);
+    try std.testing.expect(panel.prompt.?.item.writing == null and panel.prompt.?.item.loot.eql(.one(.sword)));
+}
+
 test "the contents editor counts other placements once per bundle and skips every edit target" {
     var e = editor.Editor.init(null);
     defer e.deinit();
@@ -863,23 +928,12 @@ test "dark editor text and button states keep small text contrast" {
 }
 
 test "a fitted map title keeps its unsaved marker" {
-    var glyph = std.mem.zeroes(rl.GlyphInfo);
-    glyph.value = '?';
-    glyph.advanceX = 20;
-    var glyphs = [_]rl.GlyphInfo{glyph};
-    var rects = [_]rl.Rectangle{rl.Rectangle.init(0, 0, 20, 20)};
-    const font = rl.Font{
-        .baseSize = @intFromFloat(Size.body),
-        .glyphCount = 1,
-        .glyphPadding = 0,
-        .texture = .{ .id = 1, .width = 20, .height = 20, .mipmaps = 1, .format = .uncompressed_r8g8b8a8 },
-        .recs = &rects,
-        .glyphs = &glyphs,
-    };
+    var font_buf: @import("game_fixture.zig").BlockFont = undefined;
+    const font = font_buf.init(@intFromFloat(Size.body), 20);
     var buf: MapTitleText = undefined;
     const name = "é" ** (map_names.name_capacity / 2);
     const shown = shownMapTitle(font, &buf, name, true);
-    try std.testing.expect(std.mem.endsWith(u8, shown, "..." ++ modified_title_mark));
+    try std.testing.expect(std.mem.endsWith(u8, shown, hud.fit_suffix ++ modified_title_mark));
     try std.testing.expect(std.unicode.utf8ValidateSlice(shown));
     try std.testing.expect(hud.width(font, shown, Size.body, 0) <= map_title_button.width - ui.field_reserve);
     try std.testing.expectEqualStrings("Côte", shownMapTitle(font, &buf, "Côte", false));
@@ -1477,7 +1531,7 @@ test "Object actions, generator help, terrain and loot fit the minimum window" {
     const border = borderButton(view, borders.len - 1);
     try std.testing.expect(border.y + border.height < limit);
     const box = ItemPick.box(view);
-    const loot = itemButton(box, map_items.Loot.items.len - 1);
+    const loot = itemButton(box, ItemPick.note_cell);
     try std.testing.expect(loot.y + loot.height <= newButton(box, .create).y);
     try std.testing.expect(box.x >= 0 and box.y >= 0 and box.y + box.height <= view.h);
 }
@@ -1544,6 +1598,9 @@ test "hover lists the current contents of a pickup or chest without selecting it
     for (map_items.Loot.items) |item| map.get(chest).?.loot.set(item, 255);
     Panel.placementTip(view, &map, chest, &hover);
     try std.testing.expectEqual(map_items.Loot.items.len, std.mem.count(u8, hover.message.constSlice(), "   255"));
+    map.get(chest).?.loot.note = try .of("x" ** 64, "Text");
+    Panel.placementTip(view, &map, chest, &hover);
+    try std.testing.expect(std.mem.endsWith(u8, hover.message.constSlice(), "\nNote   " ++ "x" ** 64));
 }
 
 test "every row of the loot dialog shows that item's facts" {

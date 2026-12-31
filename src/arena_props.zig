@@ -518,14 +518,14 @@ pub const Chest = struct {
         }
 
         pub fn matches(a: Anchor, c: Chest) bool {
-            if (c.x != a.x or c.z != a.z or !a.contents().eql(c.loot) or (a.y != null and c.y != a.y.?)) return false;
+            if (c.x != a.x or c.z != a.z or !a.contents().sameKinds(c.loot) or (a.y != null and c.y != a.y.?)) return false;
             const turn = a.turn orelse return true;
             return std.math.approxEqAbs(f32, c.turn.c, turn.c, 0.000001) and std.math.approxEqAbs(f32, c.turn.s, turn.s, 0.000001);
         }
     };
 
     pub fn anchor(c: Chest) Anchor {
-        return .{ .x = c.x, .z = c.z, .item = c.loot.first().?, .y = c.y, .loot = if (c.loot.total() == 1) null else c.loot };
+        return .{ .x = c.x, .z = c.z, .item = c.loot.savedTag(), .y = c.y, .loot = c.loot.beyondTag() };
     }
 
     pub fn block(c: Chest) Block {

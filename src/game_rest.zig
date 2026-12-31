@@ -133,6 +133,7 @@ const character_fields = std.EnumArray(FieldOf(progression.Character), FieldOf(T
     .outfit = .outfit,
     .rings = .rings,
     .pouch = .pouch,
+    .notes = .notes,
     .belt = .belt,
     .flask_capacity = .flask_capacity,
     .flask_life = .flask_life,

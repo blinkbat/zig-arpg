@@ -9,6 +9,7 @@ const wardrobe = @import("wardrobe.zig");
 const V = rl.Vector3;
 const Item = map_items.Item;
 const Loot = map_items.Loot;
+const Note = @import("notes.zig").Note;
 
 pub const collect_fade = @import("vision.zig").TerrainFade.seconds;
 
@@ -70,8 +71,20 @@ pub const LootNotices = struct {
     pub const stack_limit = 8;
     const Stack = std.BoundedArray(Entry, std.enums.values(Item).len);
 
-    pub const Entry = struct {
+    pub const What = union(enum) {
         item: Item,
+        note: Note,
+
+        pub fn name(what: What) [:0]const u8 {
+            return switch (what) {
+                .item => |item| item.name(),
+                .note => |note| note.title(),
+            };
+        }
+    };
+
+    pub const Entry = struct {
+        what: What,
         at: f32,
         fade_at: f32,
         expires: f32,
@@ -80,7 +93,11 @@ pub const LootNotices = struct {
         fade_from: f32 = 0,
 
         pub fn init(item: Item, at: f32) Entry {
-            return .{ .item = item, .at = at, .fade_at = at, .expires = at + duration };
+            return .of(.{ .item = item }, at);
+        }
+
+        fn of(what: What, at: f32) Entry {
+            return .{ .what = what, .at = at, .fade_at = at, .expires = at + duration };
         }
 
         fn hold(n: *Entry, dt: f32) void {
@@ -114,11 +131,11 @@ pub const LootNotices = struct {
         entry.count = count;
         if (!n.seen.contains(item)) {
             n.seen.insert(item);
-            n.popups.appendAssumeCapacity(entry);
+            n.announce(entry);
             return;
         }
         for (n.toasts.slice()) |*toast| {
-            if (toast.item != item) continue;
+            if (toast.what.item != item) continue;
             if (toast.expires - n.time < fade) {
                 toast.fade_from = toast.opacity(n.time);
                 toast.fade_at = n.time;
@@ -128,6 +145,15 @@ pub const LootNotices = struct {
             return;
         }
         n.toasts.appendAssumeCapacity(entry);
+    }
+
+    pub fn gainNote(n: *LootNotices, note: Note) void {
+        n.announce(.of(.{ .note = note }, n.time));
+    }
+
+    fn announce(n: *LootNotices, entry: Entry) void {
+        if (n.popups.len == n.popups.capacity()) _ = n.popups.orderedRemove(0);
+        n.popups.appendAssumeCapacity(entry);
     }
 
     pub fn see(n: *LootNotices, loot: Loot) void {
@@ -186,7 +212,7 @@ test "notices past the limit wait unseen, then each gets its full time on screen
         for (notices.popups.constSlice()) |entry| {
             if (entry.opacity(notices.time) == 0) continue;
             visible += 1;
-            seen[@intFromEnum(entry.item)] += dt;
+            seen[@intFromEnum(entry.what.item)] += dt;
         }
         try std.testing.expect(visible <= LootNotices.stack_limit);
         for (LootNotices.shown(&notices.popups).len..notices.popups.len) |i| try std.testing.expectEqual(@as(f32, 0), notices.popups.get(i).opacity(notices.time));
@@ -224,4 +250,17 @@ test "a toast renewed during its exit fades back from its current opacity" {
     try std.testing.expectApproxEqAbs(fading, revived.opacity(notices.time), 0.001);
     try std.testing.expectEqual(@as(f32, 0), revived.at);
     try std.testing.expectEqual(@as(f32, 1), revived.opacity(notices.time + LootNotices.fade));
+}
+
+test "every note is announced by title and a flood of notes drops the oldest" {
+    var notices = LootNotices{};
+    const kept = notices.popups.capacity();
+    var buf: [16]u8 = undefined;
+    for (0..kept + 1) |i| notices.gainNote(try .of(try std.fmt.bufPrint(&buf, "Page {d}", .{i}), ""));
+    notices.gain(.sword, 1);
+    const popups = notices.popups.constSlice();
+    try std.testing.expectEqual(kept, popups.len);
+    try std.testing.expectEqualStrings("Page 2", popups[0].what.name());
+    try std.testing.expectEqualStrings(Item.sword.name(), popups[kept - 1].what.name());
+    try std.testing.expectEqual(@as(usize, 0), notices.toasts.len);
 }

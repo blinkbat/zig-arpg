@@ -148,6 +148,11 @@ pub const Batch = struct {
     }
 };
 
+pub fn uploadPieces(pieces: anytype, budget: *Budget) !bool {
+    for (pieces) |*piece| if (!try piece.batch.uploadSome(budget)) return false;
+    return true;
+}
+
 test "a batch uploads across frames within the budget and counts its bytes throughout" {
     var vertices = std.ArrayListUnmanaged(Vertex){};
     try vertices.appendNTimes(gpa, .{ .p = v(1, 0, 0), .c = .white, .uv = .init(0, 0) }, 30);

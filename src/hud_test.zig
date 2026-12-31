@@ -279,7 +279,7 @@ test "loot names a usable item and counts a stack" {
     try std.testing.expectEqualStrings("Item", itemGain(entry, &buf));
     entry.count = 3;
     try std.testing.expectEqualStrings("Item x3", itemGain(entry, &buf));
-    entry.item = .empty_flask;
+    entry.what = .{ .item = .empty_flask };
     try std.testing.expectEqualStrings("Flask capacity +3", itemGain(entry, &buf));
 }
 

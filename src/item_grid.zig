@@ -89,6 +89,74 @@ pub fn change(before: anytype, after: @TypeOf(before)) rl.Color {
     return if (after > before) hud.better else if (after < before) hud.worse else hud.ivory;
 }
 
+pub fn scrollMark(x: f32, y: f32, tall: f32, first: usize, shown: usize, total: usize, alpha: f32) void {
+    if (total <= shown) return;
+    const pixel = tall / calc.number(total);
+    hud.rect(x, y, 3, tall, art.faded(hud.bronze, 0.45 * alpha));
+    hud.rect(x, y + pixel * calc.number(first), 3, pixel * calc.number(shown), art.faded(hud.gild, alpha));
+}
+
+pub fn scrolled(first: usize, wheel: f32, shown: usize, total: usize) usize {
+    if (wheel == 0) return first;
+    const by: usize = @intFromFloat(@max(1, @round(@abs(wheel))));
+    return if (wheel > 0) first -| by else @min(first + by, total -| shown);
+}
+
+pub const Scroll = struct {
+    first_row: usize = 0,
+
+    pub fn start(s: Scroll) usize {
+        return s.first_row * columns;
+    }
+
+    pub fn shown(s: Scroll, count: usize) usize {
+        return @min(capacity, count -| s.start());
+    }
+
+    pub fn reveal(s: *Scroll, index: usize, count: usize) void {
+        const row = index / columns;
+        s.first_row = @min(std.math.clamp(s.first_row, (row + 1) -| rows, row), rowsFor(count) -| rows);
+    }
+
+    pub fn turn(s: *Scroll, wheel: f32, index: usize, count: usize) usize {
+        if (count == 0) return 0;
+        s.first_row = scrolled(s.first_row, wheel, rows, rowsFor(count));
+        const row = std.math.clamp(index / columns, s.first_row, s.first_row + rows - 1);
+        return @min(row * columns + index % columns, count - 1);
+    }
+
+    pub fn draw(s: Scroll, origin: V, count: usize, alpha: f32) void {
+        scrollMark(origin.x + width + gap, origin.y, height, s.first_row, rows, rowsFor(count), alpha);
+    }
+
+    fn rowsFor(count: usize) usize {
+        return std.math.divCeil(usize, count, columns) catch unreachable;
+    }
+};
+
+test "a scrolled grid always shows its focus and stops at both ends" {
+    const count = 2 * capacity + 1;
+    var s = Scroll{};
+    var index: usize = 0;
+    for ([_]controls.MenuInput{ .{ .down = true }, .{ .right = true }, .{ .up = true }, .{ .left = true } }) |input| {
+        for (0..count) |_| {
+            index = step(index, count, input);
+            s.reveal(index, count);
+            try std.testing.expect(index >= s.start() and index - s.start() < s.shown(count));
+        }
+    }
+    try std.testing.expectEqual(0, s.first_row);
+    for ([_]f32{ -1, 1 }) |wheel| for (0..count) |_| {
+        index = s.turn(wheel, index, count);
+        try std.testing.expect(index >= s.start() and index - s.start() < s.shown(count));
+        try std.testing.expect(s.shown(count) > 0);
+    };
+    try std.testing.expectEqual(0, s.first_row);
+    s.first_row = 2;
+    s.reveal(0, 1);
+    try std.testing.expectEqual(1, s.shown(1));
+}
+
 test "every stack is reachable by direction and focus never rests on an empty well" {
     const origin = V.init(0, 0);
     for (1..capacity + 1) |count| {

@@ -261,9 +261,7 @@ fn swing(f: *Foe, drive: bandit.Drive, turn_rate: f32, thickness: f32, prey: foe
             caught = caught or prey.touchedBy(a[0].lerp(a[1], u), b[0].lerp(b[1], u), radius);
         }
     }
-    if (!caught or f.landed or !prey.vulnerable or !combat.torsoStrike(f.pos, f.face, prey.pos, blow.reach, blow.zone.arc, area)) return null;
-    f.landed = true;
-    return f.hitOf(blow, calc.faceToward(f.pos, prey.pos, f.face));
+    return if (caught) foe_ai.landBlow(f, blow, prey, area) else null;
 }
 
 fn shoot(f: *Foe, m: *Motion, prey: foe_ai.Prey, clock: f32) Outcome {

@@ -795,11 +795,6 @@ const Piece = struct {
 const Chunk = struct {
     pieces: std.EnumArray(ChunkSheet, Piece) = .initFill(.{}),
 
-    fn uploadSome(chunk: *Chunk, budget: *Budget) !bool {
-        for (&chunk.pieces.values) |*piece| if (!try piece.batch.uploadSome(budget)) return false;
-        return true;
-    }
-
     fn complete(chunk: *const Chunk) bool {
         for (&chunk.pieces.values) |*piece| if (!piece.batch.complete()) return false;
         return true;
@@ -1102,7 +1097,7 @@ const ChunkStream = struct {
             if (!s.loader.idle()) break;
             s.loader.request(try Bake.create(from, at, Bake.keysOf(from, at, .initFull()), s.edits), &.{at});
         }
-        while (budget.left > 0) if (!try (s.nextUpload(ring) orelse break).uploadSome(budget)) break;
+        while (budget.left > 0) if (!try grove_mesh.uploadPieces(&(s.nextUpload(ring) orelse break).pieces.values, budget)) break;
         return shown != 0;
     }
 
@@ -1188,7 +1183,7 @@ const ChunkStream = struct {
 
     fn finish(chunk: *Chunk) !void {
         var all = Budget.unlimited;
-        _ = try chunk.uploadSome(&all);
+        _ = try grove_mesh.uploadPieces(&chunk.pieces.values, &all);
     }
 
     fn see(s: *ChunkStream, sheet: ChunkSheet, view: SceneView) void {

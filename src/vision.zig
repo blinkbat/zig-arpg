@@ -2589,6 +2589,7 @@ test "alternating arenas at one generation invalidate cliff rays and terrain fad
     const raised = try arena.Arena.create();
     defer raised.destroy();
     var w = World{};
+    defer w.deinit();
     try flat.loadEditor(&w);
     terrain.paint(&w, 0, w.halfX(), -w.halfZ(), w.halfZ(), 1);
     try raised.loadEditor(&w);

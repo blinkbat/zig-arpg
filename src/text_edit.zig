@@ -91,6 +91,7 @@ pub fn TextEdit(comptime capacity: usize) type {
         scroll: ui.ListFocus = .{},
         follow: bool = true,
         dragging: bool = false,
+        focused: bool = true,
         clicks: u8 = 0,
         clicked_at: f64 = 0,
         click_spot: rl.Vector2 = .init(0, 0),
@@ -452,14 +453,14 @@ pub fn TextEdit(comptime capacity: usize) type {
                 const left = std.math.clamp(span.from, start, start + row.len) - start;
                 const right = std.math.clamp(span.to, start, start + row.len) - start;
                 const wraps = !ends and span.from <= start + row.len and span.to > start + row.len;
-                if (right > left or (wraps and span.from != span.to)) {
+                if (e.focused and (right > left or (wraps and span.from != span.to))) {
                     const x = measure(row[0..left], e.size);
                     const tail: f32 = if (wraps) e.size / 4 else 0;
                     hud.rect(from.x + x, y - 1, measure(row[0..right], e.size) - x + tail, e.size + 3, ui.selection);
                 }
                 var buf: Buffer = undefined;
                 ui.text(art.data, hud.copyText(&buf, row), from.x, y, e.size, ui.pen);
-                if (i == active) ui.caret(from.x + e.caretX(row) - 1, y, e.size + 2);
+                if (e.focused and i == active) ui.caret(from.x + e.caretX(row) - 1, y, e.size + 2);
             }
             e.scroll.drawBar(e.bar(), e.bar(), rows.len, e.visible);
         }

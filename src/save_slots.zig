@@ -169,7 +169,7 @@ const Pickup = struct {
     loot: map_items.Loot,
 
     fn matches(saved: Pickup, item: *const loot_model.GroundPickup) bool {
-        return saved.pos[0] == item.pos.x and saved.pos[1] == item.pos.z and saved.loot.eql(item.loot);
+        return saved.pos[0] == item.pos.x and saved.pos[1] == item.pos.z and saved.loot.sameKinds(item.loot);
     }
 };
 
@@ -405,10 +405,10 @@ pub const MapProgress = struct {
             if (item.dropped or item.collected == null) continue;
             if (state.pickup_items == null) state.pickup_items = .{};
             try state.pickups.put(gpa, n, .{ item.pos.x, item.pos.z });
-            try state.pickup_items.?.put(gpa, n, item.loot.first().?);
-            if (item.loot.total() != 1) {
+            try state.pickup_items.?.put(gpa, n, item.loot.savedTag());
+            if (item.loot.beyondTag()) |loot| {
                 if (state.pickup_loot == null) state.pickup_loot = .{};
-                try state.pickup_loot.?.put(gpa, n, item.loot);
+                try state.pickup_loot.?.put(gpa, n, loot);
             }
             n += 1;
         }
@@ -1500,6 +1500,44 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     try std.testing.expect(g.items.constSlice()[0].collected == null);
 }
 
+test "found notes survive a checkpoint and rewording one leaves its chest emptied" {
+    const Note = @import("notes.zig").Note;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const area = try arena.testArena();
+    defer area.destroy();
+    var map = world.World{};
+    defer map.deinit();
+    const frayed = try Note.of("Frayed Note", "Do not\nopen it.");
+    const diary = try Note.of("Prisoner's Diary", "Day 1");
+    _ = try map.add(.{ .kind = .cracked_fragment, .x = -3, .z = 3, .loot = .{ .note = frayed } });
+    const chest = try map.add(.{ .kind = .chest, .x = 3, .z = 3, .loot = .{ .counts = .{ .arrows = 1 }, .note = diary } });
+    try area.loadPlayable(&map, null);
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    g.respawn = .{ .pos = g.pos, .face = g.face };
+    g.pos = g.items.constSlice()[0].pos;
+    g.update(.{ .interact = true }, area);
+    try std.testing.expectEqualStrings("Frayed Note", g.traveler.loot_notices.popups.constSlice()[0].what.name());
+    g.chests.slice()[0].opened = g.time;
+    g.collectChestLoot(0);
+    try std.testing.expectEqualSlices(Note, &.{ frayed, diary }, g.traveler.notes.held());
+
+    var routes = travel.Travel{};
+    defer routes.deinit();
+    const state = try Checkpoint.capture(&g, &map, map_bundle.fixture_map, 0.4, &routes, area);
+    defer state.deinit();
+    try write(tmp.dir, .one, &state, .replace);
+    var saved = try read(tmp.dir, .one);
+    defer saved.deinit();
+    g.traveler.notes = .{};
+    map.get(chest).?.loot.note = try .of("Prisoner's Diary", "Day 1, reworded");
+    try area.loadPlayable(&map, saved.spawn.pos);
+    saved.restore(&g, &map, &routes, area);
+    try std.testing.expectEqualSlices(Note, &.{ frayed, diary }, g.traveler.notes.held());
+    try std.testing.expect(g.items.constSlice()[0].collected != null and g.chests.constSlice()[0].collected != null);
+}
+
 test "older checkpoints get the authored area title and an unknown playtime" {
     const start = map_bundle.fixtureName("titled_areas");
     var map = try map_format.parse(
@@ -2103,6 +2141,7 @@ test "checkpoints reject ladder progress outside the slide" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var state = blankCheckpoint(map_bundle.fixture_map);
+    defer state.local.deinit(travel.allocator);
     for ([_]f32{ -0.01, 1.01 }) |drop| {
         try state.local.ladders.put(travel.allocator, 0, .{ .x = 0, .z = 0, .yaw = 0, .drop = drop });
         try write(tmp.dir, .one, &state, .replace);

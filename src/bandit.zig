@@ -6,6 +6,7 @@ const hero_action = @import("hero_action.zig");
 const hero_motion = @import("hero_motion.zig");
 const model = @import("creature_figure.zig");
 const paper = @import("paper.zig");
+const placement = @import("placement.zig");
 const wardrobe = @import("wardrobe.zig");
 const art = @import("bandit_art.zig");
 const tick = @import("sim_time.zig").tick;
@@ -27,13 +28,11 @@ pub const Breed = enum {
     bandit_crossbowman,
 
     pub fn of(tagged: anytype) ?Breed {
-        return @import("placement.zig").sameTag(Breed, tagged);
+        return placement.sameTag(Breed, tagged);
     }
 
     pub fn kind(breed: Breed) foes.FoeKind {
-        return switch (breed) {
-            inline else => |b| @field(foes.FoeKind, @tagName(b)),
-        };
+        return placement.sameTag(foes.FoeKind, breed).?;
     }
 
     pub fn part(breed: Breed, comptime piece: Piece) wardrobe.Part {

@@ -486,6 +486,7 @@ pub const Character = struct {
     outfit: Outfit = .{},
     rings: Rings = .{},
     pouch: Pouch = .{},
+    notes: @import("notes.zig").Collection = .{},
     belt: @import("consumables.zig").Belt = .{},
     flask_capacity: u8 = starting_flasks,
     flask_life: u8 = starting_flasks,

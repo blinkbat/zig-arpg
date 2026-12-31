@@ -592,7 +592,7 @@ pub const light_tints = [_]struct { name: [:0]const u8, rgb: u24 }{
     .{ .name = "Mint", .rgb = 0x90ffc4 },
 };
 
-pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, crystal_name, roll_to, fell_from_far, ricketiness, brittle, round, raised, unlit, spawn_time, ai, boss, light, light_tint, light_fade, light_round, light_night, light_sight, weather, night_weather, path };
+pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, note, destination, door_name, target_door, location_name, crystal_name, roll_to, fell_from_far, ricketiness, brittle, round, raised, unlit, spawn_time, ai, boss, light, light_tint, light_fade, light_round, light_night, light_sight, weather, night_weather, path };
 
 pub fn styleKey(comptime row: []const u8) []const u8 {
     comptime {
@@ -635,7 +635,7 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .fungal_oaf, .fungal_ravager => &.{ .seed, .spawn_time, .ai },
         .twinned_centipede, .corruptor, .bandit_lord => &.{.spawn_time},
         .fungal_shambler, .bandit_cutthroat, .bandit_crossbowman => &.{ .spawn_time, .ai },
-        .cracked_fragment, .chest => &.{.item},
+        .cracked_fragment, .chest => &.{ .item, .note },
         .bird, .fireflies, .dragonfly => &.{ .lift, .seed, .spawn_time },
         .rat, .fish, .mimic => &.{ .seed, .spawn_time },
         .shipwreck, .plank, .crate, .barrel, .explosive_barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
@@ -661,7 +661,7 @@ pub fn scalarOf(p: *Placement, field: Field) ?Scalar {
         inline .ricketiness, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => |f| .{ .count = &@field(p, @tagName(f)) },
         .mirror => .{ .flag = &p.shape.mirror },
         inline .fell_from_far, .round, .raised, .unlit => |f| .{ .flag = &@field(p, @tagName(f)) },
-        .seed, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .spawn_time, .ai, .boss, .weather, .night_weather, .path => null,
+        .seed, .item, .note, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .spawn_time, .ai, .boss, .weather, .night_weather, .path => null,
     };
 }
 
@@ -722,7 +722,7 @@ pub fn limits(kind: Kind, field: Field) ?[2]f32 {
         .light, .light_fade, .light_round => .{ 0, full_percent },
         .light_tint => .{ 0, light_tints.len - 1 },
         .light_night, .light_sight => .{ 0, 1 },
-        .ricketiness, .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .unlit, .spawn_time, .ai, .boss, .weather, .night_weather, .path => null,
+        .ricketiness, .lean_dir, .seed, .mirror, .item, .note, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .unlit, .spawn_time, .ai, .boss, .weather, .night_weather, .path => null,
     };
 }
 

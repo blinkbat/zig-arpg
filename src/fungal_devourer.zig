@@ -81,10 +81,8 @@ pub fn strike(f: *Foe, prey: ai.Prey, clock: f32, area: *arena.Arena, effects: *
                 const past = old.edge(cut.side);
                 const radius = 0.19;
                 defer props.sweep(effects, area, f.pos, now[0], now[1], radius);
-                if (f.landed or !prey.vulnerable or !combat.torsoStrike(f.pos, f.face, prey.pos, blow.reach, blow.zone.arc, area)) continue;
                 if (!prey.touchedBy(now[0], now[1], radius) and !prey.touchedBy(past[1], now[1], radius)) continue;
-                f.landed = true;
-                return .{ .hit = f.hitOf(blow, calc.faceToward(f.pos, prey.pos, f.face)) };
+                if (ai.landBlow(f, blow, prey, area)) |hit| return .{ .hit = hit };
             }
             return .{};
         },

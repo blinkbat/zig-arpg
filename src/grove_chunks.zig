@@ -294,8 +294,7 @@ pub const Chunk = struct {
     }
 
     fn send(chunk: *Chunk, budget: *Budget) !bool {
-        for (&chunk.pieces.values) |*piece| if (!try piece.batch.uploadSome(budget)) return false;
-        return true;
+        return grove.uploadPieces(&chunk.pieces.values, budget);
     }
 
     fn sendAll(chunk: *Chunk) !void {

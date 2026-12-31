@@ -1197,7 +1197,7 @@ test "a chest reveals its item before a separate collection from the front" {
     try std.testing.expectEqual(Reach{ .chest_item = 0 }, g.reachable(area).?);
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(@as(u16, 1), g.traveler.pouch.count(.cracked_fragment));
-    try std.testing.expectEqual(Item.cracked_fragment, g.traveler.loot_notices.popups.constSlice()[0].item);
+    try std.testing.expectEqual(Item.cracked_fragment, g.traveler.loot_notices.popups.constSlice()[0].what.item);
     const taken = g.chests.constSlice()[0];
     const fading = taken.itemOpacity(g.time + loot_model.collect_fade / 2);
     try std.testing.expect(fading > 0 and fading < 1);
@@ -1282,7 +1282,7 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
     try std.testing.expectEqual(before, g.configuredLoadout());
     try std.testing.expectEqual(progression.GearAccess.sword, g.character().gear_access);
     try std.testing.expect(g.traveler.tips.sword.active);
-    try std.testing.expectEqual(Item.sword, g.traveler.loot_notices.popups.constSlice()[0].item);
+    try std.testing.expectEqual(Item.sword, g.traveler.loot_notices.popups.constSlice()[0].what.item);
 
     const hud = @import("hud.zig");
     const hud_tips = @import("hud_tips.zig");
@@ -1353,7 +1353,7 @@ test "a pickup beside an opening chest is gathered immediately and the repeat pi
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(@as(u16, 2), g.traveler.pouch.count(.cracked_fragment));
     try std.testing.expect(g.traveler.loot_notices.popups.len == 1 and g.traveler.loot_notices.toasts.len == 1);
-    try std.testing.expectEqual(Item.cracked_fragment, g.traveler.loot_notices.toasts.constSlice()[0].item);
+    try std.testing.expectEqual(Item.cracked_fragment, g.traveler.loot_notices.toasts.constSlice()[0].what.item);
 }
 
 test "a wall between the hero and a chest blocks its prompt and interaction" {

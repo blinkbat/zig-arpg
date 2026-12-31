@@ -241,6 +241,8 @@ pub const Frame = struct {
     y: V,
     z: V,
 
+    pub const level = Frame{ .x = V.init(1, 0, 0), .y = V.init(0, 1, 0), .z = V.init(0, 0, 1) };
+
     pub fn turned(origin: V, yaw: f32, pitch: f32, roll: f32) Frame {
         const axes = calc.frame(yaw, pitch);
         const x = axes.right.scale(@cos(roll)).add(axes.up.scale(@sin(roll)));

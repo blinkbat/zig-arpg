@@ -298,6 +298,7 @@ pub const Traveler = struct {
     rings: @import("rings.zig").Rings = .{},
     riposte: f32 = 0,
     pouch: consumables.Pouch = .{},
+    notes: @import("notes.zig").Collection = .{},
     lantern: bool = true,
     passives: progression.Tree = .{},
     memorized: ?progression.Spell = null,

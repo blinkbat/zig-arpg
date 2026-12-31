@@ -667,8 +667,6 @@ fn frameAround(axis: V, side: V) Frame {
     return .{ .x = x, .y = vm.vector3CrossProduct(z, x), .z = z };
 }
 
-const level_frame = Frame{ .x = v(1, 0, 0), .y = v(0, 1, 0), .z = v(0, 0, 1) };
-
 fn blob(p: Paper, center: V, f: Frame, radii: V, seed: f32, color: u24, shade: u24) void {
     const sides = 7;
     const bands = 4;
@@ -814,7 +812,7 @@ fn trunk(whole: Paper) void {
         previous = ring;
     }
     skin.fan(v(-0.05, 1.92, 0), &previous, mud);
-    blob(in(broken(whole, .head), .head).painted(.mud), head_center, level_frame, head_radii, head_seed, mud_light, mud);
+    blob(in(broken(whole, .head), .head).painted(.mud), head_center, .level, head_radii, head_seed, mud_light, mud);
     const shelf = paper.ring(7, v(-0.67, 2.18, -0.05), 0.32, 0.27);
     const ledge = paper.ring(7, v(-0.64, 2.06, -0.04), 0.42, 0.36);
     const under = paper.ring(7, v(-0.57, 1.72, -0.02), 0.38, 0.34);
@@ -822,7 +820,7 @@ fn trunk(whole: Paper) void {
     skin.join(&shelf, &ledge, mud_light);
     skin.join(&ledge, &under, mud);
     skin.fan(mound_center, &under, mud_dark);
-    blob(skin, v(0.58, 1.56, 0.03), level_frame, v(0.22, 0.2, 0.22), 4.1, mud, mud_dark);
+    blob(skin, v(0.58, 1.56, 0.03), .level, v(0.22, 0.2, 0.22), 4.1, mud, mud_dark);
     dribble(p, vm.vector3Lerp(under[2], mound_center, 0.12), 0.13, 0.036);
     dribble(p, vm.vector3Lerp(under[5], mound_center, 0.12), 0.09, 0.028);
 }
@@ -839,7 +837,7 @@ const Eye = struct {
 
     fn of() Eye {
         const look = vm.vector3Normalize(v(0.15, 0.12, 1));
-        const center = onBlob(head_center, level_frame, head_radii, head_seed, look);
+        const center = onBlob(head_center, .level, head_radii, head_seed, look);
         const normal = vm.vector3Normalize(v(look.x / head_radii.x, look.y / head_radii.y, look.z / head_radii.z));
         const frame = paper.basis(normal, v(0, 1, 0), null);
         return .{ .center = center, .normal = normal, .frame = frame, .iris = along(along(center, normal, -0.005), frame.x, -0.01) };

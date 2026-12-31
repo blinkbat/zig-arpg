@@ -453,6 +453,13 @@ pub fn captureMapEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
     }
     session.tip_pointer = null;
     session.tooltip = .{};
+    picker.loot.note = try .of("Prisoner's Diary", sample_note);
+    try session.shootFixture(renderer, viewer, font, area, "editor-loot-note.png");
+    picker.writing = try .open(picker.loot.note);
+    try session.shootFixture(renderer, viewer, font, area, "editor-note.png");
+    picker.dropWriter();
+    picker.writing = try .open(null);
+    try session.shootFixture(renderer, viewer, font, area, "editor-note-empty.png");
     session.panel.closePrompt();
     session.panel.favorites = false;
     session.look.selectModel(.floor);
@@ -795,6 +802,10 @@ pub fn captureGenerators(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
     try sheet.save("model-generators.png");
 }
 
+const sample_note = "Day 1. They took my boots and left me the pen. I count that a fair trade.\n\n" ++
+    "Day 9. Rain through the grate again. The keeper hums when he thinks nobody is awake.\n\n" ++
+    "Day 23. " ++ "The wall by the cot is softer than it was. " ** 30 ++ "\n\nDay 24. Quiet.";
+
 pub fn captureItems(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var g = sim.Game.fresh(area);
     defer g.deinit();
@@ -818,6 +829,37 @@ pub fn captureItems(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, a
     try capture(renderer, font, &g, vision.morning, ui, "items-spent-fading.png", area);
     ui.character.items = .{};
     try capture(renderer, font, &g, vision.morning, ui, "items-empty.png", area);
+    const Note = @import("notes.zig").Note;
+    g.traveler.pouch.counts.cracked_fragment = 12;
+    const diary = try Note.of("Prisoner's Diary", sample_note);
+    const longest = try Note.of("W" ** 64, "");
+    for ([_]Note{ try .of("Frayed Note", "Do not follow the bell."), diary, longest }) |note| _ = g.traveler.notes.collect(note);
+    items.index = 2;
+    try capture(renderer, font, &g, vision.morning, ui, "items-notes.png", area);
+    items.index = 3;
+    try capture(renderer, font, &g, vision.morning, ui, "items-note-long-title.png", area);
+    items.reading = .{ .note = diary, .opacity = 1 };
+    try capture(renderer, font, &g, vision.morning, ui, "items-note-reading.png", area);
+    items.reading.?.first = 3;
+    items.reading.?.opacity = 0.5;
+    try shot_scene.captureDevice(renderer, font, &g, vision.morning, ui, true, "items-note-fading.png", area);
+    items.reading = null;
+    var name: [16]u8 = undefined;
+    for (0..40) |i| _ = g.traveler.notes.collect(try .of(try std.fmt.bufPrint(&name, "Page {d}", .{i + 1}), ""));
+    items.index = 30;
+    items.scroll.reveal(items.index, 44);
+    try capture(renderer, font, &g, vision.morning, ui, "items-notes-scrolled.png", area);
+    items.* = .{};
+    g.traveler.loot_notices = .{};
+    g.traveler.loot_notices.gainNote(diary);
+    g.advanceNotices(1);
+    ui.screen = .playing;
+    try capture(renderer, font, &g, vision.morning, ui, "hud-loot-note.png", area);
+    g.traveler.loot_notices = .{};
+    g.traveler.loot_notices.gainNote(longest);
+    g.advanceNotices(1);
+    try capture(renderer, font, &g, vision.morning, ui, "hud-loot-note-long-title.png", area);
+    ui.screen = .character;
     ui.character.page = .equipment;
     ui.character.gear = .{ .pick = @import("equipment_view.zig").itemIndex(g.traveler.gear_access, .mace) orelse return error.ProgressionFixture };
     try capture(renderer, font, &g, vision.morning, ui, "equipment-grid.png", area);

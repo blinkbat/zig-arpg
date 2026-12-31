@@ -144,7 +144,7 @@ test "first pickups stack, repeat toasts stack by item and both expire independe
     g.advanceNotices(LootNotices.duration - LootNotices.fade / 2 - 1);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), g.traveler.loot_notices.popups.constSlice()[0].opacity(g.traveler.loot_notices.time), 0.001);
     g.advanceNotices(1 - LootNotices.fade);
-    try std.testing.expectEqual(Item.sword, g.traveler.loot_notices.popups.constSlice()[0].item);
+    try std.testing.expectEqual(Item.sword, g.traveler.loot_notices.popups.constSlice()[0].what.item);
     try std.testing.expectEqual(@as(usize, 2), g.traveler.loot_notices.toasts.len);
     g.advanceNotices(1);
     try std.testing.expect(g.traveler.loot_notices.popups.len == 0 and g.traveler.loot_notices.toasts.len == 0);

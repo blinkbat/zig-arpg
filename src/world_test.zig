@@ -1,6 +1,7 @@
 const std = @import("std");
 const map_bundle = @import("map_bundle.zig");
 const map_format = @import("map_format.zig");
+const map_items = @import("map_items.zig");
 const map_names = @import("map_names.zig");
 const map_placement = @import("placement.zig");
 const world_store = @import("world_store.zig");
@@ -453,6 +454,24 @@ test "both loot placements round trip mixed items and arrow quantities" {
     try std.testing.expectError(error.ValueOutOfRange, parse("version: 6\nat: chest 0 0 item=arrows,arrows\n"));
     try std.testing.expectError(error.Overflow, parse("version: 6\nat: chest 0 0 item=arrows*256\n"));
     try std.testing.expectError(error.MissingValue, parse("version: 6\nat: chest 0 0 item=arrows,\n"));
+}
+
+test "a note travels with its pickup or chest, alone or beside items" {
+    const Note = @import("notes.zig").Note;
+    var map = World{};
+    defer map.deinit();
+    const diary = try Note.of("Prisoner's Diary", "Day 1: rain.\n\nDay 2: \"more\" = 100% rain.");
+    _ = try map.add(.{ .kind = .cracked_fragment, .x = 0, .z = 0, .loot = .{ .note = diary } });
+    _ = try map.add(.{ .kind = .chest, .x = 1, .z = 0, .loot = .{ .counts = .{ .sword = 1 }, .note = try .of("Frayed Note", "") } });
+    _ = try map.add(.{ .kind = .chest, .x = 2, .z = 0, .loot = .{ .counts = map_items.Loot.default.counts, .note = diary } });
+    const written = try map_format.encode(&map);
+    defer gpa.free(written);
+    var back = try parse(written);
+    defer back.deinit();
+    for (map.placements.items, back.placements.items) |a, b| try std.testing.expect(a.same(b));
+    try std.testing.expectEqualStrings(diary.body(), back.placements.items[0].loot.note.?.body());
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 10\nat: chest 0 0 0 item=none\n"));
+    try std.testing.expectError(error.UnknownField, parse("version: 10\nat: tree 0 0 0 1 note=A:B\n"));
 }
 
 test "placed interactables round trip their Look overrides" {

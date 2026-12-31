@@ -416,6 +416,7 @@ pub const State = struct {
             s.advancePage(fade_step);
             s.opacity = hud.fadeToward(s.opacity, true, fade_step);
             const fresh = (controls.Axis{ .minus = frame.menu.left, .plus = frame.menu.right }).step();
+            s.items.wheel(g, frame.wheel, panel.bounds());
             s.items.updateModal(g, input, fresh, back, mouse, panel.gridOrigin(), panel.bounds());
             return false;
         }
@@ -459,7 +460,10 @@ pub const State = struct {
         switch (s.page) {
             .stats => {},
             .equipment => s.gear.update(g, input, mouse, panel.gridOrigin()),
-            .items => s.items.update(g, input, mouse, panel.gridOrigin()),
+            .items => {
+                s.items.wheel(g, frame.wheel, panel.bounds());
+                s.items.update(g, input, mouse, panel.gridOrigin());
+            },
             .crystal => {
                 const clicked = chooseRow(&s.crystal_row, input, mouse, panel, crystal_rows.len);
                 if (input.confirm or clicked) switch (crystal_rows[s.crystal_row]) {
@@ -621,7 +625,7 @@ pub const State = struct {
             if (s.purchase) |buying| buying.draw(font, p, pad, page_alpha);
         } else {
             s.drawPage(shown, font, g, p, page_alpha);
-            if (shown == .items) s.items.drawAmount(font, p.bounds(), pad, page_alpha);
+            if (shown == .items) s.items.drawDialog(font, p.bounds(), pad, page_alpha);
         }
     }
 

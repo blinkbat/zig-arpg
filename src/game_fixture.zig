@@ -25,6 +25,27 @@ const Foe = foe_model.Foe;
 const zero = calc.zero;
 const Game = game.Game;
 
+// Every glyph is one fixed-width block, so text can be measured without a window.
+pub const BlockFont = struct {
+    glyph: [1]rl.GlyphInfo,
+    rect: [1]rl.Rectangle,
+
+    pub fn init(f: *BlockFont, size: i32, glyph_width: i32) rl.Font {
+        f.glyph[0] = std.mem.zeroes(rl.GlyphInfo);
+        f.glyph[0].value = '?';
+        f.glyph[0].advanceX = glyph_width;
+        f.rect[0] = .init(0, 0, @floatFromInt(glyph_width), @floatFromInt(size));
+        return .{
+            .baseSize = size,
+            .glyphCount = 1,
+            .glyphPadding = 0,
+            .texture = .{ .id = 1, .width = 1, .height = 1, .mipmaps = 1, .format = .uncompressed_r8g8b8a8 },
+            .recs = &f.rect,
+            .glyphs = &f.glyph,
+        };
+    }
+};
+
 pub const fog_door = "version: 8\nat: fog_door 0 0 w=1.7 top=2.4\n";
 
 pub const burrow_yard =

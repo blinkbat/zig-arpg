@@ -106,7 +106,7 @@ fn appendLeaves(hash: *std.hash.Wyhash, value: anytype) void {
         .array => hash.update(std.mem.asBytes(&elements(value))),
         .pointer => |p| if (p.size == .slice)
             hash.update(std.mem.asBytes(&elements(value.*)))
-        else if (T == *const @import("projectile.zig").BowShot or T == *const @import("map_script.zig").Line)
+        else if (T == *const @import("projectile.zig").BowShot or T == *const @import("map_script.zig").Line or T == *const @import("notes.zig").Text)
             appendLeaves(hash, value.*)
         else if (T != *const world.World)
             @compileError("No fingerprint for " ++ @typeName(T)),

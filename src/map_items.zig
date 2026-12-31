@@ -4,6 +4,7 @@ const enum_fields = @import("enum_fields.zig");
 const Consumable = @import("consumables.zig").Consumable;
 const progression = @import("progression.zig");
 const Ring = @import("rings.zig").Ring;
+const Note = @import("notes.zig").Note;
 
 pub const Gear = union(enum) {
     weapon: progression.Item,
@@ -114,7 +115,9 @@ pub const Loot = struct {
     pub const items = std.enums.values(Item);
     pub const default = one(.cracked_fragment);
     const Counts = std.enums.EnumFieldStruct(Item, u8, 0);
+    const no_items = "none";
     counts: Counts = .{},
+    note: ?Note = null,
 
     pub fn one(item: Item) Loot {
         var loot = Loot{};
@@ -131,7 +134,7 @@ pub const Loot = struct {
     }
 
     pub fn total(loot: Loot) u16 {
-        var quantity: u16 = 0;
+        var quantity: u16 = @intFromBool(loot.note != null);
         inline for (items) |item| quantity += loot.count(item);
         return quantity;
     }
@@ -142,11 +145,31 @@ pub const Loot = struct {
     }
 
     pub fn eql(a: Loot, b: Loot) bool {
-        return std.meta.eql(a.counts, b.counts);
+        return std.meta.eql(a, b);
+    }
+
+    // Rewording a note must not refill a chest the player already emptied.
+    pub fn sameKinds(a: Loot, b: Loot) bool {
+        return std.meta.eql(a.counts, b.counts) and (a.note == null) == (b.note == null);
+    }
+
+    pub fn soleName(loot: Loot) ?[:0]const u8 {
+        if (loot.total() != 1) return null;
+        return if (loot.note) |note| note.title() else loot.first().?.name();
+    }
+
+    // Saves record a lone item by its tag alone and anything else in full.
+    pub fn savedTag(loot: Loot) Item {
+        return loot.first() orelse .cracked_fragment;
+    }
+
+    pub fn beyondTag(loot: Loot) ?Loot {
+        return if (loot.eql(.one(loot.savedTag()))) null else loot;
     }
 
     pub fn read(text: []const u8) !Loot {
         var loot = Loot{};
+        if (std.mem.eql(u8, text, no_items)) return loot;
         var entries = std.mem.splitScalar(u8, text, ',');
         while (entries.next()) |entry| {
             if (entry.len == 0) return error.MissingValue;
@@ -169,5 +192,6 @@ pub const Loot = struct {
             if (quantity != 1) try out.print("*{d}", .{quantity});
             comma = true;
         }
+        if (!comma) try out.writeAll(no_items);
     }
 };

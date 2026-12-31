@@ -563,8 +563,7 @@ fn clasp(fig: Figure, p: Pose, b: *const Body) void {
 }
 
 fn emit(p: Pose, flash: bool, mesh: *paper.Mesh) void {
-    const root = Frame{ .x = v(1, 0, 0), .y = up, .z = v(0, 0, 1) };
-    const fig = Figure{ .mesh = mesh, .map = .{ .frame = root, .seed = p.seed, .facet_contrast = 0.78 }, .flash = flash, .fitting = p.fitting };
+    const fig = Figure{ .mesh = mesh, .map = .{ .frame = .level, .seed = p.seed, .facet_contrast = 0.78 }, .flash = flash, .fitting = p.fitting };
     const b = p.body();
     legs(fig, p, &b);
     torso(fig, p, &b);

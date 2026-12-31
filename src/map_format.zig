@@ -64,7 +64,7 @@ fn retiredPart(kind: Kind, part: []const u8) bool {
 fn sinceVersion(field: Field) u32 {
     return switch (field) {
         .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .path => location_style_version,
-        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .ricketiness, .brittle, .round, .raised, .unlit, .spawn_time, .ai, .boss => 1,
+        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .missing, .mirror, .item, .note, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .ricketiness, .brittle, .round, .raised, .unlit, .spawn_time, .ai, .boss => 1,
     };
 }
 
@@ -115,9 +115,13 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         .crystal_name => if (p.crystal_name.len != 0) {
             try out.print(" {s}={%}", .{ name, std.Uri.Component{ .raw = p.crystal_name.constSlice() } });
         },
-        .item => if (!p.loot.eql(default.loot)) {
+        .item => if (!std.meta.eql(p.loot.counts, default.loot.counts)) {
             try out.print(" {s}=", .{name});
             try p.loot.write(out);
+        },
+        .note => if (p.loot.note) |note| {
+            try out.print(" {s}=", .{name});
+            try note.write(out);
         },
         inline .destination, .door_name, .target_door, .location_name => |f| {
             const value = &@field(p, @tagName(f));
@@ -181,7 +185,8 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
             if (!validPlacementName(field, title)) return error.ValueOutOfRange;
             p.crystal_name = boundedName(title);
         },
-        .item => p.loot = try Loot.read(text),
+        .item => p.loot.counts = (try Loot.read(text)).counts,
+        .note => p.loot.note = try .read(text),
         inline .destination, .door_name, .target_door, .location_name => |f| {
             if (!validPlacementName(field, text)) return error.ValueOutOfRange;
             @field(p, @tagName(f)) = boundedName(text);

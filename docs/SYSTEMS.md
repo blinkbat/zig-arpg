@@ -89,7 +89,7 @@ In **Tome → Equipment**, choose an **Item belt** slot to assign a flask or a s
 
 During combat, near a living foe that isn't hiding, under pursuit or behind a sealed boss door, the Tome is for inspection. You can still switch between equipped weapons and use your belt. A **Murkberry** cures active poison. If the poison wears off before you finish, you keep the berry.
 
-**Tome → Items** lists stacks. **Use** takes one and **Use several** on Cracked Fragments picks an amount, wrapping past either end, and shows the Fragments gained and the new total. A **Cracked Fragment** gives Fragments only when used, up to what your total can hold. [Items](../src/consumables.zig) · [Screen](../src/items_view.zig) · [Shared grid](../src/item_grid.zig)
+**Tome → Items** lists stacks. **Use** takes one and **Use several** on Cracked Fragments picks an amount, wrapping past either end, and shows the Fragments gained and the new total. A **Cracked Fragment** gives Fragments only when used, up to what your total can hold. Collected notes follow the stacks. **Read** opens one, even near foes, and long text scrolls. Checkpoints save each note as it read when collected. [Items](../src/consumables.zig) · [Notes](../src/notes.zig) · [Screen](../src/items_view.zig) · [Shared grid](../src/item_grid.zig)
 
 ### Spells
 

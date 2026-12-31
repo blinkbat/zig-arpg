@@ -212,25 +212,20 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
     if (previous) |old| {
         const props = @import("game_props.zig");
         const now = Pose.of(f, 0, area);
-        const eligible = !f.landed and prey.vulnerable and combat.torsoStrike(f.pos, f.face, prey.pos, b.reach, b.zone.arc, area);
-        const contact: bool = if (move == .push) push: {
+        outcome.hit = if (move == .push) push: {
             const start = old.shieldCenter();
             const end = now.shieldCenter();
-            const hit = eligible and prey.touchedBy(start, end, 0.35);
+            const hit = if (prey.touchedBy(start, end, 0.35)) ai.landBlow(f, b, prey, area) else null;
             props.sweep(effects, area, f.pos, start, end, 0.35);
             break :push hit;
         } else swing: {
             const start = old.blade();
             const edge = now.blade();
-            const hit = eligible and swept(start, edge, prey);
+            const hit = if (swept(start, edge, prey)) ai.landBlow(f, b, prey, area) else null;
             props.sweep(effects, area, f.pos, start[1], edge[1], 0.17);
             props.sweep(effects, area, f.pos, edge[0], edge[1], 0.17);
             break :swing hit;
         };
-        if (contact) {
-            f.landed = true;
-            outcome.hit = f.hitOf(b, calc.faceToward(f.pos, prey.pos, f.face));
-        }
     }
     if (f.timer <= 0) {
         f.hop_height = 0;

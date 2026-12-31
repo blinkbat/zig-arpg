@@ -13,6 +13,7 @@ const size = ui.Size.body;
 pub const max_rows: usize = @intFromFloat(@divFloor(hud.View.reference_h / ui.zoom - 2 * margin - 2 * pad, pitch));
 const message_capacity = 2048;
 pub const Message = std.BoundedArray(u8, message_capacity);
+const Rows = [max_rows][]const u8;
 
 pub const Hover = struct {
     pointer: ?rl.Vector2 = null,
@@ -69,8 +70,8 @@ pub const Tooltip = struct {
         if (t.alpha == 0) return;
         _ = view.enter();
         defer rl.endMode2D();
-        var rows: [max_rows][]const u8 = undefined;
-        const lines = hud.wrapText(message_capacity, art.data, t.target.message.constSlice(), size, 342, &rows);
+        var rows: Rows = undefined;
+        const lines = wrap(t.target.message.constSlice(), &rows);
         var buf: [message_capacity + 1]u8 = undefined;
         var width: f32 = 0;
         for (lines) |line| width = @max(width, hud.width(art.data, hud.copyText(&buf, line), size, 0));
@@ -82,6 +83,14 @@ pub const Tooltip = struct {
         }
     }
 };
+
+fn wrap(message: []const u8, rows: *Rows) []const []const u8 {
+    const lines = hud.wrapText(message_capacity, art.data, message, size, 342, rows);
+    if (lines.len == 0) return lines;
+    const last = &lines[lines.len - 1];
+    if (@intFromPtr(last.ptr) + last.len < @intFromPtr(message.ptr) + message.len) last.* = hud.fit_suffix;
+    return lines;
+}
 
 fn place(view: hud.View, row: rl.Rectangle, pointer: rl.Vector2, w: f32, h: f32) rl.Rectangle {
     const x = std.math.clamp(pointer.x + 14, margin, view.w - w - margin);
@@ -125,6 +134,18 @@ test "editor tooltip waits on one control, fades both ways and forgets hidden ro
     tip.advance(&h, 0.01);
     try std.testing.expectEqualStrings("Replacement", tip.target.message.constSlice());
     try std.testing.expectEqual(@as(f32, 0), tip.alpha);
+}
+
+test "a tooltip with more rows than fit ends in dots and a full one keeps its last row" {
+    var rows: Rows = undefined;
+    const full = "row\n" ** (max_rows - 1) ++ "last";
+    const kept = wrap(full, &rows);
+    try std.testing.expectEqual(max_rows, kept.len);
+    try std.testing.expectEqualStrings("last", kept[max_rows - 1]);
+    const cut = wrap(full ++ "\nlost", &rows);
+    try std.testing.expectEqual(max_rows, cut.len);
+    try std.testing.expectEqualStrings(hud.fit_suffix, cut[max_rows - 1]);
+    try std.testing.expectEqual(0, wrap("", &rows).len);
 }
 
 test "editor tooltip clears the source row and fits both editor scales at window edges" {

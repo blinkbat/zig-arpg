@@ -168,10 +168,8 @@ fn flail(f: *Foe, prey: ai.Prey, clock: f32, area: *arena.Arena, effects: *fx.Ef
         const past = old.edge(cut.arm);
         const radius: f32 = if (cut.arm == horn) 0.26 else 0.17;
         defer @import("game_props.zig").sweep(effects, area, f.pos, now[0], now[1], radius);
-        if (f.landed or !prey.vulnerable or !combat.torsoStrike(f.pos, f.face, prey.pos, blow.reach, blow.zone.arc, area)) continue;
         if (!prey.touchedBy(past[1], now[1], radius) and !prey.touchedBy(now[0], now[1], radius)) continue;
-        f.landed = true;
-        return .{ .hit = f.hitOf(blow, calc.faceToward(f.pos, prey.pos, f.face)) };
+        if (ai.landBlow(f, blow, prey, area)) |hit| return .{ .hit = hit };
     }
     return .{};
 }
@@ -1047,8 +1045,7 @@ test "the shambler carries its crown forward and swings opposite the leading foo
 }
 
 pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
-    const root = Frame{ .x = v(1, 0, 0), .y = up, .z = v(0, 0, 1) };
-    const fig = Figure{ .mesh = mesh.start(), .map = .{ .frame = root, .uv_scale = scale, .facet_contrast = 0.74 }, .flash = flash, .fitting = p.fitting };
+    const fig = Figure{ .mesh = mesh.start(), .map = .{ .frame = .level, .uv_scale = scale, .facet_contrast = 0.74 }, .flash = flash, .fitting = p.fitting };
     const rig = Rig.of(p);
     const s = Skin.of(fig, p);
     if (p.shattered) |t| {

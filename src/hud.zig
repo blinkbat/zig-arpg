@@ -115,7 +115,7 @@ pub fn fitText(font: rl.Font, text: [:0]u8, max_width: f32, size: f32) [:0]const
     return text[0..end :0];
 }
 
-const fit_suffix = "...";
+pub const fit_suffix = "...";
 pub const fit_room = fit_suffix.len + 1;
 pub const FittedName = [map_names.name_capacity + fit_room]u8;
 

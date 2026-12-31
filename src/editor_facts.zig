@@ -4,18 +4,21 @@ const map_items = @import("map_items.zig");
 const map_placement = @import("placement.zig");
 const foe_model = @import("foe.zig");
 const tips = @import("editor_tip.zig");
+const hud = @import("hud.zig");
 const Item = map_items.Item;
 const Loot = map_items.Loot;
+const notes = @import("notes.zig");
 const Message = tips.Message;
 const Placement = map_placement.Placement;
 
 const chest_title = "Chest";
 const pickup_title = "Pickup";
 const item_row = text_format.Format("\n{s}   {d}", .{ text_format.longest(Item, Item.name), u8 });
+const note_row = text_format.Format("\nNote   {s}", .{notes.max_title});
 
 comptime {
-    if (1 + Loot.items.len > tips.max_rows) @compileError("a full chest needs a shorter tooltip");
-    if (@max(chest_title.len, pickup_title.len) + Loot.items.len * item_row.max > (Message{}).capacity()) @compileError("a full chest needs a longer tooltip");
+    if (2 + Loot.items.len > tips.max_rows) @compileError("a full chest needs a shorter tooltip");
+    if (@max(chest_title.len, pickup_title.len) + Loot.items.len * item_row.max + note_row.max > (Message{}).capacity()) @compileError("a full chest needs a longer tooltip");
 }
 
 pub fn itemText(item: Item, elsewhere: usize) Message {
@@ -29,12 +32,25 @@ pub fn itemText(item: Item, elsewhere: usize) Message {
     return out;
 }
 
+pub fn noteText(note: ?notes.Note) Message {
+    var out = Message{};
+    const held = note orelse {
+        out.appendSliceAssumeCapacity("Note\nGive it any title and text.\nThe player reads it from Items in the Tome.");
+        return out;
+    };
+    out.appendSliceAssumeCapacity(held.title());
+    if (held.body().len == 0) return out;
+    const excerpt = text_format.clip(held.body(), 240);
+    out.writer().print("\n{s}{s}", .{ excerpt, if (excerpt.len < held.body().len) hud.fit_suffix else "" }) catch unreachable;
+    return out;
+}
+
 fn contents(title: []const u8, loot: Loot) Message {
     return detailed(title, loot) orelse listed(title, loot, false) catch unreachable;
 }
 
 fn detailed(title: []const u8, loot: Loot) ?Message {
-    var rows: usize = 1;
+    var rows: usize = 1 + @as(usize, @intFromBool(loot.note != null));
     for (Loot.items) |item| if (loot.count(item) != 0) {
         rows += 1 + item_facts.lines(item).len;
     };
@@ -54,6 +70,10 @@ fn listed(title: []const u8, loot: Loot, stats: bool) !Message {
             try out.appendSlice("\n    ");
             try out.appendSlice(line);
         };
+    }
+    if (loot.note) |note| {
+        var row: note_row.Buffer = undefined;
+        try out.appendSlice(note_row.print(&row, .{note.title()}));
     }
     return out;
 }

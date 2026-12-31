@@ -21,7 +21,10 @@ const equipment_text = text_format.Format("Equipment x{d}", .{u16});
 pub const ItemGain = text_format.Shared(.{ gain_text, item_text, equipment_text, flask_text });
 
 pub fn itemGain(entry: loot_model.LootNotices.Entry, buf: *ItemGain) [:0]const u8 {
-    return switch (entry.item) {
+    return switch (switch (entry.what) {
+        .item => |item| item,
+        .note => return "Note",
+    }) {
         .cracked_fragment, .murkberry => if (entry.count == 1) "Item" else item_text.print(buf, .{entry.count}),
         .empty_flask => flask_text.print(buf, .{entry.count}),
         .arrows => gain_text.print(buf, .{ entry.count, arrow_labels[@intFromBool(entry.count != 1)] }),
@@ -32,23 +35,44 @@ pub fn itemGain(entry: loot_model.LootNotices.Entry, buf: *ItemGain) [:0]const u
     };
 }
 
+fn markOf(what: loot_model.LootNotices.What) ?art.Icon {
+    return switch (what) {
+        .item => |item| hud_equipment.itemIcon(item),
+        .note => .note,
+    };
+}
+
 pub const fragment_label_max = fragmentLabel(0).len;
 
 pub fn fragmentLabel(count: u32) [:0]const u8 {
     return if (count == 1) "Fragment" else "Fragments";
 }
 
+const BannerTitle = struct {
+    text: [:0]const u8,
+    size: f32,
+
+    fn fit(font: rl.Font, buf: *hud.FittedName, name: [:0]const u8, max_width: f32, scale: f32) BannerTitle {
+        const full = loot_banner_title * scale;
+        const room = max_width - hud.width(font, name, full, loot_banner_tracking * scale) + hud.width(font, name, full, 0);
+        const size = @max(loot_banner_smallest * scale, hud.fitSize(font, name, full, room));
+        return .{ .text = hud.fitName(font, buf, name, room, size), .size = size };
+    }
+};
+
 fn acquiredBanner(font: rl.Font, entry: loot_model.LootNotices.Entry, r: rl.Rectangle, k: f32) void {
     const scale = r.height / loot_banner_height;
     hud.borderedPanel(r, art.faded(hud.panel_fill, k));
     var text_x = r.x + r.width / 2;
-    if (hud_equipment.itemIcon(entry.item)) |mark| {
+    if (markOf(entry.what)) |mark| {
         const icon_x = r.x + 44 * scale;
         art.icon(mark, icon_x, r.y + r.height / 2, 62 * scale, k);
         art.frame(icon_x, r.y + r.height / 2, scale, k);
         text_x += 34 * scale;
     }
-    art.engraved(font, entry.item.name(), text_x, r.y + 11 * scale, loot_banner_title * scale, 0.6 * scale, art.faded(hud.ivory, k));
+    var name_buf: hud.FittedName = undefined;
+    const title = BannerTitle.fit(font, &name_buf, entry.what.name(), 2 * (r.x + r.width - 22 * scale - text_x), scale);
+    art.engraved(font, title.text, text_x, r.y + 11 * scale + (loot_banner_title * scale - title.size) / 2, title.size, loot_banner_tracking * scale, art.faded(hud.ivory, k));
     var buffer: ItemGain = undefined;
     art.engraved(art.data, itemGain(entry, &buffer), text_x, r.y + 44 * scale, 18 * scale, 0, art.faded(hud.parchment, k));
 }
@@ -57,6 +81,8 @@ const loot_banner_width = 360;
 const loot_banner_height = 74;
 const loot_banner_gap = 8;
 pub const loot_banner_title = 28;
+const loot_banner_smallest = 18;
+const loot_banner_tracking = 0.6;
 pub const loot_toast_width = 254;
 pub const loot_toast_height = 46;
 pub const loot_toast_gap = 6;
@@ -200,12 +226,12 @@ pub fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: hud.V
         const x = std.math.lerp(edge - toast_width, view.w, slide);
         hud.borderedPanel(.init(x, toast_y, toast_width, toast_height), art.faded(hud.panel_fill, alpha));
         var text_x = x + 13 * toast_scale;
-        if (hud_equipment.itemIcon(entry.item)) |mark| {
+        if (markOf(entry.what)) |mark| {
             art.icon(mark, x + 24 * toast_scale, toast_y + toast_height / 2, 33 * toast_scale, alpha);
             text_x = x + 47 * toast_scale;
         }
-        hud.label(font, entry.item.name(), text_x, toast_y + 12 * toast_scale, 22 * toast_scale, 0.3, art.faded(hud.ivory, alpha));
-        if (entry.count > 1 or entry.item == .arrows) {
+        hud.label(font, entry.what.name(), text_x, toast_y + 12 * toast_scale, 22 * toast_scale, 0.3, art.faded(hud.ivory, alpha));
+        if (entry.count > 1 or std.meta.eql(entry.what, .{ .item = .arrows })) {
             const count_text = text_format.Format("x{d}", .{u16});
             var buffer: count_text.Buffer = undefined;
             const count = count_text.print(&buffer, .{entry.count});
@@ -218,4 +244,22 @@ pub fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: hud.V
     var dismiss = CommandRow{ .pad = pad, .size = loot_hint_size, .backing = true };
     dismiss.reveal(bindings.confirm.with(pad, hud.dismiss_verb), lootHintOpacity(g) * banner_alpha);
     dismiss.draw(bounds, hud.ivory);
+}
+
+test "a popup title keeps its letter spacing inside the room at every length" {
+    const map_names = @import("map_names.zig");
+    var font_buf: @import("game_fixture.zig").BlockFont = undefined;
+    const font = font_buf.init(loot_banner_title, 12);
+    var buf: hud.FittedName = undefined;
+    const room = 200;
+    for ([_]f32{ 0.5, 1 }) |scale| {
+        inline for (1..map_names.name_capacity + 1) |len| {
+            const name = "x" ** len;
+            const title = BannerTitle.fit(font, &buf, name, room * scale, scale);
+            try std.testing.expect(hud.width(font, title.text, title.size, loot_banner_tracking * scale) <= room * scale + 0.01);
+            try std.testing.expect(title.size >= loot_banner_smallest * scale);
+            if (title.text.len != len) try std.testing.expect(std.mem.endsWith(u8, title.text, hud.fit_suffix));
+        }
+    }
+    try std.testing.expectEqualStrings("Sword", BannerTitle.fit(font, &buf, "Sword", room, 1).text);
 }

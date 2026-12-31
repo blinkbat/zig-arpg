@@ -175,7 +175,7 @@ pub fn deinit() void {
     rl.unloadTexture(small);
 }
 
-pub const Icon = enum { shield, sword, bow, mace, poleaxe, wand, staff, spear, hookshot, firebolt, fragment, murkberry, arrows, patched_cap, padded_vest, worn_boots, copper_band, runners_ring, clouded_glass_ring, moss_ring, clotted_ring, pewter_knot, magpie_ring, duelists_ring, mourners_ring, scroll, empty_flask, barbed_hookshot, flame_bow, black_widow, mirror_shield, moth_lantern };
+pub const Icon = enum { shield, sword, bow, mace, poleaxe, wand, staff, spear, hookshot, firebolt, fragment, murkberry, arrows, patched_cap, padded_vest, worn_boots, copper_band, runners_ring, clouded_glass_ring, moss_ring, clotted_ring, pewter_knot, magpie_ring, duelists_ring, mourners_ring, scroll, note, empty_flask, barbed_hookshot, flame_bow, black_widow, mirror_shield, moth_lantern };
 
 pub fn withAlpha(c: C, alpha: u8) C {
     return C.init(c.r, c.g, c.b, alpha);
@@ -228,6 +228,7 @@ fn glyphOf(which: Icon) [9]*const [9]u8 {
         .magpie_ring => .{ ".##...#..", ".##..###.", "..##..#.." } ++ ring_band,
         .duelists_ring => .{ "..#...#..", "...#.#...", "....#...." } ++ ring_band,
         .mourners_ring => .{ "...###...", "..#.#.#..", "...###...", "...#.#...", "..#...#..", ".#.......", ".#.....#.", "..#...#..", "...###..." },
+        .note => .{ ".#####...", ".#...##..", ".#...###.", ".#.....#.", ".#.###.#.", ".#.....#.", ".#.###.#.", ".#.....#.", ".#######." },
         .scroll => .{ ".#######.", "##.....##", ".#######.", "..#...#..", "..#.#.#..", "..#...#..", ".#######.", "##.....##", ".#######." },
     };
 }
