@@ -64,8 +64,11 @@ pub const BoxSelect = struct {
 
 pub fn selectBox(e: *Editor, b: BoxSelect, in: Input, size: rl.Vector2) !void {
     if (!b.add) e.deselect();
-    const existing = e.selection.items.len;
     if (!dragged(b.to.x - b.from.x, 0) and !dragged(0, b.to.y - b.from.y)) return;
+    var existing = std.AutoHashMapUnmanaged(u32, void){};
+    defer existing.deinit(gpa);
+    try existing.ensureTotalCapacity(gpa, @intCast(e.selection.items.len));
+    for (e.selection.items) |id| existing.putAssumeCapacity(id, {});
     const projector = Projector.init(in.camera, size, &in.filter);
     const bounds = BoxSelect.span(b.from, b.to);
     const pad = in.filter.curvePadding(projector.size);
@@ -81,11 +84,11 @@ pub fn selectBox(e: *Editor, b: BoxSelect, in: Input, size: rl.Vector2) !void {
             if (level < search.x - 1 or level > search.x + search.width + 1) continue;
         }
         const point = projector.projectClipped(e.groundPoint(p.*)) orelse continue;
-        if (BoxSelect.contains(bounds, point) and std.mem.indexOfScalar(u32, e.selection.items[0..existing], p.id) == null)
+        if (BoxSelect.contains(bounds, point) and !existing.contains(p.id))
             try e.appendToSelection(p.id);
     }
     if (projector.projectClipped(e.startMarker())) |start| {
-        if (BoxSelect.contains(bounds, start) and !e.selected(start_id)) try e.appendToSelection(start_id);
+        if (BoxSelect.contains(bounds, start) and !existing.contains(start_id)) try e.appendToSelection(start_id);
     }
     var cells = std.ArrayListUnmanaged(terrain.CellId){};
     defer cells.deinit(gpa);
@@ -143,6 +146,28 @@ test "a selection box includes the hero start once across additive selections" {
     box.add = true;
     try selectBox(&e, box, in, .init(800, 600));
     try testing.expectEqualSlices(u32, &.{start_id}, e.selection.items);
+}
+
+test "additive boxes preserve selection order and merge overlapping cell rows" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    const first = try e.place(.{ .kind = .grass, .x = 1, .z = 0 });
+    const second = try e.place(.{ .kind = .grass, .x = 2, .z = 0 });
+    e.select(second, false);
+    var in = fixture.frameAt(0, 0, .init(0, 0));
+    in.camera = (Orbit{}).camera();
+    const box = BoxSelect{ .from = .init(0, 0), .to = .init(800, 600), .add = true };
+    try selectBox(&e, box, in, .init(800, 600));
+    try testing.expectEqualSlices(u32, &.{ second, first }, e.selection.items[0..2]);
+    e.clearCells();
+    try e.selectCells(&.{ 9, 5, 7, 1 });
+    var added = std.ArrayListUnmanaged(terrain.CellId){};
+    defer added.deinit(gpa);
+    try added.appendSlice(gpa, &.{ 0, 1, 3, 5, 6, 9, 10 });
+    try e.selectOrderedCells(&added);
+    const expected = [_]terrain.CellId{ 0, 1, 3, 5, 6, 7, 9, 10 };
+    try testing.expectEqualSlices(terrain.CellId, &expected, e.selected_cells.items);
+    try testing.expectEqual(std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&expected)), e.selected_cells_hash);
 }
 
 test "a selection box skips a placement behind the camera" {

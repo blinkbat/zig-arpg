@@ -363,7 +363,7 @@ fn tuningOf(kind: FoeKind) Tuning {
         .bloat => .{ .hp = 5, .speed = 1.55, .cadence = 5, .fragments = 25, .gait = .float, .fluid = .ichor, .blows = &.{
             .{ .trigger = 1.2, .reach = 0, .tell = 0.65, .recover = 0, .lunge = 0, .damage = 0 },
         } },
-        .pib => .{ .hp = 20, .sleeps = true, .speed = 2.45, .cadence = 11, .fragments = 15, .ladders = true, .drop_odds = 4, .blows = &.{
+        .pib => .{ .hp = 20, .sleeps = true, .speed = pib_model.speed, .cadence = pib_model.cadence, .gait = .pace, .pace_rate = 9, .fragments = 15, .ladders = true, .drop_odds = 4, .blows = &.{
             .{ .trigger = 1.1, .reach = 1.45, .tell = 0.5, .recover = 0.62, .lunge = 2.4, .damage = 70 },
         }, .dash = .{
             .min_range = 2.4,
@@ -394,7 +394,7 @@ fn tuningOf(kind: FoeKind) Tuning {
             .poise = 1.2,
             .blows = &.{.{ .trigger = 1.8, .reach = 2.18, .tell = 0.6, .recover = 0.78, .lunge = 3.8, .damage = 70 }},
         }),
-        .golem => .{ .hp = 200, .speed = golem_speed, .cadence = golem_model.cadence(golem_speed), .fragments = 65, .girth = 0.90, .fluid = .mud, .poise = 2, .knockback_scale = 0.25, .blows = &golem_blows.values, .dash = .{
+        .golem => .{ .hp = 200, .speed = golem_speed, .cadence = golem_model.cadence(golem_speed), .gait = .pace, .fragments = 65, .girth = 0.90, .fluid = .mud, .poise = 2, .knockback_scale = 0.25, .blows = &golem_blows.values, .dash = .{
             .min_range = 2.45,
             .max_range = 4.1,
             .tell = 0.42,
@@ -445,7 +445,7 @@ fn tuningOf(kind: FoeKind) Tuning {
             .blows = &morel_blows.values,
         },
         .spine_spitter => .{ .hp = 55, .sleeps = true, .speed = 0.72, .cadence = 5.4, .fragments = 25, .girth = 0.67 * spitter.scale, .fluid = .goo, .aggro = spine_blow.trigger + spitter_aggro_margin, .steer = .{ .turn = spitter_turn_rate }, .gait = .pace, .blows = &.{spine_blow} },
-        .twinned_centipede => .{ .hp = 200, .speed = 5.3, .cadence = 6.7, .fragments = 40, .girth = centipede.girth, .fluid = .hemolymph, .knockback_scale = 0, .blows = &Centipede.blows.values },
+        .twinned_centipede => .{ .hp = 200, .speed = 5.3, .cadence = centipede.cadence, .fragments = 40, .girth = centipede.girth, .fluid = .hemolymph, .knockback_scale = 0, .blows = &Centipede.blows.values },
         .mother_lantern => .{
             .hp = 1125,
             .speed = 0,
@@ -513,7 +513,7 @@ fn tuningOf(kind: FoeKind) Tuning {
             .keeps_corpse = true,
             .blows = &shambler_blows.values,
         },
-        .larva => .{ .hatch = larva_model.hatch_time, .hp = 20, .speed = 2.9, .cadence = 17, .fragments = 5, .girth = 0.34 * larva_model.scale, .fluid = .hemolymph, .poise = 0.8, .blows = &.{
+        .larva => .{ .hatch = larva_model.hatch_time, .hp = 20, .speed = larva_model.speed, .cadence = larva_model.cadence, .gait = .pace, .pace_rate = 10, .fragments = 5, .girth = 0.34 * larva_model.scale, .fluid = .hemolymph, .poise = 0.8, .blows = &.{
             .{ .trigger = 1.05, .reach = 1.25, .zone = .{ .arc = 0.35 }, .tell = 0.6, .recover = 0.7, .lunge = 2.6, .damage = 55 },
         } },
     };
@@ -529,12 +529,14 @@ pub const warrior_blows = std.EnumArray(warrior.Move, Blow).init(.{
 
 pub const lord_blows = blows: {
     const size = bandit.physique(.bandit_lord).scale;
+    const approach = 7.2;
     break :blows std.EnumArray(bandit.LordMove, Blow).init(.{
         .cleave = .{ .trigger = 2.1 * size, .reach = 2.46 * size, .zone = .{ .arc = 0.5 }, .tell = 0.92, .recover = 0.80, .lunge = 0, .damage = 130, .shove = .{ .force = 2.4 } },
-        .second_cleave = .{ .trigger = 0, .reach = 2.46 * size, .zone = .{ .arc = 0.5 }, .tell = 0.70, .recover = 0.95, .lunge = 0, .damage = 120, .shove = .{ .force = 2.4 } },
-        .stride_cleave = .{ .near = 2.4 * size, .trigger = 4.05 * size, .reach = 2.46 * size, .zone = .{ .arc = 0.5 }, .tell = 1.05, .recover = 1.05, .lunge = 0, .damage = 150, .cooldown = 4.5, .shove = .{ .force = 3 } },
-        .sweep = .{ .trigger = 1.8 * size, .reach = 2.32 * size, .zone = .{ .arc = -0.3 }, .tell = 0.88, .recover = 0.75, .lunge = 0, .damage = 105, .cooldown = 3.4, .shove = .{ .force = 2.8 } },
-        .fissure = .{ .near = size, .trigger = 7.2, .reach = 2.46 * size, .zone = .{ .arc = 0.5 }, .tell = 1.30, .recover = 1.90, .lunge = 0, .damage = 180, .cooldown = 9, .crushing = true, .shove = .{ .force = 3.4 } },
+        .second_cleave = .{ .trigger = 2.1 * size, .reach = 2.46 * size, .zone = .{ .arc = 0.5 }, .tell = 0.56, .recover = 0.95, .lunge = 0, .damage = 120, .shove = .{ .force = 2.4 } },
+        .stride_cleave = .{ .near = 2.4 * size, .trigger = approach, .reach = 2.46 * size, .zone = .{ .arc = 0.5 }, .tell = 1.05, .recover = 1.05, .lunge = 0, .damage = 150, .cooldown = 4.5, .shove = .{ .force = 3 } },
+        .sweep = .{ .trigger = 1.8 * size, .reach = 2.32 * size, .zone = .{ .arc = -0.3 }, .tell = 0.62, .recover = 0.75, .lunge = 0, .damage = 105, .cooldown = 3.4, .shove = .{ .force = 2.8 } },
+        .fissure = .{ .near = size, .trigger = approach, .reach = 2.46 * size, .zone = .{ .arc = 0.5 }, .tell = 1.30, .recover = 1.90, .lunge = 0, .damage = 180, .cooldown = 9, .crushing = true, .shove = .{ .force = 3.4 } },
+        .earthpiercer = .{ .trigger = std.math.inf(f32), .reach = 1.15 * size, .zone = .{ .arc = 0.5 }, .tell = 1.55, .recover = 2.35, .lunge = 0, .damage = 180, .cooldown = 13, .crushing = true, .shove = .{ .force = 3.4 } },
     });
 };
 
@@ -589,16 +591,16 @@ pub const devourer_blows = std.EnumArray(devourer.Move, Blow).init(.{
 
 pub const morel_blows = std.EnumArray(morel.Move, Blow).init(.{
     .screech = .{ .trigger = 3.1, .reach = morel.Wail.reach, .tell = 0.95, .recover = 1.75, .lunge = 0, .damage_type = .chaos, .damage = 75, .cooldown = 5.5, .crushing = true, .swipe = false, .shove = .{ .force = 5, .through_guard = true } },
-    .sprout = .{ .trigger = 7, .reach = 2.7, .tell = 1.05, .recover = 0.65, .lunge = 0, .damage_type = .cold, .damage = 60, .chaos_percent = 55, .cooldown = 5, .swipe = false },
-    .fan = morelBed(2.1, 5.5, 0.91, 1.15, 8),
-    .ring = morelBed(3.4, 6.4, 1.36, 1.55, 12),
-    .line = morelBed(3.1, 7.8, 1.08, 1.3, 8),
+    .sprout = morelBed(.{ .trigger = 7, .reach = 2.7, .tell = 1.05, .recover = 0.65, .cooldown = 5 }),
+    .fan = morelBed(.{ .near = 2.1, .trigger = 5.5, .tell = 0.91, .recover = 1.15, .cooldown = 8 }),
+    .ring = morelBed(.{ .near = 3.4, .trigger = 6.4, .tell = 1.36, .recover = 1.55, .cooldown = 12 }),
+    .line = morelBed(.{ .near = 3.1, .trigger = 7.8, .tell = 1.08, .recover = 1.3, .cooldown = 8 }),
     .puffs = .{ .trigger = 7.9, .reach = 0.88, .tell = 1.48, .recover = 1.32, .lunge = 0, .damage_type = .chaos, .damage = 9, .cooldown = 13, .swipe = false },
     .echo = .{ .trigger = 4.3, .reach = morel.Wail.reach, .tell = 1.32, .recover = morel.encore + 1.75, .lunge = 0, .damage_type = .chaos, .damage = 52, .cooldown = 10, .crushing = true, .swipe = false },
 });
 
-fn morelBed(near: f32, trigger: f32, tell: f32, recover: f32, cooldown: f32) Blow {
-    return .{ .near = near, .trigger = trigger, .reach = trigger, .tell = tell, .recover = recover, .lunge = 0, .damage_type = .cold, .damage = 60, .chaos_percent = 55, .cooldown = cooldown, .swipe = false };
+fn morelBed(b: struct { near: f32 = 0, trigger: f32, reach: ?f32 = null, tell: f32, recover: f32, cooldown: f32 }) Blow {
+    return .{ .near = b.near, .trigger = b.trigger, .reach = b.reach orelse b.trigger, .tell = b.tell, .recover = b.recover, .lunge = 0, .damage_type = .cold, .damage = 60, .chaos_percent = 55, .cooldown = b.cooldown, .swipe = false };
 }
 
 pub const scavenger_blows = blows: {
@@ -1013,6 +1015,7 @@ pub const Centipede = struct {
     body: centipede.Body,
     falls: [centipede.joint_count]f32 = @splat(0),
     lead: centipede.End = .front,
+    leg_stride: [2]f32 = .{ 0, 0 },
     arc: ?centipede.Arc = null,
     speed: f32 = 1,
     blocked: bool = false,
@@ -1124,6 +1127,8 @@ pub const Centipede = struct {
             if (distXZ(reached, next) > arena.touch_eps) return false;
             body[i] = v(next.x, reached.y, next.z);
         }
+        const travel = distXZ(c.body[c.lead.index(0)], head_next);
+        c.leg_stride = @splat(c.leg_stride[0] + c.lead.strideOver(travel));
         c.body = body;
         return true;
     }
@@ -1340,6 +1345,9 @@ pub const Foe = struct {
     home: V,
     outside_time: f32 = 0,
     return_left: f32 = 0,
+    lead: ?foe_ai.Lead = null,
+    smelled: @import("firebomb.zig").Bait.Slots = .initEmpty(),
+    split_origin: ?u16 = null,
     kind: FoeKind,
     ai: foe_kind.AI,
     wander: foe_ai.Wander = .{},
@@ -1352,7 +1360,7 @@ pub const Foe = struct {
     reel_span: f32 = 0,
     impact_side: f32 = 0,
     flash: f32 = 0,
-    flash_motion: enum { wound, glance, recoil } = .wound,
+    flash_motion: enum { wound, glance, none } = .wound,
     stride: f32 = 0,
     splash_distance: f32 = 0,
     // 0 standing, 1 in full stride.
@@ -1413,6 +1421,7 @@ pub const Foe = struct {
     leap_distance: f32 = 0,
     hop_height: f32 = 0,
     indicators: @import("ailments.zig").Indicators = .{},
+    pitch_ticks: u16 = 0,
     weapon_ailments: @import("ailments.zig").WeaponAilments = .{},
     fall: f32 = 0,
     climb: ?arena.Climb = null,
@@ -1545,9 +1554,11 @@ pub const Foe = struct {
     }
 
     pub fn bodyShown(f: *const Foe) f32 {
+        const shown = f.corpseShown();
+        if (shown == 0) return 0;
         // The rim hides hatchlings until their claws emerge.
         const from: f32 = if (f.hatch > 0) 0.97 else 0.75;
-        return f.corpseShown() * (1 - calc.ease(f.sink(), from, 1));
+        return shown * (1 - calc.ease(f.sink(), from, 1));
     }
 
     const buried_depth: f32 = 0.5;
@@ -1639,7 +1650,7 @@ pub const Foe = struct {
     }
 
     pub fn fidgetWeight(f: *const Foe) f32 {
-        return if (f.state.walking()) f.idleBlend() * (1 - f.pace) else 0;
+        return f.idleBlend() * (1 - f.pace);
     }
 
     pub fn calmBlend(f: Foe) f32 {
@@ -1849,6 +1860,7 @@ pub const Foe = struct {
             .recoil = f.recoil(),
             .slack = f.stunWeight(),
             .stride = f.stride,
+            .leg_stride = if (motion) |c| c.leg_stride else @splat(f.stride),
             .pace = f.pace,
             .snap = f.strike(),
             .charging = f.attack().lunge > 0,
@@ -2001,7 +2013,7 @@ pub const Foe = struct {
     }
 
     pub fn hitFlinch(f: *const Foe) f32 {
-        return if (f.state == .stagger or f.flash_motion == .recoil) 0 else f.flashLevel();
+        return if (f.state == .stagger or f.flash_motion == .none) 0 else f.flashLevel();
     }
 
     pub fn wince(f: Foe) f32 {
@@ -2231,7 +2243,7 @@ pub const Foe = struct {
         f.loseHealth(damage);
         if (f.hp > 0 and f.hp < prior) @import("sound_bank.zig").foe(f.kind, .hurt, f.pos);
         f.flash = hit_flash;
-        f.flash_motion = if (f.state == .stagger) .recoil else .wound;
+        f.flash_motion = if (f.state == .stagger) .none else .wound;
     }
 
     pub fn reel(f: *Foe, duration: f32) void {
@@ -2240,7 +2252,7 @@ pub const Foe = struct {
 
     pub fn setDowntime(f: *Foe, left: f32) void {
         f.impact_side = 0;
-        if (f.flash == hit_flash) f.flash_motion = .recoil;
+        if (f.flash == hit_flash) f.flash_motion = .none;
         if (f.state == .recover and left > 0) f.recover_rate *= f.timer / left;
         f.reel_span = left;
         f.timer = left;
@@ -2266,6 +2278,7 @@ pub const Foe = struct {
     pub fn headHome(f: *Foe) void {
         f.state = .returning;
         f.return_left = foe_ai.return_timeout;
+        f.lead = null;
         f.pursuit = .{};
         f.flyover = null;
         f.heal_charge = 0;
@@ -2279,6 +2292,31 @@ pub const Foe = struct {
         f.pursuit = .{};
         f.outside_time = 0;
         f.return_left = 0;
+        f.lead = null;
+    }
+
+    pub fn follow(f: *Foe, lead: foe_ai.Lead) void {
+        f.headHome();
+        f.lead = lead;
+    }
+
+    pub fn returnGoal(f: *const Foe) V {
+        return if (f.lead) |lead| lead.at else f.home;
+    }
+
+    pub fn smell(f: *Foe, at: V, bait: u32) void {
+        const free = f.state == .idle or f.state == .chase or f.state == .returning;
+        if (!free or f.hatch > 0 or f.smelled.isSet(bait) or !f.kind.eatsMeat()) return;
+        if (calc.distXZ(f.pos, at) > @import("firebomb.zig").Bait.call) return;
+        f.smelled.set(bait);
+        if (f.lead) |lead| if (lead.bait != null) return;
+        f.provoke();
+        f.follow(.{ .at = at, .bait = bait });
+    }
+
+    pub fn eating(f: *const Foe, bait: u32) bool {
+        const lead = f.lead orelse return false;
+        return lead.bait == bait and lead.reachedBy(f);
     }
 
     pub fn provoke(f: *Foe) void {
@@ -2395,18 +2433,21 @@ pub const Foe = struct {
     }
 
     pub fn spitterPose(f: Foe, clock: f32) spitter.Pose {
-        const phase = @mod(f.lifeClock(clock), 6.3);
+        const awake = 1 - f.sleep_weight;
+        const rhythm = if (awake == 0 or (f.slain orelse 0) >= spitter.settle_time) 0 else f.lifeClock(clock);
+        const phase = @mod(rhythm, 6.3);
         const shift = calc.window(phase, 0.75, 1.02, 1.1, 1.39);
         const catch_up = calc.window(phase, 1.24, 1.41, 1.44, 1.67);
+        const rock = 0.14 * @sin(spitter.breath_rate * rhythm - 0.65) * (1 - shift);
         return .{
             .pos = f.pos,
             .face = f.face,
             .fitting = f.fitting,
             .stride = f.stride,
             .pace = f.pace,
-            .clock = if (f.slain) |age| (if (age < spitter.settle_time) clock else 0) else clock,
+            .clock = rhythm,
             .retract = @max(f.idleBlend(), 0.90 * f.stunWeight()),
-            .fidget = f.fidgetWeight() * (1 - f.sleep_weight) * (0.55 * shift - 0.27 * catch_up),
+            .fidget = f.fidgetWeight() * awake * (rock + 0.55 * shift - 0.27 * catch_up),
             .flinch = f.recoil(),
             .sleep = f.sleep_weight,
             .pitch = f.spine_pitch,
@@ -2429,7 +2470,6 @@ pub const Foe = struct {
         f.recover_rate = 1;
     }
 
-    // 0 standing, 1 flat on the ground.
     pub fn fallProgress(f: Foe) f32 {
         if (f.state != .fallen) return 0;
         const total = f.tune().dash.?.finish.charge.fallen_time;

@@ -55,6 +55,53 @@ pub const Planks = struct {
     }
 };
 
+pub const Hoist = struct {
+    broken: [sides.len]?f32 = @splat(null),
+
+    pub const sides = [_]f32{ -1, 1 };
+    pub const max_blocks = sides.len + 1;
+    pub const post_half: f32 = 0.12;
+    pub const post_height: f32 = 1.66;
+    pub const ring_height: f32 = 1.06;
+    const post_out: f32 = 0.42;
+    const post_back: f32 = 0.9;
+    const catch_half: f32 = 0.3;
+    const catch_low: f32 = 0.42;
+    const catch_high: f32 = 0.3;
+    const hold_reach: f32 = 2.5;
+    const settle_time: f32 = 0.7;
+    const give: f32 = 0.05;
+    const wobble: f32 = 19;
+
+    pub fn holds(h: Hoist) bool {
+        for (h.broken) |age| if (age == null) return true;
+        return false;
+    }
+
+    fn advance(h: *Hoist, dt: f32) void {
+        for (&h.broken) |*age| {
+            if (age.*) |*since| since.* = @min(since.* + dt, settle_time);
+        }
+    }
+
+    fn lean(h: Hoist) f32 {
+        var since: f32 = 0;
+        for (h.broken) |age| since = @max(since, age orelse 0);
+        return give * (1 - @cos(wobble * since) * (1 - calc.ramp(since, 0, settle_time)));
+    }
+};
+
+pub const Form = union(enum) { trunk, snag, planks: Planks, draw: Hoist };
+
+pub const Progress = struct {
+    fall: ?f32 = null,
+    broken: [Hoist.sides.len]bool = @splat(false),
+
+    pub fn touched(p: Progress) bool {
+        return p.fall != null or std.mem.indexOfScalar(bool, &p.broken, true) != null;
+    }
+};
+
 pub const profile = [_]rl.Vector2{
     .init(0.63, -1.27), .init(-0.63, -1.27), .init(-1.13, -0.50),
     .init(-1, 0),       .init(1, 0),         .init(1.13, -0.50),
@@ -85,8 +132,7 @@ pub const Span = struct {
     turn: masonry.Turn,
     run: f32,
     half_width: f32,
-    snag: bool,
-    planks: ?Planks = null,
+    form: Form,
     sample: [2]u8,
     fitting: wardrobe.Fitting,
     usable: bool = false,
@@ -94,7 +140,7 @@ pub const Span = struct {
     rebound: f32 = 0,
 
     fn parts(span: *const Span) [2]wardrobe.Part {
-        return wardrobe.Model.of(if (span.snag) .snag_bridge else .trunk_bridge).parts()[0..2].*;
+        return wardrobe.Model.of(if (span.form == .snag) .snag_bridge else .trunk_bridge).parts()[0..2].*;
     }
 
     pub fn of(p: map_placement.Placement, ground: *const terrain.Ground, fitting: wardrobe.Fitting) Span {
@@ -119,15 +165,22 @@ pub const Span = struct {
             .turn = turn,
             .run = p.shape.w,
             .half_width = p.shape.d / 2,
-            .snag = p.kind == .snag_bridge,
+            .form = switch (p.kind) {
+                .trunk_bridge => .trunk,
+                .snag_bridge => .snag,
+                .rope_bridge, .wood_bridge => .{ .planks = .{ .rope = p.kind == .rope_bridge, .wear = map_placement.percent(p.ricketiness) } },
+                .drawbridge => .{ .draw = .{} },
+                else => unreachable,
+            },
             .sample = .{ prng.random().int(u8), prng.random().int(u8) },
             .fitting = fitting,
         };
-        if (p.kind.has(.ricketiness)) {
-            span.planks = .{ .rope = p.kind == .rope_bridge, .wear = map_placement.percent(p.ricketiness) };
-            span.fitBanks(ground);
-        }
+        if (span.form == .planks) span.fitBanks(ground);
         return span;
+    }
+
+    pub fn variation(s: *const Span) std.Random.DefaultPrng {
+        return .init(@as(u64, s.sample[0]) << 8 | s.sample[1]);
     }
 
     fn bankLimit(s: Span, ground: *const terrain.Ground, steps: usize, far: bool) f32 {
@@ -148,7 +201,7 @@ pub const Span = struct {
         const start = s.bankLimit(ground, steps, false);
         const end = s.bankLimit(ground, steps, true);
         if (end <= start or (start == 0 and end == 1)) return;
-        const p = &s.planks.?;
+        const p = &s.form.planks;
         p.start = start;
         p.end = end;
         const length = (end - start) * s.run;
@@ -160,21 +213,26 @@ pub const Span = struct {
     }
 
     pub fn height(s: Span, t: f32) f32 {
-        const p = s.planks orelse return std.math.lerp(s.root.y, s.tip.y, t);
+        if (s.form != .planks) return std.math.lerp(s.root.y, s.tip.y, t);
+        const p = s.form.planks;
         if (t <= p.start) return s.root.y;
         if (t >= p.end) return s.tip.y;
         return std.math.lerp(s.root.y, s.tip.y, calc.ramp(t, p.start, p.end)) - (p.sag + p.flex) * p.bow(t);
     }
 
+    pub fn heightAlong(s: Span, along: f32) f32 {
+        return s.height(std.math.clamp(along / s.run, 0, 1));
+    }
+
     fn joint(s: Span, i: usize) f32 {
         if (i == 0) return 0;
         if (i == s.pieces()) return 1;
-        const p = s.planks.?;
+        const p = s.form.planks;
         return std.math.lerp(p.start, p.end, @as(f32, @floatFromInt(i - 1)) / sections);
     }
 
     pub fn pieces(s: Span) usize {
-        return if (s.planks == null) 1 else sections + 2;
+        return if (s.form == .planks) sections + 2 else 1;
     }
 
     pub fn section(s: Span, i: usize) ?struct { f32, f32 } {
@@ -190,13 +248,14 @@ pub const Span = struct {
     }
 
     pub fn footfall(s: *Span, at: V) void {
-        const p = s.planks orelse return;
+        if (s.form != .planks) return;
+        const p = s.form.planks;
         if (p.wear == 0 or !s.usable) return;
         const q = s.local(at.x, at.z);
         const t = s.fractionOnDeck(q.x, q.y) orelse return;
         if (@abs(at.y - s.height(t)) > terrain.touch_eps) return;
         const impulse: f32 = if (p.rope) 1.05 else 0.66;
-        s.planks.?.velocity = @min(1.35, p.velocity + impulse * p.wear * p.bow(t));
+        s.form.planks.velocity = @min(1.35, p.velocity + impulse * p.wear * p.bow(t));
     }
 
     pub fn local(s: Span, x: f32, z: f32) rl.Vector2 {
@@ -204,8 +263,10 @@ pub const Span = struct {
     }
 
     pub fn widthAt(s: Span, t: f32) f32 {
-        if (s.planks != null) return s.half_width;
-        return s.half_width * std.math.lerp(1, deck_taper, t);
+        return switch (s.form) {
+            .planks, .draw => s.half_width,
+            .trunk, .snag => s.half_width * std.math.lerp(1, deck_taper, t),
+        };
     }
 
     pub fn deck(s: Span, across: f32, t: f32) V {
@@ -215,7 +276,8 @@ pub const Span = struct {
     }
 
     fn crosses(s: Span, ground: *const terrain.Ground) bool {
-        if (s.planks) |p| {
+        if (s.form == .planks) {
+            const p = s.form.planks;
             if (@abs(s.root.y - s.tip.y) > s.run * (p.end - p.start) * plank_grade) return false;
         } else if (ground.flat or @abs(s.root.y - s.tip.y) > s.run * max_grade) return false;
         const bounds = terrain.walkableOf(ground.floor());
@@ -223,7 +285,11 @@ pub const Span = struct {
             if (!bounds.contains(end.x, end.z) or ground.deepWaterAt(end.x, end.z) or
                 !ground.fitsBody(end.x, end.z, end.y - bank_lip)) return false;
         }
-        var gap = s.planks != null;
+        if (s.posts()) |pair| for (pair) |post| {
+            if (!bounds.contains(post.x, post.z) or ground.deepWaterAt(post.x, post.z) or
+                @abs(ground.top(post.x, post.z) + bank_lip - s.root.y) > terrain.climb) return false;
+        };
+        var gap = s.form == .planks;
         const steps = s.sampleSteps();
         for (0..steps + 1) |i| {
             const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
@@ -238,11 +304,94 @@ pub const Span = struct {
     }
 
     pub fn landed(s: Span) bool {
-        return s.planks != null or (s.fall orelse return false) >= 1;
+        return s.form == .planks or (s.fall orelse return false) >= 1;
+    }
+
+    pub fn rooted(s: Span) bool {
+        return (s.form == .trunk or s.form == .snag) and !s.landed();
+    }
+
+    pub fn fell(s: *Span) void {
+        if (!s.usable or s.landed() or s.fall != null) return;
+        if (s.form == .draw and s.form.draw.holds()) return;
+        s.fall = 0;
+    }
+
+    pub fn breakChain(s: *Span, side: usize) bool {
+        if (!s.chained(side)) return false;
+        s.form.draw.broken[side] = 0;
+        s.fell();
+        return true;
+    }
+
+    pub fn chained(s: Span, side: usize) bool {
+        return s.form == .draw and s.usable and s.form.draw.broken[side] == null;
+    }
+
+    pub fn progress(s: Span) Progress {
+        var held = Progress{ .fall = s.fall };
+        if (s.form == .draw) for (&held.broken, s.form.draw.broken) |*broken, since| {
+            broken.* = since != null;
+        };
+        return held;
+    }
+
+    pub fn restore(s: *Span, saved: Progress) void {
+        s.rebound = 0;
+        switch (s.form) {
+            .planks => |*p| {
+                p.flex = 0;
+                p.velocity = 0;
+                return;
+            },
+            .draw => |*h| for (&h.broken, saved.broken) |*since, broken| {
+                since.* = if (s.usable and broken) Hoist.settle_time else null;
+            },
+            .trunk, .snag => {},
+        }
+        s.fall = if (s.usable) saved.fall else null;
+    }
+
+    fn postFoot(s: Span, side: usize) V {
+        const at = s.turn.apply(Hoist.sides[side] * (s.half_width + Hoist.post_out), -Hoist.post_back);
+        return v(s.root.x + at.x, masonry.floor_y + s.root.y - bank_lip, s.root.z + at.y);
+    }
+
+    pub fn ring(s: Span, side: usize) V {
+        const ahead = s.turn.apply(0, Hoist.post_half + 0.06);
+        return s.postFoot(side).add(v(ahead.x, Hoist.ring_height, ahead.y));
+    }
+
+    pub fn posts(s: Span) ?[Hoist.sides.len]masonry.Block {
+        if (s.form != .draw) return null;
+        var boxes: [Hoist.sides.len]masonry.Block = undefined;
+        for (&boxes, 0..) |*box, side| {
+            const foot = s.postFoot(side);
+            box.* = .{ .x = foot.x, .z = foot.z, .w = Hoist.post_half, .d = Hoist.post_half, .bottom = foot.y, .top = foot.y + Hoist.post_height, .turn = s.turn };
+        }
+        return boxes;
+    }
+
+    pub fn ringBox(s: Span, side: usize) masonry.Block {
+        const foot = s.postFoot(side);
+        const y = foot.y + Hoist.ring_height;
+        return .{ .x = foot.x, .z = foot.z, .w = Hoist.catch_half, .d = Hoist.catch_half, .bottom = y - Hoist.catch_low, .top = y + Hoist.catch_high, .turn = s.turn };
+    }
+
+    pub fn raisedBox(s: Span) ?masonry.Block {
+        if (s.form != .draw) return null;
+        const half = plank_depth;
+        const middle = s.turn.apply(0, half);
+        const bottom = masonry.floor_y + s.root.y - bank_lip;
+        return .{ .x = s.root.x + middle.x, .z = s.root.z + middle.y, .w = s.half_width, .d = half, .bottom = bottom, .top = bottom + s.run, .turn = s.turn };
     }
 
     pub fn advance(s: *Span, dt: f32) bool {
-        if (s.planks) |*p| p.advance(dt);
+        switch (s.form) {
+            .planks => |*p| p.advance(dt),
+            .draw => |*h| h.advance(dt),
+            .trunk, .snag => {},
+        }
         const fall = s.fall orelse return false;
         if (fall == 1) {
             s.rebound = @max(0, s.rebound - dt);
@@ -254,23 +403,36 @@ pub const Span = struct {
     }
 
     pub fn support(s: Span, x: f32, z: f32, feet: f32) ?f32 {
-        if (!s.landed() or (s.planks != null and !s.usable)) return null;
+        if (!s.landed() or (s.form == .planks and !s.usable)) return null;
         const p = s.local(x, z);
         const t = s.fractionOnDeck(p.x, p.y) orelse return null;
         const y = s.height(t);
         return if (feet + terrain.climb >= y) y else null;
     }
 
+    pub fn hasPlankDeck(s: Span) bool {
+        return s.usable and (s.form == .planks or (s.form == .draw and s.landed()));
+    }
+
     pub fn blocksHead(s: Span, at: V, radius: f32) bool {
-        if (s.planks == null or !s.usable) return false;
+        if (!s.hasPlankDeck()) return false;
         const q = s.local(at.x, at.z);
         if (@abs(q.x) > s.half_width + radius or q.y < -radius or q.y > s.run + radius) return false;
-        const gap = s.height(std.math.clamp(q.y / s.run, 0, 1)) - at.y;
+        const gap = s.heightAlong(q.y) - at.y;
         return gap > terrain.climb and gap < masonry.body_height + plank_depth;
     }
 
+    pub fn leavingDrawbridge(s: Span, from: V, to: V, radius: f32) bool {
+        if (s.form != .draw or !s.blocksHead(from, radius)) return false;
+        const a = s.local(from.x, from.z);
+        if (s.fractionOnDeck(a.x, a.y) != null) return true;
+        const b = s.local(to.x, to.z);
+        return (@abs(a.x) > s.half_width and b.x * std.math.sign(a.x) >= @abs(a.x)) or
+            (a.y < 0 and b.y <= a.y) or (a.y > s.run and b.y >= a.y);
+    }
+
     pub fn onPlanks(s: Span, at: V) bool {
-        if (s.planks == null) return false;
+        if (!s.hasPlankDeck()) return false;
         const deck_y = s.support(at.x, at.z, at.y) orelse return false;
         return @abs(deck_y - at.y) <= terrain.stride_reach;
     }
@@ -290,7 +452,7 @@ pub const Span = struct {
     }
 
     pub fn slideAlongRail(s: Span, from: V, target: *V, radius: f32) void {
-        if (s.planks == null or !s.usable) return;
+        if (s.form != .planks or !s.usable) return;
         const q = s.local(target.x, target.z);
         const start = s.local(from.x, from.z);
         if (@min(start.y, q.y) >= s.run or @max(start.y, q.y) <= 0) return;
@@ -307,7 +469,7 @@ pub const Span = struct {
             if (side * q.x >= limit) return;
             break :outside side * limit;
         };
-        if (@abs(s.height(std.math.clamp(start.y / s.run, 0, 1)) - from.y) > terrain.stride_reach) return;
+        if (@abs(s.heightAlong(start.y) - from.y) > terrain.stride_reach) return;
         const at = s.deck(across, q.y / s.run);
         target.x = at.x;
         target.z = at.z;
@@ -334,18 +496,19 @@ pub const Span = struct {
     }
 
     pub fn collisionReach(s: Span) f32 {
-        const swing = if (s.planks != null or s.fall != null) s.run + @abs(s.tip.y - s.root.y) else 0;
+        const swing = if (s.form == .planks or s.fall != null) s.run + @abs(s.tip.y - s.root.y) else 0;
         return swing + s.half_width * profile_reach;
     }
 
     pub fn sweep(s: Span) f32 {
-        return @abs(s.tip.y - s.root.y) + 2 * s.half_width;
+        const pad = @abs(s.tip.y - s.root.y) + 2 * s.half_width;
+        return if (s.form == .draw) pad + Hoist.post_back else pad;
     }
 
     pub fn collisionPose(s: Span) Pose {
         var physical = s;
         physical.rebound = 0;
-        return Pose.of(physical, if (s.planks != null) 1 else s.fall orelse 0);
+        return Pose.of(physical, if (s.form == .planks) 1 else s.fall orelse 0);
     }
 
     pub fn deckHit(s: Span, ray: rl.Ray) ?V {
@@ -385,9 +548,11 @@ pub const Pose = struct {
             @min(0.16, s.half_width * 0.26) * calc.arch(1 - s.rebound / rebound_time)
         else
             0;
-        const turn = std.math.lerp(@as(f32, std.math.pi) / 2, angle, progress * progress) + std.math.atan2(hop, s.run);
-        const c: f32 = if (progress == 0) 0 else @cos(turn);
-        const h: f32 = if (progress == 0) 1 else @sin(turn);
+        const lean = if (s.form == .draw) s.form.draw.lean() else 0;
+        const upright = progress == 0 and lean == 0;
+        const turn = std.math.lerp(@as(f32, std.math.pi) / 2 - lean, angle, progress * progress) + std.math.atan2(hop, s.run);
+        const c: f32 = if (upright) 0 else @cos(turn);
+        const h: f32 = if (upright) 1 else @sin(turn);
         const forward = s.turn.forward();
         return .{
             .span = s,
@@ -395,6 +560,11 @@ pub const Pose = struct {
             .up = v(-forward.x * h, c, -forward.y * h),
             .length = @sqrt(s.run * s.run + dy * dy),
         };
+    }
+
+    pub fn hold(p: Pose, side: usize) V {
+        const along = @min(p.length * 0.8, Hoist.hold_reach);
+        return p.point(Hoist.sides[side] * (p.span.half_width + 0.07), -plank_depth / 2, along / p.length);
     }
 
     pub fn point(p: Pose, x: f32, y: f32, t: f32) V {
@@ -418,7 +588,7 @@ pub const Pose = struct {
 
     pub fn sightPoint(p: Pose, i: usize) V {
         const t = fraction(i);
-        if (p.span.planks != null) return p.span.deck(0, t);
+        if (p.span.form == .planks) return p.span.deck(0, t);
         const at = p.point(0, 0, t);
         return v(at.x, at.y - masonry.floor_y, at.z);
     }
@@ -464,7 +634,11 @@ pub const Pose = struct {
     }
 
     pub fn append(p: Pose, mesh: *paper.Mesh) void {
-        if (p.span.planks != null) return @import("bridge_art.zig").append(p, mesh);
+        switch (p.span.form) {
+            .planks => return @import("bridge_art.zig").append(p, mesh),
+            .draw => return @import("drawbridge_art.zig").append(p, mesh),
+            .trunk, .snag => {},
+        }
         const part, const rings = p.span.parts();
         const bark = p.span.fitting.sampledUV(part, p.span.sample);
         const endwood = p.span.fitting.sampledUV(rings, p.span.sample);
@@ -475,7 +649,7 @@ pub const Pose = struct {
             const b = p.ring(i + 1);
             if (p.span.landed() or a.alpha != 0 or b.alpha != 0) for (0..profile.len) |j| {
                 const k = j + 1;
-                const split = j == deck_face and p.span.snag;
+                const split = j == deck_face and p.span.form == .snag;
                 const uv = if (split) endwood else bark;
                 const color = if (split) heartwood else bark_color;
                 p.tri(mesh, uv, color, a.side(j, split), b.side(j, split), a.side(k, split));
@@ -492,7 +666,7 @@ pub const Pose = struct {
                 } else p.tri(mesh, endwood, heartwood, r.cap(0), r.cap(i + 1), r.cap(i));
             }
         }
-        if (p.span.snag and (p.span.landed() or p.opacity[sections / 2] != 0)) {
+        if (p.span.form == .snag and (p.span.landed() or p.opacity[sections / 2] != 0)) {
             const alpha = p.opacity[sections / 2];
             const w = p.span.half_width;
             const side: f32 = if (p.span.sample[0] % 2 == 0) -1 else 1;
@@ -619,7 +793,7 @@ test "collision reach encloses the trunk through a fall in either direction" {
         const run = 4;
         const end = turn.apply(0, run);
         for ([_]f32{ -1, 0, 1 }) |rise| {
-            var span = Span{ .root = root, .tip = v(root.x + end.x, rise, root.z + end.y), .turn = turn, .run = run, .half_width = 0.5, .snag = false, .sample = .{ 0, 0 }, .fitting = .{} };
+            var span = Span{ .root = root, .tip = v(root.x + end.x, rise, root.z + end.y), .turn = turn, .run = run, .half_width = 0.5, .form = .trunk, .sample = .{ 0, 0 }, .fitting = .{} };
             for (0..11) |i| {
                 const progress = @as(f32, @floatFromInt(i)) / 10;
                 span.fall = if (i == 0) null else progress;
@@ -641,7 +815,7 @@ test "bridge shadow coverage follows each visible span section" {
         .turn = .of(0),
         .run = 4,
         .half_width = 0.5,
-        .snag = true,
+        .form = .snag,
         .sample = wardrobe.neutral_sample,
         .fitting = .{},
     };
@@ -664,7 +838,7 @@ test "a landed trunk rebounds from its pivot and settles on its original deck" {
         .turn = .of(0),
         .run = 4,
         .half_width = 0.5,
-        .snag = false,
+        .form = .trunk,
         .sample = .{ 0, 0 },
         .fitting = .{},
         .fall = 0,
@@ -700,7 +874,7 @@ test "bridge textures keep their material and surface coordinates through fellin
             .turn = .of(0),
             .run = 48,
             .half_width = 3,
-            .snag = snag,
+            .form = if (snag) .snag else .trunk,
             .sample = .{ 18, 207 },
             .fitting = fit,
         };

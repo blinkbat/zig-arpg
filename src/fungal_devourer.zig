@@ -50,6 +50,7 @@ pub const cadence = tau * speed / (4 * step_length);
 pub const swipe_tint: u24 = 0xffdb98;
 pub const swipe_trail: f32 = 0.11;
 const launch = 0.48;
+const flinch_blend: f32 = 0.14;
 const run_step = 0.49;
 
 pub fn strike(f: *Foe, prey: ai.Prey, clock: f32, area: *arena.Arena, effects: *fx.Effects) ai.Strike {
@@ -171,9 +172,9 @@ pub const Pose = struct {
                 .headbutt => {
                     const rear = calc.window(t, 0, 0.52, 0.65, 0.94);
                     const drive = ease(t, 0.62, 1) * (1 - ease(r, 0.12, 0.79));
-                    p.lean = -0.31 * rear + 0.79 * drive;
+                    p.lean += -0.31 * rear + 0.79 * drive;
                     p.crouch = -0.18 * rear + 1.04 * drive;
-                    p.nod = 0.33 * rear - 0.46 * drive + 0.17 * calc.window(r, 0.14, 0.32, 0.39, 0.86);
+                    p.nod += 0.33 * rear - 0.46 * drive + 0.17 * calc.window(r, 0.14, 0.32, 0.39, 0.86);
                     p.brace = 0.74 * rear - 0.23 * drive;
                 },
                 .charge => {
@@ -181,8 +182,8 @@ pub const Pose = struct {
                     const drive = ease(t, 0.33, launch) * (1 - ease(r, 0.04, 0.75));
                     p.rush = drive;
                     p.crouch = 0.96 * lower + 0.17 * calc.window(r, 0, 0.12, 0.18, 0.38);
-                    p.lean = -0.24 * lower + 0.89 * drive;
-                    p.nod = -0.53 * lower + 0.13 * calc.window(r, 0.19, 0.42, 0.53, 0.88);
+                    p.lean += -0.24 * lower + 0.89 * drive;
+                    p.nod += -0.53 * lower + 0.13 * calc.window(r, 0.19, 0.42, 0.53, 0.88);
                     p.brace = -0.84 * lower;
                 },
             }
@@ -199,7 +200,13 @@ pub const Pose = struct {
             p.nod -= 0.52 * f.stunDrag();
             p.sway += 0.20 * f.stunSway() * f.stunDrag();
         }
-        if (f.state != .windup) p.lean -= 0.19 * f.hitFlinch();
+        // A strike lands along its telegraphed lean, so the flinch gives way around it.
+        const steady = switch (f.state) {
+            .windup => calc.ease(f.attackElapsed(), 0, flinch_blend),
+            .recover => 1 - calc.ease(f.attackElapsed() - f.attack().tell, 0, flinch_blend),
+            else => @as(f32, 0),
+        };
+        p.lean -= 0.19 * (1 - steady) * f.hitFlinch();
         if (f.slain) |age| {
             p.fall = ease(age, 0, 0.75);
             const side: f32 = if (f.fate & 1 == 0) 1 else -1;
@@ -478,6 +485,23 @@ test "devourer plants each foot for half a stride and carries the chest over it"
             }
         }
     };
+}
+
+test "a hit late in the devourer's warning leaves its lean alone as the blow lands" {
+    var f = Foe.spawn(.fungal_devourer, calc.zero);
+    for (std.enums.values(Move)) |move| {
+        f.windUpMove(Move, move);
+        f.setWindupProgress(1);
+        f.flash = 1;
+        try std.testing.expect(f.hitFlinch() == 1);
+        const last = Pose.of(&f, 0);
+        f.finishWindup();
+        try std.testing.expectApproxEqAbs(last.lean, Pose.of(&f, 0).lean, 0.001);
+        f.setRecoverProgress(0.5);
+        const struck = Pose.of(&f, 0);
+        f.flash = 0;
+        try std.testing.expectApproxEqAbs(0.19, Pose.of(&f, 0).lean - struck.lean, 0.001);
+    }
 }
 
 test "devourer keeps its toes down and its skull within bounds through each move" {

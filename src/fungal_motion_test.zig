@@ -8,16 +8,20 @@ const v = @import("raylib").Vector3.init;
 
 test "fungal motion stays within bounds through strides and attacks" {
     const Study = study.SizedStudy("fungal-motion", 320, 304);
-    var frames = try Study.open("WANDERER_FUNGAL_FRAMES", v(0, 1.55, 0));
-    const Skull = study.SizedStudy("devourer-moves", 320, 304);
-    var skull = try Skull.open("WANDERER_DEVOURER_FRAMES", v(0, 1.28, 0));
-    defer if (skull) |*out| out.deinit();
+    var frames = try Study.open("REVERIE_FUNGAL_FRAMES", v(0, 1.55, 0));
     defer if (frames) |*out| out.deinit();
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     inline for (.{ @import("fungal_shambler.zig"), @import("split_morel.zig"), @import("fungal_devourer.zig") }, [_]foes.FoeKind{ .fungal_shambler, .split_morel, .fungal_devourer }) |model, kind| {
         var f = foes.Foe.spawn(kind, calc.zero);
-        const record = frames != null or (kind == .fungal_devourer and skull != null);
+        const Solo = study.SizedStudy(if (kind == .split_morel) "puffball-moves" else "devourer-moves", 320, 304);
+        var solo: ?Solo = switch (kind) {
+            .split_morel => try Solo.open("REVERIE_PUFFBALL_FRAMES", v(0, 1.48, 0)),
+            .fungal_devourer => try Solo.open("REVERIE_DEVOURER_FRAMES", v(0, 1.28, 0)),
+            else => null,
+        };
+        defer if (solo) |*out| out.deinit();
+        const record = frames != null or solo != null;
         const moves = std.enums.values(model.Move);
         for (0..moves.len + 2) |take| {
             f.state = .chase;
@@ -25,9 +29,10 @@ test "fungal motion stays within bounds through strides and attacks" {
             if (take >= 2) f.windUpMove(model.Move, moves[take - 2]);
             const duration = if (take < 2) 2 else f.attack().tell + f.attack().recover;
             const ticks = sim.ticksOf(duration);
-            if (frames) |*out| {
+            if (record) {
                 const label = if (take == 0) "turn" else if (take == 1) "stride" else @tagName(moves[take - 2]);
-                std.debug.print("{s} {s} frame {d}\n", .{ @tagName(kind), label, out.play.count });
+                const count = if (frames) |*out| out.play.count else solo.?.play.count;
+                std.debug.print("{s} {s} frame {d}\n", .{ @tagName(kind), label, count });
             }
             var i: usize = 0;
             while (i <= ticks) : (i += if (record) @as(usize, 4) else 12) {
@@ -52,12 +57,12 @@ test "fungal motion stays within bounds through strides and attacks" {
                     try std.testing.expect(bounds.contains(vertex.p));
                     high = @max(high, vertex.p.y);
                 }
-                if (kind == .fungal_devourer) if (skull) |*out| {
-                    if (take == 0 and i == 0) std.debug.print("devourer: {d} tris, {d:.2} high\n", .{ mesh.vertices.items.len / 3, high });
+                if (kind == .split_morel) try std.testing.expect(high < model.marks.bar);
+                if (record and take == 0 and i == 0) std.debug.print("{s}: {d} tris, {d:.2} high\n", .{ @tagName(kind), mesh.vertices.items.len / 3, high });
+                if (solo) |*out| {
                     try out.add(&.{&mesh}, take == moves.len + 1 and i + 4 > ticks);
-                };
+                }
                 if (frames) |*out| {
-                    if (take == 0 and i == 0) std.debug.print("{s}: {d} tris, {d:.2} high\n", .{ @tagName(kind), mesh.vertices.items.len / 3, high });
                     try out.add(&.{&mesh}, kind == .fungal_devourer and take == moves.len + 1 and i + 4 > ticks);
                 }
             }
@@ -145,10 +150,10 @@ test "creeping puffball spores drift down then briefly deny separate patches wit
     const hp = g.traveler.hp;
     const damage = foes.morel_blows.get(.puffs).damage;
     for (0..sim.ticksOf(spore.flight) - 1) |_| projectiles.advanceFungi(&g, area, true);
-    try expect(g.traveler.hp == hp);
+    try expect(g.traveler.hp == hp and !g.flashing());
     try expect(calc.distXZ(g.fungi.puffs.constSlice()[0].pos(), g.pos) < 0.01);
     for (0..sim.ticksOf(0.5)) |_| projectiles.advanceFungi(&g, area, true);
-    try expect(g.traveler.hp == hp - damage);
+    try expect(g.traveler.hp == hp - damage and g.flashing());
     g.pos.x += 2;
     for (0..sim.ticksOf(0.8)) |_| projectiles.advanceFungi(&g, area, true);
     try expect(g.traveler.hp == hp - damage);
@@ -257,7 +262,7 @@ test "fungal miniboss claws, headbutt and charge land on time and miss a sideste
 
 test "devourer charge plants its feet, commits and stops at a wall or on stun" {
     const Study = study.SizedStudy("devourer-charge", 320, 304);
-    var frames = try Study.open("WANDERER_DEVOURER_FRAMES", calc.zero);
+    var frames = try Study.open("REVERIE_DEVOURER_FRAMES", calc.zero);
     defer if (frames) |*out| out.deinit();
     var mesh = paper.Mesh{};
     defer mesh.deinit();

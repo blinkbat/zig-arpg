@@ -7,6 +7,7 @@ const game_rest = @import("game_rest.zig");
 const game_surroundings = @import("game_surroundings.zig");
 const progression = @import("progression.zig");
 const combat = @import("combat.zig");
+const consumables = @import("consumables.zig");
 const foe_model = @import("foe.zig");
 const ailment_model = @import("ailments.zig");
 const arena = @import("arena.zig");
@@ -48,6 +49,7 @@ const ticksOf = sim_time.ticksOf;
 
 pub fn advanceAilments(g: *Game) void {
     g.traveler.ailments.decayBuildup();
+    advanceBuffs(g);
     _ = g.traveler.ailments.blinded.advance();
     _ = g.traveler.ailments.confused.advance();
     const fire = &g.traveler.ailments.burning;
@@ -56,9 +58,17 @@ pub fn advanceAilments(g: *Game) void {
     sufferBleeding(g);
 }
 
+fn advanceBuffs(g: *Game) void {
+    const buffs = &g.traveler.buffs;
+    buffs.advance();
+    if (buffs.startsSlump()) g.feel.stamina_flash = game.stamina_flash_time;
+    if (buffs.shedsMote()) g.fx.burstAt(.heal, g.pos.add(v(0, 1.1, 0)), calc.randomHeading(g.fx.random()), 1, 0.3);
+}
+
 pub fn sufferAilments(g: *Game, area: *arena.Arena) bool {
     advanceAilments(g);
     if (!protected(g)) if (area.wadingAt(g.pos)) |water| {
+        if (g.current.action == .roll) g.traveler.buffs.wax = 0;
         switch (water.kind) {
             .clear, .fungal_soup => {},
             .murkwater => addPoison(&g.traveler, environmental_poison, ailment_model.murkwater_buildup_per_second * tick),
@@ -83,6 +93,11 @@ pub fn surviveExposure(g: *Game, area: *arena.Arena) bool {
 pub fn regenerateLife(hero: *Traveler) void {
     const max = hero.stats.maxHp();
     if (hero.hp >= max) return clearLifeRecovery(hero);
+    if (hero.brineberry_ticks > 0) {
+        hero.brineberry_ticks -= 1;
+        const interval = @divExact(consumables.brineberry_ticks, consumables.brineberry_life);
+        if (hero.brineberry_ticks % interval == 0) hero.life_recovery += 1;
+    }
     hero.life_recovery += hero.stats.modifier(.life_regen) * tick;
     hero.life_recovery += evergreen_share * @as(f32, @floatFromInt(hero.evergreen.active_damage)) / EvergreenRecovery.duration;
     hero.evergreen.advance();
@@ -102,6 +117,7 @@ pub fn clampLife(hero: *Traveler) void {
 pub fn clearLifeRecovery(hero: *Traveler) void {
     hero.tips.damage.delay_ticks = null;
     hero.life_recovery = 0;
+    hero.brineberry_ticks = 0;
     hero.ward_savings = .{};
     if (hero.evergreen.active_damage != 0) hero.evergreen = .{};
 }
@@ -163,7 +179,8 @@ const Harm = union(enum) {
             .lightning => .lightning_resist,
             .chaos => .chaos_resist,
         };
-        return 100 - hero.stats.total(effect);
+        const hood: f64 = if (kind == .chaos and hero.outfit.poisonProof()) @import("armor.zig").hood_chaos_resist else 0;
+        return @min(100, 100 - hero.stats.total(effect) + hood);
     }
 };
 
@@ -171,6 +188,7 @@ pub fn damageHealth(g: *Game, dealt: u16, source: Harm) void {
     if (dealt == 0 or g.traveler.hp == 0 or g.traveler.last_stand_grace > 0 or (source != .squeeze and protected(g))) return;
     const damage = source.taken(&g.traveler, dealt);
     if (damage == 0) return;
+    if (source != .ongoing and g.drinking == .crystal_echo and !g.echoing) game_hero.shatterEcho(g);
     if (damage >= g.traveler.hp and !g.traveler.last_stand_spent and g.traveler.passives.hasCapstone(.last_stand)) {
         g.traveler.hp = 1;
         @import("sound_bank.zig").emit(.last_stand);
@@ -191,6 +209,12 @@ pub fn hurt(g: *Game, damage: u16, source: Harm, area: *const arena.Arena) void 
     if (g.traveler.hp == 0) die(g, area);
 }
 
+pub fn hurtByCloud(g: *Game, damage: u16, area: *const arena.Arena) void {
+    const before = g.traveler.hp;
+    hurt(g, damage, .{ .exposure = .chaos }, area);
+    if (g.traveler.hp < before) g.feel.cloud_flash = game.hero_flash_visible;
+}
+
 pub fn die(g: *Game, area: *const arena.Arena) void {
     if (g.state == .dead) return;
     if (game_rest.localBud(g)) |bud| g.fading_bud = crystalline_bud.Fade.start(bud, g.time, false);
@@ -206,6 +230,7 @@ pub fn die(g: *Game, area: *const arena.Arena) void {
     }
     @import("sound_bank.zig").emit(.death);
     g.state = .dead;
+    g.echoing = false;
     g.traveler.tips.damage.delay_ticks = null;
     g.endAction();
     g.queue.clear();
@@ -214,6 +239,7 @@ pub fn die(g: *Game, area: *const arena.Arena) void {
 }
 
 pub fn addPoison(hero: *Traveler, poison: foe_model.Poison, dose: f32) void {
+    if (hero.buffs.poison_immunity > 0 or hero.outfit.poisonProof()) return;
     hero.ailments.poison.add(poison, hero.stats.ailmentBuildup(.poison_resist, dose));
 }
 
@@ -300,7 +326,7 @@ fn resolveHit(g: *Game, attacker: ?*Foe, hit: foe_ai.Hit, area: *arena.Arena) bo
         g.hazards.tear();
         if (hit.afflictions.poison) |poison| addPoison(&g.traveler, poison, hit_buildup);
         if (hit.afflictions.burning) ignite(&g.traveler, hit_buildup);
-        if (hit.afflictions.bleed) |bleed| g.traveler.ailments.bleed.add(bleed, g.traveler.stats.ailmentBuildup(.bleed_resist, hit_buildup));
+        if (hit.afflictions.bleed) |bleed| if (g.traveler.buffs.bleed_immunity == 0) g.traveler.ailments.bleed.add(bleed, g.traveler.stats.ailmentBuildup(.bleed_resist, hit_buildup));
         g.feel.flashFor(hit.hurt_flash orelse hurt_flash);
         const force = if (hit.shove != null and (hit.shove.?.through_guard or !front)) hit.shove.?.force else if (front) guard_break_shove else hurt_shove;
         reactToHit(g, before - g.traveler.hp, hit.away, force);

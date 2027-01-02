@@ -233,9 +233,12 @@ pub fn pursue(f: *Foe, goal: V, area: *arena.Arena, random: std.Random, effects:
         return .{};
     }
     if (cramped(f, distance)) |room| {
-        m.backed += 1;
-        m.step = retreat(f, calc.dirXZ(goal, f.pos), @min(room, longestStride(f)), area);
-        return .{};
+        const step = retreat(f, calc.dirXZ(goal, f.pos), @min(room, longestStride(f)), area);
+        if (!ai.Exposure.of(f, goal, area).lostAt(step.body)) {
+            m.backed += 1;
+            m.step = step;
+            return .{};
+        }
     }
     if (f.state == .chase) if (choose(f, goal, distance, area, random)) |index| {
         f.windUp(index);
@@ -275,10 +278,11 @@ fn keepAway(f: *Foe, hero: V, distance: f32, area: *arena.Arena) void {
     const away = calc.yawOf(calc.dirXZ(hero, f.pos));
     const homeward = std.math.copysign(@as(f32, 1), calc.wrapAngle(calc.yawOf(f.home.subtract(f.pos)) - away));
     const farthest = @max(ai.leash_radius - standoff * size(f), calc.distXZ(f.pos, f.home));
+    const exposure = ai.Exposure.of(f, hero, area);
     for ([_]f32{ 0, 0.6, -0.6, 1.2, -1.2 }) |turn| {
         const step = retreat(f, calc.heading(away + homeward * turn, 0), length, area);
         if (calc.distXZ(step.body, hero) < distance + 0.2 * length or calc.distXZ(step.body, f.home) > farthest) continue;
-        if (calc.distXZ(area.moveWithRadius(f.pos, step.body, f.girth()), step.body) > 0.1 * length) continue;
+        if (calc.distXZ(area.moveWithRadius(f.pos, step.body, f.girth()), step.body) > 0.1 * length or exposure.lostAt(step.body)) continue;
         f.fungal_motion.?.step = step;
         return;
     }

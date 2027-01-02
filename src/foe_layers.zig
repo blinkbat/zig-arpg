@@ -92,8 +92,11 @@ pub const FadedFoes = struct {
     pub const Entry = struct {
         foe: usize,
         rect: PixelRect,
-        region: effect_layer.Region,
         depth: f32,
+
+        pub fn clip(entry: Entry, screen: *const effect_layer.Region, w: i32, h: i32) effect_layer.Region {
+            return if (screen.* == .ortho) .{ .ortho = entry.rect.region(screen.ortho, w, h) } else screen.*;
+        }
     };
     const drawn_fades = foe_kind.max_slots;
     entries: std.BoundedArray(Entry, drawn_fades) = .{},
@@ -112,8 +115,7 @@ pub const FadedFoes = struct {
                 PixelRect.init(0, 0, w, h)
             else
                 continue;
-            const region: effect_layer.Region = if (screen.* == .ortho) .{ .ortho = rect.region(screen.ortho, w, h) } else screen.*;
-            faded.entries.appendAssumeCapacity(.{ .foe = i, .rect = rect, .region = region, .depth = rl.math.vector3DotProduct(bounds.center, forward) });
+            faded.entries.appendAssumeCapacity(.{ .foe = i, .rect = rect, .depth = rl.math.vector3DotProduct(bounds.center, forward) });
         }
         faded.arrangeBatches();
         return faded;
@@ -251,6 +253,8 @@ test "offscreen fades do not split visible foes across batches" {
     try std.testing.expectEqual(@as(usize, 0), faded.entries.constSlice()[0].foe);
     try std.testing.expectEqual(max_layers, faded.entries.constSlice()[1].foe);
     try std.testing.expectEqual(faded.entries.constSlice()[0].rect, faded.entries.constSlice()[1].rect);
+    const entry = faded.entries.constSlice()[0];
+    try std.testing.expectEqual(entry.rect.region(screen.ortho, 256, 256), entry.clip(&screen, 256, 256).ortho);
     actors.visibility[0] = 0;
     actors.visibility[max_layers] = 0;
     try std.testing.expectEqual(@as(usize, 0), FadedFoes.project(&actors, camera, &screen, 256, 256).layers);
@@ -261,6 +265,7 @@ test "offscreen fades do not split visible foes across batches" {
     const visible = FadedFoes.project(&actors, camera, &portrait, 256, 256);
     try std.testing.expectEqual(@as(usize, 1), visible.layers);
     try std.testing.expectEqual(PixelRect.init(0, 0, 256, 256), visible.entries.constSlice()[0].rect);
+    try std.testing.expectEqual(portrait, visible.entries.constSlice()[0].clip(&portrait, 256, 256));
 }
 
 test "a fading crowd keeps every visible foe beyond the initial slot count" {
@@ -284,7 +289,6 @@ test "visible foes that can overlap stay in the same compositing batch" {
         faded.entries.appendAssumeCapacity(.{
             .foe = i,
             .rect = .{ .x = x, .y = 0, .width = 4, .height = 4 },
-            .region = .all,
             .depth = @floatFromInt(max_layers - i),
         });
     }

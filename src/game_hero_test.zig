@@ -423,7 +423,7 @@ test "belt use commits the original stack on completion and cures only poison" {
     _ = hero.pouch.add(.murkberry, 1);
     hero.belt.put(4, .murkberry);
     hero.belt.index = 1;
-    g.update(.{ .cycle_item = true, .use_item = true }, area);
+    g.update(.{ .cycle_item = true }, area);
     try std.testing.expect(g.loadoutLocked() and g.drinking == null);
     try std.testing.expectEqual(BeltItem.murkberry, hero.belt.current().?);
     hero.ailments.poison.start(@import("ailments.zig").environmental_poison);
@@ -442,6 +442,50 @@ test "belt use commits the original stack on completion and cures only poison" {
     try std.testing.expectEqual(0, hero.beltCount(.murkberry));
     try std.testing.expect(hero.belt.slots[4] == null and hero.belt.current() == .life);
     try std.testing.expectEqual(starting_life_flasks, hero.life_flasks);
+}
+
+test "Brineberry restores 100 life evenly over 20 seconds and cannot stack" {
+    var hero = game.Traveler{ .hp = 100 };
+    _ = hero.pouch.add(.brineberry, 2);
+    try std.testing.expect(!hero.useItems(.brineberry, 2));
+    try std.testing.expect(hero.useItems(.brineberry, 1));
+    try std.testing.expectEqual(100, hero.hp);
+    for (1..101) |point| {
+        for (1..ticksOf(0.2)) |_| game_harm.regenerateLife(&hero);
+        try std.testing.expectEqual(99 + point, hero.hp);
+        try std.testing.expect(!hero.useItems(.brineberry, 1));
+        game_harm.regenerateLife(&hero);
+        try std.testing.expectEqual(100 + point, hero.hp);
+    }
+    for (0..ticksOf(1)) |_| game_harm.regenerateLife(&hero);
+    try std.testing.expectEqual(200, hero.hp);
+    try std.testing.expectEqual(1, hero.usableItems(.brineberry));
+}
+
+test "Brineberry belt use keeps the berry if life fills before the action finishes" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.clearFoes();
+    const hero = &g.traveler;
+    _ = hero.pouch.add(.brineberry, 1);
+    hero.belt.put(0, .brineberry);
+    hero.hp -= 1;
+    g.update(.{ .use_item = true }, area);
+    try std.testing.expectEqual(BeltItem.brineberry, g.drinking.?);
+    game_rest.refillResources(hero);
+    advance(&g, ticksOf(drink_time) + 1, .{}, area);
+    try std.testing.expectEqual(1, hero.beltCount(.brineberry));
+    hero.hp -= 1;
+    g.update(.{ .use_item = true }, area);
+    advance(&g, ticksOf(drink_time) + ticksOf(0.2), .{}, area);
+    try std.testing.expectEqual(hero.stats.maxHp(), hero.hp);
+    try std.testing.expect(hero.belt.slotOf(.brineberry) == null);
+    try std.testing.expectEqual(0, hero.brineberry_ticks);
+    hero.hp -= 5;
+    advance(&g, ticksOf(1), .{}, area);
+    try std.testing.expectEqual(hero.stats.maxHp() - 5, hero.hp);
 }
 
 test "a flask survives a small hit but an early roll or breaking poise interrupts it without spending a charge" {
@@ -909,4 +953,55 @@ test "a shot released away from a wall leaves on the aimed side before the hero 
     game_projectiles.fireArrow(&g, &charged_shot, area);
     try std.testing.expectEqual(@as(usize, 1), g.shots.len);
     try std.testing.expect(g.shots.constSlice()[0].flight.tip.z < g.pos.z);
+}
+
+test "Murkberry and Bloodcap prevent buildup for thirty seconds and clear existing ailments" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]f32{ 0, 0.4, 1 }) |dose| {
+        var g = Game.fresh(area);
+        defer g.deinit();
+        const hero = &g.traveler;
+        const poison = @import("ailments.zig").environmental_poison;
+        const bleed = foe_model.Ailment{ .duration = 4, .per_second = 10 };
+        game_harm.addPoison(hero, poison, dose);
+        hero.ailments.bleed.add(bleed, dose);
+        hero.ailments.spurt = 0.2;
+        _ = hero.pouch.add(.bloodcap, 2);
+        _ = hero.pouch.add(.murkberry, 2);
+        try std.testing.expect(hero.useItems(.bloodcap, 1));
+        try std.testing.expectEqual(0, hero.ailments.spurt);
+        try std.testing.expectEqual(dose > 0, hero.ailments.poison.fraction() > 0);
+        try std.testing.expect(hero.useItems(.murkberry, 1));
+        try std.testing.expect(!hero.useItems(.murkberry, 1) and !hero.useItems(.bloodcap, 1));
+        for (0..ticksOf(30) - 1) |_| hero.buffs.advance();
+        const hit = @import("foe_ai.zig").Hit{ .damage = 1, .away = v(0, 0, 1), .crushing = true, .afflictions = .{ .bleed = bleed, .poison = poison } };
+        game_harm.receiveHit(&g, null, hit, area);
+        try std.testing.expectEqual(0, hero.ailments.bleed.fraction());
+        try std.testing.expectEqual(0, hero.ailments.poison.fraction());
+        hero.buffs.advance();
+        g.feel.flash = 0;
+        game_harm.receiveHit(&g, null, hit, area);
+        try std.testing.expect(hero.ailments.bleed.fraction() > 0 and hero.ailments.poison.fraction() > 0);
+    }
+}
+
+test "Sporetender's Hood stops poison but only reduces chaos damage while worn" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    const hero = &g.traveler;
+    hero.outfit.collect(.sporetenders_hood);
+    hero.outfit.wear(.head, .sporetenders_hood);
+    const hp = hero.hp;
+    game_harm.addPoison(hero, @import("ailments.zig").environmental_poison, 1);
+    game_harm.damageHealth(&g, 100, .{ .exposure = .chaos });
+    try std.testing.expectEqual(hp - 60, hero.hp);
+    try std.testing.expectEqual(0, hero.ailments.poison.fraction());
+    hero.outfit.wear(.head, null);
+    game_harm.addPoison(hero, @import("ailments.zig").environmental_poison, 1);
+    game_harm.damageHealth(&g, 100, .{ .exposure = .chaos });
+    try std.testing.expectEqual(hp - 160, hero.hp);
+    try std.testing.expect(g.poisoned());
 }

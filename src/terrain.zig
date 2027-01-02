@@ -17,6 +17,7 @@ pub const Paths = terrain_paths.Paths;
 pub const Dirty = terrain_refresh.Dirty;
 pub const Landforms = terrain_refresh.Landforms;
 pub const tileAt = terrain_refresh.tileAt;
+pub const tileOf = terrain_refresh.tileOf;
 pub const Rect = terrain_contact.Rect;
 pub const pushFrom = terrain_contact.pushFrom;
 pub const pushOut = terrain_contact.pushOut;
@@ -669,7 +670,7 @@ pub const Ground = struct {
             return s.k.wet and s.y < s.k.water;
         }
 
-        fn swimmable(s: Sample) bool {
+        pub fn swimmable(s: Sample) bool {
             return s.k.water_kind != .lava and s.submerged();
         }
 

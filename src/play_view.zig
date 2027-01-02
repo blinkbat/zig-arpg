@@ -38,7 +38,8 @@ pub fn filmFor(g: *const sim.Game, chosen: *const retro.Settings) *const retro.S
 
 fn heroCamera(g: *const sim.Game, aspect: f32) rl.Camera3D {
     if (g.portrait()) |portrait| return portrait.camera(aspect);
-    var camera = play_camera.at(g.cameraFocus(), play_camera.viewHeight(aspect) + 0.12 * g.feel.shake);
+    const scale = if (g.ride) |*s| s.cameraScale() else 1;
+    var camera = play_camera.at(g.cameraFocus(), scale * play_camera.viewHeight(aspect) + 0.12 * g.feel.shake);
     if (g.cameraKick()) |kick| {
         const frame = render_target.cameraBasis(camera);
         const offset = frame.right.scale(kick.x).add(frame.up.scale(kick.y));
@@ -219,7 +220,7 @@ test "pause, nested menus and resume crossfade from the last visible frame" {
     try std.testing.expectEqual(@as(f32, 0.5), fade.advance(hud.ui_fade / 2));
     try std.testing.expect(!fade.begin(paused));
     try std.testing.expectEqual(@as(f32, 0), fade.advance(hud.ui_fade / 2));
-    for ([_]menu.Screen{ .controls, .paused, .debug, .filters, .debug, .warp, .paused, .playing }) |screen| {
+    for ([_]menu.Screen{ .controls, .paused, .options, .paused, .debug, .filters, .debug, .warp, .paused, .playing }) |screen| {
         fade.ready = true;
         try std.testing.expect(!fade.begin(.{ .screen = screen }));
         try std.testing.expect(!fade.ready);

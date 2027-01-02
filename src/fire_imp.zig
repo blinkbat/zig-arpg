@@ -55,9 +55,11 @@ pub const cuts = cuts: {
     break :cuts out;
 };
 
-pub fn available(f: *const Foe, move: Move, distance: f32, area: *arena.Arena) bool {
+pub fn available(f: *const Foe, move: Move, hero: V, distance: f32, area: *arena.Arena) bool {
     const pressured = !f.ready(Move, .claw) and f.ready(Move, .retreat) and distance <= f.blowFor(Move, .retreat).trigger;
-    const escape = pressured and calc.distXZ(f.pos, area.moveAlong(f.pos, f.face.negate(), 1.4)) > 1.2;
+    const back = f.face.negate();
+    const escape = pressured and calc.distXZ(f.pos, area.moveAlong(f.pos, back, 1.4)) > 1.2 and
+        !ai.Exposure.of(f, hero, area).lostAt(area.moveAlong(f.pos, back, glide(1)));
     return switch (move) {
         .retreat => escape,
         .claw, .throw => true,

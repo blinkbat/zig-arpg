@@ -24,10 +24,12 @@ pub const Item = enum(u4) {
     black_widow = 12,
     mirror_shield = 13,
     moth_lantern = 14,
+    needlepoint = 15,
 
     pub fn name(item: Item) [:0]const u8 {
         return switch (item) {
             .sword => "Sword",
+            .needlepoint => "Needlepoint",
             .bow => "Bow",
             .mace => "Mace",
             .poleaxe => "Poleaxe",
@@ -47,13 +49,21 @@ pub const Item = enum(u4) {
 
     pub fn twoHanded(item: Item) bool {
         return switch (item) {
-            .bow, .flame_bow, .black_widow, .poleaxe, .staff, .spear => true,
-            else => false,
+            .poleaxe, .staff, .spear => true,
+            else => isBow(item),
         };
     }
 
+    pub fn isBlade(item: Item) bool {
+        return item == .sword or item == .needlepoint;
+    }
+
     pub fn isBow(item: ?Item) bool {
-        return item == .bow or item == .flame_bow or item == .black_widow;
+        return ((item orelse return false).attack() orelse return false).kind == .bow;
+    }
+
+    pub fn isMelee(item: ?Item) bool {
+        return ((item orelse return false).attack() orelse return false).kind == .melee;
     }
 
     pub fn isShield(item: ?Item) bool {
@@ -71,7 +81,7 @@ pub const Item = enum(u4) {
 
     pub fn attack(item: Item) ?Attack {
         return switch (item) {
-            .sword, .spear => .{ .kind = .melee, .scaling = .dexterity },
+            .sword, .needlepoint, .spear => .{ .kind = .melee, .scaling = .dexterity },
             .mace, .poleaxe => .{ .kind = .melee, .scaling = .strength },
             .bow, .flame_bow, .black_widow => .{ .kind = .bow, .scaling = .dexterity },
             .wand, .staff => .{ .kind = .spell, .scaling = .intelligence },
@@ -170,9 +180,9 @@ pub const Loadout = struct {
         return if (Item.isShield(right)) right else null;
     }
 
-    pub fn hook(l: Loadout, access: GearAccess) Item {
-        if (l.handHolding(.barbed_hookshot) != null or !access.allows(.hookshot)) return .barbed_hookshot;
-        return .hookshot;
+    pub fn hook(l: Loadout, access: GearAccess) ?Item {
+        if (access.allows(.barbed_hookshot) and (l.handHolding(.barbed_hookshot) != null or !access.allows(.hookshot))) return .barbed_hookshot;
+        return if (access.allows(.hookshot)) .hookshot else null;
     }
 
     pub fn rightAttack(l: Loadout) ?Item {
@@ -181,7 +191,8 @@ pub const Loadout = struct {
     }
 
     pub fn leftHeavy(l: Loadout) ?Item {
-        return if (l.wielded(.left) == .sword) .sword else null;
+        const gear = l.wielded(.left) orelse return null;
+        return if (gear.isBlade()) gear else null;
     }
 
     pub fn handHolding(l: Loadout, gear: Item) ?Hand {
@@ -473,6 +484,15 @@ pub const Tree = struct {
 pub const starting_flasks: u8 = 1;
 pub const mana_flask_capacity: u8 = 2;
 
+pub const Ammo = enum {
+    normal,
+    ice,
+
+    pub fn next(a: Ammo) Ammo {
+        return if (a == .normal) .ice else .normal;
+    }
+};
+
 pub const Character = struct {
     pub const new_game: Character = .{ .loadout = .unarmed, .gear_access = .unarmed, .scrolls = .{}, .belt = .starting };
     pub const everything: Character = .{ .outfit = .every_piece, .rings = .every_ring };
@@ -486,7 +506,10 @@ pub const Character = struct {
     outfit: Outfit = .{},
     rings: Rings = .{},
     pouch: Pouch = .{},
+    ammo: Ammo = .normal,
+    ice_arrows: u8 = 0,
     notes: @import("notes.zig").Collection = .{},
+    bestiary: @import("bestiary.zig").Bestiary = .{},
     belt: @import("consumables.zig").Belt = .{},
     flask_capacity: u8 = starting_flasks,
     flask_life: u8 = starting_flasks,
@@ -504,12 +527,6 @@ pub const GearAccess = enum(u16) {
     _,
 
     const Bits = u16;
-    // Before the hookshot, eight items filled a byte and all of them meant full access.
-    const full_before_hookshot: Bits = std.math.maxInt(u8);
-
-    pub fn fromBeforeHookshot(saved: GearAccess) GearAccess {
-        return if (@intFromEnum(saved) == full_before_hookshot) .all else saved;
-    }
 
     fn equipmentBit(item: Item) Bits {
         return @as(Bits, 1) << @intFromEnum(item);

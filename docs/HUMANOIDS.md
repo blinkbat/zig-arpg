@@ -71,8 +71,8 @@ Compare [move costs and timing](../src/hero_action.zig) at equal attributes. Che
 Run the focused CPU checks before a play review.
 
 ```powershell
-.\test.cmd "-Dtest-filter=weapon tradeoffs" "-Dtest-filter=spear lunge" "-Dtest-filter=weighted swings" "-Dtest-filter=heavy weapons stay" "-Dtest-filter=the spear reaches" "-Dtest-filter=spear thrusts" --summary all
-.\test.cmd "-Dtest-filter=wand and staff channel" "-Dtest-filter=Firebolt" "-Dtest-filter=bow star" "-Dtest-filter=bow at full draw" "-Dtest-filter=turn at full draw" "-Dtest-filter=stationary casts" "-Dtest-filter=committing to a heavy" --summary all
+.\test.cmd "-Dtest-filter=weapon tradeoffs" "-Dtest-filter=spear lunge" "-Dtest-filter=weighted swings" "-Dtest-filter=heavy weapons stay" "-Dtest-filter=the spear reaches" "-Dtest-filter=spear thrusts" `
+    "-Dtest-filter=wand and staff channel" "-Dtest-filter=Firebolt" "-Dtest-filter=bow star" "-Dtest-filter=bow at full draw" "-Dtest-filter=turn at full draw" "-Dtest-filter=stationary casts" "-Dtest-filter=committing to a heavy" --summary all
 ```
 
 ## Second reel study and corrections
@@ -144,8 +144,8 @@ The quick arrow originally left daylight between the nock and drawing glove. Che
 Check the buckler against the staged blows. Watch the elbow yield on the first and the turned rim on the second. For the hook, watch the knees take up the slack as the head returns. For Firebolt, the wand's old firing point fell nearly six centimeters short of the end. The mesh and the flash now share the same tip. Compare the wand's wrist rebound with the two-handed push under the staff and follow the tail down from the crown.
 
 ```powershell
-.\test.cmd "-Dtest-filter=spear feeds" "-Dtest-filter=checked lunge" "-Dtest-filter=spear cannot score" "-Dtest-filter=weighted blows" "-Dtest-filter=weapon recovery" --summary all
-.\test.cmd "-Dtest-filter=bow string clears" "-Dtest-filter=bow star" "-Dtest-filter=Firebolt leaves" "-Dtest-filter=Firebolt trail" --summary all
+.\test.cmd "-Dtest-filter=spear feeds" "-Dtest-filter=checked lunge" "-Dtest-filter=spear cannot score" "-Dtest-filter=weighted blows" "-Dtest-filter=weapon recovery" `
+    "-Dtest-filter=bow string clears" "-Dtest-filter=bow star" "-Dtest-filter=Firebolt leaves" "-Dtest-filter=Firebolt trail" --summary all
 ```
 
 ## Review at game speed

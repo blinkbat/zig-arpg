@@ -90,7 +90,7 @@ fn appendLeaves(hash: *std.hash.Wyhash, value: anytype) void {
         return;
     }
     if (T == Flags) return appendLeaves(hash, &value.words());
-    if (T == foe_rest.Rest or T == foe_rest.Watch) return;
+    if (T == foe_rest.Rest or T == foe_rest.Watch or T == @import("game_surroundings.zig").Spray) return;
     if (T == sim.FoeTrail) {
         hash.update(std.mem.asBytes(&@as(u64, value.len)));
         for (1..value.len + 1) |ticks_back| appendLeaves(hash, &value.sample(ticks_back));
@@ -98,7 +98,11 @@ fn appendLeaves(hash: *std.hash.Wyhash, value: anytype) void {
     }
     switch (@typeInfo(T)) {
         .void => {},
-        .bool, .int, .float, .@"enum" => hash.update(std.mem.asBytes(value)),
+        .bool, .float, .@"enum" => hash.update(std.mem.asBytes(value)),
+        .int => |i| {
+            const Storage = std.meta.Int(i.signedness, @sizeOf(T) * 8);
+            hash.update(std.mem.asBytes(&@as(Storage, value.*)));
+        },
         .optional => {
             hash.update(&.{@intFromBool(value.* != null)});
             if (value.*) |*payload| appendLeaves(hash, payload);
@@ -174,6 +178,32 @@ pub fn fingerprint(g: *const sim.Game, area: *arena.Arena) u64 {
     const plants = area.loaded_layout.plants.items;
     const plant_state = if (plants.len == 0) elements(plants) else leaves(&.{ plants, area.loaded_layout.plant_time });
     return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders), elements(kegs), elements(area.fragile()), plant_state, elements(ladders), elements(area.braziers()) }));
+}
+
+test "replay fingerprints preserve the 33rd loot bit and ignore integer padding" {
+    const Mask = std.StaticBitSet(33);
+    var seen = Mask.initEmpty();
+    const empty = leaves(&seen);
+    seen.set(32);
+    const high = leaves(&seen);
+    try std.testing.expect(empty != high);
+    const bytes = std.mem.asBytes(&seen);
+    const padding = if (@import("builtin").target.cpu.arch.endian() == .little) bytes.len - 1 else 0;
+    bytes[padding] = 0xff;
+    try std.testing.expectEqual(high, leaves(&seen));
+}
+
+test "replay fingerprints ignore cached waterfall geometry but track the spray random stream" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    const before = fingerprint(&g, area);
+    g.spray.serial = 42;
+    g.spray.edges.set(3);
+    try std.testing.expectEqual(before, fingerprint(&g, area));
+    _ = g.bubble_stir.random().float(f32);
+    try std.testing.expect(before != fingerprint(&g, area));
 }
 
 test "replay fingerprints read which foes wait, not how their storage grew" {

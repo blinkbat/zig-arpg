@@ -1,4 +1,5 @@
 const std = @import("std");
+const sounds = @import("sound_bank.zig");
 const portraits = @import("portraits.zig");
 const text_format = @import("text_format.zig");
 const rl = @import("raylib");
@@ -91,6 +92,12 @@ const Layout = struct {
     }
 };
 
+fn answer(rt: *@import("script.zig").Runtime, s: *const script.Script, choice: usize) void {
+    const replying = rt.options(s).len > 0;
+    rt.choose(s, choice);
+    sounds.emit(if (replying) .choose_reply else if (rt.active) .next_line else .end_conversation);
+}
+
 pub fn update(rt: *@import("script.zig").Runtime, w: *const world.World, library: *const portraits.Library, frame: controls.Frame, size: rl.Vector2, dt: f32, scene: ?@import("script.zig").Scene) void {
     if (rt.active) rt.tickDialogue(w, dt, scene);
     const s = &w.script;
@@ -102,7 +109,11 @@ pub fn update(rt: *@import("script.zig").Runtime, w: *const world.World, library
     const choices = rt.options(s).len;
     const count = @max(choices, 1);
     const input = frame.menu;
-    if (input.backRequested()) return rt.close(s);
+    if (input.backRequested()) {
+        sounds.emit(.end_conversation);
+        return rt.close(s);
+    }
+    const highlighted = rt.cursor;
     if (input.up) rt.cursor -|= 1;
     if (input.down) rt.cursor = @min(rt.cursor + 1, count - 1);
     const wheel = frame.wheel;
@@ -119,13 +130,14 @@ pub fn update(rt: *@import("script.zig").Runtime, w: *const world.World, library
         if (scroll < 0 or page_down) rt.scroll = @min(rt.scroll + 1, prose.len -| visible_rows);
         if (pointer_moved) if (hud.pointedRow(mouse, count, l, Layout.option)) |i| {
             rt.cursor = i;
-            if (input.mouse_pressed) return rt.choose(s, i);
+            if (input.mouse_pressed) return answer(rt, s, i);
         };
     } else if (page_up) {
         rt.scroll -|= 1;
     }
-    if (frame.dialogue.choice) |i| if (i < count) return rt.choose(s, i);
-    if (input.confirm or frame.input.interact) rt.choose(s, rt.cursor);
+    if (frame.dialogue.choice) |i| if (i < count) return answer(rt, s, i);
+    if (input.confirm or frame.input.interact) return answer(rt, s, rt.cursor);
+    if (rt.cursor != highlighted) sounds.emit(.menu_move);
 }
 
 pub fn step(g: *sim.Game, w: *const world.World, library: *const portraits.Library, frame: controls.Frame, size: rl.Vector2, dt: f32, area: *@import("arena.zig").Arena) bool {
@@ -244,4 +256,19 @@ test "dialogue wrap matches Raylib prefix width at a line break" {
     try std.testing.expectEqualStrings("a", wrapped[0]);
     try std.testing.expectEqualStrings("\xc3\xa9", wrapped[1]);
     try std.testing.expectEqualStrings("a", wrapped[2]);
+}
+
+test "dialogue sounds the next line, a reply and the end" {
+    var s = script.Script{};
+    defer s.deinit();
+    try s.lines.appendSlice(std.heap.page_allocator, &.{ .{ .id = 1, .next = 2 }, .{ .id = 2, .dialog = 1, .next = 3 }, .{ .id = 3, .dialog = 1 } });
+    try s.lines.items[1].choices.values.append(.{ .next = 3 });
+    var rt = @import("script.zig").Runtime{};
+    rt.open(1);
+    _ = sounds.takeLatest();
+    for ([_]sounds.Cue{ .next_line, .choose_reply, .end_conversation }) |expected| {
+        answer(&rt, &s, 0);
+        try std.testing.expectEqual(expected, sounds.takeLatest().?);
+    }
+    try std.testing.expect(!rt.active);
 }

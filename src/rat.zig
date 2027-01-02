@@ -3,7 +3,7 @@ const placement = @import("placement.zig");
 const rl = @import("raylib");
 const paper = @import("paper.zig");
 const arena = @import("arena.zig");
-const calc = @import("calc.zig");
+const scamper = @import("scamper.zig");
 const wardrobe = @import("wardrobe.zig");
 const tick = @import("sim_time.zig").tick;
 const V = rl.Vector3;
@@ -12,126 +12,31 @@ const fur = wardrobe.Part.fur.pigment();
 const skin = 0xc79488;
 const eye = 0x1e1a18;
 
-const notice_range = 3.2;
-const calm_range = 7.5;
-const flee_speed = 4.86;
-const dart_speed = 1.53;
-const leash = 2.0;
-const turn_rate = 16.0;
-const stride_length = 0.52;
-const pause_time = [2]f32{ 0.35, 1.9 };
-const dart_time = [2]f32{ 0.12, 0.45 };
-const zig_time = [2]f32{ 0.2, 0.45 };
-const zig_swerve = 0.5;
-const dodge_swerve = 1.6;
-const shade_range = [2]f32{ 0.8, 1.08 };
-const pick = calc.pick;
+pub const habits = scamper.Habits{
+    .notice_range = 3.2,
+    .calm_range = 7.5,
+    .flee_speed = 4.86,
+    .dart_speed = 1.53,
+    .leash = 2.0,
+    .turn_rate = 16.0,
+    .stride_length = 0.52,
+    .pause_time = .{ 0.35, 1.9 },
+    .dart_time = .{ 0.12, 0.45 },
+};
 
 pub const Rat = struct {
-    pos: V,
-    home: V,
-    yaw: f32,
-    heading: f32,
-    swerve: f32 = 0,
-    scale: f32,
-    shade: f32,
-    warmth: f32,
-    phase: f32,
-    speed: f32 = 0,
-    stride: f32 = 0,
-    fall: f32 = 0,
-    timer: f32,
-    state: enum { pause, dart, flee } = .pause,
-    luck: std.Random.DefaultPrng,
-    fitting: wardrobe.Fitting = .{},
+    run: scamper.Scamper(habits),
 
     pub fn spawn(p: placement.Placement, fitting: wardrobe.Fitting) Rat {
-        var luck = p.prng();
-        const random = luck.random();
-        const yaw = p.yawRadians();
-        const at = arena.standing(p);
-        return .{
-            .pos = at,
-            .home = at,
-            .yaw = yaw,
-            .heading = yaw,
-            .scale = p.scale,
-            .shade = pick(random, shade_range),
-            .warmth = calc.between(random, -1, 1),
-            .phase = calc.between(random, 0, 24),
-            .timer = pick(random, pause_time),
-            .luck = luck,
-            .fitting = fitting,
-        };
+        return .{ .run = .spawn(p, fitting) };
     }
 
-    fn rest(r: *Rat, random: std.Random) void {
-        if (r.state == .flee) r.home = r.pos;
-        r.state = .pause;
-        r.timer = pick(random, pause_time);
+    pub fn update(rat: *Rat, player: V, dt: f32, area: *arena.Arena) void {
+        rat.run.update(player, dt, area);
     }
 
-    fn dart(r: *Rat, random: std.Random) void {
-        r.state = .dart;
-        r.timer = pick(random, dart_time);
-        r.heading = if (calc.distXZ(r.pos, r.home) > leash)
-            calc.yawOf(r.home.subtract(r.pos)) + calc.between(random, -0.7, 0.7)
-        else
-            calc.between(random, -std.math.pi, std.math.pi);
-    }
-
-    fn blocked(r: *Rat, random: std.Random) void {
-        switch (r.state) {
-            .flee => {
-                r.swerve = if (random.boolean()) dodge_swerve else -dodge_swerve;
-                r.timer = zig_time[1];
-            },
-            .dart => r.rest(random),
-            .pause => {},
-        }
-    }
-
-    pub fn update(r: *Rat, player: V, dt: f32, area: *arena.Arena) void {
-        const random = r.luck.random();
-        const horizontal = calc.distSquaredXZ(r.pos, player);
-        const dy = r.pos.y - player.y;
-        const near = horizontal + dy * dy;
-        if (near < notice_range * notice_range and r.state != .flee) {
-            r.state = .flee;
-            r.timer = 0;
-        }
-        r.timer -= dt;
-        switch (r.state) {
-            .flee => if (near > calm_range * calm_range) r.rest(random) else {
-                if (r.timer <= 0) {
-                    r.swerve = calc.between(random, -zig_swerve, zig_swerve);
-                    r.timer = pick(random, zig_time);
-                }
-                const away = if (horizontal > 0.0001) calc.yawOf(r.pos.subtract(player)) else r.yaw;
-                r.heading = away + r.swerve;
-            },
-            .pause => if (r.timer <= 0) r.dart(random),
-            .dart => if (r.timer <= 0) r.rest(random),
-        }
-        const pace: f32 = switch (r.state) {
-            .pause => 0,
-            .dart => dart_speed,
-            .flee => flee_speed,
-        };
-        r.speed = calc.approach(r.speed, pace, 40 * dt, 40 * dt);
-        r.yaw = calc.turnYaw(r.yaw, r.heading, turn_rate * dt);
-        if (r.speed > 0) {
-            const want = r.speed * dt;
-            const next = area.move(r.pos, r.pos.add(calc.heading(r.yaw, 0).scale(want)));
-            const moved = calc.distXZ(r.pos, next);
-            r.pos = next;
-            r.stride += moved / (stride_length * r.scale);
-            if (moved < 0.5 * want) r.blocked(random);
-        }
-        area.settle(&r.pos, &r.fall, dt);
-    }
-
-    pub fn pose(r: Rat, time: f32) Pose {
+    pub fn pose(rat: *const Rat, time: f32) Pose {
+        const r = &rat.run;
         const t = time + r.phase;
         const sniff = if (r.state == .pause) @max(0, @sin(t * 1.7)) * @sin(t * 23) else 0;
         return .{
@@ -141,8 +46,8 @@ pub const Rat = struct {
             .shade = r.shade,
             .warmth = r.warmth,
             .stride = r.stride,
-            .gait = @min(1, r.speed / dart_speed),
-            .stretch = calc.ramp(r.speed, dart_speed, flee_speed),
+            .gait = r.gait(),
+            .stretch = r.stretch(),
             .sniff = sniff,
             .sway = @sin(t * 2.3),
             .fitting = r.fitting,
@@ -169,10 +74,6 @@ pub const Pose = struct {
     const Pen = paper.Figure(paper.Critter);
     const oval = paper.oval;
 
-    fn tinted(s: Pose, pigment: u24) u24 {
-        return paper.tintChannels(pigment, .{ (1 + 0.07 * s.warmth) * s.shade, s.shade, (1 - 0.09 * s.warmth) * s.shade });
-    }
-
     pub fn append(s: Pose, mesh: *paper.Mesh) void {
         const cycle = s.stride * std.math.tau;
         const weight = s.gait * @cos(cycle);
@@ -181,8 +82,8 @@ pub const Pose = struct {
         legs.map.lean = 0;
         const leg_coat = legs.painted(.fur);
         const coat = p.painted(.fur);
-        const hair = s.tinted(fur);
-        const pink = s.tinted(skin);
+        const hair = paper.tempered(fur, s.shade, s.warmth);
+        const pink = paper.tempered(skin, s.shade, s.warmth);
         const bound = s.gait * @abs(@sin(cycle));
         const hip = v(0, 0.13 + 0.018 * bound - 0.009 * s.stretch, -0.047);
         const chest = v(0, 0.104 + 0.012 * bound - 0.008 * s.stretch, 0.062 + 0.02 * s.stretch);
@@ -214,25 +115,7 @@ pub const Pose = struct {
 };
 
 test "a rat pokes around its spot until the hero comes near, then bolts and settles further off" {
-    const area = try arena.testArena();
-    defer area.destroy();
-    var rat = Rat.spawn(.{ .kind = .rat, .x = 1, .z = 1, .seed = 5 }, .{});
-    const home = rat.pos;
-    const far = v(-20, 0, 20);
-    var roamed: f32 = 0;
-    for (0..1200) |_| {
-        rat.update(far, tick, area);
-        roamed = @max(roamed, calc.distXZ(home, rat.pos));
-    }
-    try std.testing.expect(roamed > 0.3 and roamed < leash + dart_speed * dart_time[1] + 0.1);
-    const hero = rat.pos.add(v(-1, 0, 0));
-    for (0..90) |_| rat.update(hero, tick, area);
-    try std.testing.expectEqual(.flee, rat.state);
-    try std.testing.expect(calc.distXZ(hero, rat.pos) > notice_range);
-    for (0..240) |_| rat.update(hero, tick, area);
-    try std.testing.expect(calc.distXZ(hero, rat.pos) > calm_range);
-    try std.testing.expect(rat.state != .flee);
-    try std.testing.expect(calc.distXZ(hero, rat.home) > calm_range);
+    try scamper.expectBoltsAndSettles(Rat, .rat, habits);
 }
 
 test "a rat only notices a hero within reach across terrain levels" {
@@ -241,11 +124,11 @@ test "a rat only notices a hero within reach across terrain levels" {
     var rat = Rat.spawn(.{ .kind = .rat, .x = 0, .z = 0 }, .{});
     const far_above = v(0, arena.terrain.levelRise(arena.terrain.max_level), 0);
     rat.update(far_above, tick, area);
-    try std.testing.expectEqual(.pause, rat.state);
-    rat.update(rat.pos, tick, area);
-    try std.testing.expectEqual(.flee, rat.state);
+    try std.testing.expectEqual(.pause, rat.run.state);
+    rat.update(rat.run.pos, tick, area);
+    try std.testing.expectEqual(.flee, rat.run.state);
     rat.update(far_above, tick, area);
-    try std.testing.expectEqual(.pause, rat.state);
+    try std.testing.expectEqual(.pause, rat.run.state);
 }
 
 test "placed rats vary slightly in coat and keep their own look on every load" {
@@ -256,14 +139,14 @@ test "placed rats vary slightly in coat and keep their own look on every load" {
     for (0..64) |seed| {
         const p = placement.Placement{ .kind = .rat, .x = 2, .z = -3, .seed = seed };
         const rat = Rat.spawn(p, .{});
-        try std.testing.expectEqual(rat.shade, Rat.spawn(p, .{}).shade);
-        try std.testing.expect(rat.shade >= shade_range[0] and rat.shade <= shade_range[1]);
-        lightest = @max(lightest, rat.shade);
-        darkest = @min(darkest, rat.shade);
-        warmest = @max(warmest, rat.warmth);
-        coolest = @min(coolest, rat.warmth);
+        try std.testing.expectEqual(rat.run.shade, Rat.spawn(p, .{}).run.shade);
+        try std.testing.expect(rat.run.shade >= habits.shade_range[0] and rat.run.shade <= habits.shade_range[1]);
+        lightest = @max(lightest, rat.run.shade);
+        darkest = @min(darkest, rat.run.shade);
+        warmest = @max(warmest, rat.run.warmth);
+        coolest = @min(coolest, rat.run.warmth);
     }
-    try std.testing.expect(lightest - darkest > 0.6 * (shade_range[1] - shade_range[0]));
+    try std.testing.expect(lightest - darkest > 0.6 * (habits.shade_range[1] - habits.shade_range[0]));
     try std.testing.expect(warmest > 0.6 and coolest < -0.6);
     const scale = @import("jitter.zig").bounds(.rat).scale;
     try std.testing.expect(scale.lo < 1 and scale.hi > 1 and scale.hi / scale.lo < 1.5);

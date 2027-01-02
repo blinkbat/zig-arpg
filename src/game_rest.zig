@@ -133,7 +133,10 @@ const character_fields = std.EnumArray(FieldOf(progression.Character), FieldOf(T
     .outfit = .outfit,
     .rings = .rings,
     .pouch = .pouch,
+    .ammo = .ammo,
+    .ice_arrows = .ice_arrows,
     .notes = .notes,
+    .bestiary = .bestiary,
     .belt = .belt,
     .flask_capacity = .flask_capacity,
     .flask_life = .flask_life,
@@ -184,6 +187,7 @@ pub fn setCrystalSeat(g: *Game, seat: V, area: *arena.Arena) void {
     r.face_to = faceToward(seat, foot, r.face_to);
     r.portrait = rest_model.portraitOf(seat, v(foot.x, seat.y, foot.z), area);
     g.respawn = .{ .pos = seat, .face = r.face_to, .crystal_name = crystal.name };
+    g.traveler.rested = true;
 }
 
 pub fn resetEncounterObstacles(area: *arena.Arena) void {
@@ -288,7 +292,7 @@ pub fn seatBud(g: *Game, area: *const arena.Arena) void {
 
 pub const persists_death = Game.map_lists ++ [_]FieldOf(Game){ .traveler, .respawn, .map_name, .defeated_bosses, .foes, .foe_trails, .fading_bud, .drop_luck, .luck, .vision, .time, .weather, .local_weather, .fx, .script };
 
-pub const traveler_persists_death = character_fields.values ++ [_]FieldOf(Traveler){ .bud, .loot_notices, .tips, .arrows, .lantern, .stats, .last_stand_spent };
+pub const traveler_persists_death = character_fields.values ++ [_]FieldOf(Traveler){ .bud, .loot_notices, .tips, .arrows, .lantern, .stats, .last_stand_spent, .rested };
 
 pub fn FieldOf(comptime T: type) type {
     @setEvalBranchQuota(10_000);

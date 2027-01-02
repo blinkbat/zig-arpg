@@ -120,6 +120,24 @@ test "refreshing edited ground matches a full build through every kind of edit" 
     }
 }
 
+test "brush strokes reuse the terrain's landform and ladder buffers" {
+    var s = try Scene.init(100);
+    defer s.deinit();
+    _ = try s.map.add(.{ .kind = .ramp, .x = 4, .z = 6, .shape = .{ .w = 2, .d = 2 } });
+    _ = try s.map.add(.{ .kind = .ladder, .x = -4, .z = 2 });
+    try s.check();
+    try s.check();
+    const t = &s.ground.tiles;
+    try testing.expect(t.shaped.items.len > 0 and t.old_ladders.items.len > 0);
+    const shapes = t.shaped.items.ptr;
+    const spare = t.next_shapes.items.ptr;
+    const ladders = t.old_ladders.items.ptr;
+    s.set(.levels, 0, 0, 1);
+    try s.check();
+    try testing.expect(t.shaped.items.ptr == spare and t.next_shapes.items.ptr == shapes);
+    try testing.expect(t.old_ladders.items.ptr == ladders);
+}
+
 test "a broken bank drains the whole pond and mending it brings the water back" {
     var s = try Scene.init(200);
     defer s.deinit();

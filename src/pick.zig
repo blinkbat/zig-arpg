@@ -77,6 +77,9 @@ pub fn placementBound(p: Placement) Bounds {
         .crystal => .{ crystal_model.height, crystal_model.cluster_half },
         .bird => .{ 0.64 * s, 0.54 * s },
         .rat => .{ 0.2 * s, 0.3 * s },
+        .squirrel => .{ 0.42 * s, 0.32 * s },
+        .crab => .{ 0.2 * s, 0.3 * s },
+        .jellyfish => .{ 0.3, @import("jellyfish.zig").pick_radius * s },
         .dragonfly => .{ 0.2 * s, @import("dragonfly_perch.zig").wing_length * s },
         .fish => .{ 0.3, fish.tether * s },
         .fireflies => .{ 2 * firefly.flight_height, @max(0.35, firefly.flight_radius * s) },
@@ -88,7 +91,7 @@ pub fn placementBound(p: Placement) Bounds {
         .ramp => .{ 0.6, @max(p.shape.w, p.shape.d) },
         .location => .{ 0, 0.3 },
         .ladder => .{ 1.6, 0.45 },
-        .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge => .{ 0, p.shape.w / 2 },
+        .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .drawbridge => .{ 0, p.shape.w / 2 },
         .standing_torch, .wall_torch => unreachable,
         inline else => |k| if (comptime k.foe()) unreachable else if (comptime k.cliff())
             .{ cave.height, cave.half_width }

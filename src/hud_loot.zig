@@ -24,12 +24,12 @@ pub fn itemGain(entry: loot_model.LootNotices.Entry, buf: *ItemGain) [:0]const u
     return switch (switch (entry.what) {
         .item => |item| item,
         .note => return "Note",
+        .foe => |foe| return foe.gain.label(),
     }) {
-        .cracked_fragment, .murkberry => if (entry.count == 1) "Item" else item_text.print(buf, .{entry.count}),
         .empty_flask => flask_text.print(buf, .{entry.count}),
-        .arrows => gain_text.print(buf, .{ entry.count, arrow_labels[@intFromBool(entry.count != 1)] }),
-        inline else => |gear| blk: {
-            if (comptime gear.gear().? == .scroll) break :blk if (entry.count == 1) "Item" else item_text.print(buf, .{entry.count});
+        .arrows, .ice_arrows => gain_text.print(buf, .{ entry.count, arrow_labels[@intFromBool(entry.count != 1)] }),
+        inline else => |item| blk: {
+            if (comptime item.consumable() != null or item.gear().? == .scroll) break :blk if (entry.count == 1) "Item" else item_text.print(buf, .{entry.count});
             break :blk if (entry.count == 1) "Equipment" else equipment_text.print(buf, .{entry.count});
         },
     };
@@ -39,6 +39,7 @@ fn markOf(what: loot_model.LootNotices.What) ?art.Icon {
     return switch (what) {
         .item => |item| hud_equipment.itemIcon(item),
         .note => .note,
+        .foe => .bestiary,
     };
 }
 
@@ -86,6 +87,10 @@ const loot_banner_tracking = 0.6;
 pub const loot_toast_width = 254;
 pub const loot_toast_height = 46;
 pub const loot_toast_gap = 6;
+const toast_margin = 13;
+const toast_marked_margin = 47;
+const toast_count_size = 17;
+const toast_count_gap = 6;
 
 const purse_height: f32 = 46;
 const loot_hint_size: f32 = 24;
@@ -196,6 +201,10 @@ pub fn lootHintOpacity(g: *const sim.Game) f32 {
     return (1 - g.script.fade) * (1 - g.tipOpacity());
 }
 
+fn toastNameScale(font: rl.Font, name: [:0]const u8, room: f32, scale: f32) f32 {
+    return @min(scale, room / @max(1, hud.width(font, name, 22, 0.3)));
+}
+
 pub fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: hud.View, purse: rl.Rectangle, fade: f32) void {
     if (g.traveler.loot_notices.popups.len == 0 and g.traveler.loot_notices.toasts.len == 0) return;
     const edge = purse.x + purse.width;
@@ -225,18 +234,31 @@ pub fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: hud.V
         const slide = 1 - calc.ease(g.traveler.loot_notices.time - entry.at, 0, loot_model.LootNotices.fade);
         const x = std.math.lerp(edge - toast_width, view.w, slide);
         hud.borderedPanel(.init(x, toast_y, toast_width, toast_height), art.faded(hud.panel_fill, alpha));
-        var text_x = x + 13 * toast_scale;
+        var text_x = x + toast_margin * toast_scale;
         if (markOf(entry.what)) |mark| {
             art.icon(mark, x + 24 * toast_scale, toast_y + toast_height / 2, 33 * toast_scale, alpha);
-            text_x = x + 47 * toast_scale;
+            text_x = x + toast_marked_margin * toast_scale;
         }
-        hud.label(font, entry.what.name(), text_x, toast_y + 12 * toast_scale, 22 * toast_scale, 0.3, art.faded(hud.ivory, alpha));
-        if (entry.count > 1 or std.meta.eql(entry.what, .{ .item = .arrows })) {
+        const name = entry.what.name();
+        const right = x + toast_width - toast_margin * toast_scale;
+        var room = right - text_x;
+        if (entry.what == .foe) {
+            const size = hud.fitSize(font, name, 20 * toast_scale, room);
+            hud.label(font, name, text_x, toast_y + 5 * toast_scale, size, 0, art.faded(hud.ivory, alpha));
+            hud.label(art.data, entry.what.foe.gain.label(), text_x, toast_y + 26 * toast_scale, 15 * toast_scale, 0, art.faded(hud.parchment, alpha));
+            toast_y -= (loot_toast_height + loot_toast_gap) * toast_scale;
+            continue;
+        }
+        if (entry.count > 1 or (entry.what == .item and entry.what.item.ammo() != null)) {
             const count_text = text_format.Format("x{d}", .{u16});
             var buffer: count_text.Buffer = undefined;
             const count = count_text.print(&buffer, .{entry.count});
-            art.engravedAt(art.data, count, x + toast_width - 13 * toast_scale, .right, toast_y + 15 * toast_scale, 17 * toast_scale, 0, art.faded(hud.parchment, alpha));
+            const size = toast_count_size * toast_scale;
+            room -= hud.width(art.data, count, size, 0) + toast_count_gap * toast_scale;
+            art.engravedAt(art.data, count, right, .right, toast_y + 15 * toast_scale, size, 0, art.faded(hud.parchment, alpha));
         }
+        const k = toastNameScale(font, name, room, toast_scale);
+        hud.label(font, name, text_x, toast_y + (toast_height - 22 * k) / 2, 22 * k, 0.3 * k, art.faded(hud.ivory, alpha));
         toast_y -= (loot_toast_height + loot_toast_gap) * toast_scale;
     }
     if (g.state != .playing or banner_alpha == 0) return;
@@ -244,6 +266,19 @@ pub fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: hud.V
     var dismiss = CommandRow{ .pad = pad, .size = loot_hint_size, .backing = true };
     dismiss.reveal(bindings.confirm.with(pad, hud.dismiss_verb), lootHintOpacity(g) * banner_alpha);
     dismiss.draw(bounds, hud.ivory);
+}
+
+test "a long item toast leaves space for the largest stacked count" {
+    var font_buf: @import("game_fixture.zig").BlockFont = undefined;
+    const font = font_buf.init(22, 10);
+    const name = "Prismatic Fragment";
+    for ([_]f32{ 0.5, 1 }) |scale| {
+        const room = (loot_toast_width - toast_marked_margin - toast_margin - toast_count_gap) * scale - hud.width(font, "x65535", toast_count_size * scale, 0);
+        const k = toastNameScale(font, name, room, scale);
+        try std.testing.expect(k > 0 and k < scale);
+        try std.testing.expect(hud.width(font, name, 22 * k, 0.3 * k) <= room + 0.01);
+        try std.testing.expectEqual(scale, toastNameScale(font, "Bow", room, scale));
+    }
 }
 
 test "a popup title keeps its letter spacing inside the room at every length" {

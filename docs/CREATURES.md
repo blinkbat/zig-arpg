@@ -99,7 +99,7 @@ Compare the [lineups](../src/shot_foes.zig) at the same zoom, with the hero for 
 
 | Enemy | What should stay visible |
 | --- | --- |
-| Creeping Puffball | The round puffball rolls over a smaller host. The three eyes clear the underside and the tentacle tips curl up as each pad lifts. |
+| Creeping Puffball | Two red folds rise above the three eyes. The golden trumpet sweeps to one side and opens wide at launch. Each tentacle tip curls as its pad lifts. |
 | Fungal Devourer | A small body carries a wide horned skull. Three sockets face up and amber crystals fan out behind it. The muzzle lifts to clear the claws. |
 | Fungal Shambler | The three bells branch away from the exposed eye. The chest sits back over the hips and the neck still hooks forward. The claw clears the club foot. |
 | Skeleton Warrior | The skull droops on the limp, with the sockets still visible above the shield. |
@@ -117,7 +117,7 @@ Compare bodies at play zoom from several directions and pick the closest matches
 | --- | ---: | ---: |
 | Spine Spitter | 1.14 | 608 |
 | Sporeling | 1.03 | 808 |
-| Pib | 1.40 | 782 |
+| Pib | 1.44 | 814 |
 | Mold Slime | 0.60 | 710 |
 | Mimic, awake | 1.97 | 829 |
 | Fire Imp | 1.84 | 854 |
@@ -135,7 +135,7 @@ Compare bodies at play zoom from several directions and pick the closest matches
 | Caustic Bloat | 1.49 | 1,638 |
 | Fungal Shambler | 3.61 | 1,840 |
 | Fungal Devourer | 2.69 | 1,444 |
-| Creeping Puffball | 3.10 | 1,942 |
+| Creeping Puffball | 2.97 | 1,842 |
 | Murkwater Corruptor | 3.44 | 2,033 |
 | Fungal Warden | 9.65 | 3,704 |
 | Mother Lantern | 7.80 | 6,546 |
@@ -147,30 +147,30 @@ The Mimic has three rear tendrils on the default seed and 892 triangles with fou
 
 ### Travelers and camp
 
-Each limit is in `triangleLimit` in [camp.zig](../src/camp.zig), set from the foes closest in size. The mesh test steps through the generator choices to find the most detailed build and fails when it goes over. Spend triangles on the face, hat and hands, and leave out ends and undersides nothing can see.
+Use these reference measurements to compare each model with foes of similar size. The [camp mesh test](../src/camp.zig) checks `triangleLimit` for each piece. It uses one seed, varies one Generator row at a time and keeps the most detailed build it finds for the next row. Spend triangles on the face, hat and hands, and leave out ends and undersides nothing can see.
 
-| Model | Mesh height in world units | Triangles | Limit |
-| --- | ---: | ---: | ---: |
-| Luido, with his stump | 1.50 | 780 | 800 |
-| Wunda | 2.24 | 794 | 800 |
-| Wolf, with harness | 1.71 | 845 | 900 |
-| Wagon, loaded | 2.22 | 1,024 | 1,024 |
-| Tent | 1.96 | 350 | 360 |
-| Campfire, with pot | 1.46 | 275 | 280 |
-| Goods table, stocked | 1.03 | 283 | 320 |
-| Weapon rack, full | 1.71 | 271 | 320 |
-| Lantern post | 1.79 | 198 | 200 |
-| Large tombstone | 1.41 | 308 | 320 |
-| Small tombstone | 0.71 | 256 | 280 |
-| Crumbled tombstone | 0.58 | 475 | 480 |
-| Broken wagon | 1.39 | 861 | 1,024 |
-| Candles | 0.40 | 280 | 320 |
-| Melting candles | 0.25 | 418 | 440 |
-| Candelabra | 1.40 | 757 | 760 |
-| Ritual stand, dressed | 1.08 | 764 | 780 |
-| Sack | 0.60 | 192 | 200 |
-| Log seat | 0.47 | 85 | 96 |
-| Bedroll | 0.24 | 72 | 96 |
+| Model | Mesh height in world units | Triangles |
+| --- | ---: | ---: |
+| Luido, with his stump | 1.50 | 780 |
+| Wunda | 2.24 | 794 |
+| Wolf, with harness | 1.71 | 845 |
+| Wagon, loaded | 2.22 | 1,024 |
+| Tent | 1.96 | 350 |
+| Campfire, with pot | 1.46 | 275 |
+| Goods table, stocked | 1.03 | 283 |
+| Weapon rack, full | 1.71 | 271 |
+| Lantern post | 1.79 | 198 |
+| Large tombstone | 1.41 | 308 |
+| Small tombstone | 0.71 | 256 |
+| Crumbled tombstone | 0.58 | 475 |
+| Broken wagon | 1.39 | 861 |
+| Candles | 0.40 | 280 |
+| Melting candles | 0.25 | 418 |
+| Candelabra | 1.40 | 757 |
+| Ritual stand, dressed | 1.08 | 764 |
+| Sack | 0.60 | 192 |
+| Log seat | 0.47 | 85 |
+| Bedroll | 0.24 | 72 |
 
 Luido, Wunda and the wolf are live models in [camper.zig](../src/camper.zig). The [wolf](../src/wolf.zig) follows dog anatomy: weight leaves a paw before it steps, sitting keeps the forelegs straight and drops the rump onto the hocks, lying puts the breastbone down between the forelegs, and getting up lifts the hindquarters first. Breathing slows as it sleeps.
 

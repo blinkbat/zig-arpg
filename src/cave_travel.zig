@@ -10,6 +10,8 @@ const world = @import("world.zig");
 const map_files = @import("map_files.zig");
 const sim = @import("game.zig");
 const driver = @import("driver.zig");
+const game_minecart = @import("game_minecart.zig");
+const game_rest = @import("game_rest.zig");
 const lighting = @import("lighting.zig");
 const wardrobe = @import("wardrobe.zig");
 const hud = @import("hud.zig");
@@ -21,6 +23,7 @@ const Slots = @import("saved_slots.zig").Slots;
 const cave_model = @import("cave.zig");
 const progression = @import("progression.zig");
 const interaction = @import("interaction.zig");
+const rest_model = @import("rest.zig");
 
 const V = rl.Vector3;
 const v = V.init;
@@ -57,6 +60,15 @@ const Parked = struct {
     cuts: wardrobe.Cuts,
     start: V,
     progress: arena.LayoutProgress,
+    foes_return: bool = false,
+
+    fn renew(state: *Parked) void {
+        state.progress.broken.clear();
+        state.progress.kegs.clear();
+        state.game.holdForScript();
+        state.game.releaseFoes();
+        state.foes_return = true;
+    }
 
     fn destroy(state: *Parked) void {
         state.game.deinit();
@@ -323,7 +335,7 @@ pub const Travel = struct {
     }
 
     pub fn begin(t: *Travel, g: *const sim.Game) void {
-        if (g.cave_request == null and !g.readyToRise()) return;
+        if (g.cave_request == null and !g.echoing and !g.readyToRise()) return;
         t.message_left = 0;
         t.curtain = .{ .phase = .closing };
     }
@@ -337,25 +349,20 @@ pub const Travel = struct {
         const was_renewed = if (g.resting) |rest| rest.renewed else false;
         d.run(g, phase, dt, if (accepting_input) input else .{}, advance_clock and accepting_input, t.map(root), area);
         const renewed = !was_renewed and g.resting != null and g.resting.?.renewed;
-        if (renewed) t.restoreProps();
+        if (renewed) t.renewParked();
         t.afterFrame(g);
         return if (renewed) .renewed else .none;
     }
 
-    fn restoreProps(t: *Travel) void {
+    fn renewParked(t: *Travel) void {
         if (t.route_cache) |*cache| {
             if (cache.owner.progress.broken.len != 0 or cache.owner.progress.kegs.len != 0) {
                 cache.routes.deinit();
                 t.route_cache = null;
             }
         }
-        if (t.root_game) |saved| restoreParkedProps(saved);
-        for (t.visits.items) |visit| if (visit.parked) |saved| restoreParkedProps(saved);
-    }
-
-    fn restoreParkedProps(saved: *Parked) void {
-        saved.progress.broken.clear();
-        saved.progress.kegs.clear();
+        if (t.root_game) |saved| saved.renew();
+        for (t.visits.items) |visit| if (visit.parked) |saved| saved.renew();
     }
 
     pub fn runSeated(t: *Travel, d: *driver.Driver, g: *sim.Game, phase: f32, dt: f32, root: *const world.World, area: *arena.Arena) void {
@@ -377,6 +384,11 @@ pub const Travel = struct {
             t.cross(g, g.caves.constSlice()[index].at, phase, root, root_name, store, renderer, area) catch |err| {
                 t.reportFailure("cave travel", err, fade_seconds);
             };
+        } else if (g.echoing) {
+            g.echoing = false;
+            t.echo(g, phase, root, renderer, area) catch |err| {
+                t.reportFailure("crystal echo", err, fade_seconds);
+            };
         } else t.rise(g, phase, root, renderer, area);
         return true;
     }
@@ -387,7 +399,7 @@ pub const Travel = struct {
     }
 
     pub fn rise(t: *Travel, g: *sim.Game, phase: f32, root: *const world.World, renderer: ?*lighting.Renderer, area: *arena.Arena) void {
-        t.restoreProps();
+        t.renewParked();
         if (renderer) |r| r.tracks.reset();
         if (t.last_crystal) |crystal| {
             if (crystal.visit != t.current) {
@@ -401,6 +413,21 @@ pub const Travel = struct {
             }
         }
         driver.rise(g, phase, area);
+    }
+
+    fn echo(t: *Travel, g: *sim.Game, phase: f32, root: *const world.World, renderer: ?*lighting.Renderer, area: *arena.Arena) !void {
+        const crystal = t.last_crystal orelse return error.NoCrystal;
+        if (crystal.visit != t.current) {
+            _ = try t.swapMap(g, crystal.visit, root, .crystal, renderer, area);
+            t.current = crystal.visit;
+            showReturns(g, t.returnsOf(t.current));
+        } else game_minecart.abandon(g);
+        if (renderer) |r| r.tracks.hero = .{};
+        const spot = (if (g.respawn) |saved| saved.clear(area) else null) orelse rest_model.Respawn.start(area);
+        @import("game_hero.zig").spend(&g.traveler, .crystal_echo, 1);
+        arrive(g, spot.pos, spot.face, area);
+        driver.prime(g, phase, area);
+        driver.startScript(g, t.map(root), area);
     }
 
     fn find(t: *const Travel, name_: []const u8) ?*Visit {
@@ -525,6 +552,7 @@ pub const Travel = struct {
         const state = try allocator.create(Parked);
         errdefer allocator.destroy(state);
         const next_state = next_slot.*;
+        const foes_return = if (next_state) |saved| saved.foes_return else false;
         const next_map = mapOf(next, root);
         const checkpoint = if (next_state == null and next != null) t.pending_maps.find(next.?.name.constSlice()) else null;
         const restored = if (checkpoint) |saved| try saved.layoutProgress(next_map) else null;
@@ -560,10 +588,11 @@ pub const Travel = struct {
             t.pending_maps.forget(saved);
         } else g.reset(area);
         g.takeTraveler(&state.game);
+        game_minecart.abandon(&state.game);
         state.game.traveler.bud = null;
         state.game.fading_bud = null;
         g.map_name = if (next) |visit| visit.name else null;
-        g.seatBud(area);
+        if (foes_return) game_rest.returnFoes(g, area) else g.seatBud(area);
         hud_play.resetTransitions();
         return landing;
     }
@@ -895,6 +924,79 @@ test "rocks cracked and broken in a fight stay that way on a parked map" {
     try std.testing.expect(rocks[0].broken() and rocks[0].presence == 0);
     try std.testing.expect(rocks[1].cracks == 1 and rocks[1].stands() and rocks[1].presence == 1);
     try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
+}
+
+test "resting or dying returns foes on a parked map and leaves its boulders alone" {
+    const away_map = map_bundle.fixtureName("parked_foes");
+    const collapse = map_names.boundedName("collapse");
+    const Reset = enum { none, rest, death };
+    for (std.enums.values(Reset)) |reset| {
+        var root = try map_bundle.loadBundled(map_bundle.cave_fixture);
+        defer root.deinit();
+        _ = try root.add(.{ .kind = .crystal, .x = 0, .z = 4 });
+        root.get(try doorOf(&root, .vine_cave)).?.destination = map_names.boundedName(away_map);
+        var away = world.World{ .floor_w = 25, .floor_d = 18, .climate = .cave, .start = .{ .x = 0, .z = -3.75 } };
+        defer away.deinit();
+        arena.terrain.paint(&away, -4, 4, -8, -5, 1);
+        _ = try away.add(.{ .kind = .cave_exit, .x = 0, .z = -4.75, .yaw = 180 });
+        _ = try away.add(.{ .kind = .pib, .x = 8, .z = 5 });
+        const trigger = try away.add(.{ .kind = .location, .x = -8, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = collapse });
+        _ = try away.add(.{ .kind = .boulder, .x = -8, .z = 5, .location_name = collapse });
+        _ = try away.add(.{ .kind = .boulder, .x = 3, .z = 6, .brittle = 1 });
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const store = world_store.Store{ .root = tmp.dir };
+        try store.save(&away, away_map);
+        const area = try arena.Arena.playable(&root, null);
+        defer area.destroy();
+        var phase: f32 = 0;
+        var g = driver.freshGame(phase, area);
+        defer g.deinit();
+        g.traveler.tips.skipPausing();
+        var travel = Travel{};
+        defer travel.deinit();
+        const entrance = try fixtureSite(&g, &root, .vine_cave);
+        try travel.cross(&g, entrance, phase, &root, map_bundle.cave_fixture, store, null, area);
+
+        const post = g.foes[0].pos;
+        g.foes[0].hp = 0;
+        g.foes[0].pos = v(-3, post.y, 3);
+        g.items.add(.{ .pos = post, .born = g.time, .dropped = true });
+        try std.testing.expect(area.startBoulders(trigger));
+        for (area.dropBoulders(), 0..) |*boulder, i| if (boulder.trigger_id != trigger) {
+            try std.testing.expectEqual(.broke, area.crackBoulder(i));
+        };
+        _ = area.advanceBoulders(null, arena.DropBoulder.fall_time);
+        const boulders = area.layoutProgress().boulders;
+        try std.testing.expectEqual(@as(usize, 2), boulders.len);
+
+        const leave = try fixtureSite(&g, travel.map(&root), .cave_exit);
+        try travel.cross(&g, leave, phase, &root, map_bundle.cave_fixture, store, null, area);
+        switch (reset) {
+            .none => {},
+            .rest => {
+                g.pos = v(0, 0, 4 + @import("crystal.zig").seat_gap);
+                var d = driver.Driver{};
+                _ = travel.run(&d, &g, &phase, driver.frame_dt, .{ .interact = true }, false, &root, area);
+                g.resting.?.age = rest_model.renew_time;
+                try std.testing.expectEqual(.renewed, travel.run(&d, &g, &phase, driver.frame_dt, .{}, false, &root, area));
+                g.resting = null;
+            },
+            .death => travel.rise(&g, phase, &root, null, area),
+        }
+
+        const returned = reset != .none;
+        const parked = travel.visits.items[0].parked.?;
+        try std.testing.expectEqual(returned, parked.game.foes.len == 0);
+        try std.testing.expectEqual(returned, parked.game.foe_trails.len == 0);
+        if (returned) parked.renew();
+        try travel.cross(&g, entrance, phase, &root, map_bundle.cave_fixture, store, null, area);
+        try std.testing.expectEqual(g.foes.len, g.foe_trails.len);
+        try std.testing.expectEqual(returned, g.foes[0].hp > 0);
+        try std.testing.expectEqual(returned, std.meta.eql(post, g.foes[0].pos));
+        try std.testing.expectEqual(@as(usize, @intFromBool(!returned)), g.items.len);
+        try std.testing.expectEqualDeep(boulders.constSlice(), area.layoutProgress().boulders.constSlice());
+    }
 }
 
 test "a debug warp cancels an unfinished fog crossing" {

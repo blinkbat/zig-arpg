@@ -21,6 +21,7 @@ pub const snap_hit_progress: f32 = 0.34;
 pub const charge_launch_progress: f32 = 0.45;
 const rear_peak: f32 = 0.52;
 pub const spacing: f32 = 0.39;
+pub const cadence: f32 = 6.7;
 pub const joint_count = 9;
 pub const middle = joint_count / 2;
 pub const Body = [joint_count]V;
@@ -74,6 +75,10 @@ pub const End = enum {
 
     pub fn index(end: End, distance: usize) usize {
         return if (end == .front) distance else joint_count - 1 - distance;
+    }
+
+    pub fn strideOver(end: End, travel: f32) f32 {
+        return (if (end == .front) travel else -travel) * cadence;
     }
 
     pub fn frame(end: End, body: *const Body) Head {
@@ -233,6 +238,7 @@ pub const Pose = struct {
     recoil: @import("foe.zig").Recoil = .{},
     slack: f32 = 0,
     stride: f32 = 0,
+    leg_stride: [2]f32 = .{ 0, 0 },
     pace: f32 = 0,
     snap: paper.Strike = .idle,
     charging: bool = false,
@@ -244,6 +250,10 @@ pub const Pose = struct {
     split: bool = false,
     // Emergence (0 to 1) unfolds both raised heads from the buried middle.
     emerge: ?f32 = null,
+
+    fn legPhase(p: Pose, i: usize) f32 {
+        return p.leg_stride[@intFromBool(i > middle)] - calc.number(i) * 1.34;
+    }
 
     fn joints(p: Pose) Body {
         var body = p.body orelse restingBody(p.pos, p.face);
@@ -506,7 +516,7 @@ pub fn dress(pose: Pose, look: paper.FoeLook, mesh: *paper.Mesh) void {
         map.roll = if (i <= middle) pose.roll(.front, 1) else pose.roll(.back, -1);
         map.lay = width;
         const p = Figure{ .map = map, .mesh = mesh, .flash = look.flash, .fitting = pose.fitting };
-        const phase = pose.stride - n * 1.34;
+        const phase = pose.legPhase(i);
         const brace = pose.braceWave(i);
         const lift = 0.035 * pace * @sin(phase) - 0.09 * joints - 0.07 * scrunch + 0.13 * brace;
         plate(p.painted(.centipede_shell), lift, width, 0.295, 0.36, paper.tintHex(shell, 0.91 + 0.07 * @cos(n * 2.6)));
@@ -519,12 +529,14 @@ pub fn dress(pose: Pose, look: paper.FoeLook, mesh: *paper.Mesh) void {
             const cycle = phase + (if (side < 0) @as(f32, std.math.pi) else 0);
             const dig = Dig.stroke(pose.dig_time, n, side);
             const walk = pace * (1 - dig.strength);
-            const step = @cos(cycle) * 0.20 * walk;
+            const step = @import("creature_figure.zig").step(cycle, std.math.tau / cadence);
+            const ahead = step.ahead * walk;
+            const reach = step.lift * walk;
             const rake = if (dig.strength > 0) dig.rake(side, pose.sink) else v(0, 0, 0);
             const hip = v(side * (width - 0.06), 0.20 + lift, 0.035);
-            const knee = v(side * (width + 0.20 - 0.24 * tuck + 0.15 * brace), 0.23 - 0.19 * tuck + 0.20 * brace, -0.06 + step * 0.65).add(rake.scale(0.58));
+            const knee = v(side * (width + 0.20 - 0.24 * tuck + 0.15 * brace + 0.045 * reach), 0.23 - 0.19 * tuck + 0.20 * brace + 0.072 * reach, -0.06 + ahead * 0.65).add(rake.scale(0.58));
             const foot_drop = 0.65 * pose.scrunchLift(n / (joint_count - 1));
-            const toe = v(side * (width + 0.34 - 0.46 * tuck), 0.015 - foot_drop + @max(0, @sin(cycle)) * 0.13 * walk, -0.19 + step + joints * fall_side * side * 0.14).add(rake);
+            const toe = v(side * (width + 0.34 - 0.46 * tuck + 0.078 * reach), 0.015 - foot_drop + 0.13 * reach, -0.19 + ahead + joints * fall_side * side * 0.14).add(rake);
             leg.rod(hip, knee, 0.049, 0.034, legs);
             leg.rod(knee, toe, 0.038, 0.012, paper.tintHex(legs, 0.78));
         }
@@ -532,6 +544,30 @@ pub fn dress(pose: Pose, look: paper.FoeLook, mesh: *paper.Mesh) void {
     for ([_]End{ .front, .back }) |end| {
         const p = Figure{ .map = pose.headFrame(&body, end), .mesh = mesh, .flash = look.flash, .fitting = pose.fitting };
         appendHead(p, pose, end, look.tell);
+    }
+}
+
+test "centipede feet stay planted across a change of lead" {
+    const area = try @import("game_fixture.zig").arenaWith(&.{});
+    defer area.destroy();
+    var foe = @import("foe.zig").Foe.spawn(.twinned_centipede, calc.zero);
+    foe.initMotion(area);
+    const c = &foe.centipede_motion.?;
+    c.enter(.surface);
+    for (&c.body, 0..) |*q, i| q.* = v(0, 0, (middle - calc.number(i)) * spacing);
+    const joint = 2;
+    c.leg_stride = @splat(1.34 * joint + 0.5);
+    var initial: ?f32 = null;
+    for (0..20) |i| {
+        if (i == 10) c.reverse(&foe);
+        const head = c.lead.frame(&c.body);
+        try std.testing.expect(c.move(head.pos.add(head.face.scale(0.025)), area));
+        const phase = foe.centipedePose().legPhase(joint);
+        const step = @import("creature_figure.zig").step(phase, std.math.tau / cadence);
+        const toe = c.body[joint].z + step.ahead;
+        try std.testing.expectEqual(@as(f32, 0), step.lift);
+        try std.testing.expectApproxEqAbs(initial orelse toe, toe, 0.0001);
+        initial = toe;
     }
 }
 
@@ -664,7 +700,7 @@ test "twinned centipede erupts folded with both heads up, then unfolds flat" {
 
 test "both severed centipede heads twitch in turn and close before the roll" {
     const Study = @import("mesh_study.zig").Study("severed", 352);
-    var frames = try Study.open("WANDERER_FINISH_FRAMES", calc.zero);
+    var frames = try Study.open("REVERIE_FINISH_FRAMES", calc.zero);
     defer if (frames) |*s| s.deinit();
     var mesh = paper.Mesh{};
     defer mesh.deinit();

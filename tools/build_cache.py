@@ -1,4 +1,4 @@
-"""Report or prune old Windows binaries in Wanderer's local Zig cache."""
+"""Report or prune old Windows binaries in Reverie's local Zig cache."""
 
 import argparse
 import os
@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RETENTION = 48 * 60 * 60
 OUTPUTS = tuple(
     {name + suffix for suffix in (".exe", ".exe.obj", ".pdb")}
-    for name in ("wanderer", "test")
+    for name in ("reverie", "wanderer", "test")
 )
 ROOT_SOURCE = re.compile(rb" src[/\\]main\.zig\r?$", re.MULTILINE)
 

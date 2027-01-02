@@ -157,10 +157,7 @@ fn shoot(renderer: *render.Renderer, looks: wardrobe.Looks, area: *arena.Arena, 
     const elevation: f32 = if (practice) 0.59 else if (take.item == .bow) 0.455 else 0.39;
     const side = scene.lookFrom(center.add(calc.heading(reverse_angle, elevation).scale(15)), center, 4.25);
     for (0..48) |_| g.update(.{ .aim = facing }, area);
-    const melee = switch (take.item) {
-        .spear, .sword, .mace, .poleaxe => true,
-        else => false,
-    };
+    const melee = take.item.isMelee();
     if (view == .play and (melee or ranged)) {
         const range: f32 = if (melee) 1.95 else if (take.item == .hookshot) 6.6 else 8.3;
         g.foes[0] = .spawn(.pib, g.pos.add(facing.scale(range)));

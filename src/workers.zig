@@ -43,7 +43,7 @@ pub fn split(count: usize, band: usize, context: anytype, comptime job: fn (@Typ
     workers.waitAndWork(&group);
 }
 
-// Runs a job over bands of indices while the main thread goes on. Its context must outlive finish.
+// Its context must outlive finish.
 pub const Aside = struct {
     group: std.Thread.WaitGroup = .{},
 

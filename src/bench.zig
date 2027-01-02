@@ -35,6 +35,7 @@ const fixtureSpot = shot_scene.fixtureSpot;
 const grove_spot = shot_scene.grove_spot;
 // A fixed, fully ramped downpour, so a showery map's rain costs the same every run.
 const full_shower = @import("weather.zig").Weather{ .phase = .moderate, .age = 10, .duration = 100, .seed = shot_scene.weather_seed };
+const full_fog = @import("weather.zig").Weather{ .phase = .fog, .age = 10, .duration = 100, .seed = shot_scene.weather_seed, .amount = @import("weather_plan.zig").Strength.light.amount() };
 
 extern var glad_glFinish: *const fn () callconv(@import("render_target.zig").gl_callconv) void;
 
@@ -149,7 +150,11 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
 fn benchmarkGame(start: V, area: *arena.Arena) sim.Game {
     var g = sim.Game.with(.{ .pos = start }, area);
     g.traveler.tips.skipPausing();
-    g.weather = if (area.hasShowers()) full_shower else .clearSkies(shot_scene.weather_seed);
+    g.weather = switch (area.climate()) {
+        .showers => full_shower,
+        .light_fog => full_fog,
+        .clear, .cave => .clearSkies(shot_scene.weather_seed),
+    };
     return g;
 }
 

@@ -27,6 +27,9 @@ pub const inspector: f32 = 270;
 pub const rail_x: f32 = 16;
 pub const rail_w = rail - 2 * rail_x - 1;
 pub const inspector_w = inspector - 2 * rail_x - 1;
+pub const bar_height: f32 = 36;
+pub const inspector_tabs_y = bar_height + 6;
+pub const inspector_body_y = inspector_tabs_y + tab_height + 7;
 
 pub fn inspectorX(v: hud.View) f32 {
     return v.w - inspector + rail_x;
@@ -42,7 +45,8 @@ pub fn railRow(y: f32, h: f32) rl.Rectangle {
 
 pub fn viewport(v: hud.View, panel_scale: f32) rl.Rectangle {
     const left = rail * panel_scale;
-    return rl.Rectangle.init(left, 0, v.w - inspector * panel_scale - left, v.h);
+    const top = bar_height * panel_scale;
+    return rl.Rectangle.init(left, top, v.w - inspector * panel_scale - left, v.h - top);
 }
 
 pub const status_height: f32 = 26;
@@ -61,7 +65,7 @@ pub fn commandBar(v: hud.View) rl.Rectangle {
 
 pub fn inViewport(v: hud.View, p: rl.Vector2) bool {
     const bounds = viewport(v, 1);
-    return p.x > bounds.x and p.x < bounds.x + bounds.width and p.y < commandBar(v).y;
+    return p.x > bounds.x and p.x < bounds.x + bounds.width and p.y >= bounds.y and p.y < commandBar(v).y;
 }
 
 pub const tab_gap: f32 = 2;
@@ -131,6 +135,7 @@ pub const chosen = col(240, 206, 120, 255);
 pub const muted = col(190, 204, 199, 255);
 pub const warn = col(255, 157, 130, 255);
 pub const water_blue = col(120, 190, 240, 255);
+pub const lilac = col(212, 184, 242, 255);
 pub const ghost_white = col(255, 255, 255, 220);
 pub const refused = col(230, 60, 50, 255);
 pub const hover_ring = col(220, 220, 220, 160);

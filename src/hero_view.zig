@@ -18,6 +18,7 @@ const FoeFamily = @import("foe_kind.zig").Family;
 const gen = @import("generation.zig");
 const wardrobe = @import("wardrobe.zig");
 const placement = @import("placement.zig");
+const percent = placement.percent;
 const grove = @import("grove.zig");
 const arena = @import("arena.zig");
 const art = @import("art.zig");
@@ -33,6 +34,7 @@ const V = rl.Vector3.init;
 const crystal_model = @import("crystal.zig");
 const crystalline_bud = @import("crystalline_bud.zig");
 const cave_model = @import("cave.zig");
+const minecart_art = @import("minecart_art.zig");
 
 pub const Framing = struct { target_y: f32, height: f32, width: f32, pitch: f32 = 0.12 };
 
@@ -103,10 +105,6 @@ const Sitting = struct {
     fn radians(degrees: i16) f32 {
         return std.math.degreesToRadians(@as(f32, @floatFromInt(degrees)));
     }
-
-    fn percent(value: i16) f32 {
-        return 0.01 * @as(f32, @floatFromInt(value));
-    }
 };
 
 pub fn framing(model: wardrobe.Model) Framing {
@@ -142,6 +140,9 @@ pub fn framing(model: wardrobe.Model) Framing {
         .dragonfly => .{ .target_y = 0.06, .height = 0.62, .width = 0.93, .pitch = 0.55 },
         .rat => .{ .target_y = 0.09, .height = 0.45, .width = 0.85, .pitch = 0.32 },
         .fish => .{ .target_y = 0, .height = 0.7, .width = 0.9, .pitch = 0.7 },
+        .jellyfish => .{ .target_y = -0.13, .height = 1.0, .width = 1.1, .pitch = 0.35 },
+        .squirrel => .{ .target_y = 0.19, .height = 0.62, .width = 0.85, .pitch = 0.28 },
+        .crab => .{ .target_y = 0.08, .height = 0.5, .width = 0.85, .pitch = 0.5 },
         .fireflies => .{ .target_y = 0.55, .height = 1.65, .width = 2.5 },
         .bloat => .{ .target_y = 1.26, .height = 2.1, .width = 2.3 },
         .sporeling => .{ .target_y = 0.54, .height = 1.52, .width = 1.7 },
@@ -158,6 +159,13 @@ pub fn framing(model: wardrobe.Model) Framing {
         .bush => .{ .target_y = 0.55, .height = 1.9, .width = 2.6 },
         .snag, .fungal_snag => .{ .target_y = 1.8, .height = 4.8, .width = 5.8 },
         .rope_bridge, .wood_bridge => .{ .target_y = 0.24, .height = 3.2, .width = 5.4, .pitch = 0.6 },
+        .drawbridge => .{ .target_y = 0.5, .height = 3.4, .width = 5.8, .pitch = 0.5 },
+        .minecart => .{ .target_y = 0.62, .height = 2.5, .width = 3, .pitch = 0.42 },
+        .track_switch => .{ .target_y = 0.85, .height = 2.5, .width = 2.6, .pitch = 0.3 },
+        .track_barrier => .{ .target_y = 0.55, .height = 2, .width = 2.9, .pitch = 0.32 },
+        .rockfall => .{ .target_y = 0.45, .height = 2.1, .width = 2.9, .pitch = 0.42 },
+        .mine_track => .{ .target_y = 0.25, .height = 3.9, .width = 5.8, .pitch = 0.6 },
+        .mine_cavern => .{ .target_y = 1.1, .height = 6.4, .width = 6.4, .pitch = 0.4 },
         .trunk_bridge, .snag_bridge => .{ .target_y = -0.14, .height = 1.9, .width = 4.6, .pitch = 0.56 },
         .grass => .{ .target_y = 0.23, .height = 1.0, .width = 1.9, .pitch = 0.32 },
         .arch => .{ .target_y = 1.5, .height = 4.4, .width = 4.8, .pitch = 0.27 },
@@ -619,6 +627,14 @@ pub const Viewer = struct {
                     try viewer.figure.upload();
                     viewer.drawFigure(m, false);
                 },
+                .jellyfish => {
+                    viewer.figure_model = null;
+                    @import("jellyfish.zig").Pose.preview(preview_origin, time).append(viewer.figure.start());
+                    try viewer.figure.upload();
+                    viewer.drawFigure(m, false);
+                },
+                .squirrel => try viewer.drawStill(m, model, @import("squirrel.zig").Pose{ .pos = preview_origin, .yaw = 0.8, .sit = 1 }, @import("squirrel.zig").Pose.append),
+                .crab => try viewer.drawStill(m, model, @import("crab.zig").Pose{ .pos = preview_origin, .yaw = 0.5 }, @import("crab.zig").Pose.append),
                 .dragonfly => {
                     viewer.figure_model = null;
                     const Pose = @import("dragonfly.zig").Pose;
@@ -631,8 +647,8 @@ pub const Viewer = struct {
                     try viewer.drawStill(m, model, Pose{ .pos = preview_origin, .yaw = 0.8 }, Pose.append);
                 },
                 .fish => try viewer.drawStill(m, model, preview_origin, @import("fish.zig").appendPreview),
-                .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge => {
-                    const built = model == .rope_bridge or model == .wood_bridge;
+                .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .drawbridge => {
+                    const built = model != .trunk_bridge and model != .snag_bridge;
                     const run: f32 = if (built) 4.2 else 3.6;
                     const turn = arena.masonry.Turn.of(67);
                     const half = turn.apply(0, run / 2);
@@ -642,8 +658,12 @@ pub const Viewer = struct {
                         .turn = turn,
                         .run = run,
                         .half_width = if (built) 0.78 else 0.4,
-                        .planks = if (built) .{ .rope = model == .rope_bridge, .wear = 0.45, .sag = if (model == .rope_bridge) 0.15 else 0 } else null,
-                        .snag = model == .snag_bridge,
+                        .form = switch (model) {
+                            .trunk_bridge => .trunk,
+                            .snag_bridge => .snag,
+                            .drawbridge => .{ .draw = .{} },
+                            else => .{ .planks = .{ .rope = model == .rope_bridge, .wear = 0.45, .sag = if (model == .rope_bridge) 0.15 else 0 } },
+                        },
                         .sample = wardrobe.neutral_sample,
                         .fitting = .{},
                     };
@@ -657,7 +677,9 @@ pub const Viewer = struct {
                 }, cave_model.preview),
                 .floor => ground_art.previewFloor(part),
                 inline else => |kind| {
-                    if (comptime kind == .great_twinned_toad) {
+                    if (comptime @hasDecl(minecart_art.preview, @tagName(kind))) {
+                        try viewer.drawStill(m, model, preview_origin, @field(minecart_art.preview, @tagName(kind)));
+                    } else if (comptime kind == .great_twinned_toad) {
                         viewer.plant.?.draw(m.cloth, inspecting);
                     } else if (comptime kind.foeKind()) |foe| {
                         const family = comptime FoeFamily.of(foe);

@@ -82,7 +82,6 @@ fn Layer(comptime tile: f32) type {
 
 const Found = std.BoundedArray(u16, 128);
 
-// Files every foe by position while a tick advances them.
 // Bodies with jointed parts or their own scale reach past the shared spacing limit, so they keep a coarser layer.
 const Crowd = struct {
     open: bool = false,
@@ -101,7 +100,7 @@ const Crowd = struct {
         };
     }
 
-    // Everyone filed near enough, in slot order, or null when there are too many to list.
+    // In slot order. Null when there are too many to list.
     fn beside(c: *Crowd, q: Question) ?[]const u16 {
         if (c.asked) |asked| if (std.meta.eql(asked, q)) return c.answer.constSlice();
         c.asked = null;
@@ -116,7 +115,7 @@ const Crowd = struct {
 
 var crowd = Crowd{};
 
-pub fn begin(slots: []const Foe) void {
+pub fn begin(slots: []const Foe) usize {
     if (crowd.slots.ptr != slots.ptr or crowd.slots.len != slots.len) {
         crowd.fixed.clear(slots.len);
         crowd.wide.clear(slots.len);
@@ -125,38 +124,56 @@ pub fn begin(slots: []const Foe) void {
     crowd.asked = null;
     crowd.widest = 0;
     crowd.open = true;
+    var live_end: usize = 0;
     for (slots, 0..) |*f, i| if (f.hp != 0) {
-        file(f, i);
+        live_end = i + 1;
+        Body.of(f).file(i);
     } else {
         crowd.fixed.drop(i);
         crowd.wide.drop(i);
     };
+    return live_end;
 }
 
 pub fn end() void {
     crowd.open = false;
 }
 
-pub fn file(f: *const Foe, i: usize) void {
-    if (!crowd.open) return;
-    if (spreads(f)) {
-        crowd.fixed.drop(i);
-        crowd.wide.file(i, f.pos);
-        crowd.widest = @max(crowd.widest, f.contactReach());
-    } else {
-        crowd.wide.drop(i);
-        crowd.fixed.file(i, f.pos);
-    }
-}
+pub const Body = struct {
+    foe: *const Foe,
+    reach: ?f32,
 
-pub fn rouse(slots: []Foe, i: usize) void {
-    if (!crowd.open) return;
-    const f = &slots[i];
-    var near = Neighbors.of(f, f.pos, foe_ai.fixedSpacingLimit(f.girth(), f.tune().berth), slots.len);
-    while (near.next()) |j| {
-        if (j > i and slots[j].rest.epoch != 0 and !apart(f, &slots[j])) slots[j].rest = .{};
+    pub fn of(f: *const Foe) Body {
+        return .{ .foe = f, .reach = if (crowd.open and spreads(f)) f.contactReach() else null };
     }
-}
+
+    pub fn file(body: Body, i: usize) void {
+        if (!crowd.open) return;
+        if (body.reach) |reach| {
+            crowd.fixed.drop(i);
+            crowd.wide.file(i, body.foe.pos);
+            crowd.widest = @max(crowd.widest, reach);
+        } else {
+            crowd.wide.drop(i);
+            crowd.fixed.file(i, body.foe.pos);
+        }
+    }
+
+    pub fn neighbors(body: Body, at: V, limit: f32, slots_end: usize) Neighbors {
+        var near = Neighbors{ .of_foe = body.foe, .end = slots_end, .limit = limit, .reach = body.reach orelse 0, .center = at };
+        near.collect(0);
+        return near;
+    }
+
+    pub fn rouse(body: Body, slots: []Foe, i: usize) void {
+        if (!crowd.open) return;
+        const f = body.foe;
+        var near = body.neighbors(f.pos, foe_ai.fixedSpacingLimit(f.girth(), f.tune().berth), slots.len);
+        while (near.next()) |j| {
+            if (j > i and slots[j].rest.epoch != 0 and !apart(f, &slots[j])) slots[j].rest = .{};
+        }
+    }
+};
 
 fn spreads(f: *const Foe) bool {
     return f.jointed() or f.girthScale() != null;
@@ -172,12 +189,6 @@ pub const Neighbors = struct {
     next_found: usize = 0,
     // Set when every slot has to be visited.
     next_slot: ?usize = null,
-
-    pub fn of(f: *const Foe, at: V, limit: f32, slots_end: usize) Neighbors {
-        var near = Neighbors{ .of_foe = f, .end = slots_end, .limit = limit, .reach = if (crowd.open and spreads(f)) f.contactReach() else 0, .center = at };
-        near.collect(0);
-        return near;
-    }
 
     fn collect(near: *Neighbors, from: usize) void {
         near.found.len = 0;
@@ -221,16 +232,17 @@ test "neighbors from the crowd cover everyone within spacing, in slot order, as 
     const slots = try std.testing.allocator.alloc(Foe, 600);
     defer std.testing.allocator.free(slots);
     for (slots, 0..) |*f, i| f.* = .spawn(kinds[i % kinds.len], V.init(r.float(f32) * 160 - 80, 0, r.float(f32) * 160 - 80));
-    begin(slots);
+    try std.testing.expectEqual(slots.len, begin(slots));
     defer end();
     var near_pairs: usize = 0;
     for (0..4000) |_| {
         const i = r.uintLessThan(usize, slots.len);
         const f = &slots[i];
         f.pos = V.init(r.float(f32) * 160 - 80, 0, r.float(f32) * 160 - 80);
-        file(f, i);
+        const body = Body.of(f);
+        body.file(i);
         const limit = foe_ai.fixedSpacingLimit(f.girth(), f.tune().berth);
-        var near = Neighbors.of(f, f.pos, limit, i);
+        var near = body.neighbors(f.pos, limit, i);
         var expected: usize = 0;
         while (near.next()) |j| {
             try std.testing.expect(j >= expected and j < i);
@@ -241,6 +253,10 @@ test "neighbors from the crowd cover everyone within spacing, in slot order, as 
         for (slots[expected..i]) |*missed| try std.testing.expect(apart(f, missed));
     }
     try std.testing.expect(near_pairs > 1000);
+    for (slots) |*f| f.hp = 0;
+    try std.testing.expectEqual(0, begin(slots));
+    slots[137].hp = 1;
+    try std.testing.expectEqual(Foe.liveEnd(slots), begin(slots));
 }
 
 pub fn apart(f: *const Foe, other: *const Foe) bool {

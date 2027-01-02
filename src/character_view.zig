@@ -9,6 +9,7 @@ const rl = @import("raylib");
 const game = @import("game.zig");
 const game_attack = @import("game_attack.zig");
 const calc = @import("calc.zig");
+const sounds = @import("sound_bank.zig");
 const text_format = @import("text_format.zig");
 const controls = @import("controls.zig");
 const board_art = @import("passive_board.zig");
@@ -25,6 +26,7 @@ pub const Page = enum {
     stats,
     equipment,
     items,
+    bestiary,
     tome_tree,
     crystal,
     passives,
@@ -39,7 +41,7 @@ pub const Page = enum {
         return page == .tome_tree or page == .passives;
     }
 };
-const tome_tabs = [_]Page{ .stats, .equipment, .items, .tome_tree };
+const tome_tabs = [_]Page{ .stats, .equipment, .items, .bestiary, .tome_tree };
 const CrystalRow = enum {
     passives,
     spells,
@@ -74,6 +76,7 @@ const MemoryRow = struct {
 const crystal_rows = std.enums.values(CrystalRow);
 const Gear = @import("equipment_view.zig");
 const Items = @import("items_view.zig");
+const BestiaryPage = @import("bestiary_view.zig");
 const item_grid = @import("item_grid.zig");
 const bindings = controls.bindings;
 const node_ids = rules.node_ids;
@@ -89,6 +92,10 @@ const crystal_margin: f32 = 48;
 const button_width: f32 = 135;
 const button_height: f32 = 39;
 const tab_gap: f32 = 8;
+const compact_width: f32 = 860;
+const tome_title_room: f32 = 112;
+const tab_pitch = (compact_width - 2 * column_inset - tome_title_room + tab_gap) / calc.number(tome_tabs.len);
+const tab_width = tab_pitch - tab_gap;
 const side_width = item_grid.details_width;
 const action_height: f32 = 44;
 
@@ -97,6 +104,7 @@ fn pageName(page: Page) [:0]const u8 {
         .stats => "Stats",
         .equipment => "Equipment",
         .items => "Items",
+        .bestiary => "Bestiary",
         .crystal => "Crystal",
         .passives, .tome_tree => "Passives",
         .spells => "Spells",
@@ -113,11 +121,11 @@ const Panel = struct {
     fn init(view: hud.View, page: Page) Panel {
         const small = page == .crystal or page == .flasks;
         const compact_tome = page.isTome() and !page.isTree();
-        const width: f32 = if (small) 500 else if (compact_tome) 860 else 950;
+        const width: f32 = if (small) 500 else if (compact_tome) compact_width else 950;
         const height: f32 = switch (page) {
             .crystal => 505,
             .flasks, .spells => 420,
-            .stats, .items => 570,
+            .stats, .items, .bestiary => 570,
             .equipment => 620,
             .tome_tree, .passives => 668,
         };
@@ -172,7 +180,7 @@ const Panel = struct {
     }
 
     fn tab(p: Panel, i: usize) rl.Rectangle {
-        return .init(p.edge() - button_width - (button_width + tab_gap) * @as(f32, @floatFromInt(tome_tabs.len - 1 - i)), p.y + 30, button_width, button_height);
+        return .init(p.edge() + tab_gap - tab_pitch * calc.number(tome_tabs.len - i), p.y + 30, tab_width, button_height);
     }
 
     fn row(p: Panel, i: usize) rl.Rectangle {
@@ -249,7 +257,10 @@ const Purchase = struct {
         buying.opacity = hud.fadeToward(buying.opacity, !buying.closing, fade);
         if (buying.closing) return false;
         var chosen = input.confirm;
-        if (input.left or input.right or input.up or input.down) buying.choice = calc.cycle(Choice, buying.choice, true);
+        if (input.left or input.right or input.up or input.down) {
+            buying.choice = calc.cycle(Choice, buying.choice, true);
+            if (!chosen) sounds.emit(.menu_move);
+        }
         for (choices) |choice| if (input.clicked(mouse, Purchase.choiceBounds(p, choice))) {
             buying.choice = choice;
             chosen = true;
@@ -259,7 +270,10 @@ const Purchase = struct {
             chosen = true;
         }
         buying.closing = chosen;
-        return chosen and buying.choice == .allocate and g.allocatePassive(buying.id);
+        if (!chosen) return false;
+        if (buying.choice == .allocate and g.allocatePassive(buying.id)) return true;
+        sounds.emit(if (buying.choice == .allocate) .menu_denied else .menu_cancel);
+        return false;
     }
 
     fn draw(buying: Purchase, font: rl.Font, p: Panel, pad: bool, alpha: f32) void {
@@ -313,6 +327,7 @@ pub const State = struct {
     page: Page = .stats,
     gear: Gear = .{},
     items: Items = .{},
+    bestiary: BestiaryPage = .{},
     focus: rules.NodeId = .root,
     message: ?[:0]const u8 = null,
     opacity: f32 = 0,
@@ -337,6 +352,7 @@ pub const State = struct {
     }
 
     pub fn open(page: Page) State {
+        if (page.isTome()) sounds.emit(.open_tome);
         return .{ .page = page, .opacity = if (page == .crystal) 1 else 0 };
     }
 
@@ -388,10 +404,15 @@ pub const State = struct {
         s.cancelInteraction();
     }
 
+    fn turnTo(s: *State, page: Page) void {
+        if (page != s.page) sounds.emit(.menu_tab);
+        s.selectPage(page);
+    }
+
     pub fn update(s: *State, g: *game.Game, given: controls.Frame, size: V, filter: *const retro.Settings, dt: f32) bool {
         const frame: controls.Frame = if (!s.page.isTome() and g.restCurtain() > 0.5) .{ .pointer = given.pointer } else given;
         var input = frame.menu;
-        if (s.page == .equipment or s.page == .items or (!s.page.isTome() and s.page != .passives)) {
+        if (s.page == .equipment or s.page == .items or s.page == .bestiary or (!s.page.isTome() and s.page != .passives)) {
             const vertical = s.rest_vertical.vertical(input, dt);
             const horizontal = s.rest_horizontal.horizontal(input, dt);
             input.up = vertical < 0;
@@ -422,6 +443,7 @@ pub const State = struct {
         }
         if (back and !s.closing and s.page == .equipment and s.gear.pick != null) {
             s.gear.cancel();
+            sounds.emit(.menu_cancel);
             s.cancelInteraction();
             return false;
         }
@@ -429,8 +451,10 @@ pub const State = struct {
             if (s.page == .spells and s.memory_pick) {
                 s.memory_pick = false;
             } else s.selectPage(.crystal);
+            sounds.emit(.menu_cancel);
             return false;
         }
+        if (back and !s.closing and s.page.isTome()) sounds.emit(.close_tome);
         s.closing = s.closing or back;
         if (s.closing and !s.page.isTome()) {
             s.advancePage(fade_step);
@@ -446,12 +470,12 @@ pub const State = struct {
         s.advancePage(fade_step);
         if (s.page.isTome()) {
             if (input.mouse_pressed) if (hud.pointedRow(mouse, tome_tabs.len, panel, Panel.tab)) |i| {
-                s.selectPage(tome_tabs[i]);
+                s.turnTo(tome_tabs[i]);
                 return false;
             };
             const turn = (controls.Axis{ .minus = input.page_left, .plus = input.page_right or input.part }).step();
             if (turn != 0) {
-                s.selectPage(calc.stepIn(Page, &tome_tabs, s.page, turn > 0));
+                s.turnTo(calc.stepIn(Page, &tome_tabs, s.page, turn > 0));
                 return false;
             }
         }
@@ -464,17 +488,22 @@ pub const State = struct {
                 s.items.wheel(g, frame.wheel, panel.bounds());
                 s.items.update(g, input, mouse, panel.gridOrigin());
             },
+            .bestiary => s.bestiary.update(&g.traveler.bestiary, input, frame.wheel, mouse, panel.gridOrigin(), panel.edge()),
             .crystal => {
                 const clicked = chooseRow(&s.crystal_row, input, mouse, panel, crystal_rows.len);
-                if (input.confirm or clicked) switch (crystal_rows[s.crystal_row]) {
-                    .passives => s.selectPage(.passives),
-                    .spells => s.selectPage(.spells),
-                    .flasks => {
-                        s.draft_life = g.traveler.flask_life;
-                        s.selectPage(.flasks);
-                    },
-                    .leave => s.closing = true,
-                };
+                if (input.confirm or clicked) {
+                    const row = crystal_rows[s.crystal_row];
+                    if (row != .leave) sounds.emit(.menu_confirm);
+                    switch (row) {
+                        .passives => s.selectPage(.passives),
+                        .spells => s.selectPage(.spells),
+                        .flasks => {
+                            s.draft_life = g.traveler.flask_life;
+                            s.selectPage(.flasks);
+                        },
+                        .leave => s.closing = true,
+                    }
+                }
             },
             .passives, .tome_tree => {
                 if (s.updateBoard(panel, frame, mouse, filter, dt)) return false;
@@ -485,8 +514,11 @@ pub const State = struct {
                     if (action.blocked == null) {
                         if (action.refund) {
                             if (g.refundPassive(s.focus)) s.message = "Point refunded";
-                        } else s.purchase = .open(s.focus, g);
-                    }
+                        } else {
+                            s.purchase = .open(s.focus, g);
+                            sounds.emit(.menu_confirm);
+                        }
+                    } else sounds.emit(.menu_denied);
                 }
             },
             .spells => {
@@ -499,6 +531,7 @@ pub const State = struct {
                     }
                 } else if (input.confirm or input.clicked(mouse, panel.row(0))) {
                     s.openSpellPicker(g.traveler.scrolls, g.traveler.memorized);
+                    sounds.emit(.menu_confirm);
                 }
             },
             .flasks => {
@@ -506,8 +539,13 @@ pub const State = struct {
                 const dec = input.left or input.clicked(mouse, panel.flaskArrow(false));
                 const delta = (controls.Axis{ .minus = dec, .plus = inc }).step();
                 const life = std.math.clamp(@as(i16, s.draft_life) + delta, @as(i16, g.traveler.leastLifeFlasks()), @as(i16, g.traveler.flask_capacity));
+                if (life != s.draft_life) sounds.emit(.menu_adjust);
                 s.draft_life = @intCast(life);
-                if ((input.confirm or input.clicked(mouse, panel.applyFlasks())) and g.allotFlasks(s.draft_life)) s.selectPage(.crystal);
+                if (input.confirm or input.clicked(mouse, panel.applyFlasks())) {
+                    const applied = g.allotFlasks(s.draft_life);
+                    sounds.emit(if (applied) .set_flasks else .menu_denied);
+                    if (applied) s.selectPage(.crystal);
+                }
             },
         }
         return false;
@@ -572,6 +610,7 @@ pub const State = struct {
     fn selectNode(s: *State, id: rules.NodeId) void {
         s.lens.centerOn(id);
         if (s.focus == id) return;
+        sounds.emit(.menu_move);
         s.focus = id;
         s.message = null;
     }
@@ -581,7 +620,9 @@ pub const State = struct {
             row.* = i;
             return true;
         };
-        if (input.up != input.down) row.* = calc.wrapStep(row.*, rows, input.down);
+        const before = row.*;
+        if (input.up != input.down) row.* = calc.wrapStep(before, rows, input.down);
+        if (row.* != before and !input.confirm) sounds.emit(.menu_move);
         return false;
     }
 
@@ -639,6 +680,7 @@ pub const State = struct {
         switch (page) {
             .equipment => s.gear.commands(&row, g),
             .items => s.items.commands(&row, g),
+            .bestiary => s.bestiary.commands(&row, &g.traveler.bestiary, p.gridOrigin(), p.edge()),
             .stats => {},
             .crystal => {
                 row.vertical("Move");
@@ -674,6 +716,7 @@ pub const State = struct {
             .stats => drawStats(font, g, p, alpha),
             .equipment => s.gear.draw(font, g, p.gridOrigin(), p.right(), alpha),
             .items => s.items.draw(font, g, p.gridOrigin(), p.right(), alpha),
+            .bestiary => s.bestiary.draw(font, &g.traveler.bestiary, p.gridOrigin(), p.edge(), alpha),
             .passives, .tome_tree => {},
             .crystal => drawRestRows(font, p, crystal_rows, s.crystal_row, alpha),
             .spells => {
@@ -809,7 +852,7 @@ const SpellNotes = struct {
         return .{
             "Cast through a wand or staff.",
             cost_text.print(&notes.cost, .{ hero_action.cast_stamina, shown(game_attack.spellManaCost(hero, spell)) }),
-            damage_text.print(&notes.damage, .{ shown(hero.stats.previewDamage(.wand, base.wand, hero.loadout)), shown(hero.stats.previewDamage(.staff, base.staff, hero.loadout)) }),
+            damage_text.print(&notes.damage, .{ shown(hero.previewDamage(.wand, base.wand, hero.loadout)), shown(hero.previewDamage(.staff, base.staff, hero.loadout)) }),
         };
     }
 };
@@ -822,6 +865,7 @@ test "the spell page states what the hero's own cast costs and deals" {
     try std.testing.expectEqualStrings(std.fmt.comptimePrint("Deals {d} wand or {d} staff damage.", .{ hero_action.firebolt.damage.wand, hero_action.firebolt.damage.staff }), plain[2]);
     hero.loadout.put(.right, 0, .wand);
     hero.loadout.put(.left, 0, .moth_lantern);
+    hero.buffs.wax = 1;
     try std.testing.expectEqualStrings(std.fmt.comptimePrint("Deals {d} wand or {d} staff damage.", .{ hero_action.firebolt.damage.wand + hero_action.moth_damage, hero_action.firebolt.damage.staff }), notes.write(&hero, .firebolt)[2]);
     hero.loadout = .{};
     hero.stats.modifiers = rules.maximum_bonuses.modifiers;
@@ -1148,25 +1192,32 @@ test "crystal submenus stage flasks and confirm spell memory" {
 
     var locked = State{ .page = .flasks };
     _ = locked.update(&g, .{ .menu = .{ .left = true } }, size, &.{}, hud.ui_fade);
+    _ = sounds.takeLatest();
     _ = locked.update(&g, confirm, size, &.{}, hud.ui_fade);
+    try std.testing.expectEqual(.set_flasks, sounds.takeLatest().?);
     try std.testing.expect(g.traveler.flask_life == g.traveler.flask_capacity and g.traveler.mana_flasks == 0);
 
-    @import("game_hero.zig").acquire(&g.traveler, .one(.empty_flask));
+    try std.testing.expect(@import("game_hero.zig").acquire(&g.traveler, .one(.empty_flask)));
     var flasks = State{ .page = .flasks, .draft_life = g.traveler.flask_life };
     _ = flasks.update(&g, .{ .menu = .{ .left = true } }, size, &.{}, hud.ui_fade);
     try std.testing.expectEqual(@as(u8, 2), g.traveler.flask_life);
+    try std.testing.expectEqual(.menu_adjust, sounds.takeLatest().?);
     _ = flasks.update(&g, confirm, size, &.{}, hud.ui_fade);
+    try std.testing.expectEqual(.set_flasks, sounds.takeLatest().?);
     try std.testing.expect(flasks.page == .crystal and g.traveler.life_flasks == 1 and g.traveler.mana_flasks == 1);
 
     var spells = State{ .page = .spells };
     _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
     _ = spells.update(&g, .{ .menu = .{ .down = true } }, size, &.{}, hud.ui_fade);
+    try std.testing.expectEqual(.menu_move, sounds.takeLatest().?);
     _ = spells.update(&g, back, size, &.{}, hud.ui_fade);
+    try std.testing.expectEqual(.menu_cancel, sounds.takeLatest().?);
     try std.testing.expect(spells.page == .spells and !spells.memory_pick and g.traveler.memorized == null);
     _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
     _ = spells.update(&g, .{ .menu = .{ .down = true } }, size, &.{}, hud.ui_fade);
     _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
     try std.testing.expectEqual(@as(?rules.Spell, .firebolt), g.traveler.memorized);
+    try std.testing.expectEqual(.memorize_spell, sounds.takeLatest().?);
     _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
     _ = spells.update(&g, .{ .menu = .{ .up = true } }, size, &.{}, hud.ui_fade);
     _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
@@ -1189,7 +1240,7 @@ test "the spell list offers only spells whose scrolls were collected" {
     _ = spells.update(&g, confirm, hud.View.reference, &.{}, hud.ui_fade);
     try std.testing.expect(g.traveler.memorized == null and !g.memorize(.firebolt));
 
-    @import("game_hero.zig").acquire(&g.traveler, .one(.firebolt_scroll));
+    try std.testing.expect(@import("game_hero.zig").acquire(&g.traveler, .one(.firebolt_scroll)));
     _ = spells.update(&g, confirm, hud.View.reference, &.{}, hud.ui_fade);
     _ = spells.update(&g, .{ .menu = .{ .down = true } }, hud.View.reference, &.{}, hud.ui_fade);
     _ = spells.update(&g, confirm, hud.View.reference, &.{}, hud.ui_fade);

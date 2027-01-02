@@ -311,8 +311,8 @@ pub const bindings = struct {
     pub const heavy = Binding.of(.{ .name = "Heavy / Charge bow or spell", .key = .k, .mouse = .shift_left_click, .button = .RT, .show_alias = true });
     pub const swap_weapon = Binding.of(.{ .name = "Switch right-hand weapon", .key = .two, .button = .@"D-pad right" });
     pub const swap_left = Binding.of(.{ .name = "Switch left-hand weapon", .key = .one, .button = .@"D-pad left" });
-    pub const guard = Binding.of(.{ .name = "Guard / Use left-hand weapon", .key = .l, .mouse = .right_mouse, .button = .LB, .show_alias = true });
-    pub const parry = Binding.of(.{ .name = "Parry / Heavy left-hand sword strike", .key = .u, .mouse = .shift_right_click, .button = .LT, .show_alias = true });
+    pub const guard = Binding.of(.{ .name = "Guard / Left-hand attack / Cycle arrows", .key = .l, .mouse = .right_mouse, .button = .LB, .show_alias = true });
+    pub const parry = Binding.of(.{ .name = "Parry / Heavy left-hand blade strike", .key = .u, .mouse = .shift_right_click, .button = .LT, .show_alias = true });
     pub const roll = Binding.of(.{ .name = "Dodge", .key = .space, .button = .B });
     pub const run = roll;
     pub const use_item = Binding.of(.{ .name = "Use belt item", .key = .q, .button = .X });
@@ -745,11 +745,12 @@ pub const Controls = struct {
         desktopDirections(&frame.menu, screen.editing, anyPressed, anyDown);
         desktopMenuPresses(&frame.menu, .{ .editing = screen.editing, .ctrl = ctrlDown() }, rl.isKeyPressed);
         const aim_mouse = mouse_light or mouse_heavy or aim_right or c.heavy_mouse or releasing_heavy;
-        if (aim_mouse or releasing_guard) {
+        const riding = g.riding() and (!c.using_pad or frame.menu.mouse_moved);
+        if (aim_mouse or releasing_guard or riding) {
             const ray = settings.rayAt(camera, frame.pointer, size);
-            if (calc.heightHit(ray.position, ray.direction, g.pos.y)) |p| {
+            if (calc.heightHit(ray.position, ray.direction, if (riding) g.bowShelf().y else g.pos.y)) |p| {
                 const aim = calc.dirXZ(g.pos, p);
-                if (aim_mouse) frame.input.aim = aim;
+                if (aim_mouse or riding) frame.input.aim = aim;
                 if (releasing_guard) frame.input.guard_release_aim = aim;
             }
         }
@@ -1376,7 +1377,7 @@ test "controller-only menu and combat drive the selected XInput motors through i
     const up = @intFromEnum(Button.@"D-pad up");
     const down = @intFromEnum(Button.@"D-pad down");
     const right = @intFromEnum(Button.@"D-pad right");
-    for ([_]u16{ confirm, up, 0, up, 0, up, confirm, down, confirm, down, 0, down, right, back, 0, back, up, 0, up, confirm, back, up, 0, confirm, 0, confirm }) |buttons| {
+    for ([_]u16{ confirm, up, 0, up, 0, up, confirm, down, confirm, down, 0, down, right, back, 0, back, up, 0, up, 0, up, confirm, back, up, 0, confirm, 0, confirm }) |buttons| {
         const frame = Pad.sample(&c, buttons, 0);
         try std.testing.expect(!ui.update(frame.menu, true, mouse, size, sim_time.tick));
     }

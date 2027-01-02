@@ -245,7 +245,6 @@ pub const Motion = struct {
         return m.moving * (@abs(m.forward) * std.math.lerp(walk, bounce, run_mix) - 0.108 * run_mix + side * @abs(m.lateral)) - 0.04 * m.guard;
     }
 
-    // Distance covered by one full gait cycle.
     pub fn cycle(m: *const Motion, speed: f32) f32 {
         const sagittal = forwardCycle(speed) * (1 - 0.15 * @max(0, -m.forward));
         return std.math.lerp(sagittal, Sidestep.init(speed).cycle, @abs(m.lateral));

@@ -197,6 +197,27 @@ test "the charging course lies on the arrow's real path and leaves the fires alo
     }
 }
 
+test "a held bow switches only to stocked arrows" {
+    const area = try puzzleArena();
+    defer area.destroy();
+    var g = game_fixture.archer(area, v(-7, 0, 3), north);
+    defer g.deinit();
+    g.traveler.loadout = .{ .right_slot = 1 };
+    g.update(.{ .heavy = true, .heavy_held = true }, area);
+    g.update(.{ .guard_pressed = true, .heavy_held = true }, area);
+    try testing.expect(g.current.action == .charged_shot and !g.usingIce());
+    g.traveler.ice_arrows = 1;
+    g.update(.{ .heavy_held = true }, area);
+    g.update(.{ .guard_pressed = true, .heavy_held = true }, area);
+    try testing.expect(g.current.action == .charged_shot and g.usingIce());
+    for (0..ticksOf(1)) |_| {
+        g.update(.{}, area);
+        if (g.shots.len > 0) break;
+    }
+    try testing.expectEqual(0, g.traveler.ice_arrows);
+    try testing.expectEqual(5, g.traveler.arrows);
+}
+
 test "the course shows only for a free charged shot and fades with the draw" {
     const area = try puzzleArena();
     defer area.destroy();
@@ -680,7 +701,39 @@ test "the editor offers to light a cold fire and put out a burning one" {
         if (arena.litKind(kind)) {
             const fire = arena.brazierOf(p);
             try testing.expectEqual(switchable, fire.switchable());
+            try testing.expectEqual(switchable or kind == .campfire or kind == .frost_bowl, fire.catches() != null);
             if (switchable) try testing.expectEqual(!unlit, fire.source() == .fire);
         } else try testing.expect(!switchable);
     };
+}
+
+test "ice ammo cycles once in either hand and extinguishes a puzzle fire on either draw" {
+    const area = try puzzleArena();
+    defer area.destroy();
+    for ([_]*const projectiles.BowShot{ &quick_shot, &charged_shot }, [_]@import("progression.zig").Hand{ .left, .right }) |shot, hand| {
+        var g = game_fixture.archer(area, v(-7, 0, -2), north);
+        defer g.deinit();
+        g.traveler.loadout = .unarmed;
+        g.traveler.loadout.put(hand, 0, .flame_bow);
+        g.traveler.arrows = 0;
+        g.traveler.ice_arrows = 1;
+        for (area.braziers(), 0..) |fire, i| {
+            if (fire.foot.z == -5) area.setBurning(i, true);
+        }
+        g.update(.{ .guard_pressed = true, .guard = true }, area);
+        g.update(.{ .guard = true }, area);
+        try testing.expect(g.usingIce() and g.current.action == .idle);
+        g.current.weapon = .flame_bow;
+        g.face = north;
+        shoot(&g, shot, area);
+        try testing.expect(g.shots.constSlice()[0].carries() == .frost);
+        try testing.expectEqual(0, g.traveler.ice_arrows);
+        fly(&g, area);
+        try testing.expect(!fireAt(area, -7, -5).burning);
+        g.traveler.arrows = 3;
+        shoot(&g, shot, area);
+        try testing.expectEqual(3, g.traveler.arrows);
+        g.update(.{ .guard_pressed = true }, area);
+        try testing.expectEqual(3, g.ammoCount());
+    }
 }

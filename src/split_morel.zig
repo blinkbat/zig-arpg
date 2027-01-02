@@ -274,7 +274,7 @@ pub const Pose = struct {
                 .screech => p.inhale(f.attackProgress()),
                 .echo => {
                     p.inhale(f.attackProgress());
-                    p.cap_roll = 0.37 * calc.window(f.attackProgress(), 0, 0.39, 0.63, 1);
+                    p.cap_roll += 0.37 * calc.window(f.attackProgress(), 0, 0.39, 0.63, 1);
                     p.gape = 0.52 * calc.window(f.attackProgress(), 0.18, 0.56, 0.65, 0.95);
                 },
                 .puffs => p.loft(f.attackProgress(), 0),
@@ -305,11 +305,11 @@ pub const Pose = struct {
                 const sag = f.stunWeight();
                 const drag = f.stunDrag();
                 p.squat = 0.42 * sag;
-                p.roll = 0.09 * f.stunSway() * sag;
+                p.roll += 0.09 * f.stunSway() * sag;
                 p.pitch = 0.12 * sag;
                 p.glow = lerp(p.glow, 0.3, sag);
                 p.gape = 0.3 * drag;
-                p.cap_roll = 0.17 * (drag - sag);
+                p.cap_roll += 0.17 * (drag - sag);
             },
             .idle, .chase, .fleeing, .returning, .crouch, .dash, .fallen, .stagger => {},
         }
@@ -368,8 +368,8 @@ pub const Pose = struct {
         p.glow += 0.48 * p.throb;
         switch (move) {
             .fan => {
-                p.roll = -0.36 * load + 0.31 * push;
-                p.cap_roll = 0.22 * load + 0.28 * push * @sin(10 * r);
+                p.roll += -0.36 * load + 0.31 * push;
+                p.cap_roll += 0.22 * load + 0.28 * push * @sin(10 * r);
                 p.squat = 0.42 * push;
             },
             .ring => {
@@ -404,8 +404,16 @@ pub const Pose = struct {
         p.glow += 0.55 * (brace + pop);
     }
 
+    fn vent(p: Pose) V {
+        return v(0.46 + 0.061 * p.pace * @sin(p.stride - 2), 1.69, 0);
+    }
+
+    fn flare(p: Pose) f32 {
+        return 1 + 0.05 * p.throb + 0.09 * p.gape + 0.04 * p.breath(1.3) - 0.34 * p.clench;
+    }
+
     pub fn pore(p: Pose) V {
-        return p.root().nested(p.crown()).point(v(0.077, 1.72, 0));
+        return p.root().nested(p.crown()).point(p.vent());
     }
 
     fn strain(p: *Pose, t: f32) void {
@@ -471,7 +479,7 @@ pub const Pose = struct {
     fn skull(p: Pose) Frame {
         const nod = skull_tilt + 0.05 * p.breath(1.3) + 0.12 * p.pace * @sin(p.stride);
         const droop = 0.5 * p.splay - 0.59 * p.clench;
-        return p.trunk().nested(.turned(v(0.018, 0.19 + 0.06 * p.gape, 0.72 + 0.8 * p.thrust), 0.13 * p.pace * @sin(p.stride - 0.98), 0.33 - 0.21 * p.gape - droop, nod)).scaled(0.72);
+        return p.trunk().nested(.turned(v(0.018, 0.19 + 0.06 * p.gape, 0.76 + 0.8 * p.thrust), 0.13 * p.pace * @sin(p.stride - 0.98), 0.33 - 0.21 * p.gape - droop, nod)).scaled(0.79);
     }
 
     pub fn eyeCenter(p: Pose) V {
@@ -551,44 +559,108 @@ const cap_seat = v(0, 0.18, -0.14);
 
 const Shelf = struct { at: V, yaw: f32, wide: f32, long: f32, droop: f32 };
 const shelves = [_]Shelf{
-    .{ .at = v(0.37, 0.218, 0.10), .yaw = 1.31, .wide = 0.19, .long = 0.45, .droop = -0.01 },
-    .{ .at = v(-0.39, 0.219, 0.17), .yaw = -1.38, .wide = 0.19, .long = 0.45, .droop = -0.03 },
+    .{ .at = v(0.37, 0.218, 0.32), .yaw = 1.03, .wide = 0.23, .long = 0.55, .droop = -0.01 },
+    .{ .at = v(-0.39, 0.219, 0.36), .yaw = -1.11, .wide = 0.23, .long = 0.55, .droop = -0.03 },
 };
 
+const Band = struct {
+    y: f32,
+    radius: f32,
+    shade: f32,
+    studs: u16 = 0,
+};
+
+const bellows = [_]Band{
+    .{ .y = -0.15, .radius = 0.28, .shade = 0.48 },
+    .{ .y = -0.04, .radius = 0.56, .shade = 0.54 },
+    .{ .y = 0.06, .radius = 0.69, .shade = 0.73 },
+    .{ .y = 0.13, .radius = 0.70, .shade = 0.92 },
+    .{ .y = 0.18, .radius = 0.62, .shade = 0.67 },
+    .{ .y = 0.23, .radius = 0.76, .shade = 0.53 },
+    .{ .y = 0.31, .radius = 0.82, .shade = 0.84 },
+    .{ .y = 0.39, .radius = 0.80, .shade = 1.00 },
+    .{ .y = 0.44, .radius = 0.73, .shade = 0.66 },
+    .{ .y = 0.51, .radius = 0.87, .shade = 0.59, .studs = 0x0802 },
+    .{ .y = 0.66, .radius = 0.90, .shade = 0.86, .studs = 0x1048 },
+    .{ .y = 0.88, .radius = 0.84, .shade = 0.99, .studs = 0x4211 },
+    .{ .y = 1.09, .radius = 0.72, .shade = 1.03, .studs = 0x0884 },
+    .{ .y = 1.27, .radius = 0.55, .shade = 1.08, .studs = 0x2121 },
+    .{ .y = 1.39, .radius = 0.35, .shade = 1.08, .studs = 0x8410 },
+};
+
+const flutes = 16;
+const Ring = [flutes]V;
+
+fn trumpet(fig: Figure, p: Pose, shoulder: Ring, gold: u24) void {
+    const mouth = p.vent();
+    const open = p.flare();
+    var prev = shoulder;
+    var throat: Ring = undefined;
+    var rim: Ring = undefined;
+    for (0..flutes) |i| {
+        const a = tau * number(i) / flutes;
+        const x = @sin(a);
+        const z = @cos(a);
+        const wing = @max(x, 0);
+        const flute: f32 = if (i % 2 == 0) 1.11 else 0.89;
+        const wave = 0.038 * @sin(5 * a + 0.3) + 0.022 * @sin(3 * a);
+        throat[i] = mouth.add(v(-0.095 + 0.16 * x * flute * open, -0.18, 0.15 * z * flute * open));
+        rim[i] = mouth.add(v((0.31 + 0.25 * wing) * x * open, 0.085 * wing * wing - 0.09 * z + wave, 0.325 * z * open));
+    }
+    const shades = [_]f32{ 0.93, 0.91, 0.95, 1.16, 0.81, 0.61 };
+    for (shades, 0..) |shade, j| {
+        var ring: Ring = undefined;
+        for (&ring, 0..) |*at, i| {
+            const lip = rim[i];
+            const base = throat[i];
+            at.* = switch (j) {
+                0 => base,
+                1 => base.lerp(lip, 0.42).add(v(0, -0.044, 0)),
+                2 => lip.add(v(0, -0.044, 0)),
+                3 => lip.lerp(mouth, 0.08),
+                4 => mouth.lerp(lip, 0.51).add(v(0, -0.045, 0)),
+                else => mouth.lerp(base, 0.54),
+            };
+        }
+        for (0..flutes) |i| {
+            const k = (i + 1) % flutes;
+            const gill: f32 = if (j < 3 and i % 2 == 0) 0.77 else 1;
+            fig.quad(prev[i], prev[k], ring[k], ring[i], tone(gold, shade * gill * fig.map.worn(2100 + i, 0.1)));
+        }
+        prev = ring;
+    }
+    fig.fan(mouth.add(v(-0.055, -0.155, 0)), &prev, tone(gold, 0.51));
+}
+
 fn puffball(fig: Figure, p: Pose) void {
-    const sides = 24;
-    const heights = [_]f32{ -0.15, 0.04, 0.18, 0.36, 0.60, 0.85, 1.09, 1.31, 1.48, 1.59, 1.63, 1.72, 1.69, 1.46 };
-    const radii = [_]f32{ 0.29, 0.50, 0.74, 0.95, 1.10, 1.15, 1.12, 1.00, 0.81, 0.58, 0.35, 0.24, 0.15, 0.12 };
-    const bumps = [_]u24{
-        0,        0,        0,        0x080200, 0x010040, 0x004409, 0x820080,
-        0x082412, 0x208140, 0x841009, 0x012480, 0,        0,        0,
-    };
-    const skin = tone(Part.morel_folds.pigment(), 1 - 0.28 * p.wilt);
-    const vent = 0.58 * p.throb + 0.84 * p.gape + 0.16 * p.breath(1.3);
-    var prev: [sides]V = undefined;
-    for (heights, radii, 0..) |y, r, j| {
-        const t = calc.ramp(y, 0, 1.65);
-        const neck = calc.ramp(number(j), 9, 12);
-        const offset = 0.077 * t + 0.053 * p.pace * t * @sin(p.stride - 2 * t);
+    const skin = Part.morel_folds.pigment();
+    const red = paper.tintChannels(skin, .{ 1, 0.74, 0.89 });
+    const gold = wardrobe.blendHex(skin, 0xffb53e, 0.92);
+    const life = 1 - 0.28 * p.wilt;
+    const lean = p.vent().x - 0.21;
+    var prev: Ring = undefined;
+    for (bellows, 0..) |band, j| {
+        const t = calc.ramp(band.y, 0, 1.39);
+        const bend = calc.ease(t, 0.47, 1);
+        const offset = lean * bend;
         const pulse = 0.024 * p.pace * @sin(2 * p.stride - 3 * t) + 0.018 * p.breath(-3 * t);
-        var ring: [sides]V = undefined;
+        var ring: Ring = undefined;
         for (&ring, 0..) |*point, i| {
-            const a = (number(i) + 0.22 * @sin(1.6 * number(j))) * tau / sides;
-            const fluting = @cos(8 * a + 1.4 * t);
-            const lobe = 0.044 * @sin(3 * a - t) + 0.026 * @sin(5 * a + 2 * t);
-            const width = (r + 0.12 * vent * neck) * (1 + lobe + pulse + (0.028 + 0.12 * neck) * fluting) * fig.map.worn(340 + 37 * j + i, 0.047);
-            const rise = (0.036 * @sin(4 * a + t) + pulse) * r + neck * 0.055 * fluting;
-            point.* = v(offset + @sin(a) * width, y + rise, 0.89 * @cos(a) * width);
+            const a = (number(i) + 0.20 * @sin(1.6 * number(j)) * bend) * tau / flutes;
+            const lobe = 0.045 * @sin(3 * a - t) + 0.028 * @sin(5 * a + 2 * t);
+            const width = band.radius * (1 + lobe + pulse) * fig.map.worn(340 + 37 * j + i, 0.041);
+            const fold = 0.075 * @cos(4 * a + t) + 0.037 * @sin(3 * a - 0.52) + 0.06 * @cos(a);
+            const rise = fold * (1 - bend) + pulse * band.radius;
+            point.* = v(offset + @sin(a) * width, band.y + rise, 0.86 * @cos(a) * width);
         }
         if (j == 0) {
-            fig.fanReversed(v(0, -0.19, 0), &ring, tone(skin, 0.52));
-        } else for (0..sides) |i| {
-            const k = (i + 1) % sides;
-            const amber = 0.28 * t + 0.23 * @sin(3 * tau * number(i) / sides + 3 * t);
-            const body = wardrobe.blendHex(paper.tintChannels(skin, .{ 1, 0.74, 0.89 }), 0xf4782d, amber);
-            const tint = if (j == 13) @as(f32, 0.31) else 0.52 + 0.52 * calc.ease(t, 0, 0.73);
-            const color = tone(body, tint * fig.map.worn(1121 + j * 47 + i, 0.16));
-            if (bumps[j] & (@as(u24, 1) << @intCast(i)) == 0) {
+            fig.fanReversed(v(0, -0.21, 0), &ring, tone(red, 0.46 * life));
+        } else for (0..flutes) |i| {
+            const k = (i + 1) % flutes;
+            const amber = bend * (0.87 + 0.11 * @sin(3 * tau * number(i) / flutes + 3 * t));
+            const body = wardrobe.blendHex(red, gold, amber);
+            const color = tone(body, life * band.shade * fig.map.worn(1121 + j * 47 + i, 0.14));
+            if (band.studs & (@as(u16, 1) << @intCast(i)) == 0) {
                 fig.quad(prev[i], prev[k], ring[k], ring[i], color);
             } else {
                 const cell = [_]V{ prev[i], prev[k], ring[k], ring[i] };
@@ -598,12 +670,12 @@ fn puffball(fig: Figure, p: Pose) void {
                 var rim: [4]V = undefined;
                 for (&rim, cell) |*at, corner| at.* = center.lerp(corner, 0.5 * size).add(normal.scale(0.029));
                 fig.join(&cell, &rim, color);
-                fig.fan(center.add(normal.scale(0.116 * size)), &rim, tone(0xffab55, 1 - 0.32 * p.wilt));
+                fig.fan(center.add(normal.scale(0.116 * size)), &rim, tone(0xffb64d, life));
             }
         }
         prev = ring;
     }
-    fig.fan(v(0.07, 1.40, 0), &prev, 0x562138);
+    trumpet(fig, p, prev, tone(gold, life));
 }
 
 pub fn shedSpores(f: *const Foe, clock: f32, effects: *fx.Effects) void {
@@ -723,7 +795,7 @@ pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
     puffball(model.framed(base.painted(.morel_folds), p.crown()), p);
     const stem = model.framed(base.painted(.morel_folds), p.trunk().scaled(host_scale));
     for (shelves, 0..) |s, i| shelf(stem, s, 0xd66739, 1900 + 40 * i);
-    shelf(stem, .{ .at = v(0.45, 0.103, 0.02), .yaw = 1.64, .wide = 0.16, .long = 0.42, .droop = -0.06 }, 0xc35630, 2010);
+    shelf(stem, .{ .at = v(0.45, 0.103, 0.29), .yaw = 1.32, .wide = 0.16, .long = 0.42, .droop = -0.06 }, 0xc35630, 2010);
     head(base, p);
     for (mesh.vertices.items) |*vertex| vertex.p.y = @max(vertex.p.y, p.pos.y);
 }
@@ -751,6 +823,9 @@ test "creeping puffball squeezes shut then springs open at launch" {
     foe.setWindupProgress(1);
     const release_pose = Pose.of(&foe, 0);
     try expect(release_pose.clench == 0 and release_pose.gape > 0.5);
+    try expect(tight.flare() < rest.flare() and release_pose.flare() > 1.8 * tight.flare());
+    const crown = release_pose.root().nested(release_pose.crown());
+    try expect(release_pose.pore().subtract(crown.origin).dotProduct(crown.x.normalize()) > 0.5);
     try expect(release_pose.pore().y - tight.pore().y > 0.65);
     foe.finishWindup();
     try expect(Pose.of(&foe, 0).pore().subtract(release_pose.pore()).length() < 0.001);

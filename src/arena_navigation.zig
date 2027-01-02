@@ -7,7 +7,6 @@ const terrain_grid = @import("terrain_grid.zig");
 const arena = @import("arena.zig");
 const arena_bits = @import("arena_bits.zig");
 const calc = @import("calc.zig");
-const foes = @import("foe_kind.zig");
 const foe_ai = @import("foe_ai.zig");
 const masonry = @import("masonry.zig");
 const paper = @import("paper.zig");
@@ -385,7 +384,7 @@ fn directAcrossPlanks(c: *const Layout, ground: *const terrain.Ground, a: V, b: 
     var bridges = c.bridgesNear(a, b, 0);
     while (bridges.next()) |i| {
         const span = &c.bridges.constSlice()[i];
-        if (span.planks == null or !span.usable) continue;
+        if (!span.hasPlankDeck()) continue;
         const from = span.local(a.x, a.z);
         const to = span.local(b.x, b.z);
         const leg = span.plankLeg(from, to) orelse continue;
@@ -408,10 +407,10 @@ fn directAcrossPlanks(c: *const Layout, ground: *const terrain.Ground, a: V, b: 
 }
 
 fn plankObstruction(span: Span, ground: *const terrain.Ground, a: V, b: V, radius: f32) ?arena.Block {
-    if (!span.usable) return null;
     const mid = span.deck(0, 0.5);
     const box = arena.Block{ .x = mid.x, .z = mid.z, .w = span.half_width, .d = span.run / 2, .top = mid.y, .turn = span.turn };
     var samples = ObstacleSamples.init(a, b, box, radius) orelse return null;
+    if (span.leavingDrawbridge(a, b, radius)) return null;
     const start = span.onPlanks(a);
     const end = span.onPlanks(b);
     if (start and end) return null;
@@ -419,6 +418,13 @@ fn plankObstruction(span: Span, ground: *const terrain.Ground, a: V, b: V, radiu
     const to = span.local(b.x, b.z);
     const leg = span.plankLeg(from, to) orelse return null;
     if (start or end) {
+        if (span.form == .draw) {
+            if (start or @abs(leg.entry) <= span.half_width) return null;
+            var entry = ObstacleSamples.init(a, b, box, 0) orelse return null;
+            for ([_]V{ samples.next(ground, null).?, entry.next(ground, null).? }) |at| {
+                if (span.heightAlong(span.local(at.x, at.z).y) > at.y + terrain.climb) break;
+            } else return null;
+        }
         const across = if (start) leg.exit else leg.entry;
         if (@abs(across) <= span.railLimit(if (start) from.x else to.x, radius)) return null;
         const rail = span.deck(std.math.sign(across) * span.half_width, 0.5);
@@ -427,7 +433,7 @@ fn plankObstruction(span: Span, ground: *const terrain.Ground, a: V, b: V, radiu
     const crosses_side = @max(@abs(leg.entry), @abs(leg.exit)) > span.half_width;
     if (!crosses_side and leg.range.low > 0 and leg.range.high < 1) return null;
     while (samples.next(ground, null)) |at| {
-        if (span.blocksHead(at, radius) or (crosses_side and span.onPlanks(at))) return box;
+        if (span.blocksHead(at, radius) or (span.form == .planks and crosses_side and span.onPlanks(at))) return box;
     }
     return null;
 }
@@ -437,11 +443,11 @@ fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V
     var bridges = c.bridgesNear(a, b, actor_radius);
     while (bridges.next()) |i| {
         const span = &c.bridges.constSlice()[i];
-        if (span.planks != null) {
+        if (span.hasPlankDeck()) {
             if (plankObstruction(span.*, ground, a, b, radius)) |box| return box;
             continue;
         }
-        if (span.landed()) continue;
+        if (!span.rooted()) continue;
         const center = span.trunkCenter();
         const reach = span.half_width + radius;
         if (crossesCircle(a, b, center, reach))
@@ -963,6 +969,51 @@ test "pursuit stays on a raised deck to pass a chest over deep water" {
     const goal = span.deck(0, 0.75);
     const next = scene.pursuitTarget(span.deck(0, 0.25), goal, false, null);
     try std.testing.expect(@abs(next.x) > actor_radius and span.onPlanks(next));
+}
+
+test "a lowered drawbridge blocks low headroom while the deck stays open" {
+    var map = try map_format.parse(
+        \\version: 10
+        \\at: drawbridge 0 0.05 0 w=10 d=2
+    );
+    defer map.deinit();
+    terrain.paint(&map, -6, 6, 5, 8, 1);
+    const scene = try arena.Arena.loaded(&map);
+    defer scene.destroy();
+    const span = &scene.bridges()[0];
+    const from = v(-3, 0, 0);
+    const to = v(3, 0, 0);
+    try std.testing.expect(scene.fitsAt(v(0, 0, 0), actor_radius));
+    try std.testing.expect(scene.breakChain(0, 0) and scene.breakChain(0, 1));
+    _ = scene.advanceBridges(arena.bridge.fall_time + 0.1);
+    try std.testing.expect(span.landed());
+    try std.testing.expect(!scene.fitsAt(v(0, 0, 0), actor_radius));
+    try std.testing.expectEqual(to, scene.pursuitTarget(v(0, 0, 0), to, false, null));
+    try std.testing.expectApproxEqAbs(to.x, scene.move(v(0, 0, 0), to).x, touch_eps);
+    try std.testing.expect(scene.move(from, to).x < -span.half_width);
+    try std.testing.expect(!std.meta.eql(to, scene.pursuitTarget(from, to, false, null)));
+    const middle = span.deck(0, 0.5);
+    const rim = span.deck(span.half_width - 0.01, 0.5);
+    const drop = scene.move(rim, rim.add(v(0.03, 0, 0)));
+    try std.testing.expect(scene.walkingHeight(drop) < rim.y - terrain.climb);
+    const landed = scene.walkingPoint(drop);
+    try std.testing.expect(scene.move(landed, from).x > span.half_width);
+    try std.testing.expectApproxEqAbs(to.x, scene.move(landed, to).x, touch_eps);
+    const downhill = v(-3, 0, -2);
+    try std.testing.expect(!std.meta.eql(span.root, scene.pursuitTarget(downhill, span.root, false, null)));
+    for ([_]V{ from, downhill }, [_]V{ middle, span.root }) |origin, goal| {
+        var at = origin;
+        var fall: f32 = 0;
+        for (0..360) |_| {
+            if (distXZ(at, goal) < 0.1) break;
+            const waypoint = scene.pursuitTarget(at, goal, false, null);
+            at = scene.moveAlong(at, calc.dirXZ(at, waypoint), 0.05);
+            scene.settle(&at, &fall, sim_time.tick);
+        }
+        try std.testing.expect(distXZ(at, goal) < 0.1);
+        if (goal.z == middle.z) try std.testing.expect(span.onPlanks(at));
+    }
+    try std.testing.expectEqual(span.tip, scene.pursuitTarget(span.root, span.tip, false, null));
 }
 
 test "pursuit avoids a low plank deck but passes under its high section" {

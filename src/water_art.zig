@@ -58,7 +58,7 @@ const Runs = struct {
     }
 };
 
-// Draw level runs of wet cells after opaque ground.
+// Drawn after opaque ground.
 pub fn emitWater(g: *const Ground, win: Window) void {
     const color = canvas.rgb(@import("liquids.zig").deep_water);
     for (win.j0..win.j1 + 1) |j| {
@@ -227,6 +227,7 @@ pub const Water = struct {
     wanted: std.ArrayListUnmanaged(At) = .{},
     order: std.ArrayListUnmanaged(Placed) = .{},
     shape_serial: u64 = 0,
+    tiles: Ground.Moment = .{},
     ring: ?Ring = null,
     late: usize = 0,
 
@@ -246,7 +247,13 @@ pub const Water = struct {
         const arrived = reshaped or ring == null or w.ring == null or ring.?.arrived;
         if (reshaped) w.loader.cancel();
         w.dropFar(area, ring);
-        if (reshaped) try w.refresh(g);
+        if (reshaped) {
+            w.refresh(g) catch |err| {
+                w.tiles = .{};
+                return err;
+            };
+            w.tiles = g.tiles.moment();
+        }
         w.shape_serial = g.shape_serial;
         w.ring = ring;
         if (arrived) return w.finish(g);
@@ -272,7 +279,7 @@ pub const Water = struct {
         }
     }
 
-    // Loads every chunk around the hero at once, for a fade or an edit to cover.
+    // A fade or an edit covers the wait.
     pub fn finish(w: *Water, g: *const Ground) !void {
         const area = Area.ofFloor(g.hx, g.hz);
         if (w.ring) |ring| {
@@ -350,15 +357,31 @@ pub const Water = struct {
         }
     };
 
-    fn refresh(w: *Water, g: *const Ground) !void {
-        const keys = try gpa.alloc(?u64, w.held.count());
-        defer gpa.free(keys);
-        workers.each(keys.len, Keys{ .g = g, .chunks = w.held.keys(), .keys = keys }, Keys.run);
+    fn candidates(w: *Water, g: *const Ground) !void {
         w.wanted.clearRetainingCapacity();
-        for (w.held.keys(), w.held.values(), keys) |at, *chunk, key| {
-            if (chunk.key != key) try w.wanted.append(gpa, at);
+        if (!g.tiles.continues(w.tiles) or g.tiles.clock <= w.tiles.clock) {
+            return w.wanted.appendSlice(gpa, w.held.keys());
         }
-        try w.build(g, w.wanted.items);
+        const near = g.tiles.changedAround(w.tiles.clock);
+        for (w.held.keys()) |at| {
+            const window = at.window();
+            if (near.isSet(terrain.tileOf(window.i0, window.j0))) try w.wanted.append(gpa, at);
+        }
+    }
+
+    fn refresh(w: *Water, g: *const Ground) !void {
+        try w.candidates(g);
+        const chunks = w.wanted.items;
+        const keys = try gpa.alloc(?u64, chunks.len);
+        defer gpa.free(keys);
+        workers.each(keys.len, Keys{ .g = g, .chunks = chunks, .keys = keys }, Keys.run);
+        var n: usize = 0;
+        for (chunks, keys) |at, key| {
+            if (w.held.getPtr(at).?.key == key) continue;
+            chunks[n] = at;
+            n += 1;
+        }
+        try w.build(g, chunks[0..n]);
     }
 
     pub fn deinit(w: *Water) void {
@@ -726,6 +749,33 @@ test "a waterfall and a thin spill close across a chunk edge" {
         defer for (&sides) |*found| found.deinit();
         try expectSameSeam(&sides[0], &sides[1]);
     }
+}
+
+test "tracked water edits check the seam and skip distant chunks" {
+    var map = seamMap(chunk_stream.whole_floor);
+    defer map.deinit();
+    const g = try testGround(&map);
+    defer g.destroy();
+    g.track(&map);
+    var water = Water{};
+    defer water.deinit();
+    var budget = Budget{ .left = 0 };
+    try water.update(g, null, &budget);
+    const at = terrain.cellAt(seam + 0.25, seam - 5).?;
+    map.terrain.levels.put(at, 1);
+    map.terrain.water.put(at, terrain.dry);
+    var dirty = terrain.Dirty{};
+    defer dirty.deinit();
+    const i, const j = terrain.coords(at);
+    dirty.include(i, j);
+    try std.testing.expect(g.refresh(&map, null, &dirty));
+    try water.candidates(g);
+    try std.testing.expect(water.wanted.items.len < water.held.count());
+    for ([_]At{ .{ .x = 0, .z = 0 }, .{ .x = 1, .z = 0 } }) |chunk| {
+        try std.testing.expect(water.held.getPtr(chunk).?.key != keyOf(g, chunk));
+    }
+    try water.update(g, null, &budget);
+    for (water.held.keys(), water.held.values()) |chunk, *held| try std.testing.expectEqual(keyOf(g, chunk), held.key);
 }
 
 test "a floor that fits keeps every chunk and an edit rebuilds only the water it touches" {

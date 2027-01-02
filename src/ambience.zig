@@ -43,7 +43,6 @@ fn speckBounds(h: *const Haunt) paper.Bounds {
     return .{ .center = h.foot.add(v(0, half, 0)), .radius = @sqrt(extent * extent + half * half) + padding };
 }
 
-// Spores leave the gills, spread and settle on the ground.
 fn spore(h: *const Haunt, r: std.Random, time: f32) Speck {
     const top = h.height();
     const fall = between(r, 0.085, 0.16);
@@ -93,7 +92,6 @@ pub const Air = struct {
     sky: f32,
     rain: f32,
     clouds: f32,
-    // How much the weather already fills the air with beams.
     beams: f32 = 0,
 
     fn day(a: Air) f32 {

@@ -40,16 +40,18 @@ A `.world` file stores terrain, placements, areas and scripts. [Editor controls]
 
 The map stays at window resolution as you zoom out. A filter preview can still add pixelation. Past the play camera, the editor skips multisampling, cast shadows and water reflections. Zoom back in to check lighting and reflections. Playtests and isolated Look previews keep their usual rendering.
 
-On floors wider than 256 m the wheel zooms out farther, in step with the wider side. Ground, water and scenery beyond the loaded area show as [simplified 32 m chunks](../src/distant_chunks.zig) in the same colors, with a few blocks standing in for each tree, ruin or large prop. They catch up with edits a few chunks a frame, nearest first. Zoom in to place or judge details. The game never shows them.
+On floors wider than 256 m the wheel zooms out farther, in step with the wider side. Ground, water and scenery beyond the loaded area show as [simplified chunks](../src/distant_chunks.zig) in the same colors, with a few blocks standing in for each tree, ruin or large prop. They catch up with edits a few chunks a frame, nearest first. Zoom in to place or judge details. The game never shows them.
 
-[Sounds](SOUNDS.md) records and edits local multitrack sessions. Open **Assign** to connect mixes to game events and dialogue lines. Sound edits have their own save and undo history.
+The top bar switches between **Map**, **Script**, **Portraits** and **Sounds** from anywhere in the editor. Unsaved portrait or sound changes ask first, then the switch continues.
+
+[Sounds](SOUNDS.md) lists everything in the game that makes a sound. Pick an action or dialogue line, then add library sounds, record, layer and edit. Sound edits have their own save and undo history.
 
 - **Palette.** Tabs sort under headings. Crystals, loot, doors, crossings, fires, arrow targets, hook-poles and breakables are **Interactables**. **Props** are solid, **Decor** never blocks and **Ground** shapes the map. The palette shows the next placement and **Object** the selection, and both can coexist. Brushes, water, area borders and floor dimensions clear the selection and open **Object**.
 - **Scrolling.** Use the wheel over a long list or drag its scrollbar. The placement tool stays active. In **Script**, list and details scroll separately.
 - **Field labels.** A small label sits on the top edge of a field when there is no separate caption. It stays visible as you type or choose a value. In Script, the label identifies what a condition checks or an action needs, such as a flag, conversation or duration.
-- **Tips.** Hover for placement rules, item and foe stats, Look adjustments, Script conditions and actions, portrait settings or sound effects and assignments. Tips hide while dragging, editing text or playtesting. The command row prioritizes the current gesture and cancellation, then wheel adjustments and shortcuts.
+- **Tips.** Hover for placement rules, item and foe stats, Look adjustments, Script conditions and actions, portrait settings or sound actions and effects. Tips hide while dragging, editing text or playtesting. The command row prioritizes the current gesture and cancellation, then wheel adjustments and shortcuts.
 - **Text.** Script text edits in place, and a new line, response, trigger or flag is ready to type. Clicking elsewhere, Tab, Ctrl+S and F5 keep what you typed. Esc drops it. In a flag list, type a new name and press Enter to create and link it.
-- **Eraser.** **Ground → Eraser** restores base texture and inherited borders, erases shallows and clears plants, ordinary rocks, cave formations, loose debris and standalone cliff vines by placement point. Heights, deep water, structures, camp props, wildlife, units, items and interactables survive, including linked and breakable boulders.
+- **Eraser.** **Ground → Eraser** restores base texture and inherited borders, erases shallows and clears plants, ordinary rocks, cave formations, corpses, loose debris and standalone cliff vines by placement point. Heights, structures, camp props, wildlife, units, items and interactables survive, including skeletons and linked or breakable boulders. The brush skips deep water, but removing supporting shallows can [drain the pond above](WATER.md#containment) in the same undo step.
 - **Smooth or rumple.** Ground rises and falls gently until painted. **Ground → Smooth or rumple** paints **Smooth** for buildings and paths, **Rolling** for broad swells and **Rumpled** for short bumps. Shift restores **Natural**. The eraser leaves relief alone.
 - **Box selection** includes outlined terrain cells. Copy and paste transfer height, water, cover, borders and relief in one grid-snapped undo step. Right-click **Objects only** to exclude terrain. Pasting identical terrain alone preserves redo.
 
@@ -87,13 +89,13 @@ area_border: {"title":"Grove","path":[[-4,4],[4,4],[0,10]],"side":"inside"}
 | Fog door | Half the width `w` and height `top` |
 | Bridge, location | Full dimensions `w`, `d` |
 
-- **Loot.** Pickups and chests default to one Cracked Fragment. Use `item=murkberry*3` for three Murkberries, `item=empty_flask` for an Empty Flask, `item=sword` or `item=bow,arrows*12`. Armor tags are `patched_cap`, `padded_vest` and `worn_boots`. Ring tags are the [`Ring`](../src/rings.zig) names, such as `copper_band`. The spell scroll is `firebolt_scroll`. `cracked_soul` is accepted and saves as `cracked_fragment`. A pickup or chest can also hold one [note](#notes), written as `note=<title>:<text>` with both parts percent-encoded. `item=none` leaves only the note.
-- **[Weapon variants](SYSTEMS.md#weapon-variants).** Use `barbed_hookshot`, `flame_bow`, `black_widow`, `mirror_shield` or `moth_lantern`. All bows use the same `arrows` stack.
+- **Loot.** Pickups and chests default to one Cracked Fragment. Choose a tag from [`Item`](../src/map_items.zig), add `*count` for a stack and separate entries with commas. Use each tag once and counts from 1 to 255. Examples include `item=chipped_fragment*2,prismatic_fragment`, `item=bow,arrows*12` and `item=flame_bow,ice_arrows*6`. Use the [ring](../src/rings.zig) name for a ring, such as `copper_band`, and append `_scroll` to a spell name, as in `firebolt_scroll`. `cracked_soul` is accepted and saves as `cracked_fragment`. A pickup or chest can also hold one [note](#notes), written as `note=<title>:<text>` with both parts percent-encoded. `item=none` leaves only the note.
+- **[Weapon variants](SYSTEMS.md#weapon-variants).** Use the variant’s own item tag. All bows share two [ammunition stacks](SYSTEMS.md#bow-ammunition), `arrows` and `ice_arrows`.
 - **Grid rows.** `ground:`, `water:`, `cover:`, `border:` and `relief:` start with the row and its first cell, both counted from the middle of the floor. `cover: -3 5 sand*4` paints four half-metre cells three rows toward -Z and five cells toward +X. Use `value*count` for runs and `_` for dry cells. Omitted cells are level, dry moss. Unspecified borders inherit nearby styles, then soft. Unspecified relief is `natural`, and the others are `smooth`, `rolling` and `rumpled`.
 - **Water values.** A plain level is clear water. `murk/-1`, `lava/-1` and `soup/-1` set kind and level. `shallow`, `murk-shallow`, `lava-shallow` and `soup-shallow` fill permanently at the local ground level.
 - **Versions** 2 to 8 added, in order, height and water, cover, the wider centered grid, border styles, murkwater, shallows and area borders. Version 9 adds [location outlines and local weather](#locations-and-weather) and [lighting](#location-lighting). Version 10 counts grid rows from the middle and allows floors up to 1024 m. Before it, a row had only its zero-based index and filled the whole grid: 512 cells from version 4, 128 before. Older rows keep their world coordinates.
 - **Legacy, dropped on save:** Look overrides for trunk-bridge leaves, puffball gills and stalks, and Mother Lantern slabs, and pre-v4 pier and wall `missing` keys.
-- **Climate.** `climate: showers` enables changing weather. `climate: cave` sets lantern-lit visibility under a stone ceiling whose height follows the highest terrace. Overhead views look through it. [Weather](../src/weather.zig) · [Ground fog](../src/weather_fog.zig)
+- **Climate.** `climate: showers` enables changing weather. `climate: light_fog` drifts between fair spells and thin fog. `climate: cave` sets lantern-lit visibility under a stone ceiling whose height follows the highest terrace. Overhead views look through it. [Weather](../src/weather.zig) · [Ground fog](../src/weather_fog.zig)
 - **Tall scenery.** Trees, ruins, posts and other tall scenery show whole once the hero sees any ground they cover on screen. Objects wider than they are tall, such as long walls, show column by column. [`showWhole`](../src/grove.zig)
 - **Skybox.** **Ground → Skybox** changes the backdrop and water reflections while preserving weather and visibility: **Auto** follows the climate, or choose **Open sky** or **Cavern**. Set red, green and blue to 100% for the original tint. Caverns have ceiling height and stalactite density. Open skies have cloud cover and star brightness. **Reset skybox** restores Auto. Example: `skybox: cavern red=145 height=8.5 stalactites=60`. Default maps omit the record.
 
@@ -101,9 +103,9 @@ area_border: {"title":"Grove","path":[[-4,4],[4,4],[0,10]],"side":"inside"}
 
 ### Map options
 
-Choose **Ground → Map options**. Drag the sliders or use the step buttons in **Object**. The editor previews the hour. Playtest to see the weather and clock in motion. **Reset map options** restores the defaults in one undoable edit and leaves the skybox alone.
+Choose **Ground → Map options**. Drag the sliders or use the step buttons in **Object**. The editor previews the hour. Open [**Weather settings**](#weather-settings) to preview the weather, or playtest to see the clock in motion. **Reset map options** restores the defaults in one undoable edit and leaves the skybox alone.
 
-- **Climate** sets the outdoor default to **Clear** or **Showers**. **Cave** keeps the map dark during play and hides the weather controls. Switching back restores your outdoor choices.
+- **Climate** sets the outdoor default to **Clear**, **Showers** or **Light fog**. **Cave** keeps the map dark during play and hides the weather controls. Switching back restores your outdoor choices.
 - **Day weather** and **Night weather** each start at **Use climate**. Pick any [weather preset](#locations-and-weather) for that time. A location with an explicit setting takes priority. Moonbeams are available at night only.
 - **Day cycle → Running** follows the shared clock. **Start time** applies when a new game or playtest begins here. **Default** keeps the usual 09:00 start for new games and early afternoon for playtests. Travel and saved games keep their own time.
 - **Day cycle → Fixed** holds the chosen hour for lighting, sight, weather, timed units and the dial. It defaults to noon. The shared clock continues in the background, so time passes elsewhere.
@@ -113,10 +115,10 @@ The optional map record `options: cycle=fixed hour=17 dayMinutes=12 weather=ligh
 
 ### Saving and loading
 
-- **Location.** Maps live in `worlds/<name>.world` in the checkout or the [Wanderer data folder](SYSTEMS.md#save-files). Names starting with `test_` save under `worlds/test/`. The destination list shows test maps only when editing one.
+- **Location.** Maps live in `worlds/<name>.world` in the checkout or the [Reverie data folder](SYSTEMS.md#save-files). Names starting with `test_` save under `worlds/test/`. The destination list shows test maps only when editing one.
 - **Stray test maps.** If an older test map is missing or opens without your edits, move `worlds/test_*.world` into `worlds/test/`. Compare the two if a copy already exists there.
 - **Default map.** Without `--map` the game chooses `start` if bundled, otherwise the first shipping map alphabetically, otherwise an empty floor.
-- **Rename map file** works on disk maps. It moves the file and updates incoming links without reformatting other maps or losing comments. **New Game**, saves, return doors and Crystalline Buds follow. The running build keeps any embedded copy under the old name.
+- **Rename map file** works on disk maps. It moves the file and updates incoming links without reformatting other maps or losing comments. **New Game**, saves, return doors and Crystalline Buds follow. [Dialogue recordings](SOUNDS.md#what-makes-a-sound) keep the old filename and appear under **Other maps**. The running build keeps any embedded copy under the old name.
 - **Rename safety.** The editor refuses a filename if a checkpoint remembers both maps, even when the destination file is gone. This keeps their progress and return doors separate. The editor prepares all changes first and moves each linked file aside to check its original contents before publishing the replacement. The old map goes last. A failed write rolls back without overwriting a competing edit. An unrestorable backup stays beside its file with its name logged. A crash or power loss can leave the rename incomplete, with a file still under its temporary name. If a save can't be read from disk, the rename stops and keeps your draft. A save that reads but can't load is left untouched and its slot listed, and may still refer to the old filename.
 - **Save As** switches to a separate copy with its own floor dimensions. Local links, including clipboard doors, point within the copy.
 - **Shared Looks** save to `src/assets/looks.json` in a checkout or `looks.json` in app data. Checkout discovery searches upwards from the working directory, then the executable's, for `build.zig.zon` and `src/wardrobe.zig`. `applySavedFields` fills missing fields from embedded defaults. A legacy `hero.json` can supply the outfit. Save writes map and Look files independently. **New** and **Open** prompt for map edits and carry the Look draft forward.
@@ -127,7 +129,7 @@ The optional map record `options: cycle=fixed hour=17 dayMinutes=12 weather=ligh
 ## Placement
 
 - Placement rerolls the ghost via `jitter.bounds`. An existing footprint covering most of a candidate blocks it.
-- `Ground.seat` includes draft for floating props. Fish and floating debris need a liquid other than lava at the cursor, including on flooded ramps. Draining a pond or converting it to [lava](WATER.md#lava) keeps the placements: fish lose their swimming area and debris rests on the bed.
+- `Ground.seat` includes draft for floating props. Fish, jellyfish and floating debris need a liquid other than lava at the cursor, including on flooded ramps. Jellyfish also need enough depth for their bell, so shallows refuse them. Draining a pond or converting it to [lava](WATER.md#lava) keeps the placements: fish and jellyfish lose their swimming area and debris rests on the bed.
 - Grounded crates and barrels block movement. Low planks and floating debris allow passage. The cover brush paints the bed.
 - Editor arrows show trunk fall direction, boulder destinations, gate opening side and the hero's starting facing.
 
@@ -156,6 +158,15 @@ Place a **Rope bridge** or **Wood bridge** under **Interactables → Crossings**
 - Zero **Ricketiness** gives even, steady boards. More adds gaps, crooked planks and sway, most on rope bridges. **Seed** changes the board pattern.
 - The map stores `rope_bridge` and `wood_bridge` with full length `w`, full width `d` and optional `ricketiness`. [Example](../worlds/test/test_plank_bridges.world)
 
+### Drawbridges
+
+Place a **Drawbridge** under **Interactables → Crossings** where its deck should land, then set **Yaw**, **Length** and **Width**. **Fell from this end** picks the bank where it stands raised. Two ringed posts on that bank hold its chains.
+
+- Breaking a chain takes a weapon strike, arrow, spell or blast at its ring. With one broken the deck leans but holds. With both broken it falls and can be crossed from either end.
+- The raised deck blocks movement and shots. The rings show past its sides, so an arrow can reach them from the far bank.
+- Keep level ground under both posts, just behind the raised end. A red outline marks a span or post without footing.
+- The map stores `drawbridge` with `w`, `d` and optional `fellFromFar=1`. [Example](../worlds/test/test_drawbridge.world) · [Geometry](../src/bridge.zig) · [Model](../src/drawbridge_art.zig)
+
 ### Remains
 
 Choose a huddled, lying or pointing corpse under **Props → Remains** or a skeleton under **Interactables → Breakables**. Each has its own **Look** and preview. Both block movement and leave sight open. A strike can scatter the bones. Place a note or pickup separately beside the body or just beyond the hand so it stays when the bones scatter.
@@ -168,11 +179,11 @@ Turn the pointing hand with **Yaw**. It points along +Z at zero degrees. **Re-ro
 
 | Object | Placement |
 | --- | --- |
-| **Trunk bridge**, **Snag bridge** (`trunk_bridge`, `snag_bridge`) | Place where it should land. **Fell from this end** sets the starting bank (`fellFromFar=1` for the yaw-facing end). From that bank, a melee strike or **Interact** with an attack-capable weapon fells it. It supports walking through the rebound. Steps toward deep water slide along the edge to the bank. [Geometry](../src/bridge.zig) |
+| **Trunk bridge**, **Snag bridge** (`trunk_bridge`, `snag_bridge`) | Place where it should land. **Fell from this end** sets the starting bank (`fellFromFar=1` for the yaw-facing end). From that bank, a melee strike or **Interact** with an attack-capable weapon fells it. A barrel blast can fell it from any side if it reaches the foot on the same level without cover in the way. It supports walking through the rebound. Steps toward deep water slide along the edge to the bank. [Geometry](../src/bridge.zig) |
 | **Ladder** | Joins a cliff foot to the top of the same sheer face at any height. **Raise ladder** (`raised=1`) folds a telescoping iron one at the lip beside its wheel. Click it at the top in the editor. **Interact** from above drops it for good, across visits and checkpoints. Taller cliffs get more sections and a longer `Ladder.dropTime`. Climbing and routing wait for landing. [State](../src/terrain_features.zig) · [Art](../src/ground_art.zig) |
-| Brazier, standing torch, wall torch | **Put out fire** and **Light fire** toggle `unlit=1`. An unlit fire gives no light until a burning arrow or Firebolt kindles it. Resting, dying and returning restore the placed state. |
+| Brazier, standing torch, wall torch | **Put out fire** and **Light fire** toggle `unlit=1`. An unlit fire gives no light until a burning arrow, Firebolt or Firebomb blast kindles it. Resting, dying and returning restore the placed state. |
 | `frost_bowl`, `ricochet_stone` | The bowl chills passing arrows. The stone turns them: **Yaw** aims both faces and **Re-roll** keeps it. The bow sits left of the hero, so leave room for an off-center strike. [Arrow rules](SYSTEMS.md#fire-frost-and-barrels) · [Example](../worlds/test/test_arrow_puzzles.world) |
-| `explosive_barrel` | Blocks movement until fire sets it off. Barrels closer than `Blast.chain_reach` chain. A wall between shelters the other side. [Blast rules](SYSTEMS.md#fire-frost-and-barrels) · [Example](../worlds/test/test_explosive_barrels.world) |
+| `explosive_barrel` | Blocks movement until fire sets it off. A barrel blast sets off other barrels on the same level at distances up to and including `Blast.chain_reach`. Cover blocks the chain. [Blast rules](SYSTEMS.md#fire-frost-and-barrels) · [Example](../worlds/test/test_explosive_barrels.world) |
 | `iron_gate` | Opens from opposite its yaw direction, as the arrow and latch show. **Reverse opening side** turns it. Once raised it allows travel both ways and stays raised. Legacy square stone gateways still load. |
 | `hook_pole` | The [hookshot](SYSTEMS.md#hookshot) reaches `hookshot.reach` from hand to ring, so the pole stands near the far edge with level ground beside its foot. Returning needs another pole on the near side. The hookshot itself is `item=hookshot`. [Pole](../src/hook_pole.zig) · [Example](../worlds/test/test_hookshot.world) |
 | Pickup, chest | Right-click for **Set items** or **Set contents**, or use **Object**. Green rows show the current bundle. A bar marks items in other pickups or chests across maps. Hover for a count and [item details](../src/item_facts.zig). Select an item name, use the arrows to browse matches, then **Go to placement** to select and center the object. **Apply and go to placement** applies quantity changes first. The editor checks the open draft and other saved maps, keeping test maps separate. Each stack counts once. Objects being edited are excluded. |
@@ -222,13 +233,13 @@ at: mother_lantern 8 0 boss=1
 ### Favorites
 
 - Favorites keep seed, transform, shape, recipe, Look, contents and spawn time. They omit position, crystal and door names, destinations, boss links and boulder targets. Locations and the hero start are ineligible.
-- Fish, rats and birds vary by position. Terrain-facing objects and wall torches adapt to the new site.
+- Fish, jellyfish, rats, squirrels, crabs and birds vary by position. Terrain-facing objects and wall torches adapt to the new site.
 - They save at once, outside map undo, in `src/assets/favorites.json` (checkout) or `favorites.json` (app data), pairing a name with an `at:` record body. Confirming **Remove** is permanent and keeps placed copies. [Favorites store](../src/editor_favorites.zig)
 
 ### Rocks
 
 - Boulders, rocks and small rocks are angular by default. **Make round** stores `round=1` and **Make angular** removes it. A boulder linked to a location is always round, because it drops and rolls. [Rock meshes](../src/scenery.zig)
-- **Flashes to break** counts phase 2 [Mother Lantern](MOTHER_LANTERN.md#the-fight-in-code) flashes that reach the boulder. `brittle=1` or `brittle=2` starts with a crown split. Broken rocks return with foes. Leave some at zero for permanent cover.
+- **Flashes to break** counts phase 2 [Mother Lantern](MOTHER_LANTERN.md#the-fight-in-code) flashes that reach the boulder. `brittle=1` or `brittle=2` starts with a crown split. Broken rocks return when the hero rests or dies on that map. Leave some at zero for permanent cover.
 
 ### Cave formations
 
@@ -257,11 +268,18 @@ Hover over a placed foe to see its name, health, Fragments, AI and spawn time. W
 
 ### Spawn times
 
-**Spawn time** in **Object** applies to foes, birds, rats, fish, **Fireflies** and **Dragonfly**. Windows are **Dawn** (5–7), **Day** (7–17), **Dusk** (17–19), **Night** (19–5) and **Dusk and night** (17–5). Map records use `spawnTime=`, such as `at: pib 3 0 spawnTime=night`.
+**Spawn time** in **Object** applies to foes, birds, rats, squirrels, crabs, fish, jellyfish, **Fireflies** and **Dragonfly**. Windows are **Dawn** (5–7), **Day** (7–17), **Dusk** (17–19), **Night** (19–5) and **Dusk and night** (17–5). Map records use `spawnTime=`, such as `at: pib 3 0 spawnTime=night`.
 
-- **Any time** places units when the map loads. Otherwise a unit appears once its window opens and the hero is out of range, and stays after it closes. Resting or rising rearms timed foes.
+- For foes, birds, rats, squirrels, crabs, fish and jellyfish, **Any time** means placement at map load. Otherwise they appear during their window once the hero is out of range and stay after it closes. Resting or rising rearms timed foes.
 - Each **Fireflies** placement anchors a small group, by default at **Dusk and night**, fading at the window's edges. **Scale** sets their roaming area, **Lift** the height and **Seed** their flight and pulses.
 - Each **Dragonfly** placement anchors one dragonfly, by default in the **Day**, fading at the window's edges. It chooses the nearest cattail clump within reach, rests on its tallest seed head and sways with the reed. Elsewhere it rests on the ground or water. **Lift** raises or lowers the perch, the angle sets which way it faces at rest and **Seed** varies its flight. In play it darts between hovers, lifts away when the hero comes close and hides from rain and under cavern roofs. The editor shows it at rest. [Dragonflies](../src/dragonfly.zig) · [Perches](../src/dragonfly_perch.zig)
+
+### Small animals
+
+Place them from **Units → Wildlife**. None of them fight, block movement or drop anything.
+
+- **Rat**, **Squirrel** and **Crab** poke around their spot and bolt when the hero comes close, then settle where they stop. Squirrels sit up between runs. Crabs run sideways with their claws raised. [Shared habits](../src/scamper.zig)
+- Each **Jellyfish** placement is one jellyfish. It swims in pulses near its spot, never leaves its own water level and trails its tentacles over the bed in low water. **Look** edits the bell and the arms separately. [Jellyfish](../src/jellyfish.zig)
 
 ### Ambience
 
@@ -272,10 +290,11 @@ Scenery brings its own life, so none of this is placed or saved. Each 6 m tile k
 
 ## Live edits and baking
 
-- **Cost.** An edit refreshes only the 32 m tiles it reaches: painted ground, the ponds, ramps and ladders beside it, and the footings and rims standing on it. The result must match a full rebuild cell for cell. Clicks, drags and box selection read one compact [row per placement](../src/editor_roster.zig) instead of the placements. Opening a map, resizing its floor or switching maps rebuilds everything once. [Local refresh](../src/terrain_refresh.zig)
-- **Placements.** A changed placement hides its baked range and draws a cached specimen, with `grove.liveMatrices` supplying live shadow transforms. After the gesture settles, a worker rebakes the affected kinds in the 32 m chunks they touch and the main thread swaps the result, keeping newer edits live. It copies only the placements in those chunks and shares the rest with the last bake. [Editor view](../src/editor_view.zig) · [Scenery chunks](../src/grove_chunks.zig)
+- **Chunks.** Ground and water use the [same grid and loading rules](../src/chunk_stream.zig). Chunks measure 32 m on a side and line up with the world origin. Maps up to 256 m on both axes keep all chunks loaded. On larger maps the [renderer](../src/lighting.zig) loads chunks ahead of the camera target using background workers when available. Frame watch counts late chunks as `late_chunks`.
+- **Cost.** An edit refreshes only the tiles it reaches, including painted ground, the ponds, ramps and ladders beside it, and the footings and rims standing on it. The result must match a full rebuild cell for cell. Clicks, drags and box selection read one compact [row per placement](../src/editor_roster.zig) instead of the placements. Opening a map, resizing its floor or switching maps rebuilds everything once. [Local refresh](../src/terrain_refresh.zig)
+- **Placements.** A changed placement hides its baked range and draws a cached specimen, with `grove.liveMatrices` supplying live shadow transforms. After the gesture settles, a worker rebakes the affected kinds in the chunks they touch and the main thread swaps the result, keeping newer edits live. It copies only the placements in those chunks and shares the rest with the last bake. [Editor view](../src/editor_view.zig) · [Scenery chunks](../src/grove_chunks.zig)
 - **Reuse.** Fixture-only edits reuse scenery, as do terrain edits that preserve placement heights, floating motion and plant fog anchors. The depth under a floating prop can change how far it bobs even when its seat stays level. Transform-only edits refresh collision and sight on built ground before the mesh bake. Geometry edits reuse material cuts while the loaded arena and the map's overrides match.
-- **Serials.** Relief paint refreshes the drawn heights and ground serial while preserving the shape serial, settled water and collision surface. The ground mesh is built in 32 m chunks aligned to the world origin, and terrain edits rebake only the chunks around them. Maps up to 256 m keep every chunk loaded. Larger maps load chunks around the camera on background threads, and Frame watch counts any that load too late as `late_chunks`. Water reuses its mesh while the resolved wet cells, liquid types, heights and curved banks stay the same. `Arena.sightRevision` tracks ground serial, layout generation and trunk recipes. Editor bakes skip pursuit routing. [Arena loads and sight](../src/arena.zig)
+- **Serials.** Relief paint refreshes the drawn heights and ground serial while preserving the shape serial, settled water and collision surface. Terrain edits rebake only nearby ground chunks. Water reuses its mesh while the resolved wet cells, liquid types, heights and curved banks stay the same. `Arena.sightRevision` tracks ground serial, layout generation and trunk recipes. Editor bakes skip pursuit routing. [Arena loads and sight](../src/arena.zig)
 - **Map texture.** Reuse it while ordered opaque blocks, landed boulders and gate lintels match. It repacks if light rows exceed its width or fires change bins, and within a bin only the brazier row updates. Ground textures and visible location lights update independently. Ground cover IDs map to `wardrobe.Part` names. [Upload](../src/lighting_upload.zig) · [Shader packing](../src/lighting_map.zig)
 - **Footsteps** fold ground plants around their roots by a fixed distance, so tall stems bend through a smaller angle. Wind still moves them. [Foliage motion](../src/foliage.zig)
 - **Playtest.** F5 and both **Play from here** actions flush edits, check the start against active trunk recipes and prepare routing. Maps with foes build waypoints on entry, others on first detour. Playtests use a separate character and draft map, and Esc restores selection, camera and undo. An invalid start keeps the editor open, and a blocked start at launch opens it for repair. **New Game** checks the saved start. [Editor session](../src/editor_session.zig) · [Startup](../src/main.zig)
@@ -311,12 +330,26 @@ Scenery brings its own life, so none of this is placed or saved. Each 6 m tile k
 - **Draw.** With **Ground → Location**, drag a rectangle or click at least three corners and close on the first. Right-click takes back a point. Esc or undo discards the drawing. Select an outline to drag a corner, click an edge to insert one or right-click to remove it. Edges can't cross. Locations have no collision.
 - **Format.** `path` lists up to 32 local X,Z pairs separated by colons, each axis from −1 to 1 about the center, scaled by half the width or depth. Omit it for a rectangle. The [example map](#map-format) cuts one corner out of a square. `locationName` lets scripts and boulders refer to it.
 - **Weather.** **Object → Day weather** (`weather`) and **Night weather** (`nightWeather`) are independent, and **Moonbeams** is night only. Above ground, the last overlapping location with an explicit setting for that time wins. **Map default** lets earlier choices through. Weather fades across the outline while the map's own keeps advancing. Caves ignore these overrides.
-- **Choices.** **Showers** runs a changing cycle. **Light rain**, **Rain**, **Storm** and **Fog** last while the hero stays inside. **Clear** keeps the sky clear. **Sunbeams** slant down all day and vanish at night. **Swamp murk** mixes low green fog with murky god rays that dim at night. It suits [murkwater](WATER.md). **Fair**, **Clearing** and **Birds** repeat their outdoor phases. The Toad's clearing on the Coast uses `weather=light nightWeather=moonbeams`.
+- **Choices.** **Showers** runs a changing cycle and **Custom cycle** (`custom`) runs [your own](#weather-settings). **Light rain**, **Rain**, **Storm** and **Fog** last while the hero stays inside. **Clear** keeps the sky clear. **Sunbeams** slant down all day and vanish at night. **Swamp murk** mixes low green fog with murky god rays that dim at night. It suits [murkwater](WATER.md). **Fair**, **Clearing** and **Birds** repeat their outdoor phases. The Toad's clearing on the Coast uses `weather=light nightWeather=moonbeams`.
 - **Acid rain** (`acid_rain`) has the same intensity as **Rain**, with yellow-green streaks and splashes and a hint of rising mist. Use it by day or night on a map or location. It has no effect on health, ailments or sight range.
 
 Murkwater Basin uses `"atmosphere":"murkwater"` on its existing area border. Even in dry weather, mist pools near the ground and curls upward in pale green billows. It thins around the hero. Rain turns yellow-green and thickens the mist a little. The weather cycle continues across the border. Murkwater itself still [builds poison](WATER.md).
 
-[Location lookup](../src/arena.zig) · [Weather transitions](../src/weather.zig)
+### Minecart ride
+
+A location with `locationName=minecart` starts the [minecart ride](SYSTEMS.md#minecart-ride) as soon as the map loads. Its center becomes the middle track at the cart, and the track runs along X whatever the outline. The ride draws its own ground in place of the map's. Leave the surrounding floor clear and use a cave climate. [Example](../worlds/test/test_minecart.world)
+
+### Weather settings
+
+Select a location or open **Ground → Map options**, then choose **Weather settings** in **Object**. Edits apply to every selected location and undo like any other slider.
+
+- **Day strength** and **Night strength** (`weatherStrength`, `nightStrength`) set **Light**, **Normal** or **Heavy** for showers, rain, acid rain, storms, fog, swamp murk, sunbeams and moonbeams. Heavy fog closes the gaps between its tufts without hiding the ground under them. A change in strength eases in while the hero stays inside.
+- **Custom cycle** mixes **Fair**, **Light fog**, **Fog**, **Heavy fog**, **Light rain**, **Rain** and **Storm**. Each percentage is that spell's part of the whole cycle, so raising one lowers the rest. With every share at zero the weather stays fair. **Spell length** shortens or stretches every spell. Day and night share one cycle.
+- **Preview** shows the day or night choice across the whole view and names the current spell. **Next spell** skips ahead in a cycle. A location on **Map default** previews the map's weather. Previewing never edits the map.
+
+The same keys go on a location or the `options:` record: `weather=custom weatherCycle=length:150,fair:30,heavy_fog:60 nightWeather=fog nightStrength=heavy`. Default values are omitted.
+
+[Location lookup](../src/arena.zig) · [Strengths and cycles](../src/weather_plan.zig) · [Weather page](../src/editor_weather.zig) · [Weather transitions](../src/weather.zig)
 
 ## Cave-ins
 

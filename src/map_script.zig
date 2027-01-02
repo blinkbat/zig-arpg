@@ -121,6 +121,7 @@ pub const hook_thought = thought("This looks sturdy, like something could hook i
 pub const dark_hook_thought = thought("It's too dark right now to see where this goes...");
 pub const vines_thought = thought("Dense vines block the way. Hmm...");
 pub const ricochet_thought = thought("I bet an arrow from the right angle would bounce right off this.");
+pub const chain_thought = thought("This chain is pulled tight. It's holding a lot of weight.");
 pub const unlit_thought = thought("Seems like a fire source would light this up.");
 pub const gate_thought = thought("This won't open from this side.");
 pub const robbery_line = said("Nikol", .bandit_lord, nikol, "Ahh, now what was this chump carryin'?");

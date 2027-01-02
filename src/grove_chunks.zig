@@ -325,7 +325,7 @@ pub const Chunk = struct {
     }
 };
 
-// A background build. It frees its ground when it is done.
+// Frees its ground when it is done.
 const Job = struct { source: *const Source, ground: *terrain.Ground };
 
 const Loader = chunk_stream.Loader(Job, *Chunk, Chunk.stream, Chunk.release);
@@ -735,7 +735,7 @@ pub const Chunks = struct {
         }.before);
     }
 
-    // Builds every wanted chunk before returning. The travel curtain hides the wait.
+    // The travel curtain hides the wait.
     fn finish(c: *Chunks, s: *Stream, ground: *const terrain.Ground) !void {
         s.loader.cancel();
         const changes = try gpa.alloc(Rebuild.Change, s.wanted.items.len);

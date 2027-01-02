@@ -333,6 +333,50 @@ pub fn captureLavaCave(renderer: *lighting.Renderer, looks: Looks, area: *arena.
     try saveScene(renderer, &g, lookFrom(target.add(v(-1.1, 5.2, 7.8)), target, 5.3), looks, area, "lava-cave-close.png");
 }
 
+pub fn captureWildlife(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var map = world.World{};
+    defer map.deinit();
+    defer reloadFixture(renderer, area);
+    arena.terrain.paint(&map, 3, 12, -6, 3, -1);
+    const pond = arena.terrain.cellAt(7.25, -1.25).?;
+    {
+        const ground = try arena.terrain.Ground.create();
+        defer ground.destroy();
+        ground.build(&map);
+        if (!ground.fill(&map.terrain, pond)) return error.FixtureMissingPond;
+    }
+    const jellies = [_][2]f32{ .{ 5.2, -3.6 }, .{ 7.6, -1.8 }, .{ 9.6, -3.9 } };
+    for (jellies, 0..) |at, i| _ = try map.add(.{ .kind = .jellyfish, .x = at[0], .z = at[1], .scale = 0.9 + 0.15 * calc.number(i), .seed = i + 2 });
+    for ([_]placement.Kind{ .squirrel, .crab, .rat }, 0..) |kind, row| for (0..3) |i| {
+        _ = try map.add(.{ .kind = kind, .x = -6 + 1.5 * calc.number(i), .z = -3 + 1.6 * calc.number(row), .yaw = 25 + 65 * calc.number(i), .seed = i + 4 });
+    };
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    g.weather = .{};
+    g.time = 12;
+    g.pos = v(0.5, arena.floor_y, 2.4);
+    for (0..240) |_| for (g.jellyfish.slice()) |*jelly| jelly.update(area.groundMap());
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "wildlife.png");
+    try shot_scene.saveSceneAt(renderer, &g, cameraFor(&g), vision.midnight, 0, looks, area, "wildlife-night.png");
+    const jelly = &g.jellyfish.constSlice()[1];
+    for ([_][]const u8{ "jellyfish-open.png", "jellyfish-squeezed.png" }, [_]f32{ 0, 0.3 }) |name, phase| {
+        while (@abs(jelly.phase - phase) > 0.01) for (g.jellyfish.slice()) |*each| each.update(area.groundMap());
+        const camera = play_camera.at(v(jelly.pos[0], jelly.y, jelly.pos[1]), 2.6);
+        try saveScene(renderer, &g, camera, looks, area, name);
+        if (phase == 0) try (SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = camera }).checkParts(.jellyfish);
+    }
+    const squirrel = &g.squirrels.slice()[1];
+    const crab = &g.crabs.slice()[1];
+    try saveScene(renderer, &g, play_camera.at(squirrel.run.pos.add(v(0, 0.2, 0)), 1.8), looks, area, "squirrel-sitting.png");
+    try saveScene(renderer, &g, play_camera.at(crab.run.pos.add(v(0, 0.1, 0)), 1.4), looks, area, "crab-resting.png");
+    for (0..24) |_| {
+        squirrel.update(squirrel.run.pos.add(v(-1, 0, 0.3)), sim_time.tick, area);
+        crab.update(crab.run.pos.add(v(-1, 0, 0.6)), sim_time.tick, area);
+    }
+    try saveScene(renderer, &g, play_camera.at(squirrel.run.pos.add(v(0, 0.2, 0)), 1.8), looks, area, "squirrel-running.png");
+    try saveScene(renderer, &g, play_camera.at(crab.run.pos.add(v(0, 0.1, 0)), 1.4), looks, area, "crab-fleeing.png");
+}
+
 pub fn captureAmbience(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var map = world.World{};
     defer map.deinit();
@@ -363,7 +407,9 @@ pub fn captureAmbience(renderer: *lighting.Renderer, looks: Looks, area: *arena.
     const perched = for (swarm) |pose| {
         if (pose) |shown| if (shown.airborne == 0) break shown;
     } else return error.NoPerchedDragonfly;
-    try saveScene(renderer, &g, play_camera.at(perched.pos, 2.6), looks, area, "ambience-dragonfly-close.png");
+    const camera = play_camera.at(perched.pos, 2.6);
+    try saveScene(renderer, &g, camera, looks, area, "ambience-dragonfly-close.png");
+    try (SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = camera }).checkParts(.dragonfly);
     g.pos = v(1, arena.floor_y, 3);
     inline for (.{ .{ vision.early_afternoon, "ambience-spores-day.png" }, .{ vision.midnight, "ambience-spores-night.png" } }) |study| {
         try shot_scene.saveSceneAt(renderer, &g, cameraFor(&g), study[0], 0, looks, area, study[1]);
@@ -684,6 +730,44 @@ pub fn capturePlankBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: 
     try session.shootFixture(renderer, viewer, font, area, "plank-bridge-editor.png");
 }
 
+pub fn captureDrawbridge(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    const fixture = map_bundle.drawbridge_fixture;
+    var map = try map_bundle.loadBundled(fixture);
+    defer map.deinit();
+    defer reloadFixture(renderer, area);
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    const span = &area.bridges()[0];
+    if (!span.usable) return error.FixtureBridgeUnreachable;
+    const target = span.root.add(v(0.4, 1.3, 0));
+    const camera = lookFrom(target.add(v(-5.5, 4.5, 8)), target, 8);
+    const settle = sim_time.ticksOf(1);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "drawbridge-play.png");
+    try saveScene(renderer, &g, camera, looks, area, "drawbridge-raised.png");
+    try (SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = camera }).checkParts(.drawbridge);
+    _ = area.breakChain(0, 1);
+    for (0..sim_time.ticksOf(0.1)) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, camera, looks, area, "drawbridge-chain-parting.png");
+    for (0..settle) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, camera, looks, area, "drawbridge-one-chain.png");
+    _ = area.breakChain(0, 0);
+    for (0..sim_time.ticksOf(arena.bridge.fall_time * 0.72)) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, camera, looks, area, "drawbridge-falling.png");
+    for (0..settle) |_| g.update(.{}, area);
+    if (!span.landed()) return error.BridgeDidNotLand;
+    g.pos = span.deck(0, 0.3);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "drawbridge-lowered.png");
+    g.pos = area.grounded(span.tip.add(v(1, 0, 2.5)));
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "drawbridge-far-bank.png");
+
+    var session = EditorSession.init(null);
+    defer session.closeFixture(renderer);
+    try session.enter(&map, fixture, renderer, looks, area, false);
+    try session.focusFixture(.drawbridge, 14, error.FixtureBridgeUnreachable);
+    session.panel.tab = .object;
+    try session.shootFixture(renderer, viewer, font, area, "drawbridge-editor.png");
+}
+
 pub fn captureBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
@@ -693,7 +777,7 @@ pub fn captureBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fo
     const target = v(0, 0.4, -2.5);
     const camera = lookFrom(target.add(v(-3, 10, 9)), target, 10);
     const reachable = g.reachable(area) orelse return error.FixtureBridgeUnreachable;
-    if (reachable != .bridge or area.bridges()[reachable.bridge].snag) return error.FixtureBridgeUnreachable;
+    if (reachable != .bridge or area.bridges()[reachable.bridge].form != .trunk) return error.FixtureBridgeUnreachable;
     try saveScene(renderer, &g, camera, looks, area, "bridge-standing.png");
     g.update(.{ .interact = true }, area);
     for (0..sim_time.ticksOf(arena.bridge.fall_time * 0.72)) |_| g.update(.{}, area);

@@ -18,7 +18,7 @@ const sparks = game_projectiles.Sparks{ .count = 7, .power = 0.55 };
 const level_pitch: f32 = -0.05;
 
 pub fn fireAt(g: *Game, pole: usize, area: *arena.Arena) void {
-    const item = g.traveler.loadout.hook(g.traveler.gear_access);
+    const item = g.traveler.loadout.hook(g.traveler.gear_access) orelse return;
     const holding = g.traveler.loadout.handHolding(item);
     game_hero.halt(g);
     g.aimAt(calc.faceToward(g.pos, area.hookPoles()[pole].foot, g.face));
@@ -109,6 +109,7 @@ fn fly(g: *Game, hook: *hookshot.Hook, area: *arena.Arena, can_hit: bool) void {
     var caught: ?Catch = null;
     for (area.hookPoles(), 0..) |*pole, i| {
         const fraction = pole.contact(flight.tip, step.to) orelse continue;
+        if (!g.vision.canSee(g.pos, pole.foot, area)) continue;
         if (caught == null or fraction < caught.?.fraction) caught = .{ .pole = i, .fraction = fraction };
     }
     if (caught) |ring| step = flight.step(step.distance * ring.fraction, hookshot.reach);

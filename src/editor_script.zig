@@ -34,6 +34,7 @@ pub const Workspace = struct {
     line_id: Id = 0,
     from_location: ?u32 = null,
     location_check: ?struct { key: LocationKey, missing: bool } = null,
+    locations: LocationOptions = .{},
     list_scroll: f32 = 0,
     detail_scroll: f32 = 0,
     list_drag: ui.Scrollbar.Drag = .{},
@@ -52,13 +53,56 @@ pub const Workspace = struct {
 
     pub const Modal = enum { deletion, picker };
     const LocationKey = struct { map: u32, revision: u64, placements: u64, trigger: Id };
+    const LocationOptions = struct {
+        key: ?LocationKey = null,
+        pick: ?script_command.Pick = null,
+        current: ?u32 = null,
+        use_trigger: bool = false,
+        boulders: [@TypeOf((script.Trigger{}).actions).max]?usize = @splat(null),
+        indices: std.BoundedArray(usize, @import("arena.zig").PlacementCap.locations.limit()) = .{},
+
+        fn named(list: *const LocationOptions, w: *const World, name: []const u8) ?usize {
+            if (name.len == 0) return null;
+            for (list.indices.constSlice()) |i| {
+                if (map_names.sameLabel(w.placements.items[i].location_name.constSlice(), name)) return i;
+            }
+            return null;
+        }
+    };
+
+    fn locationKey(s: *const Workspace, e: *const Editor) LocationKey {
+        return .{ .map = e.map_serial, .revision = e.history.map_revision, .placements = e.placement_serial, .trigger = s.selected };
+    }
+
+    pub fn locationOptions(s: *Workspace, w: *const World, editor: ?*const Editor, pick: ?script_command.Pick) *const LocationOptions {
+        const list = &s.locations;
+        const key = if (editor) |e| s.locationKey(e) else null;
+        if (key == null or !std.meta.eql(key, list.key)) {
+            list.key = key;
+            list.pick = null;
+            list.indices.len = 0;
+            for (w.placements.items, 0..) |*p, i| {
+                if (p.kind == .location and p.location_name.len > 0) list.indices.appendAssumeCapacity(i);
+            }
+            const rule = s.selectedTrigger(&w.script);
+            list.use_trigger = list.named(w, rule.locationName()) != null;
+            for (rule.actions.items(), 0..) |*action, i| {
+                if (action.kind.parameter() == .boulder_location) list.boulders[i] = list.named(w, action.boulderLocation(rule));
+            }
+        }
+        if (pick != null and !std.meta.eql(pick, list.pick)) {
+            list.pick = pick;
+            list.current = s.currentValue(w, pick.?);
+        }
+        return list;
+    }
 
     pub fn missingLocation(s: *Workspace, w: *const World, editor: ?*const Editor) bool {
         if (s.page != .triggers or s.selected == 0) return false;
         const rule = s.selectedTrigger(&w.script);
         if (!rule.event.usesLocation()) return false;
         const e = editor orelse return w.eventLocationId(rule) == null;
-        const key = LocationKey{ .map = e.map_serial, .revision = e.history.map_revision, .placements = e.placement_serial, .trigger = s.selected };
+        const key = s.locationKey(e);
         if (s.location_check) |check| if (std.meta.eql(key, check.key)) return check.missing;
         const missing = w.eventLocationId(rule) == null;
         s.location_check = .{ .key = key, .missing = missing };
@@ -164,7 +208,7 @@ pub const Workspace = struct {
         const l = script_view.Layout.init(view);
         const pointer = view.toView(frame.pointer);
         const wheel = frame.wheel;
-        var pass = script_view.Pass{ .view = view, .pointer = pointer, .click = frame.menu.mouse_pressed, .menu = frame.menu, .wheel = wheel };
+        var pass = script_view.Pass{ .view = view, .pointer = pointer, .click = frame.menu.mouse_pressed, .menu = frame.menu, .wheel = wheel, .editor = e };
         s.normalize(&w.script);
         if (s.picker) |pick| {
             if (pick.searchable()) {
@@ -211,13 +255,16 @@ pub const Workspace = struct {
             s.library().cast(w.script.line(s.line_id).?).portrait) };
         s.applyNoticed(e, command);
         if (command == .text and s.edit != null) {
-            var landing = script_view.Pass{ .view = view, .pointer = pointer, .click = true, .menu = frame.menu };
+            var landing = script_view.Pass{ .view = view, .pointer = pointer, .click = true, .menu = frame.menu, .editor = e };
             script_view.paint(s, w, &landing, null);
         }
         return .none;
     }
 
-    // Returns whether the field closed.
+    pub fn requestClose(s: *Workspace, e: *Editor) void {
+        s.applyNoticed(e, .close);
+    }
+
     pub fn commitDraft(s: *Workspace, e: *Editor) bool {
         if (s.edit != null) s.applyNoticed(e, .apply_text);
         return s.edit == null;
@@ -913,11 +960,15 @@ test "the trigger location warning follows selection, edits and undo" {
     var s = Workspace{ .open = true, .page = .triggers };
     try s.apply(&e, .add);
     const first = s.selected;
+    const pick = script_command.Pick{ .kind = .location };
+    try std.testing.expectEqualSlices(usize, &.{0}, s.locationOptions(&e.map, &e, pick).indices.constSlice());
     try std.testing.expect(s.missingLocation(&e.map, &e));
     try s.apply(&e, .{ .pick = .{ .kind = .location } });
     try s.apply(&e, .{ .value = id });
     try std.testing.expect(!s.missingLocation(&e.map, &e));
+    try std.testing.expectEqual(id, s.locationOptions(&e.map, &e, pick).current.?);
     _ = try e.undo();
+    try std.testing.expect(s.locationOptions(&e.map, &e, pick).current == null);
     try std.testing.expect(s.missingLocation(&e.map, &e));
     _ = try e.redo();
     try std.testing.expect(!s.missingLocation(&e.map, &e));
@@ -948,6 +999,10 @@ test "trigger pickers resolve only locations accepted by the selected event and 
     setTrigger(&e.map, rule, location, id);
     try std.testing.expectEqual(id, s.currentValue(&e.map, location).?);
     try std.testing.expectEqual(script_command.trigger_location, s.currentValue(&e.map, action).?);
+    const options = s.locationOptions(&e.map, &e, action);
+    try std.testing.expect(options.use_trigger);
+    try std.testing.expectEqual(id, e.map.placements.items[options.boulders[0].?].id);
+    try std.testing.expectEqual(id, s.locationOptions(&e.map, &e, location).current.?);
 }
 
 test "location links use the current name and the full placement ID" {

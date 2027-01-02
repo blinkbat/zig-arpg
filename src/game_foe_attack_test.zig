@@ -618,7 +618,7 @@ test "sporeling clouds build once per tick, reverse both movement axes and spare
     defer g.deinit();
     g.clearFoes();
     const status = &g.traveler.ailments.confused;
-    for (0..2) |_| game_surroundings.releaseGas(&g.gas, g.fx.random(), .spores, g.pos, area);
+    for (0..2) |_| game_surroundings.releaseGas(&g, .spores, g.pos, area);
     advance(&g, ticksOf(1), .{}, area);
     try std.testing.expect(g.gas[0].covers(v(2.55, 0, 0), area));
     try std.testing.expect(!g.gas[0].covers(v(2.65, 0, 0), area));
@@ -792,11 +792,12 @@ test "sporeling buildup decays outside the cloud, respects height and leaves foe
     defer area.destroy();
     var g = loneFoe(.pib, 0, area);
     defer g.deinit();
-    game_surroundings.releaseGas(&g.gas, g.fx.random(), .spores, zero, area);
+    game_surroundings.releaseGas(&g, .spores, zero, area);
     const status = &g.traveler.ailments.confused;
     for (0..ticksOf(0.5)) |_| game_surroundings.advanceGas(&g, area, true);
     const dose = status.fraction();
     try std.testing.expect(dose > 0 and dose < 1);
+    try std.testing.expect(!g.flashing() and !g.foes[0].flashing());
     g.pos.y = terrain.step;
     for (0..ticksOf(1)) |_| game_surroundings.advanceGas(&g, area, true);
     try std.testing.expectEqual(dose, status.fraction());
@@ -806,9 +807,12 @@ test "sporeling buildup decays outside the cloud, respects height and leaves foe
     }
     try std.testing.expectEqual(@as(f32, 0), status.fraction());
     try std.testing.expectEqual(g.foes[0].max_hp, g.foes[0].hp);
-    game_surroundings.releaseGas(&g.gas, g.fx.random(), .poison, zero, area);
+    game_surroundings.releaseGas(&g, .poison, zero, area);
     for (0..GasCloud.interval) |_| game_surroundings.advanceGas(&g, area, true);
-    try std.testing.expect(g.foes[0].indicators.active());
+    const foe = &g.foes[0];
+    try std.testing.expectEqual(foe.max_hp - GasCloud.foe_damage, foe.hp);
+    try std.testing.expect(foe.flashing() and foe.hitFlinch() == 0);
+    try std.testing.expect(!foe.indicators.active() and !g.flashing());
 }
 
 test "sporeling finishes an idle hop without pushing its neighbor" {

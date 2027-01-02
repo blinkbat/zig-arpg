@@ -191,15 +191,18 @@ pub const Regal = struct {
             return;
         }
         if (f.heal_charge == 0 and f.hp == f.max_hp) {
-            for (peers.healingCandidates()) |*target| {
-                if (inReach(f, target, area)) break;
+            var wounds = peers.healingCandidates() orelse return;
+            while (wounds.next()) |i| {
+                if (inReach(f, &peers.slots[i], area)) break;
             } else return;
         }
         f.heal_charge += tick;
         if (f.heal_charge < windup) return;
         f.heal_charge = 0;
         f.heal_wait = cooldown;
-        for (peers.healingCandidates()) |*target| {
+        var wounds = peers.healingCandidates() orelse return;
+        while (wounds.next()) |i| {
+            const target = &peers.slots[i];
             if (!inReach(f, target, area)) continue;
             target.heal(heal_amount);
             target.heal_motes = heal_mote_time;
@@ -228,10 +231,11 @@ pub const Regal = struct {
         const away = toward.negate();
         const t = f.tune();
         const step = t.speed * f.hopDrive() * tick;
+        const exposure = ai.Exposure.of(f, hero, area);
         for ([_]f32{ 0, std.math.pi / 4.0, -std.math.pi / 4.0 }) |turn| {
             const dir = calc.Rotation.of(turn).yaw(away);
             const next = area.move(f.pos, calc.offsetXZ(f.pos, dir, step));
-            if (calc.distXZ(next, hero) < distance + step * 0.25 or calc.distXZ(next, f.home) > ai.leash_radius) continue;
+            if (calc.distXZ(next, hero) < distance + step * 0.25 or calc.distXZ(next, f.home) > ai.leash_radius or exposure.lostAt(next)) continue;
             f.heal_charge = 0;
             f.pos = next;
             f.stride += t.cadence * tick;
@@ -739,7 +743,7 @@ test "slime nerves curl loosely around a shared root low inside the gel" {
 
 test "the slime optic nerve shares a full rim with the eye as the gel moves" {
     const Study = @import("mesh_study.zig").SizedStudy("slime-nerves", 256, 264);
-    var frames = try Study.open("WANDERER_SLIME_NERVES", v(0, 0.56, 0));
+    var frames = try Study.open("REVERIE_SLIME_NERVES", v(0, 0.56, 0));
     defer if (frames) |*s| s.deinit();
     if (frames) |*s| s.side.view = s.side.view.scaled(2);
     var body = paper.Mesh{};

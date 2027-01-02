@@ -48,7 +48,6 @@ pub const Hook = struct {
     left: bool,
     phase: union(enum) { out, snagged: usize, reeling: Reel, back, pulling: Pull } = .out,
 
-    // False once the hook is home.
     pub fn recall(hook: *Hook, held: V) bool {
         const away = hook.flight.tip.subtract(held);
         const distance = away.length() - loaded_length;
@@ -174,6 +173,7 @@ pub const Chain = struct {
     from: V,
     to: V,
     slack: f32,
+    gauge: f32 = 1,
 
     const pitch: f32 = 0.155;
     const sag: f32 = 0.022;
@@ -191,7 +191,7 @@ pub const Chain = struct {
     }
 
     pub fn links(chain: Chain) usize {
-        return @intFromFloat(@ceil(chain.from.distance(chain.to) / pitch));
+        return @intFromFloat(@ceil(chain.from.distance(chain.to) / (pitch * chain.gauge)));
     }
 
     pub fn point(chain: Chain, t: f32) V {
@@ -205,8 +205,8 @@ pub const Chain = struct {
         const along = b.subtract(a);
         const frame = paper.basis(along.normalize(), v(0, 1, 0), 0.9);
         const flat = i % 2 == 0;
-        const wide: f32 = if (flat) 0.042 else 0.018;
-        const tall: f32 = if (flat) 0.018 else 0.042;
+        const wide = chain.gauge * @as(f32, if (flat) 0.042 else 0.018);
+        const tall = chain.gauge * @as(f32, if (flat) 0.018 else 0.042);
         const middle = paper.section(4, a.add(along.scale(0.5)), frame.x, frame.y, wide, tall);
         const color: u24 = if (flat) bright else iron;
         paper.fanReversed(p, a.subtract(along.scale(0.12)), &middle, color);

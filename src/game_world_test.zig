@@ -297,6 +297,9 @@ test "bloat gas pulses deal immediate damage and fill the poison meter" {
     try std.testing.expectEqual(@as(u16, max_hp - GasCloud.damage), g.traveler.hp);
     try std.testing.expectEqual(GasCloud.poison_dose, g.traveler.ailments.poison.buildup.fraction);
     try std.testing.expect(!g.poisoned());
+    try std.testing.expect(g.flashing() and game_harm.vulnerable(&g));
+    for (0..ticksOf(game.hero_flash_visible)) |_| g.fadeReactions(false);
+    try std.testing.expect(!g.flashing());
     for (0..4 * GasCloud.interval) |_| game_surroundings.advanceGas(&g, area, true);
     try std.testing.expectEqual(@as(u16, max_hp - 5 * GasCloud.damage), g.traveler.hp);
     try std.testing.expect(g.poisoned());
@@ -304,6 +307,19 @@ test "bloat gas pulses deal immediate damage and fill the poison meter" {
     for (0..GasCloud.interval) |_| game_surroundings.advanceGas(&g, area, true);
     try std.testing.expectEqual(@as(u16, max_hp - 6 * GasCloud.damage), g.traveler.hp);
     try std.testing.expectEqual(tuning(.slime).poison.?, g.traveler.ailments.poison.tuning);
+}
+
+test "gas building poison during Last Stand grace causes no damage flash" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game_fixture.loneFoe(.pib, 10, area);
+    defer g.deinit();
+    g.traveler.last_stand_grace = 1;
+    g.gas[0] = .{ .pos = g.pos, .remaining = GasCloud.interval + 1 };
+    game_surroundings.advanceGas(&g, area, true);
+    try std.testing.expectEqual(max_hp, g.traveler.hp);
+    try std.testing.expectEqual(GasCloud.poison_dose, g.traveler.ailments.poison.buildup.fraction);
+    try std.testing.expect(!g.flashing());
 }
 
 test "gas keeps drifting out while the hero lies dead or sits, and harms no one" {
@@ -314,10 +330,12 @@ test "gas keeps drifting out while the hero lies dead or sits, and harms no one"
         defer g.deinit();
         if (seated) game_fixture.seatedAtCrystal(&g) else game_harm.die(&g, area);
         const health = g.traveler.hp;
-        for (std.enums.values(GasCloud.Kind), g.gas[0..2]) |kind, *cloud| cloud.* = .{ .kind = kind, .pos = g.pos, .remaining = kind.duration() };
+        const kinds = std.enums.values(GasCloud.Kind);
+        const clouds = g.gas[0..kinds.len];
+        for (kinds, clouds) |kind, *cloud| cloud.* = .{ .kind = kind, .pos = g.pos, .remaining = kind.duration() };
         g.foes[0].pos = g.pos;
         for (0..GasCloud.interval) |_| g.update(.{}, area);
-        for (g.gas[0..2]) |cloud| try std.testing.expectEqual(cloud.kind.duration() - GasCloud.interval, cloud.remaining);
+        for (clouds) |cloud| try std.testing.expectEqual(cloud.kind.duration() - GasCloud.interval, cloud.remaining);
         try std.testing.expectEqual(health, g.traveler.hp);
         try std.testing.expectEqual(g.foes[0].max_hp, g.foes[0].hp);
         try std.testing.expectEqual(@as(f32, 0), g.traveler.ailments.poison.buildup.fraction);

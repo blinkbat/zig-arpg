@@ -42,21 +42,25 @@ class Playtest(unittest.TestCase):
             self.assertEqual(files.keys(), playtest.TARGETS.keys())
             for system, filename in files.items():
                 path = playtest.ROOT / filename
-                self.assertTrue(path.name.startswith(f"Wanderer-{label}-{system}-"))
+                self.assertTrue(path.name.startswith(f"Reverie-{label}-{system}-"))
                 root = path.name.split(".tar.gz")[0].removesuffix(".zip")
                 expected = {f"{root}/{file}" for file in (*playtest.NOTICES, "Play.txt")}
                 if system == "linux":
                     with tarfile.open(path) as tar:
-                        self.assertEqual({m.name for m in tar if m.isfile()}, expected | {f"{root}/{playtest.EXE}"})
-                        self.assertTrue(tar.getmember(f"{root}/{playtest.EXE}").mode & 0o111)
+                        self.assertEqual({m.name for m in tar if m.isfile()}, expected | {f"{root}/reverie"})
+                        self.assertTrue(tar.getmember(f"{root}/reverie").mode & 0o111)
+                        self.assertIn(b"Run ./reverie ", tar.extractfile(f"{root}/Play.txt").read())
                     continue
                 with zipfile.ZipFile(path) as package:
                     self.assertIsNone(package.testzip())
                     if system == "windows":
-                        self.assertEqual(set(package.namelist()), expected | {f"{root}/Wanderer-{label}.exe"})
+                        self.assertEqual(set(package.namelist()), expected | {f"{root}/Reverie-{label}.exe"})
                         continue
-                    app = f"{root}/Wanderer-{label}.app/Contents"
+                    app = f"{root}/Reverie-{label}.app/Contents"
                     plist = plistlib.loads(package.read(f"{app}/Info.plist"))
+                    self.assertEqual(plist["CFBundleName"], "Reverie")
+                    self.assertEqual(plist["CFBundleExecutable"], "Reverie")
+                    self.assertEqual(plist["CFBundleIdentifier"], "com.blinkbat.reverie")
                     exe = f"{app}/MacOS/{plist['CFBundleExecutable']}"
                     self.assertEqual(set(package.namelist()), expected | {exe, f"{app}/Info.plist"})
                     self.assertTrue((package.getinfo(exe).external_attr >> 16) & 0o111)

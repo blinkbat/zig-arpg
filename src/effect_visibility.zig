@@ -26,9 +26,9 @@ pub const ShownBlast = struct {
     seed: u64,
     shown: f32,
 
-    pub const capacity = arena.max_props;
+    pub const rise = 0.09;
 
     pub fn power(b: ShownBlast) f32 {
-        return calc.ease(b.spent, 0, 0.09) * (1 - calc.ease(b.spent, 0.25, 1));
+        return calc.ease(b.spent, 0, rise) * (1 - calc.ease(b.spent, 0.25, 1));
     }
 };

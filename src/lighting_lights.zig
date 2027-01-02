@@ -2,7 +2,6 @@ const SceneView = @import("scene_view.zig").View;
 const std = @import("std");
 const list = @import("list.zig");
 const area_map = @import("areas.zig");
-const map_bundle = @import("map_bundle.zig");
 const placement = @import("placement.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
@@ -24,11 +23,9 @@ const pod_art = @import("volatile_spore_art.zig");
 const loot_model = @import("loot.zig");
 const mother_lantern = @import("mother_lantern.zig");
 const Glow = @import("paper.zig").Glow;
-const projectile = @import("projectile.zig");
 const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");
 const world = @import("world.zig");
-const foe_kind = @import("foe_kind.zig");
 const map_format = @import("map_format.zig");
 const sim_time = @import("sim_time.zig");
 
@@ -151,19 +148,20 @@ pub const LocationLights = struct {
     }
 };
 
-test "the Coast toad arena has light rain by day and blue polygon lighting with moonbeams by night" {
-    var map = try map_bundle.loadBundled(map_bundle.intro_map);
+test "a night location has light rain by day and blue polygon lighting with moonbeams by night" {
+    var map = try @import("map_format.zig").parse(
+        \\version: 10
+        \\floor: 48 48
+        \\start: 0 0 0
+        \\at: location 4 -3 0 w=20 d=24 light=17 lightTint=5 lightFade=52 lightRound=0 lightNight=1 lightSight=1 weather=light nightWeather=moonbeams path=-1,0.32:-0.65,-0.53:-0.2,-0.92:0.42,-1:1,0.9
+    );
     defer map.deinit();
     const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    const pos = for (map.placements.items) |*p| {
-        if (p.kind == .great_twinned_toad) break v(p.x, 0, p.z);
-    } else return error.NoToad;
-    try std.testing.expectEqual(placement.LocalWeather.light, area.weatherAt(pos, false));
-    try std.testing.expectEqual(placement.LocalWeather.moonbeams, area.weatherAt(pos, true));
-    const light = for (area.locationLights()) |*l| {
-        if (l.night and l.path.len > 0 and area_map.Polygon.containsPoints(l.path.constSlice(), .{ (pos.x - l.pos.x) / l.half_w, (pos.z - l.pos.z) / l.half_d })) break l;
-    } else return error.MissingArenaLight;
+    const pos = v(4, 0, -3);
+    try std.testing.expectEqual(placement.LocalWeather.light, area.weatherAt(pos, false).weather);
+    try std.testing.expectEqual(placement.LocalWeather.moonbeams, area.weatherAt(pos, true).weather);
+    const light = &area.locationLights()[0];
     const pools = [_]arena.LocationLight{light.*};
     var day = LocationLights.gather(&pools, 12, .{});
     defer day.deinit();
@@ -492,6 +490,20 @@ test "light culling covers displaced receivers and excludes distant lights" {
     try std.testing.expect(!view.seesSphere(v(55, 0, 0), 1));
 }
 
+test "only visible glows enter the light list with their power scaled once" {
+    var lights = PlacedLights{};
+    defer lights.deinit();
+    var glow = Glow{ .at = v(1, 2, 3), .color = orb_light, .power = 4, .reach = 3, .halo = 0, .casts = true };
+    lights.addGlow(glow, 0);
+    lights.addGlow(glow, 0.25);
+    glow.power = 0;
+    lights.addGlow(glow, 1);
+    try std.testing.expectEqual(1, lights.glows.len);
+    const placed = lights.glows.constSlice()[0];
+    try std.testing.expectEqual(1, placed.at.w);
+    try std.testing.expectEqual(-glow.reach, placed.tint.w);
+}
+
 test "glow culling keeps signed reaches, swaying edges and reflected light in order" {
     const screen = SceneView{ .ortho = .init(rl.math.matrixOrtho(-5, 5, -5, 5, -5, 5)) };
     var lights = PlacedLights{};
@@ -596,13 +608,17 @@ pub const PlacedLights = struct {
             slot.* = .{ .pose = pose, .look = look };
             break;
         } else unreachable;
-        lights.glows.add(.of(.{
+        lights.addGlow(.{
             .at = pose.center(),
             .color = wardrobe.hexOf(look.crystal.apply(wardrobe.hexColor(0x248aff, 255))),
             .power = 9 * crystalline_bud.pulse(g.time),
             .reach = 3.4,
             .halo = 0,
-        }, shown));
+        }, shown);
+    }
+
+    pub fn addGlow(lights: *PlacedLights, glow: Glow, opacity: f32) void {
+        if (glow.power * opacity > 0) lights.glows.add(.of(glow, opacity));
     }
 
     pub fn gather(lights: *PlacedLights, g: *const Game, actors: *const art.Actors, fade: ?*const vision.TerrainFade, looks: *const wardrobe.Looks, area: *arena.Arena, portrait: bool) void {
@@ -644,36 +660,36 @@ pub const PlacedLights = struct {
                 };
                 for (pose.glows()) |glow| {
                     const shown = if (glow.casts) @max(opacity, flash) else opacity;
-                    if (glow.power * shown > 0) lights.glows.add(.of(glow, shown));
+                    lights.addGlow(glow, shown);
                 }
                 continue;
             }
             const foe = if (maybe.*) |*actor| actor.pose else continue;
             if (foe == .corruptor) {
                 const p = foe.corruptor;
-                if (p.power() * opacity > 0) lights.glows.add(.of(.{ .at = p.center(), .power = p.power(), .reach = 4.7, .color = p.bulbs, .halo = 0 }, opacity));
+                lights.addGlow(.{ .at = p.center(), .power = p.power(), .reach = 4.7, .color = p.bulbs, .halo = 0 }, opacity);
                 continue;
             }
             if (foe == .split_morel) {
                 const p = foe.split_morel;
-                if (p.power() * opacity > 0) lights.glows.add(.of(.{ .at = p.eyeCenter(), .power = p.power(), .reach = 3.2, .color = p.eyes, .halo = 0 }, opacity));
+                lights.addGlow(.{ .at = p.eyeCenter(), .power = p.power(), .reach = 3.2, .color = p.eyes, .halo = 0 }, opacity);
                 continue;
             }
             if (foe == .fungal_shambler) {
-                for (foe.fungal_shambler.glows()) |glow| if (glow.power * opacity > 0) lights.glows.add(.of(@import("volatile_spore_art.zig").cast(glow), opacity));
+                for (foe.fungal_shambler.glows()) |glow| lights.addGlow(@import("volatile_spore_art.zig").cast(glow), opacity);
                 continue;
             }
             if (foe == .fungal_warden) {
-                for (foe.fungal_warden.glows()) |glow| if (glow.power * opacity > 0) lights.glows.add(.of(glow, opacity));
+                for (foe.fungal_warden.glows()) |glow| lights.addGlow(glow, opacity);
                 continue;
             }
             if (foe == .fire_imp) {
                 const p = foe.fire_imp;
                 const power = p.fireScale() * (1.44 + 1.15 * p.charge() + 0.08 * @sin(p.clock * 6.7));
-                if (power * opacity > 0) lights.glows.add(.of(.{ .at = p.flameCenter(), .power = power, .reach = 2.28 + 0.74 * p.charge(), .color = orb_light, .halo = 0 }, opacity));
+                lights.addGlow(.{ .at = p.flameCenter(), .power = power, .reach = 2.28 + 0.74 * p.charge(), .color = orb_light, .halo = 0 }, opacity);
                 if (p.jet) |jet| {
                     const strength = 2.5 * calc.ease(jet.length, 0, 1.3) * (1 - jet.spent);
-                    for (jet_samples) |t| lights.glows.add(.of(.{ .at = jet.at(std.math.lerp(t, 1, jet.spent) * jet.length), .power = strength, .reach = 2.38, .color = 0xff7421, .halo = 0, .casts = true }, opacity));
+                    for (jet_samples) |t| lights.addGlow(.{ .at = jet.at(std.math.lerp(t, 1, jet.spent) * jet.length), .power = strength, .reach = 2.38, .color = 0xff7421, .halo = 0, .casts = true }, opacity);
                 }
             }
             if (foe == .great_twinned_toad) lights.actor_sway = @max(lights.actor_sway, maybe.*.?.bounds.radius);
@@ -687,22 +703,35 @@ pub const PlacedLights = struct {
             const at = g.current.cast_origin orelse actors.rig.spellFocus();
             const pulse = 1 + 0.17 * @sin(21 * g.time);
             const power = effects_art.channelStrength(t) * pulse * (if (g.current.weapon == .staff) @as(f32, 3.85) else 2.6) + 6.8 * effects_art.castFlash(t);
-            if (power > 0) lights.glows.add(.of(.{ .at = at, .power = power, .reach = 3.6, .color = orb_light, .halo = 0, .casts = true }, 1));
+            lights.addGlow(.{ .at = at, .power = power, .reach = 3.6, .color = orb_light, .halo = 0, .casts = true }, 1);
         }
+        const glowcap = g.traveler.buffs.strength(.glowcap);
+        if (glowcap > 0) lights.addGlow(.{ .at = g.figurePosition().add(v(0, 1.15, 0)), .power = 4.6 + 0.4 * @sin(2.3 * g.time), .reach = 3.9, .color = 0x6fe3a8, .halo = 0 }, glowcap);
+        if (actors.rig.waxGlow()) |wax| lights.addGlow(.{ .at = wax.at, .power = 2.7 + 0.35 * @sin(5.1 * g.time), .reach = 2.5, .color = 0xd6f26a, .halo = 0 }, wax.strength);
+        if (actors.rig.flask) |held| if (held.kind == .crystal_echo) {
+            const gathered = calc.ease(g.actionProgress(), 0.05, @import("hero_action.zig").echo_release);
+            lights.addGlow(.{ .at = actors.rig.echoCenter(), .power = 1.5 + 5.5 * gathered, .reach = 2.6 + 2.2 * gathered, .color = 0x7fc4ee, .halo = 0 }, held.opacity);
+        };
         for (g.firebolts.constSlice()) |*bolt| {
             const at = bolt.center();
             const shown = effect_visibility.visibleOpacity(g, at, bolt.opacity(), fade, area);
             if (shown <= 0) continue;
             const power = (if (bolt.staff) @as(f32, 4.85) else 3.6) + 9.6 * bolt.burst();
-            lights.glows.add(.of(.{ .at = at, .power = power, .reach = 3.4 + 1.5 * bolt.burst(), .color = orb_light, .halo = 0, .casts = true }, shown));
+            lights.addGlow(.{ .at = at, .power = power, .reach = 3.4 + 1.5 * bolt.burst(), .color = orb_light, .halo = 0, .casts = true }, shown);
+        }
+        for (actors.firebombs) |slot| {
+            const bomb = slot orelse continue;
+            if (bomb.kind != .firebomb) continue;
+            const wick = bomb.center.add(bomb.axis.scale(0.23));
+            lights.addGlow(.{ .at = wick, .power = 0.85, .reach = 1.7, .color = orb_light, .halo = 0, .casts = false }, bomb.opacity);
         }
         for (actors.fireballs.constSlice()) |fire| {
             const ball = g.fireballs.constSlice()[fire.index];
-            lights.glows.add(.of(.{ .at = ball.flight.tip, .power = 3.85 * ball.flare(), .reach = 3.25, .color = orb_light, .halo = 0, .casts = true }, fire.shown));
+            lights.addGlow(.{ .at = ball.flight.tip, .power = 3.85 * ball.flare(), .reach = 3.25, .color = orb_light, .halo = 0, .casts = true }, fire.shown);
         }
         for (actors.blasts.items) |blast| {
             const power = 15 * blast.power();
-            if (power > 0) lights.glows.add(.of(.{ .at = blast.at.add(v(0, 0.55, 0)), .power = power, .reach = 6.5, .color = orb_light, .halo = 0, .casts = true }, blast.shown));
+            lights.addGlow(.{ .at = blast.at.add(v(0, 0.55, 0)), .power = power, .reach = 6.5, .color = orb_light, .halo = 0, .casts = true }, blast.shown);
         }
         for (g.shots.constSlice()) |arrow| {
             const charge = arrow.charge orelse continue;
@@ -712,14 +741,17 @@ pub const PlacedLights = struct {
                 .fire => Glow{ .at = arrow.flight.tip, .power = 2.6, .reach = 3, .color = orb_light, .halo = 0, .casts = true },
                 .frost => Glow{ .at = arrow.flight.tip, .power = 1.3, .reach = 2.4, .color = frost_light, .halo = 0, .casts = true },
             };
-            lights.glows.add(.of(glow, shown));
+            lights.addGlow(glow, shown);
         }
+        for (&actors.fissures) |*slot| if (slot.*) |*crack| {
+            for (crack.glows().constSlice()) |glow| lights.addGlow(glow, 1);
+        };
         const goo = hazard_art.glows(g, &lights.hazard_visibility);
-        for (goo.constSlice()) |glow| lights.glows.add(.of(glow, 1));
+        for (goo.constSlice()) |glow| lights.addGlow(glow, 1);
         const spores = fungal_art.glows(g, &lights.hazard_visibility.fungi);
-        for (spores.constSlice()) |glow| lights.glows.add(.of(glow, 1));
+        for (spores.constSlice()) |glow| lights.addGlow(glow, 1);
         const pods = pod_art.glows(g, &lights.hazard_visibility.pods);
-        for (pods.constSlice()) |glow| lights.glows.add(.of(glow, 1));
+        for (pods.constSlice()) |glow| lights.addGlow(glow, 1);
     }
 
     fn keepSeen(items: anytype, partner: anytype, view: water_art.LightView, comptime sees: anytype) usize {

@@ -41,6 +41,7 @@ pub fn equipmentArea(h: f32) rl.Rectangle {
 }
 
 pub fn equipment(g: *const sim.Game, h: f32) void {
+    const ice = hud_play.transitions.ice_ammo.update(g, g.usingIce());
     const gear = [_]hero_action.HeldItem{ g.held_off, g.held_main };
     for ([_]progression.Hand{ .left, .right }) |hand| {
         const r = equipmentSlot(h, if (hand == .left) .left else .right);
@@ -50,9 +51,12 @@ pub fn equipment(g: *const sim.Game, h: f32) void {
             const item = held.item orelse continue;
             const mark = equipmentIcon(item) orelse continue;
             art.icon(mark, r.x + r.width / 2, r.y + r.height / 2, equipment_icon_size, held.opacity);
-            if (item.isBow()) {
-                const accent = rl.colorLerp(if (g.traveler.arrows == 0) hud.dim else hud.ivory, hud.worse, calc.ramp(g.feel.dry_bow, 0, sim.stamina_flash_time));
-                slotCount(r, g.traveler.arrows, accent, held.opacity);
+            if (item.isBow() and !g.riding()) {
+                const tint = rl.colorLerp(hud.ivory, hud.mana_tint, ice);
+                const accent = rl.colorLerp(if (g.ammoCount() == 0) hud.dim else tint, hud.worse, calc.ramp(g.feel.dry_bow, 0, sim.stamina_flash_time));
+                if (ice < 1) art.iconIn(.arrows, r.x + 16, r.y + 16, 18, art.faded(hud.ivory, (1 - ice) * held.opacity));
+                if (ice > 0) art.iconIn(.ice_arrows, r.x + 16, r.y + 16, 18, art.faded(hud.mana_tint, ice * held.opacity));
+                slotCount(r, g.ammoCount(), accent, held.opacity);
             }
         }
     }
@@ -122,10 +126,10 @@ fn spellIcon(spell: progression.Spell) art.Icon {
 pub fn itemIcon(item: map_items.Item) ?art.Icon {
     return switch (item) {
         .cracked_fragment => .fragment,
-        .murkberry => .murkberry,
         .arrows => .arrows,
+        .ice_arrows => .ice_arrows,
         .empty_flask => .empty_flask,
-        inline else => |tag| switch (comptime tag.gear().?) {
+        inline else => |tag| if (comptime tag.consumable() != null) @field(art.Icon, @tagName(tag)) else switch (comptime tag.gear().?) {
             .weapon => |weapon| equipmentIcon(weapon),
             .armor => |piece| @field(art.Icon, @tagName(piece)),
             .ring => |ring| @field(art.Icon, @tagName(ring)),

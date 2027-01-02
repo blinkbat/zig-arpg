@@ -76,7 +76,7 @@ pub const ActorOwner = enum { view, game };
 pub fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
     return switch (cap) {
         .gates, .braziers, .spawns, .bridges, .fireflies, .dragonflies, .locations => .view,
-        .items, .chests, .crystals, .birds, .rats, .campers, .schools, .caves => .game,
+        .items, .chests, .crystals, .birds, .rats, .squirrels, .crabs, .campers, .schools, .jellyfish, .caves => .game,
         .ramps, .ladders, .trees, .ruins, .props => null,
     };
 }
@@ -211,6 +211,8 @@ pub const Editor = struct {
     favorites: editor_favorites.Library = .{},
     preview_night: bool = false,
     sky_preview_night: bool = false,
+    weather_page: bool = false,
+    weather_preview: @import("editor_weather.zig").Preview = .{},
     history: editor_history.History = .{},
     pending_looks: ?LookChange = null,
     selection: std.ArrayListUnmanaged(u32) = .{},
@@ -329,13 +331,17 @@ pub const Editor = struct {
         return kindFields((e.map.at(id) orelse return &.{}).kind);
     }
 
-    fn fishHeight(e: *const Editor, p: Placement) ?f32 {
-        if (p.kind != .fish or e.groundStale()) return null;
-        return @import("fish.zig").schoolHeight(&e.ground, p.x, p.z);
+    fn swimHeight(e: *const Editor, p: Placement) ?f32 {
+        if (e.groundStale()) return null;
+        return switch (p.kind) {
+            .fish => @import("fish.zig").schoolHeight(&e.ground, p.x, p.z),
+            .jellyfish => @import("jellyfish.zig").restHeight(&e.ground, p),
+            else => null,
+        };
     }
 
     pub fn groundPoint(e: *const Editor, p: Placement) V {
-        return v(p.x, e.fishHeight(p) orelse arena.floor_y + e.seated(p).lift, p.z);
+        return v(p.x, e.swimHeight(p) orelse arena.floor_y + e.seated(p).lift, p.z);
     }
 
     pub fn bound(e: *const Editor, p: Placement) Bounds {
@@ -345,7 +351,7 @@ pub const Editor = struct {
     pub fn boundWithReeds(e: *const Editor, p: Placement, reeds: ?map_placement.Some) Bounds {
         if (p.kind.bridge() or !e.groundStale()) if (pick.sitedBound(p, e.builtGround())) |sited| return sited;
         var result = pick.placementBound(e.seated(p));
-        result.center.y = e.fishHeight(p) orelse result.center.y;
+        result.center.y = e.swimHeight(p) orelse result.center.y;
         result.center.y += arena.DropBoulder.editorLift(&p);
         if (p.kind == .dragonfly and !e.groundStale()) {
             var perch = [_]arena.Perch{.of(p, &e.ground, .{})};
@@ -421,6 +427,7 @@ pub const Editor = struct {
             .overlap => e.say("Refused: it would sit inside another object", .{}),
             .full => e.say("Refused: the map holds no more {s}", .{kindLabel(kind)}),
             .dry => e.say("Refused: {s} need water", .{kindLabel(kind)}),
+            .shallow => e.say("Refused: {s} need deeper water", .{kindLabel(kind)}),
             .cliff => e.say("Place {s} at the foot of a clear cliff face", .{kindLabel(kind)}),
             .looks => e.say("Refused: the map holds {d} distinct object looks already", .{wardrobe.max_cuts}),
         }
@@ -545,8 +552,26 @@ pub const Editor = struct {
 
     pub fn selectOrderedCells(e: *Editor, cells: *std.ArrayListUnmanaged(terrain.CellId)) !void {
         if (cells.items.len == 0) return;
-        if (e.selected_cells.items.len != 0) return e.selectCells(cells.items);
-        std.mem.swap(std.ArrayListUnmanaged(terrain.CellId), cells, &e.selected_cells);
+        var a = e.selected_cells.items.len;
+        var b = cells.items.len;
+        if (a == 0) {
+            std.mem.swap(std.ArrayListUnmanaged(terrain.CellId), cells, &e.selected_cells);
+        } else {
+            try e.selected_cells.resize(gpa, a + b);
+            const all = e.selected_cells.items;
+            var start = all.len;
+            while (b > 0) {
+                const next = if (a == 0) cells.items[b - 1] else @max(all[a - 1], cells.items[b - 1]);
+                if (a > 0 and all[a - 1] == next) a -= 1;
+                if (cells.items[b - 1] == next) b -= 1;
+                start -= 1;
+                all[start] = next;
+            }
+            if (start > a) {
+                std.mem.copyForwards(terrain.CellId, all[a..], all[start..]);
+                e.selected_cells.shrinkRetainingCapacity(all.len - (start - a));
+            }
+        }
         e.trackCells();
     }
 

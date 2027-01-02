@@ -15,13 +15,17 @@ pub const Slot = enum {
     }
 };
 
+pub const hood_chaos_resist = 40;
+
 pub const Piece = enum {
+    sporetenders_hood,
     patched_cap,
     padded_vest,
     worn_boots,
 
     pub fn name(piece: Piece) [:0]const u8 {
         return switch (piece) {
+            .sporetenders_hood => "Sporetender's Hood",
             .patched_cap => "Patched Cap",
             .padded_vest => "Padded Vest",
             .worn_boots => "Worn Boots",
@@ -30,7 +34,7 @@ pub const Piece = enum {
 
     pub fn slot(piece: Piece) Slot {
         return switch (piece) {
-            .patched_cap => .head,
+            .patched_cap, .sporetenders_hood => .head,
             .padded_vest => .chest,
             .worn_boots => .boots,
         };
@@ -39,6 +43,7 @@ pub const Piece = enum {
     pub fn rating(piece: Piece) u16 {
         return switch (piece) {
             .patched_cap => 6,
+            .sporetenders_hood => 4,
             .padded_vest => 12,
             .worn_boots => 7,
         };
@@ -78,6 +83,10 @@ pub const Outfit = struct {
         return true;
     }
 
+    pub fn poisonProof(o: Outfit) bool {
+        return o.at(.head) == .sporetenders_hood;
+    }
+
     pub fn rating(o: Outfit) u16 {
         var total: u16 = 0;
         for (std.enums.values(Slot)) |slot| if (o.at(slot)) |piece| {
@@ -98,6 +107,7 @@ test "armor softens every blow without raising it, and never blocks one complete
     try std.testing.expectEqual(@as(u16, 0), outfit.rating());
     for ([_]u16{ 0, 1, 25, 410, std.math.maxInt(u16) }) |damage| try std.testing.expectEqual(damage, outfit.soften(damage));
     for (std.enums.values(Piece)) |piece| {
+        outfit.wear(piece.slot(), null);
         const before = outfit;
         outfit.wear(piece.slot(), piece);
         try std.testing.expectEqual(before.rating() + piece.rating(), outfit.rating());

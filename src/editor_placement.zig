@@ -113,6 +113,7 @@ const Footing = struct {
 pub fn wetOr(e: *Editor, p: Placement, refusal: jitter.Refusal) jitter.Refusal {
     if (refusal != .ok) return refusal;
     if (p.kind.aquatic() and !e.groundNow().swimmable(p.x, p.z)) return .dry;
+    if (p.kind == .jellyfish and !@import("jellyfish.zig").fits(e.groundNow(), p)) return .shallow;
     if (p.kind.cliff() and e.prospectiveCliff(p) == null) return .cliff;
     return refusal;
 }
@@ -187,7 +188,8 @@ pub fn changeSelected(e: *Editor, comptime footing_check: FootingCheck, context:
 
 fn keepsFooting(e: *Editor, footing: *Footing, p: *Placement, old: Placement) bool {
     const floor = e.map.floor();
-    if (p.kind == old.kind and p.x == old.x and p.z == old.z and jitter.footprint(p.*, floor).eql(&jitter.footprint(old, floor))) return true;
+    const same_depth = p.kind != .jellyfish or p.scale == old.scale;
+    if (p.kind == old.kind and p.x == old.x and p.z == old.z and same_depth and jitter.footprint(p.*, floor).eql(&jitter.footprint(old, floor))) return true;
     const refusal = footing.check(p.*);
     if (refusal == .ok or footing.check(old) != .ok) return true;
     p.* = old;

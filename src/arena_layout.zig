@@ -1,9 +1,9 @@
 const std = @import("std");
+const weather_plan = @import("weather_plan.zig");
 const area_map = @import("areas.zig");
 const placement = @import("placement.zig");
 const terrain_grid = @import("terrain_grid.zig");
 const rl = @import("raylib");
-const arena = @import("arena.zig");
 const arena_motion = @import("arena_motion.zig");
 const masonry = @import("masonry.zig");
 const arena_props = @import("arena_props.zig");
@@ -123,6 +123,9 @@ pub const Piece = enum {
     crystals,
     birds,
     rats,
+    squirrels,
+    crabs,
+    jellyfish,
     campers,
     schools,
     fireflies,
@@ -150,6 +153,7 @@ pub const Layout = struct {
     options: map_settings.Options = .{},
     skybox: map_settings.Skybox = .{},
     caves: List(cave.Site) = .{},
+    minecart: ?V = null,
     floor: terrain_grid.Floor = .of(terrain_grid.default_floor, terrain_grid.default_floor),
     start: V = v(0, 0, 0),
     start_yaw: f32 = 0,
@@ -159,6 +163,9 @@ pub const Layout = struct {
     crystals: List(Crystal) = .{},
     birds: List(placement.Placement) = .{},
     rats: List(placement.Placement) = .{},
+    squirrels: List(placement.Placement) = .{},
+    crabs: List(placement.Placement) = .{},
+    jellyfish: List(placement.Placement) = .{},
     campers: List(placement.Placement) = .{},
     schools: List(placement.Placement) = .{},
     fireflies: List(FireflyGroup) = .{},
@@ -166,7 +173,7 @@ pub const Layout = struct {
     haunts: haunts_model.Haunts = .{},
     haunt_offers: List(haunts_model.Haunts.Offer) = .{},
     location_lights: List(LocationLight) = .{},
-    weather_zones: List(struct { region: placement.Region, day: placement.LocalWeather, night: placement.LocalWeather }) = .{},
+    weather_zones: List(struct { region: placement.Region, day: weather_plan.Choice, night: weather_plan.Choice }) = .{},
     braziers: List(Brazier) = .{},
     ruins: List(Ruin) = .{},
     uneven_ruins: Flags = .{},
@@ -289,58 +296,52 @@ pub const Layout = struct {
     }
 
     pub fn listMovables(c: *Layout) void {
-        c.movables.clear();
-        for (c.drop_boulders.constSlice()) |*b| if (b.solid) c.movables.add(.{ .box = b.prop.box });
-        for (c.kegs.constSlice()) |*keg| if (keg.solid) c.movables.add(.{ .box = keg.box });
-        for (c.fragile.constSlice()) |*prop| if (prop.solid) c.movables.add(.{ .box = prop.box });
-        c.syncBreakables();
+        c.syncMovables(.build);
     }
 
     pub fn syncBreakables(c: *Layout) void {
+        c.syncMovables(.refresh);
+    }
+
+    const Sync = enum { build, refresh };
+
+    fn syncMovables(c: *Layout, comptime mode: Sync) void {
+        if (mode == .build) c.movables.clear();
         c.props.len = c.static_props;
         c.blocks.len = c.static_blocks;
         c.moved.clear();
         var slot: usize = 0;
         for (c.drop_boulders.constSlice()) |*b| {
             if (!b.solid) continue;
-            defer slot += 1;
-            c.syncMovable(slot, b.stands());
-            if (!b.stands()) continue;
+            const stands = b.stands();
+            c.syncMovable(mode, &slot, &b.prop.box, stands);
+            if (!stands) continue;
             const prop = b.prop;
             c.props.add(prop);
             c.lowest_sight_block = @min(c.lowest_sight_block, prop.box.bottom);
             c.solids_front = @max(c.solids_front, prop.box.z + prop.box.extentZ());
         }
         c.boulder_blocks = c.blocks.len - c.static_blocks;
-        for (c.kegs.constSlice()) |*keg| if (keg.solid) {
-            c.syncMovable(slot, keg.stands());
-            slot += 1;
-        };
-        for (c.fragile.constSlice()) |*prop| if (prop.solid) {
-            c.syncMovable(slot, !prop.broken);
-            slot += 1;
-        };
+        for (c.kegs.constSlice()) |*keg| if (keg.solid) c.syncMovable(mode, &slot, &keg.box, keg.stands());
+        for (c.fragile.constSlice()) |*prop| if (prop.solid) c.syncMovable(mode, &slot, &prop.box, !prop.broken);
+        for (c.bridges.constSlice()) |*span| if (span.raisedBox()) |box| c.syncMovable(mode, &slot, &box, !span.landed());
         std.debug.assert(slot == c.movables.len);
     }
 
-    fn syncMovable(c: *Layout, slot: usize, stands: bool) void {
-        const m = &c.movables.slice()[slot];
+    fn syncMovable(c: *Layout, comptime mode: Sync, slot: *usize, box: *const Block, stands: bool) void {
+        if (mode == .build) c.movables.add(.{ .box = box.* });
+        const m = &c.movables.slice()[slot.*];
+        slot.* += 1;
         if (stands != (m.block != null)) c.moved.add(m.box);
         m.block = if (stands) @intCast(c.blocks.len) else null;
         if (stands) c.blocks.add(m.box);
     }
 
-    pub fn restoreBridgeFalls(c: *Layout, falls: []const ?f32) bool {
+    pub fn restoreBridges(c: *Layout, states: []const bridge.Progress) bool {
         var changed = false;
         for (c.bridges.slice(), 0..) |*span, i| {
-            if (span.planks != null) {
-                span.planks.?.flex = 0;
-                span.planks.?.velocity = 0;
-                continue;
-            }
             const was_landed = span.landed();
-            span.fall = if (span.usable and i < falls.len) falls[i] else null;
-            span.rebound = 0;
+            span.restore(if (i < states.len) states[i] else .{});
             changed = changed or was_landed != span.landed();
         }
         return changed;

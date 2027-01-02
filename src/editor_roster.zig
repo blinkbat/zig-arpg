@@ -122,7 +122,7 @@ pub const Roster = struct {
         return r.belongs(e) and r.touched.items.len == 0 and r.matches(e);
     }
 
-    // The indices of the placements with one flag. Holds until the next call for that flag.
+    // Holds until the next call for that flag.
     pub fn list(r: *Roster, flag: Flag) ![]const u32 {
         const listed = r.listed.getPtr(flag);
         listed.clearRetainingCapacity();
@@ -260,7 +260,7 @@ pub const Roster = struct {
         return tiles;
     }
 
-    // Everything in the tiles stirred since `clock`. Holds until the next call.
+    // Holds until the next call.
     pub fn editsSince(r: *Roster, e: *const Editor, clock: u64) !Edits {
         const tiles = r.stirredSince(clock);
         r.stirring.clearRetainingCapacity();
@@ -370,7 +370,7 @@ fn rowOf(e: *const Editor, p: *const Placement) Row {
 }
 
 fn boundReadsGround(kind: Kind) bool {
-    return kind.cliff() or kind == .ladder or kind == .fish or kind == .dragonfly;
+    return kind.cliff() or kind == .ladder or kind.swims() or kind == .dragonfly;
 }
 
 fn seatOf(ground: *const Ground, p: *const Placement, rise: f32) u64 {

@@ -16,9 +16,11 @@ const pickup_title = "Pickup";
 const item_row = text_format.Format("\n{s}   {d}", .{ text_format.longest(Item, Item.name), u8 });
 const note_row = text_format.Format("\nNote   {s}", .{notes.max_title});
 
+const more_row = text_format.Format("\n{d} more", .{usize});
+const item_rows = @min(Loot.items.len, tips.max_rows - 2);
+
 comptime {
-    if (2 + Loot.items.len > tips.max_rows) @compileError("a full chest needs a shorter tooltip");
-    if (@max(chest_title.len, pickup_title.len) + Loot.items.len * item_row.max + note_row.max > (Message{}).capacity()) @compileError("a full chest needs a longer tooltip");
+    if (@max(chest_title.len, pickup_title.len) + item_rows * item_row.max + more_row.max + note_row.max > (Message{}).capacity()) @compileError("a full chest needs a longer tooltip");
 }
 
 pub fn itemText(item: Item, elsewhere: usize) Message {
@@ -61,15 +63,25 @@ fn detailed(title: []const u8, loot: Loot) ?Message {
 fn listed(title: []const u8, loot: Loot, stats: bool) !Message {
     var out = Message{};
     try out.appendSlice(title);
+    var kinds: usize = 0;
+    for (Loot.items) |item| kinds += @intFromBool(loot.count(item) != 0);
+    const named = if (kinds > item_rows) item_rows - 1 else kinds;
+    var shown: usize = 0;
     for (Loot.items) |item| {
         const count = loot.count(item);
         if (count == 0) continue;
+        if (shown == named) break;
+        shown += 1;
         var row: item_row.Buffer = undefined;
         try out.appendSlice(item_row.print(&row, .{ item.name(), count }));
         if (stats) for (item_facts.lines(item)) |line| {
             try out.appendSlice("\n    ");
             try out.appendSlice(line);
         };
+    }
+    if (shown < kinds) {
+        var row: more_row.Buffer = undefined;
+        try out.appendSlice(more_row.print(&row, .{kinds - shown}));
     }
     if (loot.note) |note| {
         var row: note_row.Buffer = undefined;

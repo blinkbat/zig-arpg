@@ -5,6 +5,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const sim = @import("game.zig");
 const ailment_model = @import("ailments.zig");
+const Buff = @import("consumables.zig").Buff;
 const mother_lantern = @import("mother_lantern.zig");
 const hazard_model = @import("lantern_hazards.zig");
 const wardrobe = @import("wardrobe.zig");
@@ -221,14 +222,15 @@ const StatusLook = struct {
     ailment: ?Indicators.Kind,
     active: [:0]const u8 = "",
     buildup: [:0]const u8 = "",
+    immunity: ?struct { buff: Buff, label: [:0]const u8 } = null,
     color: rl.Color,
     column: f32 = 0,
     rise: f32,
 };
 
 pub const status_looks = std.EnumArray(Status, StatusLook).init(.{
-    .poison = .{ .ailment = .poison, .active = "Poisoned", .buildup = "Poison buildup", .color = hud.poison, .rise = poison_rise },
-    .bleed = .{ .ailment = .bleed, .active = "Bleeding", .buildup = "Bleed buildup", .color = hud.blood_edge, .column = 1, .rise = bleed_rise },
+    .poison = .{ .ailment = .poison, .active = "Poisoned", .buildup = "Poison buildup", .immunity = .{ .buff = .poison_immunity, .label = "Poison immunity" }, .color = hud.poison, .rise = poison_rise },
+    .bleed = .{ .ailment = .bleed, .active = "Bleeding", .buildup = "Bleed buildup", .immunity = .{ .buff = .bleed_immunity, .label = "Bleed immunity" }, .color = hud.blood_edge, .column = 1, .rise = bleed_rise },
     .blind = .{ .ailment = .blinded, .active = "Blinded", .buildup = "Blind buildup", .color = blind_pale, .column = -1, .rise = bleed_rise },
     .confusion = .{ .ailment = .confused, .active = "Confused", .buildup = "Confusion buildup", .color = confusion_violet, .rise = upper_rise },
     .root = .{ .ailment = null, .active = "Rooted", .color = root_pale, .rise = root_rise },

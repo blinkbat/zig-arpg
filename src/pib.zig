@@ -22,11 +22,13 @@ const nostril = 0x4a2329;
 const brow_ink = 0x2e2022;
 const eye = 0x140e0f;
 const blade = 0xbfc2bc;
-const edge_glint = 0xe4e4dc;
 const tell_glow = paper.tell_glow;
 const wrap_dark = 0x2b2423;
 const wrap_light = 0x6b5b4e;
 const hip_y: f32 = 0.28;
+pub const speed: f32 = 2.45;
+const cycle: f32 = 0.94;
+pub const cadence = speed * std.math.tau / cycle;
 const blade_length: f32 = 0.62;
 const collar_offset: f32 = 0.1;
 const pommel_offset: f32 = -0.13;
@@ -67,7 +69,7 @@ pub const Pose = struct {
     pos: V,
     face: V,
     stride: f32 = 0,
-    pace: f32 = 1,
+    pace: f32 = 0,
     climb: @import("arena.zig").Climb.Pose = .{},
     tilt: f32 = 0,
     raise: f32 = 0,
@@ -131,7 +133,6 @@ pub const Pose = struct {
         return v(calc.between(r, box[0].x, box[1].x), calc.between(r, box[0].y, box[1].y), calc.between(r, box[0].z, box[1].z));
     }
 
-    // 1 when it dies onto its back, -1 onto its gut.
     fn upturned(p: Pose) f32 {
         return if (p.prone) -1 else 1;
     }
@@ -165,9 +166,29 @@ pub const Pose = struct {
         }
     };
 
+    pub fn trot(p: Pose) f32 {
+        return p.pace * (1 - p.climb.weight) * (1 - p.death) * (1 - p.lunge);
+    }
+
     pub fn lean(p: Pose) Lean {
-        const stride = @sin(p.stride) * p.pace * (1 - p.climb.weight) * (1 - p.death);
-        return .{ .tilt = .of(p.tilt), .sway = .of(0.08 * stride + p.shiver), .lift = 0.025 * @abs(stride) - p.drop, .fall = .of(p.lying()) };
+        const weight = p.trot();
+        const load = weight * @cos(2 * p.stride - 0.48);
+        return .{
+            .tilt = .of(p.tilt + 0.052 * weight + 0.036 * load),
+            .sway = .of(p.shiver - 0.096 * weight * @sin(p.stride - 0.16)),
+            .lift = 0.021 * weight - 0.032 * load - p.drop,
+            .fall = .of(p.lying()),
+        };
+    }
+
+    fn foot(p: Pose, side: f32) V {
+        const phase = p.stride + (if (side > 0) @as(f32, 0) else std.math.pi);
+        const step = @import("creature_figure.zig").step(phase, cycle);
+        const walk = p.pace * (1 - p.death);
+        const lift = step.lift * walk;
+        const at = v(side * (0.17 + 0.043 * lift), 0.092 * lift, step.ahead * walk);
+        const stand = at.lerp(v(side * 0.17, p.climb.rung(side, -1), 0.21), p.climb.weight);
+        return p.limb(@intFromBool(side > 0), stand.lerp(v(side * 0.21, 0, 0.19), p.sleep));
     }
 
     fn point(p: Pose, a: V, grounded: bool, lean_pose: Lean) V {
@@ -199,7 +220,8 @@ pub const Pose = struct {
     }
 
     fn grip(p: Pose) V {
-        const rest = v(0.08, 0.62 - 0.15 * p.sleep, 0.36);
+        const carry = p.trot() * @cos(p.stride - 0.40);
+        const rest = v(0.08 + 0.066 * carry, 0.62 - 0.15 * p.sleep - 0.046 * carry, 0.36 - 0.056 * carry);
         const raised = v(0.06, 1.42, -0.02);
         const chopped = v(0, 0.6, 0.48);
         const thrust = v(0.1, 0.7, 0.5);
@@ -209,13 +231,19 @@ pub const Pose = struct {
     }
 
     fn swordAxis(p: Pose) V {
-        const rest = v(-0.8, 0.1 - 0.08 * p.sleep, 0.6 - 0.36 * p.sleep);
+        const drag = p.trot() * @cos(p.stride - 0.81);
+        const rest = v(-0.8, 0.1 - 0.08 * p.sleep - 0.13 * drag, 0.6 - 0.36 * p.sleep + 0.14 * drag);
         const raised = v(0.05, 0.55, -0.85);
         const chopped = v(-0.05, -0.47, 0.88);
         const thrust = v(0, 0.05, 1);
         const hold = Rotation.of(p.knife_turn).yaw(vm.vector3Lerp(rest, v(-0.69, 0.48, 0.52), p.knife_check));
         const axis = vm.vector3Lerp(vm.vector3Lerp(vm.vector3Lerp(hold, raised, p.raise), chopped, p.chop), thrust, p.lunge);
         return vm.vector3Normalize(vm.vector3Lerp(axis, v(0.24, 0.97, 0), p.climb.weight));
+    }
+
+    fn hands(p: Pose, g: V, axis: V) [2]V {
+        const rung = v(-0.23, p.climb.rung(1, 3), @import("terrain.zig").Ladder.grip_reach);
+        return .{ along(g, axis, -0.07), along(g, axis, 0.045).lerp(rung, p.climb.weight) };
     }
 
     pub fn bladePoints(p: Pose, fractions: [2]f32) [2]V {
@@ -277,13 +305,8 @@ pub fn legs(p: Paper) void {
     const cloth = ground.painted(.trousers);
     for ([_]f32{ -1, 1 }) |side| {
         const pose = p.map.pose;
-        const phase = pose.stride + (if (side > 0) @as(f32, 0) else std.math.pi);
-        const swing = 0.38 * @sin(phase) * pose.pace * (1 - pose.death);
-        const lift = 0.04 * @max(0, @cos(phase)) * pose.pace * (1 - pose.death);
         const hip = v(side * 0.16, hip_y, 0);
-        const climb = pose.climb;
-        const stand = vm.vector3Lerp(v(side * 0.17, lift, 0.2 * @sin(swing)), v(side * 0.17, climb.rung(side, -1), 0.21), climb.weight);
-        const foot = pose.limb(@intFromBool(side > 0), stand.lerp(v(side * 0.21, 0, 0.19), pose.sleep));
+        const foot = pose.foot(side);
         const ankle = vm.vector3Add(foot, v(0, 0.08, 0));
         cloth.rod(hip, vm.vector3Add(ankle, v(0, 0.03, 0)), 0.135, 0.125, trousers);
         const hem = ring(leg_sides, vm.vector3Add(ankle, v(0, 0.035, 0)), 0.13, 0.13);
@@ -365,17 +388,22 @@ fn scowl(p: Paper) void {
 
         const a = v(side * 0.09, 1.25, 0.03);
         const b = v(side * (0.25 + 0.05 * sleep), 1.17 + 0.04 * sleep, 0.02 + 0.06 * sleep);
-        const back = v(side * 0.17, 1.21, -0.07);
         const flick = p.map.pose.ears[@intFromBool(side > 0)] * (1 - sleep);
-        const top = v(side * (0.27 + 0.17 * sleep + 0.11 * flick), 1.43 - 0.42 * sleep - 0.15 * flick, 0.05 + 0.13 * sleep - 0.11 * flick);
-        skin.tri(a, b, top, hide);
-        skin.tri(b, back, top, shade);
-        skin.tri(back, a, top, shade);
-        const ia = vm.vector3Lerp(a, b, 0.22);
-        const ib = vm.vector3Lerp(a, b, 0.78);
-        const it = vm.vector3Lerp(vm.vector3Lerp(a, b, 0.5), top, 0.72);
-        const lift = v(0, 0, 0.008);
-        skin.tri(vm.vector3Add(ia, lift), vm.vector3Add(ib, lift), vm.vector3Add(it, lift), inner_ear);
+        const perk = (1 - sleep) * (1 - p.map.pose.death);
+        const top = v(
+            side * (0.27 + 0.17 * sleep + (0.075 + side * 0.024) * perk + 0.13 * flick),
+            1.43 - 0.42 * sleep - 0.15 * flick - 0.038 * side * perk,
+            0.05 + 0.13 * sleep - 0.072 * perk - 0.14 * flick,
+        );
+        const fold = b.lerp(top, 0.62).add(v(0.065 * side, -0.024, 0.055));
+        const ridge = a.lerp(top, 0.56).add(v(-0.041 * side, 0.056, -0.042));
+        const rim = [_]V{ a, b, fold, top, ridge };
+        const center = a.lerp(b, 0.5).lerp(top, 0.52);
+        var lip: [rim.len]V = undefined;
+        for (&lip, rim) |*at, point| at.* = center.lerp(point, 0.71).add(v(0, 0.016, 0.022));
+        skin.join(&rim, &lip, hide);
+        skin.fan(center, &lip, inner_ear);
+        skin.fanReversed(center.add(v(0, -0.039, -0.086)), &rim, shade);
     }
 }
 
@@ -385,9 +413,7 @@ fn arms(p: Paper, glint: bool) void {
     const pose = p.map.pose;
     const g = pose.grip();
     const axis = pose.swordAxis();
-    const free = vm.vector3Lerp(along(g, axis, -0.07), v(-0.23, pose.climb.rung(1, 3), @import("terrain.zig").Ladder.grip_reach), pose.climb.weight);
-    const hands = [_]V{ along(g, axis, 0.045), free };
-    for ([_]f32{ 1, -1 }, hands) |side, held| {
+    for ([_]f32{ 1, -1 }, pose.hands(g, axis)) |side, held| {
         const shoulder = v(side * 0.3, 0.84, 0.05);
         const i = 2 + @as(usize, @intFromBool(side > 0));
         const hand = pose.limb(i, held);
@@ -421,21 +447,21 @@ fn sword(ink: Paper, g: V, axis: V, flat_side: V, glint: bool) void {
     const mid_edge = along(shoulder_point, edge_dir, 0.048);
     const point = along(along(collar, axis, blade_length), edge_dir, -0.03);
     const metal: u24 = if (glint) tell_glow else blade;
+    const spine = flat.scale(0.024);
+    const edge = flat.scale(0.005);
     for ([_]f32{ -1, 1 }) |side| {
-        const t = vm.vector3Scale(flat, side * 0.007);
-        const bb = vm.vector3Add(base_back, t);
-        const be = vm.vector3Add(base_edge, t);
-        const mb = vm.vector3Add(mid_back, t);
-        const me = vm.vector3Add(mid_edge, t);
-        const pt = vm.vector3Add(point, t);
+        const bb = base_back.add(spine.scale(side));
+        const be = base_edge.add(edge.scale(side));
+        const mb = mid_back.add(spine.scale(side));
+        const me = mid_edge.add(edge.scale(side));
         ink.quad(bb, mb, me, be, metal);
-        ink.tri(mb, pt, me, metal);
+        ink.tri(mb, point, me, metal);
     }
-    const t = vm.vector3Scale(flat, 0.007);
-    edgeQuad(ink, base_edge, mid_edge, t, edge_glint);
-    edgeQuad(ink, mid_edge, point, t, edge_glint);
-    edgeQuad(ink, base_back, mid_back, t, metal);
-    edgeQuad(ink, mid_back, point, t, metal);
+    edgeQuad(ink, base_edge, mid_edge, edge, metal);
+    edgeQuad(ink, base_back, mid_back, spine, metal);
+    ink.tri(mid_edge.subtract(edge), mid_edge.add(edge), point, metal);
+    ink.tri(mid_back.subtract(spine), mid_back.add(spine), point, metal);
+    ink.quad(base_back.subtract(spine), base_back.add(spine), base_edge.add(edge), base_edge.subtract(edge), metal);
 }
 
 fn edgeQuad(p: Paper, from: V, to: V, half: V, color: u24) void {
@@ -491,6 +517,53 @@ fn emit(p: Paper, glint: bool) void {
     mouth(upper, p.map.pose.mood);
     arms(p, glint);
     tail(p);
+}
+
+test "the pib knife stays at least two pixels wide head-on through the lift and chop" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    for ([_]Pose{
+        .{ .pos = calc.zero, .face = v(0, 0, 1), .raise = 1, .tilt = -0.2 },
+        .{ .pos = calc.zero, .face = v(0, 0, 1), .chop = 1, .tilt = 0.06 },
+    }) |pose| {
+        const p = Paper{ .map = .{ .pose = &pose, .lean = pose.lean() }, .mesh = mesh.start() };
+        sword(p, pose.grip(), pose.swordAxis(), blade_side, false);
+        const base, const tip = pose.bladePoints(.{ 0, 1 });
+        const axis = tip.subtract(base).normalize();
+        var left: f32 = 1;
+        var right: f32 = -1;
+        for (mesh.vertices.items) |vertex| {
+            const offset = vertex.p.subtract(base);
+            const along_blade = offset.dotProduct(axis);
+            if (along_blade < 0.7 * blade_length or along_blade > 0.9 * blade_length) continue;
+            const across = offset.x - axis.x * along_blade;
+            left = @min(left, across);
+            right = @max(right, across);
+        }
+        try std.testing.expect((right - left) * @import("mesh_study.zig").pixels_per_unit >= 2);
+    }
+}
+
+test "a trotting pib loads the planted hoof and carries the knife without crossing its wrists" {
+    var pose = Pose{ .pos = calc.zero, .face = v(0, 0, 1), .pace = 1 };
+    for ([_]f32{ 1, -1 }, 0..) |side, half| {
+        for (0..25) |i| {
+            const t = calc.number(i) / 24;
+            pose.stride = std.math.pi * (calc.number(half) + t);
+            const foot = pose.foot(side);
+            try std.testing.expectApproxEqAbs(@as(f32, 0), foot.y, 0.0001);
+            try std.testing.expectApproxEqAbs(cycle / 4, foot.z + t * cycle / 2, 0.0001);
+            const hands = pose.hands(pose.grip(), pose.swordAxis());
+            try std.testing.expect(hands[0].x > hands[1].x);
+            try std.testing.expectApproxEqAbs(@as(f32, 0.115), hands[0].distance(hands[1]), 0.0001);
+            if (i == 12) {
+                try std.testing.expect(pose.foot(-side).y > 0.08);
+                try std.testing.expect(pose.lean().apply(crown, false).x * side > 0.08);
+            }
+        }
+    }
+    pose.pace = 0;
+    for ([_]f32{ 1, -1 }) |side| try std.testing.expectEqual(v(0.17 * side, 0, 0), pose.foot(side));
 }
 
 test "stumpy legs stay planted while the column leans and the sword swings inside the bounds" {

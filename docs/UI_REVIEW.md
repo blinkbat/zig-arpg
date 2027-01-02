@@ -7,17 +7,17 @@
 - Keep previews reversible. Browsing is safe even when an item is already in another slot.
 - Keep [commands with the active layer](UI_COPY.md#actions-and-controls). Only the top layer shows them.
 - Use one decision for button, footer, handler and blocked reason, as in [`NodeAction.forNode`](../src/character_view.zig).
-- Escape goes to a nested choice first. Only closing the Tome with Escape sets the pause menu as return destination. [`State.updateCharacter`](../src/menu.zig)
+- Escape or Select backs out of a nested choice first. If you opened the Tome from play, close it with Escape or Select to open the pause menu, or use the Tome shortcut to return to play. [`State.updateCharacter`](../src/menu.zig)
 - Glyphs follow the binding and the last input device. Switching devices never moves focus, and a stationary pointer leaves keyboard focus alone.
 - The frame marks focus. The HUD shows held items.
-- Only show numbers that trace to Wanderer's combat rules. Preview and combat share hand priority, with a left sword over guard. [Check moves](../src/equipment_view.zig) against `withWeapon` and `damage`.
+- Only show numbers that trace to Reverie's combat rules. Preview and combat share hand priority, with a left sword over guard. [Check moves](../src/equipment_view.zig) against `withWeapon` and `damage`.
 - Keep [`itemIndex`](../src/equipment_view.zig) order separate from item IDs. Review save compatibility with any inventory change.
 
 ### Layout
 
 - Hit rectangles match drawn ones. Hand pairs have a wider gap between hands and headings sit closest to their own tiles.
 - Use large silhouettes with distinct grips and heads. Enlarged HUD glyphs lose detail.
-- Slot tiles show weapon names. The [item grid](../src/item_grid.zig) shows icons alone, opens on the equipped piece and rests focus only on filled cells. Item details keep a fixed reading position with the destination slot visible.
+- Slot tiles show weapon names. In the [item grid](../src/item_grid.zig), only equipped pieces show a slot caption. The grid opens on the equipped piece and rests focus only on filled cells. Item details keep a fixed reading position with the destination slot visible.
 - Compare equipped and proposed damage to the nearest tenth, with the word `to` between them. An arrow reads as a greater-than sign in the data font.
 - [`push`](../src/command_row.zig) can fill the buffer before width measurement. Insert essentials first, narrow gaps and drop trailing pairs to stay on one line.
 - Reserve [`commandBar`](../src/editor_ui.zig) space apart from status measurements, outside map clicks, with context menus clamped above it.
@@ -46,7 +46,7 @@
 
 | Interaction | What should stay true |
 | --- | --- |
-| [Cancel a preview](../src/menu.zig), test "canceling an equipment preview with Escape preserves the Tome return screen" | Escape, then closing the Tome, returns to play. |
+| [Cancel a preview](../src/menu.zig), test "canceling an equipment preview with Escape preserves the Tome return screen" | Open the Tome from play, cancel the preview with Escape, then use the Tome shortcut to return to play. |
 | [Change gear during a charge](../src/character_view.zig), test "a drawn bow locks equipment through release" | The Tome allows inspection and refuses equipment changes during the shot. |
 | [Edit one weapon](../src/equipment_view.zig), test "choosing a slot edits that weapon without switching hands" | Editing the second right-hand slot leaves both held weapons alone. |
 | [Wear armor](../src/equipment_view.zig), test "found armor goes on and comes off through its own slot, and the preview matches the result" | Each slot offers only its own pieces and the previewed total is the one you get. |

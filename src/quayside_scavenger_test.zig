@@ -279,7 +279,7 @@ fn followMesh(mesh: *const paper.Mesh, previous: *std.ArrayList(V), max_step: f3
 
 test "scavenger swallow frame by frame through release" {
     const Study = @import("mesh_study.zig").Study("swallow", 264);
-    var frames = try Study.open("WANDERER_SWALLOW_FRAMES", v(0, 2.99, -0.35));
+    var frames = try Study.open("REVERIE_SWALLOW_FRAMES", v(0, 2.99, -0.35));
     defer if (frames) |*s| s.deinit();
 
     var y = try Yard.open();
@@ -461,6 +461,22 @@ test "a scavenger hurt in mid-air still comes down on the far ledge" {
         try expect(calc.distXZ(f.pos, to) < 0.05);
         try y.standsOnGround();
     }
+}
+
+test "a scavenger follows a meal over the gap and stays until the meal is gone" {
+    var y = try Yard.split(6, 9);
+    defer y.close();
+    const f = y.bird();
+    const meal = v(0, 0, 0.5);
+    f.smell(meal, 0);
+    y.g.pos = v(12, 0, 12);
+    var flew = false;
+    for (0..ticksOf(8)) |_| {
+        y.g.update(.{}, y.area);
+        flew = flew or scavenger.airborne(f);
+    }
+    try expect(flew and f.eating(0));
+    try y.standsOnGround();
 }
 
 test "a scavenger that loses the hero flies back over the gap to its post" {

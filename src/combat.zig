@@ -102,6 +102,7 @@ pub const Weight = struct {
 
 pub const HitEffect = struct {
     buildup: ?@import("ailments.zig").WeaponAilments.Kind = null,
+    ignites_pitch: bool = false,
     lightning: u8 = 0,
     fire: u8 = 0,
     stun: f32,

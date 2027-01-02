@@ -180,7 +180,7 @@ const Wear = struct {
     seed: usize,
 
     fn worn(w: Wear, i: usize, amount: f32) f32 {
-        return 1 + amount * (model.seededNoise(w.seed, i) - 0.5);
+        return model.seededWear(w.seed, i, amount);
     }
 };
 

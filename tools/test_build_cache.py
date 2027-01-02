@@ -32,11 +32,11 @@ class BuildCache(unittest.TestCase):
             self.old("b" * 32, "test.exe", "saved.world"),
             self.old("c" * 32, "test.exe", "test.pdb"),
             self.old("d" * 32, "build.exe"),
-            self.old("watch", "wanderer.exe"),
-            self.old("e" * 32, "wanderer.exe"),
+            self.old("watch", "reverie.exe"),
+            self.old("e" * 32, "reverie.exe"),
         ]
         (keep[1] / "test.pdb").touch()
-        os.link(keep[-1] / "wanderer.exe", self.root / "kept.exe")
+        os.link(keep[-1] / "reverie.exe", self.root / "kept.exe")
         self.assertEqual(build_cache.clean(self.root), (1, 12))
         self.assertEqual(build_cache.clean(self.root, True, [stale.name]), (0, 0))
         self.assertTrue(stale.exists())
@@ -44,6 +44,11 @@ class BuildCache(unittest.TestCase):
         self.assertFalse(stale.exists())
         self.assertTrue(all(p.exists() for p in keep))
         self.assertEqual(build_cache.clean(self.root), (0, 0))
+
+    def test_game_outputs_before_and_after_rename(self):
+        self.old("a" * 32, "wanderer.exe", "wanderer.pdb")
+        self.old("b" * 32, "reverie.exe", "reverie.pdb")
+        self.assertEqual(build_cache.clean(self.root, True), (2, 16))
 
     def manifest(self, name, source):
         path = self.root / ".zig-cache" / "h" / name

@@ -32,6 +32,9 @@ const scroll_suffix = "_scroll";
 
 pub const Item = enum {
     cracked_fragment,
+    chipped_fragment,
+    balanced_fragment,
+    prismatic_fragment,
     sword,
     bow,
     mace,
@@ -62,12 +65,35 @@ pub const Item = enum {
     black_widow,
     mirror_shield,
     moth_lantern,
+    brineberry,
+    firebomb,
+    poison_vial,
+    rancid_meat,
+    glowcap_morsel,
+    smokebomb,
+    firefly_wax,
+    duskroot,
+    crystal_echo,
+    bloodcap,
+    pitch_jar,
+    ice_arrows,
+    sporetenders_hood,
+    needlepoint,
 
     pub fn name(i: Item) [:0]const u8 {
         return switch (i) {
             .arrows => "Arrows",
+            .ice_arrows => "Ice Arrows",
             .empty_flask => "Empty Flask",
             inline else => |item| if (comptime item.consumable()) |kind| kind.name() else (comptime item.gear().?).name(),
+        };
+    }
+
+    pub fn ammo(i: Item) ?progression.Ammo {
+        return switch (i) {
+            .arrows => .normal,
+            .ice_arrows => .ice,
+            else => null,
         };
     }
 
@@ -79,7 +105,7 @@ pub const Item = enum {
 
     pub fn gear(i: Item) ?Gear {
         return switch (i) {
-            .arrows, .empty_flask => null,
+            .arrows, .ice_arrows, .empty_flask => null,
             inline else => |item| if (comptime item.consumable() != null)
                 null
             else if (comptime std.mem.endsWith(u8, @tagName(item), scroll_suffix))
@@ -95,7 +121,7 @@ pub const Item = enum {
 };
 
 comptime {
-    var tags = std.EnumSet(Item).initMany(&.{ .arrows, .empty_flask });
+    var tags = std.EnumSet(Item).initMany(&.{ .arrows, .ice_arrows, .empty_flask });
     for (std.enums.values(progression.Item)) |weapon| if (weapon != .empty) requireTag(&tags, @tagName(weapon));
     for (.{ armor.Piece, Ring, Consumable }) |T| {
         for (std.enums.values(T)) |item| requireTag(&tags, @tagName(item));

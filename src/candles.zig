@@ -20,6 +20,7 @@ pub fn holderOf(kind: anytype) ?Holder {
 }
 
 pub const max_candles = 7;
+pub const wick_reach: f32 = 0.75;
 
 pub const Candle = struct {
     foot: V,
@@ -43,7 +44,6 @@ pub const Candle = struct {
 
 pub const Row = std.BoundedArray(Candle, max_candles);
 
-// The mesh and the flames both read this row, so every wick burns where it stands.
 pub fn row(holder: Holder, recipes: gen.Recipes, seed: u64) Row {
     return switch (holder) {
         inline else => |h| {
@@ -495,7 +495,7 @@ test "every candle burns at the tip of its own wick, whatever the seed and recip
                     var nearest: f32 = 1;
                     for (seen.tips.constSlice()) |tip| nearest = @min(nearest, tip.distance(c.wick()));
                     try std.testing.expect(nearest < 0.02);
-                    try std.testing.expect(c.wick().distance(glow(holder)) < 0.75);
+                    try std.testing.expect(c.wick().distance(glow(holder)) < wick_reach);
                 }
                 recipes.step(kind, field, true);
             }

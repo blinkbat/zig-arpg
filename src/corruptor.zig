@@ -158,13 +158,15 @@ pub const Pose = struct {
     ring: ?Ring = null,
     seats: [root_count]f32 = @splat(0),
 
+    const lowest_seat: f32 = -0.55;
+
     pub fn onGround(p: Pose, ground: *const arena.terrain.Ground) Pose {
         if (ground.flat) return p;
         var seated = p;
         const frame = model.frameOf(p.pos, p.face);
         for (&seated.seats, 0..) |*height, i| {
             const at = frame.point(foot(i));
-            height.* = std.math.clamp(ground.top(at.x, at.z) - at.y, -0.55, 0.48);
+            height.* = std.math.clamp(ground.top(at.x, at.z) - at.y, lowest_seat, 0.48);
         }
         return seated;
     }
@@ -225,7 +227,7 @@ pub const Pose = struct {
     }
 
     pub fn bounds(p: Pose) paper.Bounds {
-        return .{ .center = p.pos.add(up.scale(1.64)), .radius = 2.76 };
+        return .{ .center = p.pos.add(up.scale(1.64)), .radius = 2.76 - @min(0, std.mem.min(f32, &p.seats)) };
     }
 
     fn bodyFrame(p: Pose) paper.Frame {
@@ -545,6 +547,16 @@ test "corruptor pulses expand through the roots and dissipate beyond sword reach
         const next = mid.puff(origin, (i + 1) % Ring.count);
         try expect(calc.distXZ(next.at, puff.at) < puff.width + next.width);
     }
+}
+
+test "a corruptor standing over a drop keeps its lowered feet inside its bounds" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    const f = foes.Foe.spawn(.corruptor, calc.zero);
+    var p = Pose.of(&f, 0, false);
+    p.seats = @splat(Pose.lowest_seat);
+    dress(p, false, &mesh);
+    for (mesh.vertices.items) |vertex| try std.testing.expect(p.bounds().contains(vertex.p));
 }
 
 test "corruptor stays planted through the pulse and remains dim and smaller after death" {

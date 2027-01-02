@@ -1,0 +1,6 @@
+version: 10
+name: Minecart
+floor: 56 32
+climate: cave
+start: 0 0 90
+at: location 0 0 0 w=4 d=2 locationName=minecart

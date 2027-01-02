@@ -8,7 +8,6 @@ const editor_tool = @import("editor_tool.zig");
 const editor_view = @import("editor_view.zig");
 const grove = @import("grove.zig");
 const large_worlds = @import("large_worlds.zig");
-const map_bundle = @import("map_bundle.zig");
 const map_format = @import("map_format.zig");
 const World = @import("world.zig").World;
 

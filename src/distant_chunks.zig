@@ -36,7 +36,7 @@ const lip_drop = terrain.relief.highest / 2;
 const least_height: f32 = 1;
 const refreshed_per_frame = 8;
 
-// Chunks the camera sees beyond the reach of the streamed ones. Null while those cover the whole view.
+// Null while the streamed chunks cover the whole view.
 pub fn ringFor(camera: rl.Camera3D, aspect: f32, far: f32, ground: *const terrain.Ground) ?Ring {
     if (Area.ofFloor(ground.hx, ground.hz).whole()) return null;
     const reach = chunk_stream.viewReach(camera, aspect, far, arena.floor_y + ground.lowest, camera.target);
@@ -54,7 +54,6 @@ const Patch = struct {
     cover: terrain.Cover,
     sheet: ?Sheet,
 
-    // What most of a patch looks like. Null when all of it lies outside the floor.
     fn of(g: *const terrain.Ground, i: usize, j: usize) ?Patch {
         const square = (terrain.Window{ .i0 = i, .i1 = i + patch_cells - 1, .j0 = j, .j1 = j + patch_cells - 1 }).clip(g.floorWindow());
         if (square.isEmpty()) return null;

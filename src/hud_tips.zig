@@ -71,6 +71,7 @@ fn stepTip(tip: anytype, input: controls.MenuInput, pointer: rl.Vector2, size: r
     if (!was_active and tip.opacity == 0) return false;
     if (input.confirm or input.backRequested()) tip.active = false;
     if (tip.active and input.clicked(pointer, tipButton(tipPanel(size.x, size.y, height)))) tip.active = false;
+    if (was_active and !tip.active) @import("sound_bank.zig").emit(.dismiss_tip);
     tip.opacity = fadeToward(tip.opacity, tip.active, dt / hud.ui_fade);
     return was_active or tip.opacity > 0;
 }

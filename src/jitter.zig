@@ -73,6 +73,9 @@ fn scaleRange(kind: Kind) Range {
         .bird => .{ .lo = 0.6, .hi = 0.72 },
         .rat => .{ .lo = 0.88, .hi = 1.14 },
         .fish => .{ .lo = 0.8, .hi = 1.2 },
+        .jellyfish => .{ .lo = 0.75, .hi = 1.25 },
+        .squirrel => .{ .lo = 0.9, .hi = 1.12 },
+        .crab => .{ .lo = 0.8, .hi = 1.2 },
         .fireflies => .{ .lo = 0.8, .hi = 1.2 },
         .dragonfly => .{ .lo = 0.9, .hi = 1.12 },
         .shipwreck => .{ .lo = 0.9, .hi = 1.1 },
@@ -107,6 +110,7 @@ pub fn defaultShape(kind: Kind) map_placement.Shape {
         .snag_bridge => .{ .w = 4, .d = 1 },
         .rope_bridge => .{ .w = 8, .d = 1.6 },
         .wood_bridge => .{ .w = 6, .d = 2.2 },
+        .drawbridge => .{ .w = 5, .d = 2 },
         .fog_door => .{ .w = 1.7, .top = 2.4 },
         inline else => |k| if (comptime k.has(.w) or k.has(.d) or k.has(.top)) @compileError("Missing default shape for " ++ @tagName(k)) else .{},
     };
@@ -214,7 +218,7 @@ pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
         .chest => f.add(.{ .box = arena.chestOf(p).block() }),
         .crystal => f.add(.{ .box = arena.crystalOf(p).block() }),
         .bird => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.32 * p.scale } }),
-        .rat => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 * p.scale } }),
+        .rat, .squirrel, .crab => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 * p.scale } }),
         .twinned_centipede => {
             for (centipede.restingBody(.init(p.x, 0, p.z), arena.facingOf(p.yaw))) |joint|
                 f.add(.{ .circle = .{ .x = joint.x, .z = joint.z, .r = centipede.girth } });
@@ -243,8 +247,8 @@ pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
             for (gate.pillars().constSlice()) |pillar| f.add(.{ .box = pillar });
             if (gate.panel()) |panel| f.add(.{ .box = panel });
         },
-        // Landforms support placements. Fish ignore submerged objects.
-        .fish, .fireflies, .dragonfly, .location => {},
+        // Landforms support placements. Swimmers ignore submerged objects.
+        .fish, .jellyfish, .fireflies, .dragonfly, .location => {},
         inline else => |k| if (comptime k.prop()) {
             const prop = arena.propOf(p);
             f.add(.{ .box = prop.box });
@@ -381,7 +385,7 @@ fn coverage(existing: []const Shape, next: []const Shape) f32 {
     return if (total == 0) 0 else @floatCast(inside / total);
 }
 
-pub const Refusal = enum { ok, overlap, full, dry, cliff, looks };
+pub const Refusal = enum { ok, overlap, full, dry, shallow, cliff, looks };
 
 pub const Census = arena.PlacementCensus;
 

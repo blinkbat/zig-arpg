@@ -13,7 +13,6 @@ const World = world.World;
 const placement = @import("placement.zig");
 const FoeAI = placement.FoeAI;
 const Kind = placement.Kind;
-const LocalWeather = placement.LocalWeather;
 const Placement = placement.Placement;
 const SpawnTime = placement.SpawnTime;
 const Field = placement.Field;
@@ -63,7 +62,7 @@ fn retiredPart(kind: Kind, part: []const u8) bool {
 
 fn sinceVersion(field: Field) u32 {
     return switch (field) {
-        .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .path => location_style_version,
+        .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .weather_strength, .night_strength, .weather_cycle, .path => location_style_version,
         .lean, .lean_dir, .lift, .seed, .w, .d, .top, .missing, .mirror, .item, .note, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .ricketiness, .brittle, .round, .raised, .unlit, .spawn_time, .ai, .boss => 1,
     };
 }
@@ -93,10 +92,7 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         return;
     }
     switch (field) {
-        inline .weather, .night_weather => |f| {
-            const value = @field(p, @tagName(f));
-            if (value != .map) try out.print(" {s}={s}", .{ name, @tagName(value) });
-        },
+        inline .weather, .night_weather, .weather_strength, .night_strength, .weather_cycle => |f| try writeWeather(p, default, f, out),
         .path => if (p.path.len != 0) {
             try out.print(" {s}=", .{name});
             for (p.path.constSlice(), 0..) |at, i| {
@@ -131,6 +127,20 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
     }
 }
 
+// Locations and map options share these keys.
+fn writeWeather(source: anytype, default: @TypeOf(source), comptime field: Field, out: anytype) !void {
+    const value = @field(source, @tagName(field));
+    if (std.meta.eql(value, @field(default, @tagName(field)))) return;
+    try out.print(" {s}=", .{comptime styleKey(@tagName(field))});
+    if (field == .weather_cycle) try value.write(out) else try out.writeAll(@tagName(value));
+}
+
+fn readWeather(target: anytype, comptime field: Field, text: []const u8) !void {
+    const value = &@field(target, @tagName(field));
+    value.* = if (field == .weather_cycle) try .read(text) else try parseName(@TypeOf(value.*))(text);
+    if (field == .weather) if (!value.allowedByDay()) return error.UnknownOption;
+}
+
 fn writePair(out: anytype, at: [2]f32) !void {
     try out.print("{d},{d}", .{ at[0], at[1] });
 }
@@ -159,11 +169,7 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
         return;
     }
     switch (field) {
-        inline .weather, .night_weather => |f| {
-            const value = try parseName(LocalWeather)(text);
-            if (f == .weather and !value.allowedByDay()) return error.UnknownOption;
-            @field(p, @tagName(f)) = value;
-        },
+        inline .weather, .night_weather, .weather_strength, .night_strength, .weather_cycle => |f| try readWeather(p, f, text),
         .path => {
             if (p.path.len != 0) return error.ValueOutOfRange;
             var pairs = std.mem.splitScalar(u8, text, ':');
@@ -266,18 +272,19 @@ fn writeOptions(o: Options, out: anytype) !void {
     try out.print(keyed(.options, "cycle={s}"), .{@tagName(o.cycle)});
     if (o.hour) |hour| try out.print(" hour={d}", .{hour});
     if (o.day_minutes != Options.default_minutes) try out.print(" dayMinutes={d}", .{o.day_minutes});
-    if (o.weather != .map) try out.print(" weather={s}", .{@tagName(o.weather)});
-    if (o.night_weather != .map) try out.print(" nightWeather={s}", .{@tagName(o.night_weather)});
+    inline for (placement.weather_fields) |f| try writeWeather(o, .{}, f, out);
     try out.writeByte('\n');
 }
 
 fn readOptions(tokens: *std.mem.TokenIterator(u8, .any)) ParseError!Options {
-    const Key = enum { cycle, hour, dayMinutes, weather, nightWeather };
+    const Key = std.meta.FieldEnum(Options);
     var seen = std.EnumSet(Key).initEmpty();
     var o = Options{};
     while (tokens.next()) |pair| {
         const eq = std.mem.indexOfScalar(u8, pair, '=') orelse return error.MissingValue;
-        const key = std.meta.stringToEnum(Key, pair[0..eq]) orelse return error.UnknownField;
+        const key = inline for (comptime std.enums.values(Key)) |tag| {
+            if (std.mem.eql(u8, pair[0..eq], comptime styleKey(@tagName(tag)))) break tag;
+        } else return error.UnknownField;
         if (seen.contains(key)) return error.ExtraValue;
         seen.insert(key);
         const value = pair[eq + 1 ..];
@@ -289,15 +296,11 @@ fn readOptions(tokens: *std.mem.TokenIterator(u8, .any)) ParseError!Options {
                 if (hour > 23) return error.ValueOutOfRange;
                 o.hour = hour;
             },
-            .dayMinutes => {
+            .day_minutes => {
                 o.day_minutes = try std.fmt.parseFloat(f32, value);
                 if (!within(Options.minutes_range, o.day_minutes)) return error.ValueOutOfRange;
             },
-            .weather => {
-                o.weather = try parseName(LocalWeather)(value);
-                if (!o.weather.allowedByDay()) return error.UnknownOption;
-            },
-            .nightWeather => o.night_weather = try parseName(LocalWeather)(value),
+            inline else => |tag| try readWeather(&o, @field(Field, @tagName(tag)), value),
         }
     }
     if (seen.count() == 0) return error.MissingValue;

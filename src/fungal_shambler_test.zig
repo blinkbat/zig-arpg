@@ -9,7 +9,6 @@ const paper = @import("paper.zig");
 const placement = @import("placement.zig");
 const shambler = @import("fungal_shambler.zig");
 const time = @import("sim_time.zig");
-const world = @import("world.zig");
 const Blast = @import("keg.zig").Blast;
 
 const Move = shambler.Move;

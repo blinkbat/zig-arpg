@@ -345,7 +345,7 @@ pub fn takeTurn(f: *Foe, hero: V, area: *arena.Arena, random: std.Random) bool {
     if (f.flight_choice > 0) return false;
     f.flight_choice = Thought.pause;
     const homing = f.state == .returning;
-    const goal = if (homing) f.home else hero;
+    const goal = if (homing) f.returnGoal() else hero;
     const distance = calc.distXZ(f.pos, goal);
     if (distance < 1.2 * Flight.standoff) return false;
     const path = pathTo(f, goal, area);
@@ -356,7 +356,7 @@ pub fn takeTurn(f: *Foe, hero: V, area: *arena.Arena, random: std.Random) bool {
     };
     if (!wanted) return false;
     const hop = if (path == .direct) null else Flight.overGap(f, goal, area);
-    const flight = hop orelse if (homing) Flight.between(f.pos, f.home, f.girth(), area) else Flight.beside(f, goal, area);
+    const flight = hop orelse if (homing) Flight.between(f.pos, goal, f.girth(), area) else Flight.beside(f, goal, area);
     takeOff(f, flight orelse return false);
     f.flight_choice = if (path == .direct) Thought.rest else Thought.pause;
     return true;

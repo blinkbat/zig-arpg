@@ -66,7 +66,8 @@ fn searchSpan(first: usize, last: usize, at: usize) [2]usize {
     return .{ start, std.mem.alignForward(usize, last + 1, chunk_cells) - start };
 }
 
-fn hold(comptime T: type, held: *[]T, count: usize) error{OutOfMemory}!void {
+fn hold(held: anytype, count: usize) error{OutOfMemory}!void {
+    const T = std.meta.Elem(@TypeOf(held.*));
     if (held.len >= count) return;
     gpa.free(held.*);
     held.* = &.{};
@@ -106,11 +107,15 @@ pub const Paths = struct {
         return paths.final.isSet(paths.area.slot(c) orelse return true);
     }
 
+    fn cellBuffers(paths: *Paths) struct { *[]f32, *[]CellId, *[]LadderId } {
+        return .{ &paths.dist, &paths.next, &paths.via };
+    }
+
     pub fn deinit(paths: *Paths) void {
         paths.frontier.deinit();
         paths.touched.deinit(gpa);
         paths.final.deinit(gpa);
-        inline for (.{ paths.dist, paths.next, paths.via }) |held| gpa.free(held);
+        inline for (paths.cellBuffers()) |buffer| gpa.free(buffer.*);
     }
 
     const Item = struct {
@@ -266,9 +271,7 @@ pub const Paths = struct {
         const count = area.len();
         if (paths.final.bit_length < count) {
             try paths.final.resize(gpa, 0, false);
-            try hold(f32, &paths.dist, count);
-            try hold(CellId, &paths.next, count);
-            try hold(LadderId, &paths.via, count);
+            inline for (paths.cellBuffers()) |buffer| try hold(buffer, count);
             @memset(paths.dist, std.math.inf(f32));
             @memset(paths.via, -1);
             try paths.final.resize(gpa, count, false);
@@ -386,11 +389,15 @@ pub const Regions = struct {
     pub const none = std.math.maxInt(CellId);
     const grid_moves = Paths.grid_moves;
 
+    fn cellBuffers(r: *Regions) struct { *[]CellId, *[]CellId, *[]CellId, *[]CellId, *[]Call } {
+        return .{ &r.of, &r.rank, &r.low, &r.held, &r.calls };
+    }
+
     pub fn deinit(r: *Regions) void {
         r.links.deinit(gpa);
         r.into_first.deinit(gpa);
         r.reaching.deinit(gpa);
-        inline for (.{ r.of, r.rank, r.low, r.held, r.calls }) |held| gpa.free(held);
+        inline for (r.cellBuffers()) |buffer| gpa.free(buffer.*);
     }
 
     pub fn regionOf(r: *const Regions, c: usize) CellId {
@@ -459,7 +466,7 @@ pub const Regions = struct {
 
     pub fn begin(r: *Regions, area: Extent, ladders: bool) error{OutOfMemory}!void {
         r.area = .{};
-        inline for (.{ "of", "rank", "low", "held", "calls" }) |name| try hold(std.meta.Elem(@FieldType(Regions, name)), &@field(r, name), area.len());
+        inline for (r.cellBuffers()) |buffer| try hold(buffer, area.len());
         r.area = area;
         @memset(r.rank[0..area.len()], 0);
         @memset(r.of[0..area.len()], none);

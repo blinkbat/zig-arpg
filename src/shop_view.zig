@@ -19,7 +19,9 @@ pub fn title(shop: Shop) [:0]const u8 {
 }
 
 pub fn update(rt: *Runtime, input: controls.MenuInput) void {
-    if (input.backRequested()) rt.active = false;
+    if (!input.backRequested()) return;
+    rt.active = false;
+    @import("sound_bank.zig").emit(.close_shop);
 }
 
 pub fn draw(shop: Shop, font: rl.Font, pad: bool, alpha: f32) void {
@@ -41,6 +43,8 @@ test "leaving a shop closes the overlay and lets the script continue" {
     rt.openShop(.luido);
     update(&rt, .{});
     try std.testing.expect(rt.engaged());
+    _ = @import("sound_bank.zig").takeLatest();
     update(&rt, .{ .back = true });
     try std.testing.expect(!rt.engaged());
+    try std.testing.expectEqual(.close_shop, @import("sound_bank.zig").takeLatest().?);
 }

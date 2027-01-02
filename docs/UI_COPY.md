@@ -13,7 +13,7 @@
 
 ## HUD frames
 
-- Use [Wanderer's border renderer](../src/hud_art.zig) for decorative frames: `hud.borderedPanel` for a backed panel, `hud.panelBorder` over existing content, `hud.smallBorder` for compact details.
+- Use [Reverie's border renderer](../src/hud_art.zig) for decorative frames: `hud.borderedPanel` for a backed panel, `hud.panelBorder` over existing content, `hud.smallBorder` for compact details.
 - Preserve the pixel cuts and corners of `hud-border.png` and `hud-border-small.png`.
 - Emphasize with fill or opacity. No extra outlines, hand-drawn corners or replacement frames.
 - Keep the skill tree's own border.
@@ -31,7 +31,7 @@
 ### Editor prompts
 
 - Describe the next input: the active tool for clicks, the fields under the pointer for wheel options. [Code](../src/editor_prompt.zig)
-- Drop lower-priority pairs whole when space runs short. Hide map shortcuts during dialogs, Script and Portraits.
+- Drop lower-priority pairs whole when space runs short. Hide map shortcuts during dialogs, Script, Portraits and Sounds.
 - Use the inspector for what the gesture can't convey, such as Water sliders affecting every map.
 - In a nested picker, distinguish **Choose** from **Apply**. Name the affected item in a removal prompt and say what survives.
 - Keep labels visible after entry. Use the shared pencil for editable text and the chevron for a list. Keep switch labels stable as the switch moves. Place format hints and corrections beside the field.
@@ -47,10 +47,12 @@
 
 | Context | Wording |
 | --- | --- |
-| Currency, pickup, recovery plant | **Fragments**, **Cracked Fragment**, **Crystalline Bud** |
+| Currency, pickups, recovery plant | **Fragments**, **Cracked Fragment**, **Chipped Fragment**, **Balanced Fragment**, **Prismatic Fragment**, **Crystalline Bud** |
 | **Tome → Equipment** | Put the name under each weapon icon in a slot. In the item grid, caption only equipped pieces, with their slot. Name worn armor the same way. Use `Empty` for unfilled hands, the slot name for unworn armor and `Ring I` through `Ring IV` for rings. Keep details such as `Two-handed`. Give armor as plain numbers under `Armor` and `Total armor`, without percentages. State every ring effect with its exact number. |
 | Controls | `Switch right-hand weapon` and `Switch left-hand weapon` |
 | Quantities | Count arrows and flask charges on icons. Pair a pickup name with one detail, such as `+… arrows`, `Item x…` or `Note` under a note's title. |
 | **Tome → Items** | Count stacks on icons. Use `Use` and `Use several` for the actions. Show a note by its own title with `Read` as its action. |
+| **Tome → Bestiary** | List only foes the player has killed. Show the name and `Health`, then `Description`, `Weaknesses` and `Lore` as they unlock. Never mention kill counts or what is still locked. Use `No foes recorded` when empty. |
+| **Bestiary toast** | Put the foe's name over `New bestiary entry` or `Bestiary updated`. |
 
 [Equipment](../src/equipment_view.zig) · [HUD](../src/hud_play.zig) · [Progression](../src/character_view.zig) · [Save slots](../src/menu.zig) · [World dialogue](../src/script.zig)

@@ -213,7 +213,8 @@ const Surface = struct {
     fn at(area: *const arena.Arena, pos: V) Surface {
         for (area.bridges()) |*span| {
             const y = span.support(pos.x, pos.z, pos.y) orelse continue;
-            if (span.planks) |planks| {
+            if (span.form == .planks) {
+                const planks = span.form.planks;
                 const t = span.local(pos.x, pos.z).y / span.run;
                 const bow = planks.bow(t);
                 const rest = y + planks.flex * bow;
@@ -232,7 +233,7 @@ const Surface = struct {
                 const t = local.y / span.run;
                 const w = span.widthAt(t);
                 const across = std.math.clamp(local.x, -w, w);
-                if (span.planks != null) return span.deck(across, t).add(v(0, arena.floor_y + lift, 0));
+                if (span.form == .planks) return span.deck(across, t).add(v(0, arena.floor_y + lift, 0));
                 return pose.point(across, 0, t).add(v(0, lift, 0));
             }
         }
@@ -765,12 +766,12 @@ test "Lantern marks stay on a sagging bridge as the planks flex" {
     const area = try @import("game_fixture.zig").loadedArena(&map);
     defer area.destroy();
     const span = for (area.bridges()) |*s| {
-        if (s.planks != null and s.planks.?.sag > 0) break s;
+        if (s.form == .planks and s.form.planks.sag > 0) break s;
     } else return error.MissingSaggingBridge;
     const spot = span.deck(0, 0.5);
     area.bridgeFootfall(spot);
     _ = area.advanceBridges(0.04);
-    try std.testing.expect(span.planks.?.flex > 0);
+    try std.testing.expect(span.form.planks.flex > 0);
     const mark = Surface.at(area, spot);
     try std.testing.expect(mark.deck != null);
     try std.testing.expectApproxEqAbs(arena.floor_y + span.height(0.5), mark.point(spot.x, spot.z, 0).y, arena.touch_eps);

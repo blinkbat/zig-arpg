@@ -17,6 +17,7 @@ const retro = @import("retro.zig");
 const gen = @import("generation.zig");
 const wardrobe = @import("wardrobe.zig");
 const editor = @import("editor.zig");
+const editor_weather = @import("editor_weather.zig");
 const ui = @import("editor_ui.zig");
 const jitter = @import("jitter.zig");
 const scenery = @import("scenery.zig");
@@ -24,9 +25,6 @@ const vision = @import("vision.zig");
 const editor_overlay = @import("editor_overlay.zig");
 const editor_roster = @import("editor_roster.zig");
 const editor_history = @import("editor_history.zig");
-const bird_model = @import("bird.zig");
-const rat_model = @import("rat.zig");
-const fish = @import("fish.zig");
 
 const Placement = map_placement.Placement;
 const V = rl.Vector3;
@@ -490,9 +488,9 @@ pub const View = struct {
         if (ground.serial == view.ground_serial) return false;
         const previous = area.groundMap();
         const have_previous = view.bake_failure == null and view.layout_ground_serial == view.ground_serial and view.layout_area_serial == previous.serial;
+        const seats = try seatsOf(e);
         view.ground_serial = ground.serial;
         editor_overlay.followRim(&view.rim, &view.rim_drawn, e);
-        const seats = try seatsOf(e);
         // Check footings again at swap since ground can change mid-bake.
         const needs_bake = seats != view.seats or footing: {
             if (view.stale or view.bake != null) break :footing false;
@@ -522,7 +520,7 @@ pub const View = struct {
 
     fn startBake(view: *View, e: *editor.Editor, previous: *const Chunks, recipes: gen.Recipes, area: *arena.Arena) !void {
         try view.syncCuts(e, area);
-        try e.roster.sync(e);
+        const seats = try seatsOf(e);
         const b = try gpa.create(Bake);
         errdefer gpa.destroy(b);
         const edits = try e.roster.editsSince(e, previous.source.clock);
@@ -536,7 +534,7 @@ pub const View = struct {
             b.thread = try std.Thread.spawn(.{}, Bake.run, .{b});
         }
         view.bake = b;
-        view.seats = try seatsOf(e);
+        view.seats = seats;
         view.stale = false;
         view.bake_failure = null;
     }
@@ -612,7 +610,13 @@ pub const View = struct {
         const far = distant_chunks.ringFor(e.orbit.camera(), render_target.windowAspect(), @floatCast(gl.rlGetCullDistanceFar()), e.builtGround());
         view.detailed = .{ .renderer = renderer };
         try view.distant.update(e, &looks, far, view.detailed.?);
-        view.phase = if (e.leadKind() == .location)
+        const previewed = editor_weather.previewing(e);
+        if (previewed) e.weather_preview.advance(e, dt);
+        view.game.weather = if (previewed) e.weather_preview.sky else .{};
+        view.game.local_weather = if (previewed) e.weather_preview.local else .{};
+        view.phase = if (previewed)
+            if (e.weather_preview.mode == .night) vision.midnight else day_phase
+        else if (e.leadKind() == .location)
             if (e.preview_night) vision.midnight else day_phase
         else
             driver.mapPhase(driver.startPhase(day_phase, area), area);
@@ -624,6 +628,7 @@ pub const View = struct {
             .location_lights = view.locations.constSlice(),
             .live = if (view.draws.items.len == 0 and view.distant.shown.items.len == 0) null else .{ .ctx = view, .draw = drawLive },
             .moved = view.live_moved,
+            .weather = previewed,
         };
     }
 
@@ -703,15 +708,16 @@ pub const View = struct {
         defer last.deinit();
         if (changed) |ids| {
             // Written ahead of what is read, since each changed placement adds at most one item to a list.
-            placer.ahead = ids.len;
             inline for (actor_caps) |cap| {
                 const list = actorList(view, cap);
                 const count = list.len;
-                if (count != 0) {
-                    list.reserve(ids.len);
-                    std.mem.copyBackwards(std.meta.Elem(@TypeOf(list.buffer)), list.buffer[ids.len..][0..count], list.buffer[0..count]);
-                    list.len = 0;
+                const ahead = @min(ids.len, e.roster.census.counts.get(cap));
+                placer.ahead.set(cap, ahead);
+                if (count != 0 and ahead != 0) {
+                    list.reserve(ahead);
+                    std.mem.copyBackwards(std.meta.Elem(@TypeOf(list.buffer)), list.buffer[ahead..][0..count], list.buffer[0..count]);
                 }
+                list.len = 0;
             }
             try last.replay(ids, &placer);
         } else {
@@ -728,12 +734,12 @@ pub const View = struct {
         view: *View,
         e: *editor.Editor,
         area: *arena.Arena,
-        ahead: usize = 0,
+        ahead: std.EnumArray(arena.PlacementCap, usize) = .initFill(0),
 
         pub fn keep(placer: *Placer, id: u32, comptime cap: arena.PlacementCap, at: usize) void {
             if (comptime actorOwner(cap) == null) unreachable;
             const list = actorList(placer.view, cap);
-            list.add(list.buffer[placer.ahead + at]);
+            list.add(list.buffer[placer.ahead.get(cap) + at]);
             placer.view.placed.note(id, cap);
             if (cap == .spawns) placer.view.spawned.append(gpa, at) catch @panic("Out of memory for foes");
         }
@@ -810,7 +816,7 @@ pub const View = struct {
     }
 
     fn collectCave(view: *View, at: @import("cave.zig").Site, p: Placement, area: *arena.Arena) void {
-        actorList(view, .caves).append(.init(arena.fitted(at, area.cuts().fitting(p)))) catch {};
+        actorList(view, .caves).add(.init(arena.fitted(at, area.cuts().fitting(p))));
     }
 
     fn trimSpecimens(view: *View, active: usize) void {
@@ -827,9 +833,9 @@ pub const View = struct {
             if (actorOwner(cap) == null) return;
             if (cap != .braziers and arena.litKind(p.kind)) view.collectActor(.braziers, ground.seat(p), area.cuts().fitting(p), ground);
             switch (cap) {
-                .bridges => actorList(view, .bridges).append(arena.bridge.Span.of(p, ground, area.cuts().fitting(p))) catch {},
+                .bridges => actorList(view, .bridges).add(arena.bridge.Span.of(p, ground, area.cuts().fitting(p))),
                 .caves => if (@import("cave.zig").site(p, ground)) |at| view.collectCave(at, p, area),
-                .dragonflies => actorList(view, .dragonflies).append(.of(p, ground, area.cuts().fitting(p))) catch {},
+                .dragonflies => actorList(view, .dragonflies).add(.of(p, ground, area.cuts().fitting(p))),
                 else => view.collectActor(cap, ground.seat(p), area.cuts().fitting(p), ground),
             }
         } else if (arena.litKind(p.kind)) view.collectActor(.braziers, ground.seat(p), area.cuts().fitting(p), ground);
@@ -859,18 +865,16 @@ pub const View = struct {
 
     fn collectActor(view: *View, cap: arena.PlacementCap, seated: Placement, fitting: wardrobe.Fitting, ground: *const arena.terrain.Ground) void {
         switch (cap) {
-            .items => actorList(view, .items).append(.fromPlacement(arena.fitted(arena.Pickup.of(seated), fitting), null)) catch {},
-            .chests => actorList(view, .chests).append(.{ .at = arena.fitted(arena.chestOf(seated), fitting) }) catch {},
-            .crystals => actorList(view, .crystals).append(.{ .at = arena.fitted(arena.crystalOf(seated), fitting) }) catch {},
-            .birds => actorList(view, .birds).append(bird_model.Bird.spawn(seated, fitting)) catch {},
-            .rats => actorList(view, .rats).append(rat_model.Rat.spawn(seated, fitting)) catch {},
-            .campers => actorList(view, .campers).append(.spawn(seated, fitting)) catch {},
-            .schools => if (fish.School.spawn(seated, ground)) |s| actorList(view, .schools).append(s) catch {},
-            .fireflies => actorList(view, .fireflies).append(.of(seated)) catch {},
-            .gates => actorList(view, .gates).append(arena.fitted(arena.gateOf(seated), fitting)) catch {},
-            .braziers => actorList(view, .braziers).append(arena.fitted(arena.brazierOf(seated), fitting)) catch {},
-            .spawns => actorList(view, .spawns).append(arena.fitted(arena.spawnOf(seated), fitting)) catch {},
-            .locations => if (arena.LocationLight.of(seated)) |light| actorList(view, .locations).append(light) catch {},
+            .items => actorList(view, .items).add(.fromPlacement(arena.fitted(arena.Pickup.of(seated), fitting), null)),
+            .chests => actorList(view, .chests).add(.{ .at = arena.fitted(arena.chestOf(seated), fitting) }),
+            .crystals => actorList(view, .crystals).add(.{ .at = arena.fitted(arena.crystalOf(seated), fitting) }),
+            inline .birds, .rats, .squirrels, .crabs, .jellyfish, .schools => |kind| view.game.addWildlife(@field(sim.Game.Wildlife, @tagName(kind)), seated, fitting, ground),
+            .campers => actorList(view, .campers).add(.spawn(seated, fitting)),
+            .fireflies => actorList(view, .fireflies).add(.of(seated)),
+            .gates => actorList(view, .gates).add(arena.fitted(arena.gateOf(seated), fitting)),
+            .braziers => actorList(view, .braziers).add(arena.fitted(arena.brazierOf(seated), fitting)),
+            .spawns => actorList(view, .spawns).add(arena.fitted(arena.spawnOf(seated), fitting)),
+            .locations => if (arena.LocationLight.of(seated)) |light| actorList(view, .locations).add(light),
             .ramps, .ladders, .trees, .ruins, .props, .caves, .bridges, .dragonflies => unreachable,
         }
     }
@@ -1566,7 +1570,7 @@ test "a moving ghost re-collected alone matches a full collection" {
     defer area.destroy();
     var e = editor.Editor.init(null);
     defer e.deinit();
-    for ([_]map_placement.Kind{ .pib, .chest, .bird, .gate, .brazier, .crystal, .rat, .cracked_fragment, .fireflies, .cattails, .dragonfly }, 0..) |kind, i| {
+    for ([_]map_placement.Kind{ .pib, .chest, .bird, .gate, .brazier, .crystal, .rat, .squirrel, .crab, .cracked_fragment, .fireflies, .cattails, .dragonfly }, 0..) |kind, i| {
         _ = try e.place(.{ .kind = kind, .x = @as(f32, @floatFromInt(i)) * 3 - 9, .z = 5 });
     }
     _ = e.groundNow();
@@ -1574,7 +1578,7 @@ test "a moving ghost re-collected alone matches a full collection" {
     defer moving.deinit();
     try moving.collect(&e, .{}, area);
     const full_collects = moving.collected;
-    for ([_]map_placement.Kind{ .pib, .pib, .twinned_centipede, .chest, .gate, .brazier, .bird, .rat, .crystal, .cracked_fragment, .fireflies, .dragonfly }, 0..) |kind, i| {
+    for ([_]map_placement.Kind{ .pib, .pib, .twinned_centipede, .chest, .gate, .brazier, .bird, .rat, .squirrel, .crab, .crystal, .cracked_fragment, .fireflies, .dragonfly }, 0..) |kind, i| {
         e.ghost = .{ .kind = kind, .x = @as(f32, @floatFromInt(i)) - 4, .z = -3 };
         try moving.collect(&e, .{}, area);
         var fresh = View{};
@@ -1593,6 +1597,41 @@ test "a moving ghost re-collected alone matches a full collection" {
             if (a.hp > 0) try std.testing.expect(std.meta.eql(a, b));
         }
     }
+}
+
+test "layout replay follows an unlit minecart location through edits" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    var view = View{};
+    defer view.deinit();
+    const tree = try e.place(.{ .kind = .tree, .x = -4, .z = 0 });
+    const id = try e.place(.{ .kind = .location, .x = 3, .z = 4, .shape = .{ .w = 2, .d = 2 } });
+    e.select(id, false);
+    try e.editLocationName(id, "Minecart");
+    _ = try view.stageLayout(&e, e.groundNow(), area, true);
+    const start = area.minecart().?;
+    try std.testing.expectEqual(v(3, e.builtGround().top(3, 4) + arena.floor_y, 4), start);
+    e.map.get(tree).?.x -= 1;
+    e.touchGeometry(tree, .tree);
+    _ = try view.stageLayout(&e, e.groundNow(), area, false);
+    try std.testing.expectEqual(start, area.minecart().?);
+    try e.editLocationName(id, "Station");
+    _ = try view.stageLayout(&e, e.groundNow(), area, false);
+    try std.testing.expect(area.minecart() == null);
+    try e.editLocationName(id, "minecart");
+    _ = try view.stageLayout(&e, e.groundNow(), area, false);
+    try std.testing.expectEqual(start, area.minecart().?);
+    try e.beginGesture();
+    e.dragSelection(5, 4);
+    try e.endGesture();
+    _ = try view.stageLayout(&e, e.groundNow(), area, true);
+    try std.testing.expectEqual(e.map.get(id).?.x, area.minecart().?.x);
+    try std.testing.expect(start.x != area.minecart().?.x);
+    try e.deleteSelection();
+    _ = try view.stageLayout(&e, e.groundNow(), area, false);
+    try std.testing.expect(area.minecart() == null);
 }
 
 test "actor replay grows only the lists that receive placements" {
@@ -1619,6 +1658,7 @@ test "a baked placement move keeps unrelated actors until their inputs change" {
     const tree = try e.place(.{ .kind = .tree, .x = -3, .z = 0 });
     const snag = try e.place(.{ .kind = .snag, .x = -6, .z = 0 });
     const bird = try e.place(.{ .kind = .bird, .x = 3, .z = 0 });
+    _ = try e.place(.{ .kind = .bird, .x = 6, .z = 0 });
     for (0..29) |_| _ = try e.map.add(.{ .kind = .grass, .x = 2, .z = 3 });
     _ = e.groundNow();
     var view = View{};
@@ -1654,9 +1694,18 @@ test "a baked placement move keeps unrelated actors until their inputs change" {
     try view.collect(&e, .{}, area);
     try std.testing.expect(area.cuts().fitting(painted).band(.leaves) != wardrobe.Part.leaves.band());
     try std.testing.expectEqual(@as(?f32, 0.5), view.game.birds.constSlice()[0].flight);
+    const bird_capacity = view.game.birds.buffer.len;
+    view.game.birds.slice()[1].flight = 0.75;
+    for (e.map.placements.items) |*p| if (p.kind == .grass) {
+        p.x += 1;
+        e.touchGeometry(p.id, p.kind);
+    };
     e.map.get(bird).?.x += 1;
     e.touchGeometry(bird, .bird);
     try view.collect(&e, .{}, area);
+    try std.testing.expect(view.changed.items.len > bird_capacity);
+    try std.testing.expectEqual(bird_capacity, view.game.birds.buffer.len);
+    try std.testing.expectEqual(@as(?f32, 0.75), view.game.birds.constSlice()[1].flight);
     try std.testing.expectEqual(@as(?f32, null), view.game.birds.constSlice()[0].flight);
     try std.testing.expectEqual(@as(f32, 4), view.game.birds.constSlice()[0].pos.x);
 }

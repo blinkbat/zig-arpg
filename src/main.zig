@@ -10,6 +10,9 @@ const hud_title = @import("hud_title.zig");
 const save_notice = @import("save_notice.zig");
 const lighting = @import("lighting.zig");
 const menu = @import("menu.zig");
+const player_options = @import("player_options.zig");
+const sound_io = @import("sound_io.zig");
+const shot_minecart = @import("shot_minecart.zig");
 const shot_ground = @import("shot_ground.zig");
 const Viewer = @import("hero_view.zig").Viewer;
 const world = @import("world.zig");
@@ -193,13 +196,13 @@ const Options = struct {
 
 test "a film takes one clip name and never consumes another option as its name" {
     const Args = std.process.ArgIteratorGeneral(.{});
-    var args = try Args.init(std.testing.allocator, "wanderer --film --clip whip");
+    var args = try Args.init(std.testing.allocator, "reverie --film --clip whip");
     defer args.deinit();
     try std.testing.expectEqualStrings("whip", (try Options.parse(&args)).clip.?);
-    var repeated = try Args.init(std.testing.allocator, "wanderer --clip stomp --film --clip whip");
+    var repeated = try Args.init(std.testing.allocator, "reverie --clip stomp --film --clip whip");
     defer repeated.deinit();
     try std.testing.expectError(error.RepeatedArgument, Options.parse(&repeated));
-    var missing = try Args.init(std.testing.allocator, "wanderer --film --clip --shot");
+    var missing = try Args.init(std.testing.allocator, "reverie --film --clip --shot");
     defer missing.deinit();
     try std.testing.expectError(error.MissingClipName, Options.parse(&missing));
 }
@@ -256,6 +259,7 @@ pub fn main() !void {
         .film => {
             const prefix = "weapons-";
             if (options.clip) |clip| {
+                if (std.meta.stringToEnum(shot_minecart.Clip, clip)) |ride| return shot_minecart.film(&renderer, looks, area, ride);
                 if (std.mem.startsWith(u8, clip, prefix)) return @import("shot_weapons.zig").film(&renderer, looks, area, clip[prefix.len..]);
             }
             return @import("shot_fungal.zig").film(&renderer, &viewer, font, looks, area, options.clip);
@@ -268,6 +272,7 @@ pub fn main() !void {
     rl.setWindowMinSize(@intFromFloat(menu.min_window.x), @intFromFloat(menu.min_window.y));
     rl.setTargetFPS(step.frames_per_second);
 
+    const options_store = player_options.Store.open();
     var app = App{
         .maps = maps,
         .adventure = adventure,
@@ -279,12 +284,14 @@ pub fn main() !void {
         .font = font,
         .active_name = adventure.name,
         .g = freshGame(step.new_game_phase, area),
-        .ui = .{ .looks = looks, .slots = save_slots.scan(&maps) },
+        .ui = .{ .looks = looks, .slots = save_slots.scan(&maps), .options = options_store.saved },
+        .options_store = options_store,
         .session = .init(maps.root),
     };
     defer app.deinit();
     app.session.editor.favorites = .open(store.root);
     app.session.shelf = .open(store.root);
+    sound_io.initialGain(app.ui.options.gain());
     app.session.sounds.init(store.root);
     viewer.library = &app.session.shelf.library;
     if (repair_start) try app.repairStart();
@@ -312,6 +319,7 @@ const App = struct {
     travel: Travel = .{},
     pad: controls.Controls = .{},
     ui: menu.State,
+    options_store: player_options.Store,
     frozen: ?FrozenFrame = null,
     menu_fade: play_view.MenuFade = .{},
     warp: ?warp_view.Warp = null,
@@ -322,6 +330,7 @@ const App = struct {
 
     fn deinit(app: *App) void {
         frame_watch.stop();
+        app.options_store.flush(app.ui.options);
         app.menu_fade.deinit();
         if (app.pending_save) |*state| state.deinit();
         for (&app.ui.slots) |*status| status.deinit();
@@ -359,7 +368,6 @@ const App = struct {
         try app.session.view.frame(&app.session.editor, app.renderer, app.session.draft, 0, app.area);
     }
 
-    // Returns whether the game keeps running.
     fn update(app: *App) !bool {
         if (rl.windowShouldClose()) {
             if (app.ui.screen != .map or app.session.requestQuit(app.ui.looks) catch |err| app.session.survive(err)) return false;
@@ -424,6 +432,8 @@ const App = struct {
         } else if (app.ui.screen == .playing or app.ui.atCrystalMenu(&app.g)) {
             s.sounds.listen(&app.g, app.travel.name(app.rootName()));
         } else s.sounds.leavePlay();
+        sound_io.setGain(app.ui.options.gain());
+        app.options_store.keep(app.ui.options, app.ui.screen == .options);
         frame_watch.lap(.update);
         return true;
     }
@@ -514,6 +524,7 @@ const App = struct {
     fn updateWarp(app: *App, frame: controls.Frame, size: rl.Vector2) void {
         const w = &app.warp.?;
         const action = w.update(frame, size, app.dt) orelse return;
+        @import("sound_bank.zig").emit(if (action == .back) .menu_cancel else .menu_confirm);
         switch (action) {
             .back => app.ui.screen = .debug,
             .warp => |target| {
@@ -756,6 +767,8 @@ test {
     _ = @import("ailments.zig");
     _ = @import("loot.zig");
     _ = @import("notes.zig");
+    _ = @import("bestiary.zig");
+    _ = @import("bestiary_view.zig");
     _ = @import("editor_favorites.zig");
     _ = @import("editor_fields.zig");
     _ = @import("editor_tip.zig");
@@ -792,9 +805,15 @@ test {
     _ = @import("editor_board.zig");
     _ = @import("editor_sounds.zig");
     _ = @import("sound_bank.zig");
+    _ = @import("sound_actions.zig");
     _ = @import("sound_project.zig");
+    _ = @import("sound_theme.zig");
     _ = @import("sound_io.zig");
+    _ = @import("player_options.zig");
     _ = @import("sound_mix.zig");
+    _ = @import("sound_style.zig");
+    _ = @import("sound_effects.zig");
+    _ = @import("sound_presets.zig");
     _ = @import("editor_portraits.zig");
     _ = @import("portraits.zig");
     _ = @import("expression.zig");
@@ -824,6 +843,13 @@ test {
     _ = @import("foliage.zig");
     _ = @import("foliage_tracks.zig");
     _ = @import("rat.zig");
+    _ = @import("squirrel.zig");
+    _ = @import("crab.zig");
+    _ = @import("jellyfish.zig");
+    _ = @import("minecart.zig");
+    _ = @import("game_minecart.zig");
+    _ = @import("minecart_art.zig");
+    _ = @import("shot_minecart.zig");
     _ = @import("fish.zig");
     _ = @import("calc.zig");
     _ = @import("scenery.zig");
@@ -899,10 +925,13 @@ test {
     _ = @import("haunts.zig");
     _ = @import("ground_texels.zig");
     _ = @import("weather_fog.zig");
+    _ = @import("weather_plan.zig");
+    _ = @import("editor_weather.zig");
     _ = @import("arena.zig");
     _ = @import("arena_bits.zig");
     _ = @import("arena_test.zig");
     _ = @import("arena_navigation.zig");
+    _ = @import("terrain_grid.zig");
     _ = @import("terrain_paths.zig");
     _ = @import("arena_sight.zig");
     _ = @import("world.zig");
@@ -921,6 +950,7 @@ test {
     _ = @import("editor_large_test.zig");
     _ = @import("game_surroundings.zig");
     _ = @import("hud_test.zig");
+    _ = @import("hud_loot.zig");
     _ = @import("hud_play.zig");
     _ = @import("effects_art_test.zig");
     _ = @import("grove_test.zig");
@@ -944,6 +974,7 @@ test {
     _ = @import("game_hero_test.zig");
     _ = @import("game_rest_test.zig");
     _ = @import("arrow_puzzle_test.zig");
+    _ = @import("field_items_test.zig");
     _ = @import("projectile.zig");
     _ = @import("controls.zig");
     _ = @import("driver.zig");
@@ -967,6 +998,7 @@ test {
     _ = shot;
     _ = @import("capture.zig");
     _ = @import("shot_scene.zig");
+    _ = @import("shot_items.zig");
     _ = @import("shot_bandits.zig");
     _ = @import("shot_weapons.zig");
     _ = @import("shot_foes.zig");
@@ -974,6 +1006,9 @@ test {
     _ = @import("shot_ui.zig");
     _ = @import("shot_check.zig");
     _ = @import("explosive_barrel_test.zig");
+    _ = @import("drawbridge_test.zig");
+    _ = @import("firebomb.zig");
+    _ = @import("pitch.zig");
     _ = @import("game_props_test.zig");
     _ = @import("friendly_fire_test.zig");
     _ = @import("hook_pole.zig");

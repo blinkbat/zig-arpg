@@ -114,7 +114,7 @@ pub fn beginAction(g: *Game, action: Action, item: Weapon, left: bool, charge: ?
     };
     const chain = if (action.strike() != null and g.current.weapon == item and g.current.left == left) g.current.chain else 0;
     const next = CurrentAction{
-        .lightning = hero_action.lightningBonus(g.traveler.loadout),
+        .lightning = hero_action.lightningBonus(g.traveler.loadout, item, g.traveler.buffs),
         .action = action,
         .timer = duration,
         .duration = duration,
@@ -199,8 +199,8 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
             if (active and g.current.bridge_chop == null) {
                 const breath = g.motion.breathLift();
                 const edge = melee.CuttingEdge.forAttack(g.pos, g.face, g.current.weapon, progress, .{ .strong = heavy, .left = g.current.left, .cut = g.current.cut }, breath).?;
-                const between = if (!heavy and g.current.weapon == .sword and before >= melee.light_start)
-                    melee.CuttingEdge.forAttack(last_pos.lerp(g.pos, 0.5), last_face.lerp(g.face, 0.5).normalize(), .sword, (before + progress) * 0.5, .{ .strong = false, .left = g.current.left, .cut = g.current.cut }, breath)
+                const between = if (!heavy and g.current.weapon.isBlade() and before >= melee.light_start)
+                    melee.CuttingEdge.forAttack(last_pos.lerp(g.pos, 0.5), last_face.lerp(g.face, 0.5).normalize(), g.current.weapon, (before + progress) * 0.5, .{ .strong = false, .left = g.current.left, .cut = g.current.cut }, breath)
                 else
                     null;
                 for (g.foes, 0..) |*f, i| {
@@ -258,8 +258,9 @@ pub fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena)
         },
         .drink => {
             g.advanceTurn();
-            if (before < hero_action.drink_effect and progress >= hero_action.drink_effect) {
-                if (g.drinking) |item| game_hero.finishUse(g, item);
+            if (g.drinking) |item| {
+                const contact = game_hero.useContact(item);
+                if (before < contact and progress >= contact) game_hero.finishUse(g, item, area) else if (item == .crystal_echo) game_hero.chimeEcho(g);
             }
         },
         .parry, .stagger => g.advanceTurn(),
@@ -317,6 +318,7 @@ pub fn landWeaponHit(g: *Game, index: usize, effect: HitEffect, damage: f64, con
     f.wound(total * weakness);
     const lost = before - f.hp;
     if (f.hp > 0) {
+        if (effect.ignites_pitch or effect.element == .fire or effect.fire > 0) @import("pitch.zig").burnCoat(f);
         if (effect.buildup) |kind| f.weapon_ailments.apply(kind, &f.indicators);
     }
     if (f.hp > 0 and f.lantern_motion == null) f.provoke();

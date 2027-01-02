@@ -228,10 +228,53 @@ pub fn storeRoot(root: ?std.fs.Dir, create: bool) !std.fs.Dir {
 }
 
 fn appDataDir(create: bool) !std.fs.Dir {
-    const path = try std.fs.getAppDataDir(gpa, app_name);
+    const path = try std.fs.getAppDataDir(gpa, "");
     defer gpa.free(path);
-    if (create) try std.fs.cwd().makePath(path);
-    return std.fs.openDirAbsolute(path, .{});
+    var parent = if (create) try std.fs.cwd().makeOpenPath(path, .{}) else try std.fs.openDirAbsolute(path, .{});
+    defer parent.close();
+    return gameDataDir(parent, create);
+}
+
+fn gameDataDir(parent: std.fs.Dir, create: bool) !std.fs.Dir {
+    for ([_][]const u8{ app_name, "Wanderer" }) |name| {
+        return parent.openDir(name, .{}) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+    }
+    if (!create) return error.FileNotFound;
+    return parent.makeOpenPath(app_name, .{});
+}
+
+test "fresh installs create Reverie data only on write" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try std.testing.expectError(error.FileNotFound, gameDataDir(tmp.dir, false));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access("Reverie", .{}));
+    var dir = try gameDataDir(tmp.dir, true);
+    defer dir.close();
+    try tmp.dir.access("Reverie", .{});
+}
+
+test "Reverie keeps existing saves and writes together and prefers its own folder when both exist" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.makeDir("Wanderer");
+    try tmp.dir.writeFile(.{ .sub_path = "Wanderer/save-1.json", .data = "old" });
+    var buf: [8]u8 = undefined;
+    for ([_]bool{ false, true }) |create| {
+        var dir = try gameDataDir(tmp.dir, create);
+        defer dir.close();
+        try std.testing.expectEqualStrings("old", try dir.readFile("save-1.json", &buf));
+        if (create) try dir.makeDir("sounds");
+    }
+    try tmp.dir.access("Wanderer/sounds", .{});
+    try tmp.dir.makeDir("Reverie");
+    try tmp.dir.writeFile(.{ .sub_path = "Reverie/save-1.json", .data = "new" });
+    var dir = try gameDataDir(tmp.dir, true);
+    defer dir.close();
+    try std.testing.expectEqualStrings("new", try dir.readFile("save-1.json", &buf));
+    try std.testing.expectEqualStrings("old", try tmp.dir.readFile("Wanderer/save-1.json", &buf));
 }
 
 pub const FileUpdate = struct {

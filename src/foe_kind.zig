@@ -101,6 +101,13 @@ pub const Kind = enum {
         };
     }
 
+    pub fn eatsMeat(kind: Kind) bool {
+        return switch (kind) {
+            .pib, .spine_spitter, .twinned_centipede, .larva, .quayside_scavenger => true,
+            .slime, .slime_half, .slime_quarter, .regal_slime, .bloat, .golem, .mother_lantern, .great_twinned_toad, .sporeling, .skeleton_warrior, .fire_imp, .mimic, .corruptor, .split_morel, .fungal_warden, .fungal_oaf, .fungal_ravager, .fungal_shambler, .fungal_devourer, .bandit_lord, .bandit_cutthroat, .bandit_crossbowman => false,
+        };
+    }
+
     pub fn defaultAI(kind: Kind) AI {
         return switch (kind) {
             .twinned_centipede, .mother_lantern, .corruptor, .fungal_warden, .bandit_lord => .idle,

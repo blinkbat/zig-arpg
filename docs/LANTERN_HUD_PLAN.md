@@ -10,7 +10,7 @@ Follow [Feeling and discovery](DISCOVERY.md), [Build and verify](VERIFY.md) and 
 
 ## HUD checks
 
-- [Equipment cross](../src/hud_equipment.zig) at lower left: spell above hands, flask below, meters clear of the flask. Empty frames stay visible without button labels. Move the bow between hands and check its count follows.
+- Check the [equipment cross](../src/hud_equipment.zig) at lower left. The spell sits above the hands and the selected belt item below. Cycle from a flask to another item and check that the meters clear both. Empty frames stay visible without button labels. On foot, move the bow between hands and check that the selected arrow type and count follow.
 - Compare the world just before the flash, at full blindness and halfway through recovery. The scene should lose much of its color and recover with sight. Check the dial's muted colors at different times of day.
 
 ## Left to the owner

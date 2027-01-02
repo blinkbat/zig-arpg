@@ -2,6 +2,8 @@ uniform sampler2D groundData;
 
 // The first cell of a square, wrapping window, counted from the middle of the world.
 uniform ivec2 groundWindow;
+// A ride lays its own ground over the map.
+uniform bool groundHidden;
 
 vec3 reliefNode(ivec2 n) {
     int side = textureSize(groundData, 0).x;
@@ -12,6 +14,7 @@ vec3 reliefNode(ivec2 n) {
 
 // Rise, then its slope along x and z. Matches relief.at and the diagonal that splits each ground square.
 vec3 reliefAt(vec2 p) {
+    if (groundHidden) return vec3(0.0);
     ivec2 first = groundWindow / reliefPerNode;
     ivec2 last = first + textureSize(groundData, 0).x / reliefPerNode;
     vec2 q = clamp(p / reliefSpacing, vec2(first), vec2(last));

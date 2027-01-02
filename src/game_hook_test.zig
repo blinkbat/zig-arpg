@@ -304,6 +304,37 @@ test "darkness across the gap refuses the grapple until a fire burns beside the 
     }
 }
 
+test "a grapple needs sight at contact for both free shots and Interact" {
+    var map = try map_bundle.loadBundled(map_bundle.hookshot_fixture);
+    defer map.deinit();
+    map.placements.clearRetainingCapacity();
+    _ = try map.add(.{ .kind = .hook_pole, .x = 4.6, .z = 0, .scale = 0.5 });
+    const area = try arena.Arena.playable(&map, null);
+    defer area.destroy();
+    var site = Site{ .map = .{}, .area = area };
+    const far = area.hookPoles()[0].foot;
+    const from = v(-3.85, 0, -hookshot.hand.x);
+    for ([_]bool{ false, true }) |interact| {
+        for ([_]bool{ false, true }) |visible| {
+            var g = site.hero(from, from.add(v(1, 0, 0)), equipped);
+            defer g.deinit();
+            g.vision.setPhase(if (interact) vision.noon else vision.midnight, null);
+            try expectEqual(interact, g.vision.canSee(g.pos, far, area));
+            g.update(.{ .attack = !interact, .interact = interact }, area);
+            for (0..longest_grapple) |_| {
+                if (g.hook != null) break;
+                g.update(.{}, area);
+            }
+            try expect(g.hook != null and g.hook.?.phase == .out);
+            g.vision.setPhase(if (visible) vision.noon else vision.midnight, null);
+            try finish(&g, area);
+            if (visible) {
+                try expect(calc.distXZ(g.pos, far) < 1.2);
+            } else try expect(calc.distXZ(g.pos, from) < 0.1);
+        }
+    }
+}
+
 test "a pole offers no grapple when walking reaches it, when faced away or when its landing is taken" {
     var site = try Site.init();
     defer site.deinit();

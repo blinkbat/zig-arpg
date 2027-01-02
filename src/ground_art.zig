@@ -1297,12 +1297,16 @@ pub fn ground(g: *const terrain.Ground, view: SceneView, shader: rl.Shader) void
 
 pub const Hanging = struct {
     serial: u64 = 0,
-    stacks: [terrain.max_ladders]terrain.Ladder.Stack = @splat(.{}),
+    stacks: []const terrain.Ladder.Stack = &.{},
 
-    pub fn of(g: *const terrain.Ground) Hanging {
-        var hanging = Hanging{ .serial = g.serial };
-        for (g.ladders.constSlice(), hanging.stacks[0..g.ladders.len]) |l, *stack| stack.* = l.stack();
-        return hanging;
+    pub fn of(g: *const terrain.Ground, memory: std.mem.Allocator) Hanging {
+        const stacks = memory.alloc(terrain.Ladder.Stack, g.ladders.len) catch @panic("Out of memory for ladder poses");
+        for (g.ladders.constSlice(), stacks) |l, *stack| stack.* = l.stack();
+        return .{ .serial = g.serial, .stacks = stacks };
+    }
+
+    pub fn same(a: Hanging, b: Hanging) bool {
+        return a.serial == b.serial and calc.sameItems(terrain.Ladder.Stack, a.stacks, b.stacks);
     }
 
     fn lift(hanging: *const Hanging, item: *const grove_mesh.Item) f32 {
@@ -1559,13 +1563,18 @@ test "a raised ladder bakes each section where it lands and lifts them to the li
         defer b.destroy();
         try canvas.record(sheets.getPtr(sheet), Bake.emitPiece, .{ b, sheet, sheets.getPtr(sheet), items.getPtr(sheet) });
     };
-    const raised = g.ladders.get(1);
+    const raised = g.ladders.constSlice()[1];
     const sections = items.get(.hanging).items;
     try std.testing.expectEqual(raised.stack().sections(), sections.len);
     for (sheets.get(.hanging).items) |vertex| try std.testing.expectEqual(Part.ladder_iron.band(), wardrobe.bandAt(vertex.uv.x));
     for (sheets.get(.ladders).items) |vertex| try std.testing.expect(vertex.uv.y < 0 or wardrobe.bandAt(vertex.uv.x) != Part.ladder_iron.band());
 
-    var hanging = Hanging.of(g);
+    var memory = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer memory.deinit();
+    var hanging = Hanging.of(g, memory.allocator());
+    try std.testing.expectEqual(g.ladders.len, hanging.stacks.len);
+    const original = Hanging.of(g, memory.allocator());
+    try std.testing.expect(hanging.same(original));
     for (sections, 0..) |*item, i| {
         try std.testing.expectEqual(SectionId{ .ladder = 1, .section = @intCast(i) }, @as(SectionId, @bitCast(item.id)));
         var low = std.math.inf(f32);
@@ -1581,7 +1590,8 @@ test "a raised ladder bakes each section where it lands and lifts them to the li
     }
     try std.testing.expect(stowed.next() == null);
     g.ladders.slice()[1].drop = 1;
-    hanging = .of(g);
+    hanging = .of(g, memory.allocator());
+    try std.testing.expect(!hanging.same(original));
     var landed = LiftedRuns{ .items = sections, .hanging = &hanging, .view = .all };
     const whole = landed.next().?;
     try std.testing.expectEqual(sheets.get(.hanging).items.len, whole.run.count);

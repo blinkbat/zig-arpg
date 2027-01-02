@@ -116,7 +116,7 @@ fn captureScreen(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area
     ui.screen = .character;
     ui.character.opacity = 1;
     ui.character.page = .equipment;
-    ui.character.gear.pick = @import("equipment_view.zig").itemIndex(g.traveler.gear_access, .hookshot) orelse return error.HookshotMissing;
+    ui.character.gear.pick = ui.character.gear.itemIndex(&g, .hookshot) orelse return error.HookshotMissing;
     try shot_scene.capture(renderer, font, &g, vision.noon, ui, "hookshot-equipment.png", area);
 }
 

@@ -6,7 +6,7 @@ All ten steps are built, and floors go up to 1024 m. The sections below keep the
 
 ## Status
 
-Measured on 2026-12-30 with `wanderer.exe --probe`, a CPU-only check in [`large_worlds.zig`](../src/large_worlds.zig). It widens the start map with empty ground or with copies of itself. Other work was running, so treat small differences as noise.
+The 2026-12-30 measurements used a 256 m start map. The [CPU-only probe](VERIFY.md#game-captures-and-timing) starts at the bundled map’s own size, then tests [larger floors](../src/large_worlds.zig) with empty ground or copies of that map. Compare rows only when the starting size and content match. Other work was running, so treat small differences as noise.
 
 | | 256 | 512 filled | 1024 empty | 1024 filled |
 | --- | --- | --- | --- | --- |

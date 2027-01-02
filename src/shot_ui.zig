@@ -80,6 +80,9 @@ const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(
     .bird = "bird-editor.png",
     .rat = "rat-editor.png",
     .dragonfly = "dragonfly-editor.png",
+    .jellyfish = "jellyfish-editor.png",
+    .squirrel = "squirrel-editor.png",
+    .crab = "crab-editor.png",
     .crystalline_bud = "crystalline-bud-editor.png",
 };
 const equipment_states = [_]shot_ui.EquipmentState{
@@ -268,7 +271,7 @@ pub fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Lo
     g.resting = null;
     ui.character.page = .equipment;
     try capture(renderer, font, &g, vision.morning, ui, "progression-equipment.png", area);
-    ui.character.gear.pick = @import("equipment_view.zig").itemIndex(g.traveler.gear_access, .wand) orelse return error.ProgressionFixture;
+    ui.character.gear.pick = ui.character.gear.itemIndex(&g, .wand) orelse return error.ProgressionFixture;
     try shot_scene.captureDevice(renderer, font, &g, vision.morning, ui, true, "progression-equipment-picker.png", area);
     ui.character.gear = .{ .slot = progression.Loadout.slots.len };
     try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-armor-missing.png", area);
@@ -288,7 +291,8 @@ pub fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Lo
         try shot_scene.captureDevice(renderer, font, &g, vision.morning, ui, false, "progression-equipment-ring-" ++ @tagName(ring) ++ ".png", area);
     }
     inline for (.{ progression.Item.flame_bow, progression.Item.barbed_hookshot, progression.Item.moth_lantern }) |item| {
-        ui.character.gear = .{ .slot = 2, .pick = @import("equipment_view.zig").itemIndex(g.traveler.gear_access, item) orelse return error.ProgressionFixture };
+        ui.character.gear = .{ .slot = 2 };
+        ui.character.gear.pick = ui.character.gear.itemIndex(&g, item) orelse return error.ProgressionFixture;
         try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-" ++ @tagName(item) ++ ".png", area);
     }
     ui.character.gear = .{ .slot = 1 };
@@ -331,6 +335,105 @@ pub fn captureWarp(font: rl.Font) !void {
         rl.clearBackground(.black);
         w.draw(font, pad);
         try capture_image.saveScreen(shot_name);
+    }
+}
+
+pub fn captureSounds(font: rl.Font) !void {
+    const sounds = @import("editor_sounds.zig");
+    const files = @import("sound_project.zig");
+    const bank_mod = @import("sound_bank.zig");
+    const mix = @import("sound_mix.zig");
+    const folder = ".zig-cache/sound-shot-store";
+    try std.fs.cwd().deleteTree(folder);
+    var root = try std.fs.cwd().makeOpenPath(folder, .{});
+    defer root.close();
+    var bank = bank_mod.Bank{ .root = root };
+    defer bank.deinit();
+    const desk = try sounds.Desk.create(&bank);
+    defer desk.destroy();
+    const Theme = @import("sound_theme.zig").Theme;
+    const Sample = struct { []const u8, Theme };
+    const parry = bank_mod.cueKey(.parry);
+    for ([_]Sample{
+        .{ "Axe norse sword blade on blade 1 - Still North", .blades },
+        .{ "Cannon 2 - rubberduck bangs", .explosions },
+        .{ "Punch heavy 1 - Kenney impact", .body_hits },
+        .{ "Punch heavy 2 - Kenney impact", .body_hits },
+        .{ "Stones 1 - rubberduck RPG", .stone_hits },
+    }) |sample| {
+        const name, const theme = sample;
+        const data = try mix.alloc.alloc(f32, mix.rate / 2);
+        for (data, 0..) |*value, i| value.* = @sin(mix.float(i) * 0.09) * @exp(-mix.float(i) / 4000);
+        var p = files.Project{};
+        defer p.deinit();
+        try p.addOwned(data, 0, 0);
+        p.state.name = try mix.Name.fromSlice(name);
+        p.theme = theme;
+        try p.save(root, false);
+        for ([_]bank_mod.Key{ parry, bank_mod.foeKey(.pib, .hurt) }) |key| try bank.change(p.id, p.state.name, data, key);
+    }
+    try bank.change(1, try mix.Name.fromSlice("Greeting"), &.{0.5}, bank_mod.lineKey("cellar", 4));
+    @import("sound_actions.zig").gather(&desk.events, "", &.{}, &bank);
+    try desk.library.scan(root);
+    const Page = enum { actions, foes, sound, effects, more, presets, picker, layers, layer, master, library, silent };
+    inline for (comptime std.enums.values(Page)) |page| {
+        switch (page) {
+            .actions => {},
+            .foes => desk.filter = .{ .group = .foes },
+            .sound => {
+                try desk.pick(for (desk.events.constSlice()) |action| {
+                    if (bank_mod.sameEvent(action.key.items(), parry.items())) break action;
+                } else return error.MissingParryAction);
+            },
+            .effects => {
+                const style = &desk.project.state.blocks.slice()[0].style;
+                style.* = .{ .pitch = -5, .stretch = 140, .bass = 4, .reverb = 35, .fade_out = 120 };
+                desk.opened = .{ .effect = .reverb };
+                desk.revealing = true;
+            },
+            .more => desk.menu = .block,
+            .presets => desk.menu = .presets,
+            .picker => desk.menu = .effects,
+            .layers => {
+                desk.menu = null;
+                const first = desk.project.state.blocks.constSlice()[0];
+                for (1..4) |i| {
+                    var extra = first;
+                    extra.track = @intCast(i);
+                    extra.at = @intCast(i * mix.rate / 5);
+                    extra.style = .{ .speed = 70 + 20 * mix.float(i) };
+                    try desk.project.addBlock(null, extra);
+                }
+                desk.project.state.lanes[1].gain = -6;
+                desk.project.state.lanes[2].mute = true;
+                desk.project.state.gain = 2;
+                desk.selected = 1;
+                desk.track = 1;
+                desk.kept = .initEmpty();
+                desk.opened = .trim;
+                desk.revealing = true;
+                desk.span = mix.rate * 2;
+            },
+            .layer => desk.scope = .layer,
+            .master => desk.scope = .sound,
+            .library => {
+                desk.browsing = .layer;
+                desk.place = .{ .theme = .body_hits };
+            },
+            .silent => {
+                desk.browsing = null;
+                desk.project.state = desk.project.saved;
+                try desk.pick(for (desk.events.constSlice()) |action| {
+                    if (bank.variations(action.key.items()).len == 0) break action;
+                } else return error.MissingSilentAction);
+            },
+        }
+        rl.beginDrawing();
+        defer rl.endDrawing();
+        rl.clearBackground(.black);
+        var hover = @import("editor_tip.zig").Hover{};
+        desk.draw(font, false, &hover);
+        try capture_image.saveScreen("sounds-" ++ @tagName(page) ++ ".png");
     }
 }
 
@@ -472,6 +575,18 @@ pub fn captureMapEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
     try e.endGesture();
     try session.shootFixture(renderer, viewer, font, area, "editor-map-options.png");
     if (session.view.phase != vision.phaseAtHour(17) or !std.meta.eql(area.mapOptions(), header.options)) return error.MapOptionsPreviewMismatch;
+    header.options = .{ .weather = .fog, .weather_strength = .heavy, .night_weather = .custom, .weather_cycle = .{ .shares = .{ .fair = 30, .light_fog = 30, .heavy_fog = 25, .storm = 15 } } };
+    try e.beginGesture();
+    e.applyHeader(header);
+    try e.endGesture();
+    e.weather_page = true;
+    inline for (.{ .day, .night }) |mode| {
+        e.weather_preview.mode = mode;
+        try session.shootFixture(renderer, viewer, font, area, "editor-weather-" ++ @tagName(mode) ++ ".png");
+        if (!@import("editor_weather.zig").previewing(e)) return error.MissingWeatherPreview;
+    }
+    e.weather_preview.mode = .off;
+    e.weather_page = false;
 }
 
 pub fn captureCombatTips(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
@@ -517,7 +632,7 @@ pub fn captureCombatTips(renderer: *lighting.Renderer, font: rl.Font, looks: Loo
     try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, true, "hud-loot-banner-controller.png", area);
     try captureDrink(renderer, &g, looks, area);
     g.update(.{ .use_item = true }, area);
-    for (0..sim_time.ticksOf(hero_action.drink_time / 2)) |_| g.update(.{}, area);
+    try shot_scene.waitForDrink(&g, area, 0.5);
     const eye = g.pos.add(v(2.5, 1.9, 4));
     const camera = lookFrom(eye, g.pos.add(v(0, 1.1, 0)), 2.4);
     try saveScene(renderer, &g, camera, looks, area, "drinking-life-flask.png");
@@ -526,10 +641,6 @@ pub fn captureCombatTips(renderer: *lighting.Renderer, font: rl.Font, looks: Loo
 }
 
 const drink_stages = [_]f32{ 0.06, 0.14, 0.24, 0.32, 0.45, 0.60, 0.76, 0.84, 0.94 };
-
-fn drinkingAt(stage: f32, g: *const sim.Game) bool {
-    return g.current.action == .drink and g.actionProgress() >= stage;
-}
 
 test "drink capture reaches every stage and ignores other actions" {
     const area = try arena.testArena();
@@ -540,9 +651,9 @@ test "drink capture reaches every stage and ignores other actions" {
     g.traveler.hp = g.traveler.stats.maxHp() / 2;
     try selectFlask(&g, .life);
     g.update(.{ .use_item = true }, area);
-    for (drink_stages) |stage| try waitFor(&g, area, stage, drinkingAt, error.DrinkStageMissed);
+    for (drink_stages) |stage| try shot_scene.waitForDrink(&g, area, stage);
     g.current.action = .stagger;
-    try std.testing.expect(!drinkingAt(drink_stages[0], &g));
+    try std.testing.expectError(error.DrinkStageMissed, shot_scene.waitForDrink(&g, area, drink_stages[0]));
 }
 
 fn captureDrink(renderer: *lighting.Renderer, source: *const sim.Game, looks: Looks, area: *arena.Arena) !void {
@@ -556,13 +667,9 @@ fn captureDrink(renderer: *lighting.Renderer, source: *const sim.Game, looks: Lo
     defer play.deinit();
     const eye = g.pos.add(g.face.scale(4)).add(calc.rightXZ(g.face).scale(2.5)).add(v(0, 1.9, 0));
     for (drink_stages, 0..) |stage, i| {
-        try waitFor(&g, area, stage, drinkingAt, error.DrinkStageMissed);
+        try shot_scene.waitForDrink(&g, area, stage);
         try shot_scene.sceneTile(&close, i, renderer, &g, lookFrom(eye, g.pos.add(v(0, 1.0, 0)), 2.6), vision.noon, g.time, looks, area);
-        const view = play_view.cameraFor(&g);
-        const frame = try shot_scene.captureSceneAt(renderer, &g, view, vision.noon, g.time, looks, area);
-        defer rl.unloadImage(frame);
-        const hero = rl.getWorldToScreen(g.pos.add(v(0, 0.9, 0)), view);
-        play.addImage(frame, .init(hero.x - 90, hero.y - 90, 180, 180), i);
+        try shot_scene.heroTile(&play, i, renderer, &g, looks, area);
     }
     try close.save("drinking-stages.png");
     try play.save("drinking-stages-play.png");
@@ -810,7 +917,7 @@ pub fn captureItems(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, a
     var g = sim.Game.fresh(area);
     defer g.deinit();
     g.traveler.fragments = 140;
-    g.traveler.pouch.counts.cracked_fragment = 12;
+    g.traveler.pouch.counts = .{ .cracked_fragment = 12, .chipped_fragment = 5, .balanced_fragment = 3, .prismatic_fragment = 1 };
     driver.prime(&g, vision.morning, area);
     var ui = playing(looks);
     ui.screen = .character;
@@ -832,12 +939,13 @@ pub fn captureItems(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, a
     const Note = @import("notes.zig").Note;
     g.traveler.pouch.counts.cracked_fragment = 12;
     const diary = try Note.of("Prisoner's Diary", sample_note);
-    const longest = try Note.of("W" ** 64, "");
+    const longest = try Note.of("W" ** @import("notes.zig").max_title, "");
     for ([_]Note{ try .of("Frayed Note", "Do not follow the bell."), diary, longest }) |note| _ = g.traveler.notes.collect(note);
-    items.index = 2;
+    try items.selectEntry(&g, .{ .note = diary });
     try capture(renderer, font, &g, vision.morning, ui, "items-notes.png", area);
-    items.index = 3;
+    try items.selectEntry(&g, .{ .note = longest });
     try capture(renderer, font, &g, vision.morning, ui, "items-note-long-title.png", area);
+    try items.selectEntry(&g, .{ .note = diary });
     items.reading = .{ .note = diary, .opacity = 1 };
     try capture(renderer, font, &g, vision.morning, ui, "items-note-reading.png", area);
     items.reading.?.first = 3;
@@ -847,7 +955,7 @@ pub fn captureItems(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, a
     var name: [16]u8 = undefined;
     for (0..40) |i| _ = g.traveler.notes.collect(try .of(try std.fmt.bufPrint(&name, "Page {d}", .{i + 1}), ""));
     items.index = 30;
-    items.scroll.reveal(items.index, 44);
+    items.update(&g, .{}, .init(0, 0), .init(0, 0));
     try capture(renderer, font, &g, vision.morning, ui, "items-notes-scrolled.png", area);
     items.* = .{};
     g.traveler.loot_notices = .{};
@@ -859,9 +967,22 @@ pub fn captureItems(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, a
     g.traveler.loot_notices.gainNote(longest);
     g.advanceNotices(1);
     try capture(renderer, font, &g, vision.morning, ui, "hud-loot-note-long-title.png", area);
+    g.traveler.loot_notices = .{};
+    g.traveler.loot_notices.gainFoe(.pib, .new);
+    g.traveler.loot_notices.gainFoe(.great_twinned_toad, .updated);
+    g.advanceNotices(1);
+    try capture(renderer, font, &g, vision.morning, ui, "hud-bestiary-toasts.png", area);
     ui.screen = .character;
+    ui.character.page = .bestiary;
+    try capture(renderer, font, &g, vision.morning, ui, "bestiary-empty.png", area);
+    g.traveler.bestiary.slain.pib = 1;
+    try capture(renderer, font, &g, vision.morning, ui, "bestiary-first-kill.png", area);
+    inline for (std.meta.fields(@TypeOf(g.traveler.bestiary.slain))) |field| @field(g.traveler.bestiary.slain, field.name) = 400;
+    ui.character.bestiary = .{ .index = 9, .first = 4 };
+    try capture(renderer, font, &g, vision.morning, ui, "bestiary-full.png", area);
     ui.character.page = .equipment;
-    ui.character.gear = .{ .pick = @import("equipment_view.zig").itemIndex(g.traveler.gear_access, .mace) orelse return error.ProgressionFixture };
+    ui.character.gear = .{};
+    ui.character.gear.pick = ui.character.gear.itemIndex(&g, .mace) orelse return error.ProgressionFixture;
     try capture(renderer, font, &g, vision.morning, ui, "equipment-grid.png", area);
     ui.character.gear.motion.crossing = 0.5;
     try capture(renderer, font, &g, vision.morning, ui, "equipment-grid-crossing.png", area);
@@ -893,6 +1014,7 @@ pub fn captureMenus(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, a
         try capture_image.saveScreen(name);
     }
     try capture(renderer, font, &g, vision.morning, .{ .looks = looks, .screen = .filters, .filter = retro.Settings.fromPreset(.default) }, "filters.png", area);
+    try capture(renderer, font, &g, vision.morning, .{ .looks = looks, .screen = .options, .options = .{ .volume = 0.6 } }, "options.png", area);
     try capture(renderer, font, &g, vision.late_night, .{ .looks = looks, .screen = .controls, .return_to = .paused }, "controls.png", area);
 }
 

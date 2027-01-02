@@ -16,6 +16,7 @@ const shot_foes = @import("shot_foes.zig");
 const shot_fungal = @import("shot_fungal.zig");
 const shot_graves = @import("shot_graves.zig");
 const shot_hookshot = @import("shot_hookshot.zig");
+const shot_items = @import("shot_items.zig");
 const shot_npcs = @import("shot_npcs.zig");
 const shot_portraits = @import("shot_portraits.zig");
 const shot_shambler = @import("shot_shambler.zig");
@@ -50,6 +51,7 @@ fn renderChecks(renderer: *lighting.Renderer, area: *arena.Arena) !void {
 
 pub fn runUI(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(shot_ui.captureSounds, .{font});
     try step(shot_portraits.capture, .{ renderer, viewer, font, looks, area });
     try step(shot_bosses.captureBosses, .{ renderer, font, looks, area, false });
     try step(shot_ui.captureProgression, .{ renderer, font, looks, area });
@@ -68,10 +70,12 @@ pub fn runWide(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
 
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(shot_items.capture, .{ renderer, font, looks, area });
     try step(shot_graves.capture, .{ renderer, looks, area });
     try step(shot_bandits.capture, .{ renderer, viewer, font, looks, area });
     try step(shot_barrels.capture, .{ renderer, viewer, font, looks, area });
     try step(shot_hookshot.captureHookshot, .{ renderer, viewer, font, looks, area });
+    try step(@import("shot_minecart.zig").capture, .{ renderer, looks, area });
     try step(shot_npcs.captureNpcs, .{ renderer, viewer, font, looks, area });
     try step(shot_fungal.captureBrawlers, .{ renderer, looks, area });
     try step(shot_fungal.capture, .{ renderer, looks, area });
@@ -102,6 +106,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_bosses.captureBosses, .{ renderer, font, looks, area, true });
     try step(shot_world.captureRockShapes, .{ renderer, looks, area });
     try step(shot_world.captureAmbience, .{ renderer, looks, area });
+    try step(shot_world.captureWildlife, .{ renderer, looks, area });
     try step(shot_world.captureFormations, .{ renderer, looks, area });
     try step(shot_world.captureArrowPuzzles, .{ renderer, looks, area });
     try step(shot_bosses.captureLanternFight, .{ renderer, font, looks, area });
@@ -137,6 +142,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_check.checkCanopyReflection, .{ renderer, area });
     try step(lighting_checks.checkActorFadeDepth, .{renderer});
     try step(shot_world.captureShipwreck, .{ renderer, viewer, font, looks, play, area });
+    try step(shot_world.captureDrawbridge, .{ renderer, viewer, font, looks, area });
     try step(shot_world.captureBridges, .{ renderer, viewer, font, looks, area });
     try step(shot_ui.captureBow, .{ renderer, font, play, area });
     try step(shot_ui.captureProgression, .{ renderer, font, looks, area });

@@ -75,7 +75,12 @@ pub fn heroBody(g: *const game.Game, t: f32, stroke: Stroke) Body {
             b.tilt += -0.21 * recoil - 0.13 * grip.hold + 0.24 * grip.pressure + grip.pitch;
             b.bob += -0.09 * recoil + grip.lift;
         } else if (g.current.action == .drink) {
-            b.bob += hero_model.Draught.at(t).bob();
+            b.bob += switch (if (g.drinking) |item| item.gesture() else .drink) {
+                .throw => -0.075 * calc.window(t, 0.08, 0.32, 0.4, 0.58),
+                .rub => -0.05 * calc.window(t, 0, 0.2, 0.8, 1),
+                .raise => 0,
+                .drink => hero_model.Draught.at(t).bob(),
+            };
         } else if (g.current.action == .parry) {
             b.bob -= 0.134 * calc.window(t, 0, 0.20, 0.37, 0.94);
         } else if (g.current.action == .hook) {
@@ -296,10 +301,25 @@ pub fn slimePose(foe: foe_model.Foe, time: f32) slime.Pose {
     if (idle > 0) {
         const clock = foe.lifeClock(time);
         const phase = @mod(clock, 5.4);
+        const shift = foe.fidgetWeight() * (1 - calc.ease(foe.slain orelse 0, 0, slime.shudder_time));
+        const roll = calc.window(phase, 0.35, 1.07, 1.18, 1.75) - 0.55 * calc.window(phase, 1.54, 1.91, 1.96, 2.52);
+        const lift = calc.window(phase, 0.57, 1.24, 1.33, 1.86);
+        pose.slosh += shift * roll * switch (foe.kind) {
+            .slime => @as(f32, 0.13),
+            .slime_half => -0.17,
+            .slime_quarter => 0.22,
+            .regal_slime => 0.09,
+            else => unreachable,
+        };
+        pose.stretch += 0.065 * shift * lift;
         const blubber = calc.window(phase, 3.2, 3.38, 3.57, 4.05);
         pose.stretch *= std.math.lerp(1.0, slime.rest_stretch + 0.065 * blubber * @sin(phase * 19), idle);
         pose.jiggle = @max(pose.jiggle, idle * blubber * 0.62);
-        if (pose.regal) pose.crown_glow = @max(pose.crown_glow, idle * (0.39 + 0.08 * @sin(clock * 1.6)));
+        if (pose.regal) {
+            const settle = calc.window(phase, 1.40, 1.80, 1.90, 2.35);
+            pose.crown_pitch += shift * (0.16 * lift - 0.10 * settle);
+            pose.crown_glow = @max(pose.crown_glow, idle * (0.39 + 0.08 * @sin(clock * 1.6)));
+        }
     }
     pose.jiggle = @max(pose.jiggle, foe.hitFlinch());
     pose.shut = foe.wince();
@@ -414,6 +434,27 @@ test "a slime noticing the hero mid-hop eases into its bounce" {
     }
 }
 
+test "idle gel rolls over a planted foot and the crown settles after the crest" {
+    for ([_]foe_kind.Kind{ .slime, .slime_half, .slime_quarter, .regal_slime }) |kind| {
+        var foe = foe_model.Foe.spawn(kind, calc.zero);
+        const side = slimePose(foe, 1.1);
+        const crest = slimePose(foe, 1.3);
+        const back = slimePose(foe, 1.91);
+        try std.testing.expect(side.slosh * back.slosh < 0 and @abs(side.slosh) > @abs(back.slosh));
+        try std.testing.expect(crest.stretch > side.stretch and side.stretch > back.stretch);
+        try std.testing.expect(side.hop == 0 and crest.hop == 0 and back.hop == 0);
+        if (kind == .regal_slime) try std.testing.expect(crest.crown_pitch > 0 and back.crown_pitch < 0);
+        foe.pace = 0.5;
+        try std.testing.expectEqual(side.slosh * 0.5, slimePose(foe, 1.1).slosh);
+        foe.pace = 1;
+        try std.testing.expectEqual(0, slimePose(foe, 1.1).slosh);
+        foe.pace = 0;
+        foe.slain = slime.shudder_time;
+        const settled = slimePose(foe, 1.1 + slime.shudder_time);
+        try std.testing.expect(settled.slosh == 0 and settled.crown_pitch == 0);
+    }
+}
+
 test "both slime families flatten at every size and the regal crystal glows through the idle ripple" {
     for ([_]foe_kind.Kind{ .slime, .slime_half, .slime_quarter, .regal_slime }) |kind| {
         var foe = foe_model.Foe.spawn(kind, v(0, 0, 0));
@@ -487,8 +528,10 @@ pub fn pibPose(foe: foe_model.Foe, time: f32, area: *arena.Arena) pib.Pose {
             pibShiver(&pose, foe.timer, 1);
         },
         .fallen => {
-            pose.lunge = pib_lunge.lunge * calc.ease(foe.timer, 0, pib_lunge_settle);
+            pibLunge(&pose, calc.ease(foe.timer, 0, pib_lunge_settle));
             pose.fall = foe.fallProgress();
+            pose.tilt *= 1 - pose.fall;
+            pose.drop *= 1 - pose.fall;
         },
         .stagger => {},
         .stunned => {
@@ -507,9 +550,16 @@ pub fn pibPose(foe: foe_model.Foe, time: f32, area: *arena.Arena) pib.Pose {
     pose.drop += 0.045 * hit.kick;
     pose.raise += 0.34 * hit.follow * (1 - pose.chop);
     pose.shiver += 0.11 * hit.kick + 0.22 * hit.side;
-    pose.ears = @splat(0.64 * hit.follow - 0.22 * hit.rebound);
+    const pin = 0.78 * pose.lunge + 0.49 * pose.chop;
+    pose.ears = @splat(0.64 * hit.follow - 0.22 * hit.rebound + pin);
     const resting = foe.idleBlend() * (1 - pose.climb.weight);
-    pose.pace = 1 - resting;
+    pose.pace = foe.pace;
+    const trot = pose.trot();
+    pose.head_turn -= 0.10 * trot * @cos(foe.stride - 0.32);
+    for (&pose.ears, [_]f32{ -1, 1 }) |*ear, side| {
+        const load = 0.5 + 0.5 * @cos(2 * foe.stride - 1.25);
+        ear.* += trot * load * (0.39 + side * 0.19 * @cos(foe.stride - 0.63));
+    }
     if (resting > 0) {
         const clock = foe.lifeClock(time);
         pose.sleep = @min(resting, foe.sleep_weight);
@@ -531,8 +581,36 @@ pub fn pibPose(foe: foe_model.Foe, time: f32, area: *arena.Arena) pib.Pose {
         pose.head_turn += idle * 0.54 * @sin(clock * 0.92) * (1 - check);
         pose.tilt += 0.12 * check;
     }
+    pose.mood = .{
+        .brow_height = 0.63 * hit.kick - 0.29 * pin + 0.43 * pose.knife_check,
+        .brow_angle = 0.74 * hit.kick + 0.36 * pose.knife_check,
+        .eyes = hit.kick - 0.75 * pin + 0.47 * pose.knife_check,
+    };
     if (foe.slain) |seconds| pose.slay(seconds, foe.fate);
     return pose;
+}
+
+test "a pib settles out of its trot, pins both ears to charge and perks up at its knife" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var f = foe_model.Foe.spawn(.pib, calc.zero);
+    f.state = .chase;
+    f.pace = 1;
+    f.stride = 0.62;
+    const running = pibPose(f, 0, area);
+    try std.testing.expect(running.ears[1] > running.ears[0] + 0.3);
+    f.pace = 0;
+    const still = pibPose(f, 0, area);
+    f.stride += 2;
+    const parked = pibPose(f, 0, area);
+    try std.testing.expectEqual(still.bladePoints(.{ 0, 1 }), parked.bladePoints(.{ 0, 1 }));
+    try std.testing.expectEqual([2]f32{ 0, 0 }, parked.ears);
+    f.state = .dash;
+    const charge = pibPose(f, 0, area);
+    try std.testing.expect(charge.ears[0] > 0.7 and charge.ears[1] > 0.7 and charge.mood.eyes < 0);
+    f.state = .idle;
+    const peek = pibPose(f, 6.3, area);
+    try std.testing.expect(peek.mood.eyes > 0.4 and peek.mood.brow_height > 0.4);
 }
 
 test "a pib sinks behind the chop without burying its knife" {
@@ -590,6 +668,11 @@ test "a tripped pib has lowered its knife by the time it stands" {
     foe.timer = foe.tune().dash.?.finish.charge.fallen_time;
     var previous = pibPose(foe, 0, area);
     try std.testing.expectEqual(pib_lunge.lunge, previous.lunge);
+    var dashing = foe;
+    dashing.state = .dash;
+    const dash = pibPose(dashing, 0, area);
+    try std.testing.expectApproxEqAbs(dash.tilt, previous.tilt, pib_shiver_pitch);
+    try std.testing.expectEqual(dash.drop, previous.drop);
     while (foe.timer > 0) : (foe.timer -= sim_time.tick) {
         const pose = pibPose(foe, 0, area);
         try std.testing.expect(pose.lunge <= previous.lunge and previous.lunge - pose.lunge < 0.1);

@@ -29,7 +29,7 @@ const pen = ui.pen;
 const rule = ui.rule;
 const button = ui.button;
 const text = ui.text;
-const top: f32 = 72;
+const top = ui.inspector_body_y + 16;
 
 pub const Panel = enum {
     color,
@@ -226,7 +226,7 @@ fn heading(font: rl.Font, x: f32, caption: [:0]const u8, title: [:0]const u8) vo
 }
 
 pub fn partButton(view: hud.View, model: Model, isolated: bool, index: usize) rl.Rectangle {
-    const y = 56;
+    const y = ui.inspector_body_y;
     const height = 28;
     if (!listed(model)) return ui.tabStrip(view, y, height, tabCount(model, isolated), index);
     const row = ui.inspectorRow(view, y, height);
@@ -261,7 +261,7 @@ pub fn defaultsButton(view: hud.View) rl.Rectangle {
     return ui.inspectorRow(view, footerRuleY(view) - footer_gap - defaults_height, defaults_height);
 }
 
-pub const object_heading_top: f32 = 60;
+pub const object_heading_top = ui.inspector_body_y + 4;
 const fight_width: f32 = 78;
 const fight_gap: f32 = 8;
 
@@ -717,7 +717,7 @@ pub const Look = struct {
                 .{ "Select an object to edit", "its own look." }
             else
                 .{ "Edit this model in the", "shared defaults below." };
-            ui.lines(font, hint, ix, 160, Size.small, moss_ink);
+            ui.lines(font, hint, ix, top + 88, Size.small, moss_ink);
             return;
         };
         const worn = p.tailoring.over(defaults, l.model);

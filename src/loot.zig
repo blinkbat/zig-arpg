@@ -10,6 +10,7 @@ const V = rl.Vector3;
 const Item = map_items.Item;
 const Loot = map_items.Loot;
 const Note = @import("notes.zig").Note;
+const bestiary = @import("bestiary.zig");
 
 pub const collect_fade = @import("vision.zig").TerrainFade.seconds;
 
@@ -74,11 +75,20 @@ pub const LootNotices = struct {
     pub const What = union(enum) {
         item: Item,
         note: Note,
+        foe: struct { subject: bestiary.Subject, gain: bestiary.Gain },
+
+        fn sharesToast(what: What, other: What) bool {
+            return switch (what) {
+                .foe => |foe| other == .foe and foe.subject == other.foe.subject,
+                else => std.meta.eql(what, other),
+            };
+        }
 
         pub fn name(what: What) [:0]const u8 {
             return switch (what) {
                 .item => |item| item.name(),
                 .note => |note| note.title(),
+                .foe => |foe| bestiary.name(foe.subject),
             };
         }
     };
@@ -131,29 +141,36 @@ pub const LootNotices = struct {
         entry.count = count;
         if (!n.seen.contains(item)) {
             n.seen.insert(item);
-            n.announce(entry);
-            return;
+            return push(&n.popups, entry);
         }
-        for (n.toasts.slice()) |*toast| {
-            if (toast.what.item != item) continue;
-            if (toast.expires - n.time < fade) {
-                toast.fade_from = toast.opacity(n.time);
-                toast.fade_at = n.time;
+        n.toast(entry);
+    }
+
+    fn toast(n: *LootNotices, entry: Entry) void {
+        for (n.toasts.slice()) |*shown_toast| {
+            if (!shown_toast.what.sharesToast(entry.what)) continue;
+            if (shown_toast.expires - n.time < fade) {
+                shown_toast.fade_from = shown_toast.opacity(n.time);
+                shown_toast.fade_at = n.time;
             }
-            toast.count +|= count;
-            toast.expires = entry.expires;
+            shown_toast.count +|= entry.count;
+            shown_toast.expires = entry.expires;
             return;
         }
-        n.toasts.appendAssumeCapacity(entry);
+        push(&n.toasts, entry);
+    }
+
+    pub fn gainFoe(n: *LootNotices, subject: bestiary.Subject, gain_kind: bestiary.Gain) void {
+        n.toast(.of(.{ .foe = .{ .subject = subject, .gain = gain_kind } }, n.time));
     }
 
     pub fn gainNote(n: *LootNotices, note: Note) void {
-        n.announce(.of(.{ .note = note }, n.time));
+        push(&n.popups, .of(.{ .note = note }, n.time));
     }
 
-    fn announce(n: *LootNotices, entry: Entry) void {
-        if (n.popups.len == n.popups.capacity()) _ = n.popups.orderedRemove(0);
-        n.popups.appendAssumeCapacity(entry);
+    fn push(stack: *Stack, entry: Entry) void {
+        if (stack.len == stack.capacity()) _ = stack.orderedRemove(0);
+        stack.appendAssumeCapacity(entry);
     }
 
     pub fn see(n: *LootNotices, loot: Loot) void {
@@ -250,6 +267,25 @@ test "a toast renewed during its exit fades back from its current opacity" {
     try std.testing.expectApproxEqAbs(fading, revived.opacity(notices.time), 0.001);
     try std.testing.expectEqual(@as(f32, 0), revived.at);
     try std.testing.expectEqual(@as(f32, 1), revived.opacity(notices.time + LootNotices.fade));
+}
+
+test "a bestiary update joins that foe's toast, beside item toasts, and a flood drops the oldest" {
+    var notices = LootNotices{ .seen = .initFull() };
+    notices.gainFoe(.pib, .new);
+    notices.gain(.arrows, 3);
+    notices.advance(1);
+    notices.gainFoe(.pib, .updated);
+    notices.gainFoe(.golem, .new);
+    notices.gain(.arrows, 2);
+    const toasts = notices.toasts.constSlice();
+    try std.testing.expectEqual(3, toasts.len);
+    try std.testing.expectEqualStrings("Pib", toasts[0].what.name());
+    try std.testing.expectEqual(.new, toasts[0].what.foe.gain);
+    try std.testing.expectEqual(1 + LootNotices.duration, toasts[0].expires);
+    try std.testing.expectEqual(5, toasts[1].count);
+    for (bestiary.subjects) |subject| notices.gainFoe(subject, .updated);
+    for (Loot.items) |item| notices.gain(item, 1);
+    try std.testing.expectEqual(notices.toasts.capacity(), notices.toasts.len);
 }
 
 test "every note is announced by title and a flood of notes drops the oldest" {

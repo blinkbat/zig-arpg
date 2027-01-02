@@ -646,6 +646,33 @@ test "a school of fish is refused on dry ground and placed in a pond" {
     try testing.expectEqual(@as(f32, 1.5), e.map.get(school).?.x);
 }
 
+test "a jellyfish is refused on land and in shallows and is picked where it swims" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -1);
+    e.map.terrain.water.put(terrain.cellAt(5.25, 0.25).?, terrain.WaterKind.clear.storeShallow());
+    e.ground_state = .lost;
+    try e.pour(0.25, 0.25, .clear);
+    try testing.expectEqual(jitter.Refusal.dry, e.check(.{ .kind = .jellyfish, .x = 8, .z = 0 }, &.{}));
+    try testing.expectEqual(jitter.Refusal.shallow, e.check(.{ .kind = .jellyfish, .x = 5.25, .z = 0.25 }, &.{}));
+    const p = Placement{ .kind = .jellyfish, .x = 0.25, .z = 0.25, .seed = 4 };
+    try testing.expectEqual(jitter.Refusal.ok, e.check(p, &.{}));
+    const jelly = @import("jellyfish.zig").Jellyfish.spawn(p, .{}, e.groundNow()).?;
+    try testing.expectEqual(jelly.y, e.bound(p).center.y);
+    try testing.expectEqual(jelly.y, e.groundPoint(p).y);
+    const id = try e.place(p);
+    e.select(id, false);
+    const Grow = struct {
+        fn to(scale: f32, at: *Placement, _: []const @import("editor_fields.zig").Field) void {
+            at.scale = scale;
+        }
+    };
+    e.editFields(@as(f32, 12), Grow.to);
+    try testing.expectEqual(1, e.map.get(id).?.scale);
+    e.editFields(@as(f32, 2), Grow.to);
+    try testing.expectEqual(2, e.map.get(id).?.scale);
+}
+
 test "rolling boulder bounds stay at the rock's authored height" {
     var e = Editor.init(null);
     defer e.deinit();

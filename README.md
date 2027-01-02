@@ -1,4 +1,4 @@
-# Wanderer
+# Reverie
 
 A top-down 3D action RPG and map editor built with Zig 0.14.1 and raylib. Explore the Brinewake Coast or build your own map.
 
@@ -6,7 +6,7 @@ Proprietary. All rights reserved. See the [game license](LICENSE) and [third-par
 
 ## Play
 
-On Windows, use Zig 0.14.1. The scripts look for `..\.zigtoolchain\zig-x86_64-windows-0.14.1\zig.exe` first, then `zig.exe` on PATH. Run `.\run.cmd` to build and play. For a standalone copy, run `.\build.cmd install -Doptimize=ReleaseFast` and open `zig-out/bin/wanderer.exe`.
+On Windows, use Zig 0.14.1. The scripts look for `..\.zigtoolchain\zig-x86_64-windows-0.14.1\zig.exe` first, then `zig.exe` on PATH. Run `.\run.cmd` to build and play. For a standalone copy, run `.\build.cmd install -Doptimize=ReleaseFast` and open `zig-out/bin/reverie.exe`.
 
 Playtesters can download a [matching archive](docs/VERIFY.md#playtest-builds) from **Actions → Check → Artifacts** after a merge to `main`. Use `.\playtest.cmd windows` for a Windows archive. See [local packaging](docs/VERIFY.md#local-packaging) for all three platforms and the Linux dependencies.
 
@@ -25,8 +25,8 @@ Choose **New Game**, pick a slot and press a button to wake beside the shipwreck
 | Toggle lock-on | Tab or middle click | Right stick click |
 | Switch target | Z / C or mouse wheel | Flick right stick |
 | Switch lock point on Mother Lantern | V | Left stick click |
-| Guard / Use left-hand weapon | L or right mouse | LB / L1 |
-| Parry / Heavy left-hand sword strike | U or Shift+right click | LT / L2 |
+| Guard / Left-hand attack / Cycle arrows | L or right mouse | LB / L1 |
+| Parry / Heavy left-hand blade strike | U or Shift+right click | LT / L2 |
 | Dodge | Space | B |
 | Use belt item | Q | X |
 | Cycle belt item | R | D-pad down |
@@ -55,10 +55,11 @@ Sit at a crystal to [level up, memorize spells or allot flasks](docs/SYSTEMS.md#
 
 - **Aim.** Movement sets your facing unless you aim or lock on. Lock-on holds briefly if you lose sight within range.
 - **Defend.** Guard frontal blows with a buckler or parry just before impact. A dodge evades attacks at the start of the roll. Passing through mobile foes requires Slipstream.
-- **Attack.** Hits and parries build stun, leaving foes open to stronger hits. Hold the heavy action to charge a bow shot or spell, then release. Quick and charged shots each use one arrow. Use the left-hand action for an off-hand wand. [Weapons, attributes and spells](docs/SYSTEMS.md)
+- **Attack.** Hits and parries build stun, leaving foes open to stronger hits. Hold the heavy action to charge a bow shot or spell, then release. With a bow in either hand, press LB / L1, L or right mouse to cycle between normal and ice arrows. Quick and charged shots each use one arrow from the selected slot. Use the left-hand action for an off-hand wand. [Weapons, attributes and spells](docs/SYSTEMS.md)
 - **Travel.** Walk up ramps, drop from ledges or **Interact** with a ladder and hold up or down to climb. Drop folded iron ladders from above. Deep water and lava block walking. In the shallows, murkwater builds poison and lava drains health and builds burning.
 - **Interact** opens a chest from its latch side, then takes the contents. It also picks up loot, enters caves and rests at crystals. At the marked bank, strike a bridge trunk in melee or **Interact** with any weapon that can attack, including a hookshot. Cut a door's vines from the front with any melee weapon.
 - **Hookshot.** Face a hook-pole across a gap. If you own a hookshot, press **Interact** at the **Hookshot** prompt to cross, even with it unequipped. Only the far ledge needs a pole. An equipped hookshot also fires with its attack action. [Hookshot](docs/SYSTEMS.md#hookshot)
+- **Minecart.** Open the `test_minecart` map to ride. Aim, then **Attack** to loose the drawn bow at bandits and at the switches ahead. [Minecart ride](docs/SYSTEMS.md#minecart-ride)
 - **Recover.** **Interact** at the Crystalline Bud where you died to recover your Fragments. A second death first destroys the previous bud.
 
 ### Foe guide
@@ -88,13 +89,17 @@ Sit at a crystal to [level up, memorize spells or allot flasks](docs/SYSTEMS.md#
 | Twinned Centipede | Watch for raised, open pincers before a bite and a crouch before a charge. Bites can cause bleeding. A dust ring signals where it will erupt. |
 | [Amphis, Great Twinned Toad](docs/GREAT_TWINNED_TOAD.md) | Stays calm until struck. He lashes with both tongues, slaps and throws his weight around. At half health he can leap twice and spit a stream of flies. |
 | [Neruj, Fungal Warden](docs/FUNGAL_WARDEN.md) | Every footfall hurts. One arm coils back before it whips around. Keep away from his swelling blue shrooms and out of the gas from his blue spore balls. When both arms cock back, get clear of the slaps and the slam that ends them. At half health he hauls brawlers out of the ground and hangs back behind them. |
-| [Nikol, Bandit Lord](docs/FOES.md#nikol-and-his-bandits) | Most of his blows come from overhead. Sometimes a second follows the first. When he holds the sword high and still, get out of line: the blow opens the ground ahead of him. |
+| [Nikol, Bandit Lord](docs/FOES.md#nikol-and-his-bandits) | Nikol can follow one overhead with another. At half health his chains grow longer. A high blade opens the ground in a line. A point-down thrust breaks it in widening rings. |
 | Bandit with daggers | Cuts right, left, then with both. Coils low before darting in from outside your reach. |
 | Bandit with a crossbow | Backs away from you. The bow comes up level before a shot, and he reloads after it. |
 | Larva | Flares its glowing shell and gapes before lunging to bite. |
 | [Ljósa, Mother Lantern](docs/MOTHER_LANTERN.md) | The glowing weapon strikes next. When she curls up and shuts her eyes, hide behind a rock to avoid the blinding flash. The fallen lantern is vulnerable as larvae emerge. Switch lock between body and tail tip at any time. Watch for spit when webbed. At half health she heaves, calls more larvae, drops threads and breaks cracked rocks with flashes. |
 
 </details>
+
+### Options
+
+**Options** in the title and game menus sets the volume of everything you hear, including the editor. **Mute** silences it and keeps the volume for later. Moving the slider turns **Mute** off. The game saves mute changes immediately and saves the final volume when you leave Options or quit. Both settings carry over to the next launch.
 
 ### Debug tools
 
@@ -106,7 +111,7 @@ For bug reports, point at a landmark with **Coordinates** enabled to read its ma
 
 ## Editor
 
-Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocking scenery), **Decor** (ground details), **Ground** (terrain, water and areas) or **Interactables** (anything the hero can use) and click to place the preview. Edit geometry, seeds and loot in **Object**. The status bar shows pointer pixels, ground coordinates and cell, hovered object and seed, selection count, camera and frame rate.
+Open **Editor** from the title or game menu. The top bar switches between **Map**, **Script**, **Portraits** and **Sounds**. In **Map**, choose **Units**, **Props** (blocking scenery), **Decor** (ground details), **Ground** (terrain, water and areas) or **Interactables** (anything the hero can use) and click to place the preview. Edit geometry, seeds and loot in **Object**. The status bar shows pointer pixels, ground coordinates and cell, hovered object and seed, selection count, camera and frame rate.
 
 | Task | Control |
 | --- | --- |
@@ -127,7 +132,7 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | Edit any text field | Drag or Shift+arrows to select. Double-click selects a word and triple-click a paragraph. Ctrl moves or deletes by word. Ctrl+A, X, C, V, Z and Y work as usual. |
 | Playtest | F5 or sidebar **Play from here** starts at the camera target. The ground menu starts at the clicked point. Esc returns to the editor. |
 | Toggle the editor's retro filters | P |
-| [Sounds](docs/SOUNDS.md) | R records, Space plays or stops, Home rewinds. S splits. Ctrl+C / Ctrl+V copies and pastes blocks. Add Shift for styles. Ctrl+F searches. [All sound controls](docs/SOUNDS.md#arrange) |
+| [Sounds](docs/SOUNDS.md) | R records, Space plays or stops, Home rewinds. S splits. [ and ] trim to the cursor. Ctrl+C / Ctrl+V copies and pastes blocks. Add Shift for styles. Ctrl+F searches. [All sound controls](docs/SOUNDS.md#layers) |
 
 **Reset to Game View** restores gameplay camera framing. Click the map title to edit it or rename the map file. **New**, **Open** and **Back** prompt for unsaved edits. [Map and Look storage](docs/MAP_EDITOR.md#saving-and-loading)
 
@@ -135,19 +140,19 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | --- | --- |
 | [Favorites](docs/MAP_EDITOR.md#favorites) | Right-click an object to **Add to Favorites**. Right-click its row to rename or remove it. Placed copies survive removal. |
 | [Terrain](docs/MAP_EDITOR.md#editor-interaction) and [ponds](docs/WATER.md#editing) | In **Ground**, choose **Sculpt height**, **Paint terrain** or **Smooth or rumple**. Shift restores level ground, moss or natural relief. **Eraser** clears textures, borders, shallows and scenery. Use **Stroke border**, **Preview & edit tile** and **Floor dimensions** for edges, materials and size. |
-| [Placement](docs/MAP_EDITOR.md#placement) | Place **Fish** in any liquid except lava and mount a **Wall torch** on a wall or pier. Use **Fell from this end** for trunk bridges. |
+| [Placement](docs/MAP_EDITOR.md#placement) | Place **Fish** in any liquid except lava, a **Jellyfish** in deep water, and mount a **Wall torch** on a wall or pier. Use **Fell from this end** for trunk bridges and [drawbridges](docs/MAP_EDITOR.md#drawbridges). |
 | [Cave formations](docs/MAP_EDITOR.md#cave-formations) | Find stalagmites, rock shelves, interlocking basalt and solid crystals in **Props** and walk-through crystals in **Decor**. Use **Ground** for lava pools and shallows. |
 | [Plank bridges](docs/MAP_EDITOR.md#plank-bridges) | Under **Interactables → Crossings**, choose **Rope bridge** or **Wood bridge**. Set **Yaw**, **Length** and **Width** in **Object**. **Ricketiness** controls plank spacing and sway. |
 | [Foe behavior](docs/MAP_EDITOR.md#foe-ai) | Place a foe from **Units**. Where available, use **Object → AI** to set how it waits. Choose **Fight** to face it in a practice arena. |
-| [Spawn times](docs/MAP_EDITOR.md#spawn-times) | **Units → Fireflies** places a group and **Units → Dragonfly** places one dragonfly. **Object → Spawn time** also applies to foes, birds, rats and fish. |
+| [Spawn times](docs/MAP_EDITOR.md#spawn-times) | **Units → Fireflies** places a group and **Units → Dragonfly** places one dragonfly. **Object → Spawn time** also applies to foes, birds, rats, squirrels, crabs, fish and jellyfish. |
 | [Ladders, gates and loot](docs/MAP_EDITOR.md#other-props-and-fixtures) | **Raise ladder** or **Lower ladder** in **Object**. Right-click an **Iron gate**, **Pickup** or **Chest** to set the opening side or contents. |
 | [Travelers and camp](docs/MAP_EDITOR.md#travelers-and-camp) | Place Luido, Wunda and the wolf from **Units → Travelers** and their camp from **Props → Camp**. |
 | [Fog doors](docs/MAP_EDITOR.md#fog-doors) | Place a **Fog door** under **Interactables**. Right-click and choose **Set boss** to link Mother Lantern or the Fungal Warden. |
 | [Materials and recipes](docs/MAP_EDITOR.md#materials-and-undo) | **Look** edits instances. **Object → Generator** changes individual plants, mushrooms, travelers, camp props, the Great Twinned Toad, the Fungal Warden and his brawlers. **Edit &lt;Model&gt; defaults** or I opens shared settings. |
-| [Map options](docs/MAP_EDITOR.md#map-options) | In **Ground → Map options**, set the climate, day and night weather, start time and day length, or hold the map at a fixed hour. |
-| [Locations and weather](docs/MAP_EDITOR.md#locations-and-weather) · [Lighting](docs/MAP_EDITOR.md#location-lighting) | In **Ground → Location**, drag a rectangle or click polygon corners. Set light and day/night weather in **Object**. |
+| [Map options](docs/MAP_EDITOR.md#map-options) | In **Ground → Map options**, set the climate, day and night weather, a custom weather cycle, start time and day length, or hold the map at a fixed hour. |
+| [Locations and weather](docs/MAP_EDITOR.md#locations-and-weather) · [Lighting](docs/MAP_EDITOR.md#location-lighting) | In **Ground → Location**, drag a rectangle or click polygon corners. Set light and day/night weather in **Object**, and preview it in **Weather settings**. |
 | [Areas](docs/MAP_EDITOR.md#area-borders) · [Caves](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers) | In **Ground → Area borders**, click three corners to name an area. Click a side to add a point. Place cave doors under **Interactables → Doors** and cliff vines under **Decor → Plants**. Set conversations and triggers in **Script**. |
-| [Sound editor](docs/SOUNDS.md) | Choose **Sounds** to record and layer takes, apply effects, normalize, and assign variations to events and dialogue. |
+| [Sound editor](docs/SOUNDS.md) | Choose **Sounds**, pick what happens in the game, then add library sounds, record, layer and apply effects. |
 | [Speakers and portraits](docs/MAP_EDITOR.md#speakers-and-portraits) | Use **Portraits** to pose, light and filter portraits and save versions for different moods. Pair a name with a portrait in **Script → Speakers**. |
 
 ## Development

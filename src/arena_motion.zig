@@ -89,9 +89,9 @@ pub fn avoidProps(c: *const Layout, ground: *const terrain.Ground, point: V, fro
     while (bridges.next()) |i| {
         const span = &c.bridges.constSlice()[i];
         const before = p;
-        if (span.blocksHead(v(p.x, from.y, p.z), radius)) return null;
+        if (span.blocksHead(v(p.x, from.y, p.z), radius) and !span.leavingDrawbridge(from, p, radius)) return null;
         span.slideAlongRail(from, &p, radius);
-        if (!span.landed()) {
+        if (span.rooted()) {
             const center = span.trunkCenter();
             if (terrain.pushFrom(&p.x, &p.z, center.x, center.z, radius + span.half_width)) corrected = true;
         }
@@ -164,7 +164,7 @@ fn fitsWithDeck(c: *const Layout, ground: *const terrain.Ground, p: V, deck: ?f3
     if (deck) |y| {
         if (!ground.clearsAboveWithRadius(p.x, p.z, y, radius)) return false;
     } else if (!ground.fitsBodyWithRadius(p.x, p.z, p.y, radius)) return false;
-    return clearExceptPassage(c, ground, p, deck, radius, passage);
+    return clearForBody(c, ground, p, deck, radius, .{ .passage = passage });
 }
 
 pub fn startNear(c: *const Layout, ground: *const terrain.Ground, target: V) ?V {
@@ -204,19 +204,19 @@ pub fn nearestInWindow(c: *const Layout, ground: *const terrain.Ground, target: 
 }
 
 pub fn clearOfPropsAbove(c: *const Layout, ground: *const terrain.Ground, p: V, deck: ?f32, radius: f32) bool {
-    return clearExceptPassage(c, ground, p, deck, radius, null);
+    return clearForBody(c, ground, p, deck, radius, .{});
 }
 
-pub fn clearExceptPassage(c: *const Layout, ground: *const terrain.Ground, p: V, deck: ?f32, radius: f32, passage: ?usize) bool {
+fn clearForBody(c: *const Layout, ground: *const terrain.Ground, p: V, deck: ?f32, radius: f32, options: struct { passage: ?usize = null, dropping: bool = false }) bool {
     if (!nav.clearWalkAbove(c, p, p, .{ .deck = deck, .on = .{ .ground = ground, .at = p } }, radius)) return false;
     var at = p;
     const feet = deck orelse p.y;
-    if (pushFromOverhead(c, &at, feet, radius - touch_eps, passage)) return false;
+    if (pushFromOverhead(c, &at, feet, radius - touch_eps, options.passage)) return false;
     var bridges = c.bridgesNear(p, p, radius);
     while (bridges.next()) |i| {
         const span = &c.bridges.constSlice()[i];
-        if (span.blocksHead(p, radius - touch_eps)) return false;
-        if (span.landed()) continue;
+        if (span.blocksHead(p, if (options.dropping and span.form == .draw) 0 else radius - touch_eps)) return false;
+        if (!span.rooted()) continue;
         const limit = radius + span.half_width - touch_eps;
         if (distSquaredXZ(p, span.trunkCenter()) < limit * limit) return false;
     }
@@ -234,7 +234,7 @@ pub fn startIn(c: *const Layout, ground: *const terrain.Ground, target: V) ?V {
             var bridges = c.bridgesNear(target, target, 0);
             const tolerance = while (bridges.next()) |i| {
                 const span = &c.bridges.constSlice()[i];
-                if (span.planks != null and span.support(p.x, p.z, target.y) == deck) break bridge.max_flex + touch_eps;
+                if (span.form == .planks and span.support(p.x, p.z, target.y) == deck) break bridge.max_flex + touch_eps;
             } else touch_eps;
             if (@abs(deck - target.y) <= tolerance and fitsWithDeck(c, ground, p, deck, actor_radius, null)) return p;
         }
@@ -297,7 +297,7 @@ pub fn bridgeSupport(c: *const Layout, p: V, height: f32) ?f32 {
 pub fn landing(c: *const Layout, ground: *const terrain.Ground, from: V, p: V, radius: f32) ?V {
     const land = ground.rise(p.x, p.z);
     if (land >= from.y or ground.fitsBodyWithRadius(p.x, p.z, land, radius)) {
-        if (land != from.y and !clearOfPropsAbove(c, ground, v(p.x, land, p.z), null, radius)) return null;
+        if (land != from.y and !clearForBody(c, ground, v(p.x, land, p.z), null, radius, .{ .dropping = land < from.y })) return null;
         return p;
     }
     var q = p;
@@ -438,9 +438,9 @@ pub fn segmentNearBox(a: V, b: V, box: Block, pad: f32) bool {
 
 pub fn bridgeContact(a: V, b: V, pose: bridge.Pose, radius: f32) ?Interval {
     var t = Interval{};
-    if (pose.span.planks != null) {
+    if (pose.span.form == .planks or pose.span.form == .draw) {
         const s = pose.span;
-        if (!s.usable) return null;
+        if (!s.usable or !s.landed()) return null;
         const from = s.local(a.x, a.z);
         const to = s.local(b.x, b.z);
         if (!t.slab(from.x, to.x, -s.half_width - radius, s.half_width + radius)) return null;

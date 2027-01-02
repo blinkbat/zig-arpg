@@ -322,6 +322,10 @@ pub const Desk = struct {
         s.leaving = .quit;
     }
 
+    pub fn requestClose(s: *Desk, shelf: *portraits.Shelf) void {
+        _ = s.applyNoticed(shelf, .close);
+    }
+
     pub fn cancelInteraction(s: *Desk) void {
         s.bank();
         s.drag = null;

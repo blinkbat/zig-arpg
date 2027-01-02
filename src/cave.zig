@@ -446,7 +446,7 @@ test "every melee weapon clears vines and only cave entrances can request travel
     try std.testing.expectEqual(@as(?usize, vine), g.cave_request);
 
     for (std.enums.values(hero_action.Weapon)) |weapon| {
-        if ((weapon.attack() orelse continue).kind != .melee) continue;
+        if (!weapon.isMelee()) continue;
         g.reset(area);
         g.traveler.loadout.put(.right, 0, weapon);
         g.update(.{ .attack = true, .aim = aim }, area);

@@ -114,7 +114,11 @@ const source_dir = "src";
 const asset_folder = "assets";
 pub const asset_dir = source_dir ++ "/" ++ asset_folder;
 const asset_file = asset_dir ++ "/" ++ file_name;
-const bundled_json = @embedFile(asset_folder ++ "/" ++ file_name);
+const bundled_json = bundledAsset(file_name);
+
+pub fn bundledAsset(comptime name: []const u8) []const u8 {
+    return @embedFile(asset_folder ++ "/" ++ name);
+}
 const marker_source = "wardrobe.zig";
 const project_markers = [_][]const u8{ "build.zig.zon", source_dir ++ "/" ++ marker_source };
 

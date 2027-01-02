@@ -1,0 +1,41 @@
+version: 9
+name: Drawbridges
+floor: 24 20
+start: -5.6 -4.5 90
+at: drawbridge 0 -4.5 90 w=8 d=2 seed=41
+at: drawbridge 0 0.5 90 w=8 d=2 seed=97 fellFromFar=1
+at: explosive_barrel 5.6 2.1 0 1 seed=7
+at: trunk_bridge 0 5.5 90 w=8 d=1.25 seed=381 fellFromFar=1
+at: explosive_barrel 5.5 5.5 0 1 seed=9
+ground: 240 0*249 -1*14 0*249
+ground: 241 0*249 -1*14 0*249
+ground: 242 0*249 -1*14 0*249
+ground: 243 0*249 -1*14 0*249
+ground: 244 0*249 -1*14 0*249
+ground: 245 0*249 -1*14 0*249
+ground: 246 0*249 -1*14 0*249
+ground: 247 0*249 -1*14 0*249
+ground: 248 0*249 -1*14 0*249
+ground: 249 0*249 -1*14 0*249
+ground: 250 0*249 -1*14 0*249
+ground: 251 0*249 -1*14 0*249
+ground: 252 0*249 -1*14 0*249
+ground: 253 0*249 -1*14 0*249
+ground: 254 0*249 -1*14 0*249
+ground: 255 0*249 -1*14 0*249
+ground: 256 0*249 -1*14 0*249
+ground: 257 0*249 -1*14 0*249
+ground: 258 0*249 -1*14 0*249
+ground: 259 0*249 -1*14 0*249
+ground: 260 0*249 -1*14 0*249
+ground: 261 0*249 -1*14 0*249
+ground: 262 0*249 -1*14 0*249
+ground: 263 0*249 -1*14 0*249
+ground: 264 0*249 -1*14 0*249
+ground: 265 0*249 -1*14 0*249
+ground: 266 0*249 -1*14 0*249
+ground: 267 0*249 -1*14 0*249
+ground: 268 0*249 -1*14 0*249
+ground: 269 0*249 -1*14 0*249
+ground: 270 0*249 -1*14 0*249
+ground: 271 0*249 -1*14 0*249

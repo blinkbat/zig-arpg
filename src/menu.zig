@@ -7,6 +7,7 @@ const hud_controls = @import("hud_controls.zig");
 const hud_dial = @import("hud_dial.zig");
 const controls = @import("controls.zig");
 const calc = @import("calc.zig");
+const sounds = @import("sound_bank.zig");
 const MenuInput = controls.MenuInput;
 const bindings = controls.bindings;
 const retro = @import("retro.zig");
@@ -14,6 +15,7 @@ const Filter = retro.Filter;
 const Game = @import("game.zig").Game;
 const character_view = @import("character_view.zig");
 const saves = @import("save_slots.zig");
+const Options = @import("player_options.zig").Options;
 
 pub const Screen = enum {
     title,
@@ -21,6 +23,7 @@ pub const Screen = enum {
     playing,
     paused,
     controls,
+    options,
     filters,
     debug,
     warp,
@@ -30,11 +33,25 @@ pub const Screen = enum {
     fn ownView(screen: Screen) bool {
         return switch (screen) {
             .warp, .map, .character => true,
-            .title, .slots, .playing, .paused, .controls, .filters, .debug => false,
+            .title, .slots, .playing, .paused, .controls, .options, .filters, .debug => false,
         };
     }
 };
-pub const Row = enum { start, debug, controls, editor, quit, main_menu, continue_game };
+pub const Row = enum { start, debug, controls, options, editor, quit, main_menu, continue_game };
+const OptionRow = enum {
+    volume,
+    mute,
+    back,
+
+    fn label(row: OptionRow) [:0]const u8 {
+        return switch (row) {
+            .volume => "Volume",
+            .mute => "Mute",
+            .back => bindings.back.name,
+        };
+    }
+};
+const option_rows = std.enums.values(OptionRow);
 const DebugOption = enum {
     coordinates,
     performance,
@@ -50,8 +67,8 @@ const DebugOption = enum {
 };
 const DebugOptions = std.EnumSet(DebugOption);
 const DebugRow = union(enum) { toggle: DebugOption, filter, clock, warp, back };
-const pause_rows: []const Row = &.{ .start, .controls, .editor, .debug, .main_menu };
-const title_rows: []const Row = &.{ .continue_game, .start, .controls, .editor, .debug, .quit };
+const pause_rows: []const Row = &.{ .start, .controls, .options, .editor, .debug, .main_menu };
+const title_rows: []const Row = &.{ .continue_game, .start, .controls, .options, .editor, .debug, .quit };
 const SlotMode = enum { new_game, continue_game };
 pub const Launch = union(enum) {
     start_empty: saves.Slot,
@@ -133,6 +150,7 @@ fn rowOf(comptime entry: FilterEntry) usize {
 const repeat_delay = controls.repeat_delay;
 const coarse_step: f32 = 0.10;
 const fine_step: f32 = 0.01;
+const volume_step: f32 = 0.05;
 const glide_rate: f32 = 0.25;
 const Repeat = controls.Repeat;
 
@@ -148,8 +166,27 @@ fn pointing(input: MenuInput, pad: bool) bool {
     return (!pad and input.mouse_moved) or input.mouse_pressed;
 }
 
-const debug_value_inset = 16;
 const track_arrow_size = 18;
+
+fn onOff(on: bool) [:0]const u8 {
+    return if (on) "On" else "Off";
+}
+
+fn drawSlider(font: rl.Font, bar: rl.Rectangle, fraction: f32, selected: bool) void {
+    hud.framed(bar, hud.bronze, hud.ink, 1);
+    const width = (bar.width - 2) * fraction;
+    hud.rect(bar.x + 1, bar.y + 1, width, bar.height - 2, hud.bronze);
+    hud.rect(bar.x + 1, bar.y + 1, width, 1, hud.gild);
+    if (selected) {
+        hud.label(font, "<", bar.x - 18, bar.y - 7, track_arrow_size, 0, hud.gild);
+        hud.label(font, ">", bar.x + bar.width + 6, bar.y - 7, track_arrow_size, 0, hud.gild);
+    }
+}
+
+fn notched(before: f32, after: f32, input: MenuInput) bool {
+    const notches = 1 / volume_step;
+    return before != after and (input.left or input.right or @floor(before * notches) != @floor(after * notches));
+}
 
 const FilterPanel = struct {
     x: f32,
@@ -191,7 +228,9 @@ const Layout = struct {
     pitch: f32,
     const width = 342;
     const left = 54;
-    const slots_width = 482;
+    const wide_width = 482;
+    const value_inset = 16;
+    const slider_height = 10;
     const preview = @import("save_preview.zig");
     const thumbnail_height = 60;
     const thumbnail_width = thumbnail_height * preview.width / preview.height;
@@ -216,12 +255,21 @@ const Layout = struct {
             .clicked = false,
         };
     }
-    fn commands(l: Layout, pad: bool, confirm: ?[:0]const u8, back: ?[:0]const u8) void {
+    fn track(l: Layout, index: usize) rl.Rectangle {
+        const row = l.rowAt(index);
+        return .{ .x = row.x + 160, .y = row.y, .width = row.width - 260, .height = row.height };
+    }
+    const Act = union(enum) { none, adjust, confirm: [:0]const u8 };
+    fn commands(l: Layout, pad: bool, act: Act, back: ?[:0]const u8) void {
         const y = l.y + l.height - 51;
         hud.rule(l.x + inset, y, l.x + l.panel_width - inset, hud.bronze);
         var row = hud.CommandRow{ .pad = pad };
         row.vertical("Move");
-        if (confirm) |verb| row.bind(bindings.confirm, verb);
+        switch (act) {
+            .none => {},
+            .adjust => row.horizontal("Adjust"),
+            .confirm => |verb| row.bind(bindings.confirm, verb),
+        }
         if (back) |verb| row.bind(bindings.back, verb);
         row.draw(.init(l.x + 12, y, l.panel_width - 24, 42), hud.dim);
     }
@@ -234,6 +282,9 @@ const Layout = struct {
     fn drawRow(bounds: rl.Rectangle, font: rl.Font, text: [:0]const u8, selected: bool) void {
         if (selected) hud.panel(bounds, row_fill);
         hud.label(font, text, bounds.x + row_inset, bounds.y + @floor((bounds.height - 30) / 2), 26, 0, if (selected) hud.ivory else hud.dim);
+    }
+    fn drawValue(bounds: rl.Rectangle, font: rl.Font, text: [:0]const u8) void {
+        hud.right(font, text, bounds.x + bounds.width - value_inset, bounds.y + 8, 23, 0, hud.gild);
     }
     fn rowAt(l: Layout, index: usize) rl.Rectangle {
         const i: f32 = @floatFromInt(index);
@@ -250,6 +301,7 @@ pub fn headFrame(view: hud.View) rl.Rectangle {
 pub const FrozenOverlay = union(enum) {
     paused: Row,
     controls,
+    options: struct { row: OptionRow, values: Options },
     filters: usize,
     debug: struct { row: DebugRow, options: DebugOptions, preset: Filter },
 };
@@ -261,6 +313,9 @@ pub const State = struct {
     filter: retro.Settings = retro.Settings.fromPreset(.default),
     selected: Row = .start,
     return_to: Screen = .title,
+    options_from: Screen = .title,
+    option_row: OptionRow = .volume,
+    options: Options = .{},
     debug_from: Screen = .title,
     debug_row: DebugRow = debug_rows[0],
     debug_options: DebugOptions = .initOne(.performance),
@@ -285,6 +340,7 @@ pub const State = struct {
         return switch (s.screen) {
             .paused => .{ .paused = s.selected },
             .controls => .controls,
+            .options => .{ .options = .{ .row = s.option_row, .values = s.options } },
             .filters => .{ .filters = s.filter_row },
             .debug => .{ .debug = .{ .row = s.debug_row, .options = s.debug_options, .preset = s.filter.preset } },
             .title, .slots, .playing, .warp, .map, .character => null,
@@ -338,7 +394,62 @@ pub const State = struct {
         if (closed) s.screen = s.character_from;
     }
 
+    const Place = struct { screen: Screen, depth: u8, focus: usize, filter: retro.Settings, debug_options: DebugOptions, options: Options };
+
+    fn depth(s: *const State, screen: Screen) u8 {
+        return switch (screen) {
+            .playing => 0,
+            .title, .paused, .character => 1,
+            .slots => if (s.replace_slot == null) 2 else 3,
+            .debug, .options => 2,
+            .filters, .warp, .map => 3,
+            .controls => s.depth(s.return_to) + 1,
+        };
+    }
+
+    fn place(s: *const State) Place {
+        return .{
+            .screen = s.screen,
+            .depth = s.depth(s.screen),
+            .focus = switch (s.screen) {
+                .title, .paused => @intFromEnum(s.selected),
+                .slots => s.slot_row,
+                .debug => debugRowIndex(s.debugRows(), s.debug_row),
+                .options => @intFromEnum(s.option_row),
+                .filters => s.filter_row,
+                .playing, .controls, .warp, .map, .character => 0,
+            },
+            .filter = s.filter,
+            .debug_options = s.debug_options,
+            .options = s.options,
+        };
+    }
+
+    fn cue(s: *const State, before: *const Place, input: MenuInput) ?sounds.Cue {
+        const now = s.place();
+        if (s.launch != null) return .start_game;
+        if (now.screen == .character) return null;
+        if (before.screen != now.screen) {
+            if (before.screen == .playing) return .menu_open;
+            if (now.screen == .playing) return .menu_close;
+        }
+        if (now.depth != before.depth) return if (now.depth > before.depth) .menu_confirm else .menu_cancel;
+        if (s.to_title or s.advance_clock or !now.debug_options.eql(before.debug_options)) return .menu_confirm;
+        if (notched(before.options.volume, now.options.volume, input)) return .menu_adjust;
+        if (now.options.muted != before.options.muted) return .menu_confirm;
+        if (FilterPanel.effect(s.filter_row)) |effect| {
+            if (notched(before.filter.value(effect), now.filter.value(effect), input)) return .menu_adjust;
+        } else if (!std.meta.eql(now.filter, before.filter)) return .menu_confirm;
+        return if (now.focus != before.focus) .menu_move else null;
+    }
+
     pub fn update(s: *State, input: MenuInput, pad: bool, pointer: rl.Vector2, size: rl.Vector2, dt: f32) bool {
+        const before = s.place();
+        defer if (s.cue(&before, input)) |heard| sounds.emit(heard);
+        return s.advance(input, pad, pointer, size, dt);
+    }
+
+    fn advance(s: *State, input: MenuInput, pad: bool, pointer: rl.Vector2, size: rl.Vector2, dt: f32) bool {
         if (s.screen.ownView()) return false;
         if (s.screen == .playing) {
             if (input.help) {
@@ -369,6 +480,10 @@ pub const State = struct {
         }
         if (s.screen == .filters) {
             s.updateFilters(input, pad, mouse, view, dt);
+            return false;
+        }
+        if (s.screen == .options) {
+            s.updateOptions(input, pad, mouse, view, dt);
             return false;
         }
         if (s.screen == .debug) {
@@ -418,6 +533,12 @@ pub const State = struct {
             },
             .continue_game => s.showSlots(.continue_game),
             .controls => s.showControls(),
+            .options => {
+                s.options_from = s.screen;
+                s.screen = .options;
+                s.option_row = .volume;
+                s.cancelInteraction();
+            },
             .editor => {
                 s.screen = .map;
                 s.cancelInteraction();
@@ -454,7 +575,7 @@ pub const State = struct {
 
     fn slotLayout(s: *const State, view: hud.View) Layout {
         if (s.replace_slot != null) return Layout.withRows(view, s.slotRows());
-        return Layout.centered(view, s.slotRows(), Layout.slots_width, Layout.slot_pitch);
+        return Layout.centered(view, s.slotRows(), Layout.wide_width, Layout.slot_pitch);
     }
 
     fn updateSlots(s: *State, input: MenuInput, pad: bool, mouse: rl.Vector2, view: hud.View) void {
@@ -484,7 +605,7 @@ pub const State = struct {
         switch (s.slot_mode) {
             .continue_game => if (status == .ready) {
                 s.launch = .{ .continue_game = slot };
-            },
+            } else sounds.emit(.menu_denied),
             .new_game => if (status == .empty) {
                 s.launch = .{ .start_empty = slot };
             } else {
@@ -494,6 +615,65 @@ pub const State = struct {
         }
     }
 
+    fn optionsLayout(view: hud.View) Layout {
+        return Layout.centered(view, option_rows.len, Layout.wide_width, Layout.row_pitch);
+    }
+
+    fn updateOptions(s: *State, input: MenuInput, pad: bool, mouse: rl.Vector2, view: hud.View, dt: f32) void {
+        if (input.backRequested()) return s.leaveOptions();
+        const layout = optionsLayout(view);
+        const track = layout.track(@intFromEnum(OptionRow.volume));
+        if (s.heldTrack(input) == null) {
+            const before = s.option_row;
+            const selection = layout.selectRow(@intFromEnum(before), option_rows.len, input, pad, mouse);
+            s.option_row = option_rows[selection.row.?];
+            if (s.option_row != before) s.resetDial();
+            if (s.option_row == .volume) {
+                if (selection.clicked and rl.checkCollisionPointRec(mouse, track)) s.drag = @intFromEnum(OptionRow.volume);
+            } else if (input.confirm or selection.clicked) switch (s.option_row) {
+                .volume => unreachable,
+                .mute => s.options.muted = !s.options.muted,
+                .back => return s.leaveOptions(),
+            };
+        }
+        if (s.drag != null) return s.options.setVolume(s.dragTrack(input, track, mouse));
+        if (s.option_row != .volume) return;
+        const delta = s.dialStep(input, volume_step, dt);
+        if (delta != 0) s.options.setVolume(s.options.volume + delta);
+    }
+
+    fn leaveOptions(s: *State) void {
+        s.screen = s.options_from;
+        s.cancelInteraction();
+    }
+
+    fn heldTrack(s: *State, input: MenuInput) ?usize {
+        if (!input.mouse_down and !input.mouse_pressed and !input.mouse_released) s.drag = null;
+        return s.drag;
+    }
+
+    fn dragTrack(s: *State, input: MenuInput, track: rl.Rectangle, mouse: rl.Vector2) f32 {
+        if (input.mouse_released) s.drag = null;
+        return hud.trackFraction(track, mouse.x);
+    }
+
+    fn dialStep(s: *State, input: MenuInput, tap: f32, dt: f32) f32 {
+        const press = (controls.Axis{ .minus = input.left, .plus = input.right }).step();
+        const held = (controls.Axis{ .minus = input.left_held, .plus = input.right_held }).step();
+        if (press != 0) {
+            s.dial_dir = press;
+            s.dial_held = 0;
+            return @as(f32, @floatFromInt(press)) * tap;
+        }
+        if (held != 0 and held == s.dial_dir) {
+            const before = s.dial_held;
+            s.dial_held += dt;
+            return @as(f32, @floatFromInt(held)) * glide_rate * (@max(0, s.dial_held - repeat_delay) - @max(0, before - repeat_delay));
+        }
+        s.resetDial();
+        return 0;
+    }
+
     fn updateFilters(s: *State, input: MenuInput, pad: bool, mouse: rl.Vector2, view: hud.View, dt: f32) void {
         if (input.backRequested()) {
             s.screen = .debug;
@@ -501,18 +681,15 @@ pub const State = struct {
             return;
         }
         const p = FilterPanel.init(view);
-        if (!input.mouse_down and !input.mouse_pressed and !input.mouse_released) s.drag = null;
         var clicked = false;
-        if (s.drag == null and pointing(input, pad)) if (hud.pointedRow(mouse, filter_rows, p, FilterPanel.row)) |i| {
+        if (s.heldTrack(input) == null and pointing(input, pad)) if (hud.pointedRow(mouse, filter_rows, p, FilterPanel.row)) |i| {
             if (i != s.filter_row) s.resetDial();
             s.filter_row = i;
             clicked = input.mouse_pressed;
             if (clicked and FilterPanel.effect(i) != null and rl.checkCollisionPointRec(mouse, p.track(i))) s.drag = i;
         };
         if (s.drag) |i| {
-            const track = p.track(i);
-            s.filter.set(FilterPanel.effect(i).?, hud.trackFraction(track, mouse.x));
-            if (input.mouse_released) s.drag = null;
+            s.filter.set(FilterPanel.effect(i).?, s.dragTrack(input, p.track(i), mouse));
             return;
         }
         if (clicked) s.vertical = .{};
@@ -521,23 +698,10 @@ pub const State = struct {
             s.filter_row = calc.wrapStep(s.filter_row, filter_rows, vertical > 0);
             s.resetDial();
         }
-        const press = (controls.Axis{ .minus = input.left, .plus = input.right }).step();
-        const held = (controls.Axis{ .minus = input.left_held, .plus = input.right_held }).step();
         const entry = FilterPanel.entry(s.filter_row);
         if (entry == .effect) {
             const e = entry.effect;
-            var delta: f32 = 0;
-            if (press != 0) {
-                s.dial_dir = press;
-                s.dial_held = 0;
-                delta = @as(f32, @floatFromInt(press)) * (if (input.coarse) coarse_step else fine_step);
-            } else if (held != 0 and held == s.dial_dir) {
-                const before = s.dial_held;
-                s.dial_held += dt;
-                delta = @as(f32, @floatFromInt(held)) * glide_rate * (@max(0, s.dial_held - repeat_delay) - @max(0, before - repeat_delay));
-            } else {
-                s.resetDial();
-            }
+            const delta = s.dialStep(input, if (input.coarse) coarse_step else fine_step, dt);
             if (delta != 0) s.filter.set(e, s.filter.value(e) + delta);
             return;
         }
@@ -569,12 +733,13 @@ pub const State = struct {
 
         hud.rect(0, 0, view.w, view.h, title_scrim);
         if (s.screen == .slots) return s.drawSlots(font, view, pad);
+        if (s.screen == .options) return s.drawOptions(font, view, pad);
         const debug = s.screen == .debug;
         const rows = s.menuRows();
         const count = if (debug) s.debugRows().len else rows.len;
         const box = Layout.withRows(view, count);
         box.drawHeading(font, if (debug) rowName(.debug, false) else if (s.screen == .paused) "Paused" else null);
-        box.commands(pad, if (debug and s.debug_row == .toggle) "Toggle" else "Select", if (s.screen == .title) null else "Back");
+        box.commands(pad, .{ .confirm = if (debug and s.debug_row == .toggle) "Toggle" else "Select" }, if (s.screen == .title) null else "Back");
         if (debug) {
             for (s.debugRows(), 0..) |r, i| {
                 const bounds = box.rowAt(i);
@@ -587,11 +752,11 @@ pub const State = struct {
                 }, std.meta.eql(s.debug_row, r));
                 var buf: hud_dial.ClockText.Buffer = undefined;
                 const value: ?[:0]const u8 = switch (r) {
-                    .toggle => |option| if (s.debug_options.contains(option)) "On" else "Off",
+                    .toggle => |option| onOff(s.debug_options.contains(option)),
                     .clock => hud_dial.clockText(&buf, phase),
                     .filter, .warp, .back => null,
                 };
-                if (value) |status| hud.right(font, status, bounds.x + bounds.width - debug_value_inset, bounds.y + 8, 23, 0, hud.gild);
+                if (value) |status| Layout.drawValue(bounds, font, status);
             }
         } else {
             for (rows, 0..) |r, i| {
@@ -605,6 +770,7 @@ pub const State = struct {
             .start => if (title) "New Game" else "Resume",
             .continue_game => "Continue",
             .controls => "Controls",
+            .options => "Options",
             .debug => "Debug",
             .editor => "Editor",
             .quit => "Quit",
@@ -614,6 +780,32 @@ pub const State = struct {
 
     fn menuRows(s: *const State) []const Row {
         return if (s.screen == .title) title_rows else pause_rows;
+    }
+
+    fn drawOptions(s: *const State, font: rl.Font, view: hud.View, pad: bool) void {
+        const box = optionsLayout(view);
+        box.drawHeading(font, rowName(.options, false));
+        for (option_rows, 0..) |row, i| {
+            const bounds = box.rowAt(i);
+            const selected = row == s.option_row;
+            Layout.drawRow(bounds, font, row.label(), selected);
+            switch (row) {
+                .volume => {
+                    const track = box.track(i);
+                    drawSlider(font, .{ .x = track.x, .y = track.y + @floor((track.height - Layout.slider_height) / 2), .width = track.width, .height = Layout.slider_height }, s.options.volume, selected);
+                    const percent = text_format.Format("{d:.0}%", .{f32});
+                    var buf: percent.Buffer = undefined;
+                    Layout.drawValue(bounds, font, percent.print(&buf, .{s.options.volume * 100}));
+                },
+                .mute => Layout.drawValue(bounds, font, onOff(s.options.muted)),
+                .back => {},
+            }
+        }
+        box.commands(pad, switch (s.option_row) {
+            .volume => .adjust,
+            .mute => .{ .confirm = "Toggle" },
+            .back => .{ .confirm = "Select" },
+        }, "Back");
     }
 
     fn drawSlots(s: *const State, font: rl.Font, view: hud.View, pad: bool) void {
@@ -670,7 +862,7 @@ pub const State = struct {
             Layout.drawRow(box.rowAt(saves.count), font, bindings.back.name, s.slot_row == saves.count);
         }
         const disabled = s.replace_slot == null and s.slot_mode == .continue_game and s.slot_row < saves.count and s.slots[s.slot_row] != .ready;
-        box.commands(pad, if (disabled) null else "Select", if (s.replace_slot != null) "Cancel" else "Back");
+        box.commands(pad, if (disabled) .none else .{ .confirm = "Select" }, if (s.replace_slot != null) "Cancel" else "Back");
         if (s.slot_error) |err| hud.label(font, err, box.x + Layout.inset, box.y + box.height + 6, 17, 0, hud.gild);
     }
 
@@ -701,14 +893,7 @@ pub const State = struct {
                 .effect => |e| blk: {
                     const strength = s.filter.value(e);
                     const track = p.track(i);
-                    const y = track.y + 7;
-                    hud.framed(.{ .x = track.x, .y = y, .width = track.width, .height = 10 }, hud.bronze, hud.ink, 1);
-                    hud.rect(track.x + 1, y + 1, (track.width - 2) * strength, 8, hud.bronze);
-                    hud.rect(track.x + 1, y + 1, (track.width - 2) * strength, 1, hud.gild);
-                    if (selected) {
-                        hud.label(font, "<", track.x - 18, y - 7, track_arrow_size, 0, hud.gild);
-                        hud.label(font, ">", track.x + track.width + 6, y - 7, track_arrow_size, 0, hud.gild);
-                    }
+                    drawSlider(font, .{ .x = track.x, .y = track.y + 7, .width = track.width, .height = Layout.slider_height }, strength, selected);
                     break :blk if (strength == 0) off_text.print(&buf, .{e.displayName()}) else strength_text.print(&buf, .{ e.displayName(), strength * 100 });
                 },
                 .preset => |preset| preset_text.print(&buf, .{preset.displayName()}),
@@ -734,6 +919,7 @@ pub const State = struct {
         const row = switch (s.screen) {
             .title, .paused => Layout.withRows(view, s.menuRows().len).rowAt(std.mem.indexOfScalar(Row, s.menuRows(), s.selected) orelse 0),
             .slots => s.slotLayout(view).rowAt(s.slot_row),
+            .options => optionsLayout(view).rowAt(@intFromEnum(s.option_row)),
             .debug => Layout.withRows(view, s.debugRows().len).rowAt(debugRowIndex(s.debugRows(), s.debug_row)),
             .filters => FilterPanel.init(view).row(s.filter_row),
             .playing, .controls, .warp, .map, .character => return,
@@ -1050,4 +1236,92 @@ test "drag retains its slider when the pointer passes over another row and stops
     const back = panel.row(rowOf(.close));
     try std.testing.expect(back.y + back.height < view.h);
     try std.testing.expect(track.x + track.width < (view.w + FilterPanel.width) / 2);
+}
+
+test "Options opens from both menus, dials and drags the volume, mutes and returns" {
+    const view = hud.View.fromPixels(min_window);
+    const nowhere = v2(0, 0);
+    const confirm = MenuInput{ .confirm = true };
+    for ([_]Screen{ .title, .paused }) |from| {
+        var s = State{ .screen = from, .selected = .options };
+        _ = s.update(confirm, true, nowhere, min_window, 0);
+        try std.testing.expect(s.screen == .options and s.option_row == .volume);
+
+        _ = s.update(.{ .left = true, .left_held = true }, true, nowhere, min_window, 0.01);
+        try std.testing.expectApproxEqAbs(1 - volume_step, s.options.volume, 1e-5);
+        _ = s.update(.{ .left_held = true }, true, nowhere, min_window, repeat_delay + 1);
+        try std.testing.expectApproxEqAbs(1 - volume_step - glide_rate, s.options.volume, 1e-5);
+        _ = s.update(.{}, true, nowhere, min_window, 0.01);
+
+        _ = s.update(.{ .down = true }, true, nowhere, min_window, 0);
+        const volume = s.options.volume;
+        _ = s.update(confirm, true, nowhere, min_window, 0);
+        try std.testing.expect(s.options.muted and s.options.volume == volume);
+        _ = s.update(.{ .right = true }, true, nowhere, min_window, 0);
+        try std.testing.expect(s.options.muted and s.options.volume == volume);
+
+        const layout = State.optionsLayout(view);
+        const track = layout.track(@intFromEnum(OptionRow.volume));
+        const back = layout.rowAt(@intFromEnum(OptionRow.back));
+        const middle = v2((track.x + track.width / 2) * view.scale, (track.y + track.height / 2) * view.scale);
+        const astray = v2((track.x - 10) * view.scale, (back.y + back.height / 2) * view.scale);
+        _ = s.update(.{ .mouse_pressed = true, .mouse_down = true }, false, middle, min_window, 0);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.5), s.options.volume, 1e-5);
+        try std.testing.expect(!s.options.muted);
+        _ = s.update(.{ .mouse_moved = true, .mouse_down = true }, false, astray, min_window, 0);
+        try std.testing.expect(s.options.volume == 0 and s.option_row == .volume);
+        _ = s.update(.{ .mouse_released = true }, false, middle, min_window, 0);
+        try std.testing.expect(s.drag == null);
+
+        _ = s.update(.{ .mouse_pressed = true }, false, astray, min_window, 0);
+        try std.testing.expect(s.screen == from and s.selected == .options);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.5), s.options.volume, 1e-5);
+    }
+}
+
+test "menus sound the way they move: open, browse, confirm, back out, refuse and close" {
+    const Ear = struct {
+        fn on(s: *State, input: MenuInput) ?sounds.Cue {
+            _ = sounds.takeLatest();
+            _ = s.update(input, true, v2(0, 0), min_window, 0);
+            return sounds.takeLatest();
+        }
+    };
+    const confirm = MenuInput{ .confirm = true };
+    const back = MenuInput{ .back = true };
+    var s = State{ .screen = .playing };
+    try std.testing.expectEqual(null, Ear.on(&s, .{}));
+    try std.testing.expectEqual(.menu_open, Ear.on(&s, .{ .pause = true }));
+    try std.testing.expectEqual(null, Ear.on(&s, .{}));
+    try std.testing.expectEqual(.menu_move, Ear.on(&s, .{ .down = true }));
+    try std.testing.expectEqual(.menu_confirm, Ear.on(&s, confirm));
+    try std.testing.expectEqual(.menu_cancel, Ear.on(&s, back));
+    try std.testing.expectEqual(.open_tome, Ear.on(&s, .{ .tome = true }));
+    s.screen = .paused;
+    try std.testing.expectEqual(.menu_close, Ear.on(&s, back));
+
+    s = .{ .screen = .debug, .debug_row = .{ .toggle = .coordinates } };
+    try std.testing.expectEqual(.menu_confirm, Ear.on(&s, confirm));
+    s.screen = .filters;
+    try std.testing.expectEqual(.menu_adjust, Ear.on(&s, .{ .right = true }));
+    s.filter_row = rowOf(.off);
+    try std.testing.expectEqual(.menu_confirm, Ear.on(&s, confirm));
+    try std.testing.expectEqual(.menu_cancel, Ear.on(&s, back));
+
+    s = .{ .screen = .options };
+    try std.testing.expectEqual(.menu_adjust, Ear.on(&s, .{ .left = true }));
+    try std.testing.expectEqual(.menu_move, Ear.on(&s, .{ .down = true }));
+    try std.testing.expectEqual(.menu_confirm, Ear.on(&s, confirm));
+    try std.testing.expectEqual(.menu_cancel, Ear.on(&s, back));
+
+    s = .{};
+    s.showSlots(.continue_game);
+    try std.testing.expectEqual(.menu_denied, Ear.on(&s, confirm));
+    s.slots[0] = .{ .ready = .{ .area = map_names.boundedName("Brinewake Coast") } };
+    try std.testing.expectEqual(.start_game, Ear.on(&s, confirm));
+    s.launch = null;
+    s.showSlots(.new_game);
+    s.slot_row = 0;
+    try std.testing.expectEqual(.menu_confirm, Ear.on(&s, confirm));
+    try std.testing.expectEqual(.menu_cancel, Ear.on(&s, back));
 }

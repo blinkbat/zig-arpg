@@ -53,7 +53,6 @@ const Slab = struct {
         }
     }
 
-    // Everything past the line is gone, leaving a broken edge.
     fn snap(s: *Slab, p: Figure, at: [2]f32, out: [2]f32, salt: usize) void {
         for (s.edge.slice(), 0..) |*q, i| {
             const past = (q[0] - at[0]) * out[0] + (q[1] - at[1]) * out[1];

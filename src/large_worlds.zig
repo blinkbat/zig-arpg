@@ -146,7 +146,7 @@ fn measure(map: *const World, label: []const u8) !void {
     std.debug.print("    broken prop {d:.4} ms, gate tick {d:.4} ms, landed boulder {d:.4} ms, exploration save {d:.3} ms\n", .{ broken, opened, landed, saving });
 }
 
-// Megabytes the process holds. Windows only.
+// Megabytes.
 fn committed() f64 {
     if (builtin.os.tag != .windows) return 0;
     const counters = std.os.windows.GetProcessMemoryInfo(std.os.windows.self_process_handle) catch return 0;

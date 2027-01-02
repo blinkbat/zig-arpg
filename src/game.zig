@@ -75,6 +75,9 @@ const foe_slots = foe_kind.slots;
 const empty_slot = foe_model.empty_slot;
 const Bird = @import("bird.zig").Bird;
 const Rat = @import("rat.zig").Rat;
+const Squirrel = @import("squirrel.zig").Squirrel;
+const Crab = @import("crab.zig").Crab;
+const Jellyfish = @import("jellyfish.zig").Jellyfish;
 const School = @import("fish.zig").School;
 const Cave = cave_model.Cave;
 const Reach = interaction.Reach;
@@ -105,12 +108,13 @@ pub const shake_decay: f32 = 4.2;
 pub const hurt_flash: f32 = 0.45;
 const dazzle_time: f32 = 2.4;
 pub const flash_stun_range: f32 = 4.2;
-const hero_flash_visible: f32 = 0.19;
+pub const hero_flash_visible: f32 = 0.19;
 
 const GroundJolt = struct { began: f32, strength: f32, duration: f32 };
 
 pub const fireball_slots = foe_slots;
-pub const gas_slots = foe_slots * clouds: {
+const vial_clouds = sim_time.overlap(GasCloud.poison_seconds, @import("firebomb.zig").duration);
+pub const gas_slots = vial_clouds + foe_slots * clouds: {
     const spacing = foe_model.sporeling_blows.get(.leap).cooldown * sporeling.cooldown_scale[0];
     const lifetime = @as(f32, @floatFromInt(GasCloud.Kind.spores.duration())) * tick;
     break :clouds sim_time.overlap(lifetime, spacing);
@@ -193,6 +197,7 @@ pub const Feel = struct {
     dry_bow: f32 = 0,
     flash: f32 = 0,
     flash_duration: f32 = hurt_flash,
+    cloud_flash: f32 = 0,
     dazzle: f32 = 0,
     feedback: Feedback = .none,
     feedback_time: f32 = 0,
@@ -208,14 +213,14 @@ pub const Feel = struct {
     }
 
     fn fade(f: *Feel) void {
-        for ([_]*f32{ &f.flash, &f.stamina_flash, &f.mana_flash, &f.dry_bow }) |timer| countDown(timer);
+        for ([_]*f32{ &f.flash, &f.cloud_flash, &f.stamina_flash, &f.mana_flash, &f.dry_bow }) |timer| countDown(timer);
         sim_time.countDownBy(&f.shake, shake_decay);
         sim_time.countDownBy(&f.dazzle, 1 / dazzle_time);
         sim_time.countDownBy(&f.motor_low, 3.2);
         sim_time.countDownBy(&f.motor_high, 5.2);
     }
 
-    fn expireFeedback(f: *Feel) void {
+    pub fn expireFeedback(f: *Feel) void {
         countDown(&f.feedback_time);
         if (f.feedback_time == 0) f.feedback = .none;
     }
@@ -279,6 +284,9 @@ pub const Traveler = struct {
     hp: u16 = starting_stats.maxHp(),
     poise: combat.Poise = .{},
     life_recovery: f32 = 0,
+    brineberry_ticks: u16 = 0,
+    buffs: consumables.Buffs = .{},
+    rested: bool = false,
     ward_savings: combat.DamageRemainder = .{},
     evergreen: EvergreenRecovery = .{},
     last_stand_spent: bool = false,
@@ -292,6 +300,8 @@ pub const Traveler = struct {
     flask_life: u8 = starting_life_flasks,
     belt: consumables.Belt = .starting,
     arrows: u8 = hero_action.starting_arrows,
+    ice_arrows: u8 = 0,
+    ammo: progression.Ammo = .normal,
     loadout: progression.Loadout = .{},
     gear_access: progression.GearAccess = .all,
     outfit: @import("armor.zig").Outfit = .{},
@@ -299,6 +309,7 @@ pub const Traveler = struct {
     riposte: f32 = 0,
     pouch: consumables.Pouch = .{},
     notes: @import("notes.zig").Collection = .{},
+    bestiary: @import("bestiary.zig").Bestiary = .{},
     lantern: bool = true,
     passives: progression.Tree = .{},
     memorized: ?progression.Spell = null,
@@ -309,12 +320,26 @@ pub const Traveler = struct {
 
     const starting_stats = Stats{};
 
+    pub fn ammoStack(hero: anytype, ammo: progression.Ammo) @TypeOf(&hero.arrows) {
+        return switch (ammo) {
+            .normal => &hero.arrows,
+            .ice => &hero.ice_arrows,
+        };
+    }
+
+    pub fn previewDamage(hero: *const Traveler, weapon: Weapon, base: u8, loadout: progression.Loadout) f64 {
+        const lightning: f64 = @floatFromInt(hero_action.lightningBonus(loadout, weapon, hero.buffs));
+        const fire: f64 = @floatFromInt(hero_action.flameBonus(weapon, Arrow.initialCharge(weapon, hero.ammo) == .fire));
+        return hero.stats.weaponDamage(weapon, base) + lightning + fire;
+    }
+
     pub const castManaCost = game_attack.castManaCost;
     pub const usableItems = game_hero.usableItems;
     pub const beltCount = game_hero.beltCount;
     pub const hasManaFlask = game_hero.hasManaFlask;
     pub const leastLifeFlasks = game_hero.leastLifeFlasks;
     pub const useItems = game_hero.useItems;
+    pub const holdsMelee = game_hero.holdsMelee;
     pub const editRings = game_rest.editRings;
 };
 
@@ -336,6 +361,9 @@ pub const Game = struct {
     drop_luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0),
     birds: Flock = .{},
     rats: Pack = .{},
+    squirrels: List(Squirrel) = .{},
+    crabs: List(Crab) = .{},
+    jellyfish: List(Jellyfish) = .{},
     campers: List(Camper) = .{},
     schools: Schools = .{},
     pos: V = zero,
@@ -347,10 +375,14 @@ pub const Game = struct {
     defeated_bosses: arena.DefeatedBosses = .initEmpty(),
     pending_birds: Flags = .{},
     pending_rats: Flags = .{},
+    pending_squirrels: Flags = .{},
+    pending_crabs: Flags = .{},
+    pending_jellyfish: Flags = .{},
     pending_schools: Flags = .{},
     foe_trails: []FoeTrail = &.{},
     foe_watch: @import("foe_rest.zig").Watch = .{},
     gas: [gas_slots]GasCloud = @splat(.{}),
+    smoke_end: usize = 0,
     hazards: hazard_model.Hazards = .{},
     fungi: @import("fungal_hazards.zig").Fungi = .{},
     pods: @import("volatile_spores.zig").Pods = .{},
@@ -358,14 +390,17 @@ pub const Game = struct {
     fireballs: std.BoundedArray(projectiles.Fireball, fireball_slots) = .{},
     quarrels: std.BoundedArray(projectiles.Quarrel, foe_slots * projectiles.Quarrel.slots_per_shooter) = .{},
     fissures: std.BoundedArray(@import("fissure.zig").Fissure, @import("fissure.zig").capacity) = .{},
+    fissure_rings: @import("fissure.zig").Ring.Pool = .{},
     shots: std.BoundedArray(Arrow, Arrow.capacity) = .{},
     luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x7069622d74726970),
     lava_damage: sim_time.Debt = .{},
     bubble_stir: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x6d75726b),
+    spray: game_surroundings.Spray = .{},
     target: ?targeting.Target = null,
     target_tail: bool = false,
     target_hidden_since: ?f32 = null,
     vision: vision.Vision = .{},
+    notice_reach: f32 = vision.day_radius,
     sprint_denied: bool = false,
     drinking: ?consumables.BeltItem = null,
     pending_loadout: ?progression.Loadout = null,
@@ -376,9 +411,13 @@ pub const Game = struct {
     held_off: HeldItem = hero_action.starting_items.off,
     bow_direction: V = v(0, 0, -1),
     course_shown: f32 = 0,
+    ride: ?@import("game_minecart.zig").Session = null,
     hook_direction: V = v(0, 0, -1),
     hook: ?hookshot.Hook = null,
     firebolts: std.BoundedArray(Firebolt, Firebolt.capacity) = .{},
+    pitch: @import("pitch.zig").List = .{},
+    firebombs: @import("firebomb.zig").List = .{},
+    echoing: bool = false,
     state: enum { playing, dead } = .playing,
     death_age: f32 = 0,
     robbery: @import("game_robbery.zig").Robbery = .{},
@@ -442,6 +481,7 @@ pub const Game = struct {
     }
 
     pub fn interactionView(g: *const Game) interaction.View {
+        const tool = g.traveler.loadout.hook(g.traveler.gear_access);
         return .{
             .pos = g.pos,
             .face = g.face,
@@ -454,8 +494,8 @@ pub const Game = struct {
             .pending_foes = &g.pending_foes,
             .bud = game_rest.localBud(g),
             .action = g.current.action,
-            .has_hookshot = g.traveler.gear_access.allows(.hookshot) or g.traveler.gear_access.allows(.barbed_hookshot),
-            .hook_left = if (g.current.action == .hook) g.current.left else g.traveler.loadout.handHolding(g.traveler.loadout.hook(g.traveler.gear_access)) == .left,
+            .has_hookshot = tool != null,
+            .hook_left = if (g.current.action == .hook) g.current.left else if (tool) |item| g.traveler.loadout.handHolding(item) == .left else false,
             .fall = g.fall,
             .vision = &g.vision,
         };
@@ -538,7 +578,7 @@ pub const Game = struct {
     }
 
     pub fn offHandAttack(g: *const Game, input: Input) ?AttackGear {
-        if (!input.guard_pressed or g.canGuard()) return null;
+        if (!input.guard_pressed or g.canGuard() or g.weapon().isBow()) return null;
         const item = g.traveler.loadout.wielded(.left) orelse return null;
         return .{ .item = item, .left = !item.twoHanded() };
     }
@@ -577,10 +617,29 @@ pub const Game = struct {
     }
 
     pub fn configuredLoadout(g: *const Game) progression.Loadout {
+        if (g.ride) |*s| if (s.own_loadout) |own| return own;
         return g.pending_loadout orelse g.traveler.loadout;
     }
 
+    pub fn riding(g: *const Game) bool {
+        return if (g.ride) |*s| s.riding() else false;
+    }
+
+    pub fn foeShown(g: *const Game, slot: usize) f32 {
+        const shown = g.foes[slot].bodyShown();
+        if (shown == 0) return 0;
+        return if (g.ride) |*s| shown * s.foeShown(slot) else shown;
+    }
+
+    pub fn bowReach(g: *const Game) f32 {
+        return if (g.riding()) Arrow.longest_reach / hero_action.charged_shot.reach else g.traveler.stats.factor(.bow_reach);
+    }
+
     pub fn editLoadout(g: *Game, loadout: progression.Loadout) void {
+        if (g.ride) |*s| if (s.own_loadout) |*own| {
+            own.* = loadout;
+            return;
+        };
         if (g.canSwapEquipment()) {
             g.traveler.loadout = loadout;
             g.pending_loadout = null;
@@ -633,7 +692,7 @@ pub const Game = struct {
         g.held_off = items.off;
     }
 
-    fn updateHeldItems(g: *Game) void {
+    pub fn updateHeldItems(g: *Game) void {
         const items = hero_action.posedItems(g.traveler.loadout);
         const swap_step = tick / 0.16;
         const borrowing = g.current.borrowed and (g.hook != null or g.actionProgress() < @as(f32, if (g.current.action == .hook) hero_action.hook_shot.contact else melee.heavy_end));
@@ -664,7 +723,7 @@ pub const Game = struct {
 
     pub fn clearEquipment(g: *Game) void {
         g.holdForScript();
-        g.traveler.loadout = .unarmed;
+        if (g.riding()) g.editLoadout(.unarmed) else g.traveler.loadout = .unarmed;
         g.pending_loadout = null;
         g.traveler.gear_access = .unarmed;
         g.traveler.outfit = .{};
@@ -675,6 +734,8 @@ pub const Game = struct {
         g.traveler.memorized = null;
         g.traveler.scrolls = .{};
         g.traveler.arrows = 0;
+        g.traveler.ice_arrows = 0;
+        g.traveler.ammo = .normal;
         g.snapHeldItems();
     }
 
@@ -703,6 +764,7 @@ pub const Game = struct {
 
     pub fn cameraFocus(g: *const Game) V {
         const focus = g.focusPoint().add(v(0, g.camera_lift.offset, 0));
+        if (g.ride) |*s| return s.cameraFocus(focus);
         const frame = g.cave_frame orelse return focus;
         const distance = distXZ(g.pos, frame.center);
         const offset_ = calc.dirXZ(g.pos, frame.center).scale(@min(2.45, distance * 0.56) * frame.weight);
@@ -717,9 +779,15 @@ pub const Game = struct {
 
     pub fn deinit(g: *Game) void {
         g.vision.deinit();
+        g.releaseFoes();
+        inline for (map_lists) |name| @field(g, @tagName(name)).deinit();
+    }
+
+    pub fn releaseFoes(g: *Game) void {
         list.allocator.free(g.foes);
         list.allocator.free(g.foe_trails);
-        inline for (map_lists) |name| @field(g, @tagName(name)).deinit();
+        g.foes = &.{};
+        g.foe_trails = &.{};
     }
 
     pub fn disown(g: *Game) void {
@@ -729,7 +797,17 @@ pub const Game = struct {
         inline for (map_lists) |name| @field(g, @tagName(name)) = .{};
     }
 
-    pub const map_lists = [_]game_rest.FieldOf(Game){ .items, .chests, .crystals, .caves, .birds, .rats, .campers, .schools, .pending_foes, .pending_birds, .pending_rats, .pending_schools };
+    pub const map_lists = lists: {
+        const Field = game_rest.FieldOf(Game);
+        const kinds = std.enums.values(Wildlife);
+        var live: [kinds.len]Field = undefined;
+        var pending: [kinds.len]Field = undefined;
+        for (kinds, &live, &pending) |kind, *active, *waiting| {
+            active.* = @field(Field, @tagName(kind));
+            waiting.* = @field(Field, "pending_" ++ @tagName(kind));
+        }
+        break :lists [_]Field{ .items, .chests, .crystals, .caves, .campers, .pending_foes } ++ live ++ pending;
+    };
 
     pub fn holdFoes(g: *Game, spawns: usize) void {
         g.holdSlots(foe_kind.slotsFor(spawns));
@@ -756,7 +834,7 @@ pub const Game = struct {
     }
 
     pub fn reset(g: *Game, area: *arena.Arena) void {
-        area.restoreBridgeFalls(&.{});
+        area.restoreBridges(&.{});
         area.resetGates();
         area.resetFogDoors(true);
         area.resetLadders();
@@ -774,7 +852,6 @@ pub const Game = struct {
         const spot = Respawn.start(area);
         g.deinit();
         g.* = .{ .pos = spot.pos, .face = spot.face, .vision = .{ .bounds = .forGround(area.groundMap()) } };
-        g.holdSpawns(area.spawns());
         g.defeated_bosses = defeated;
         if (!area.underground()) g.weather = .forArea(area, std.crypto.random.int(u32));
         g.drop_luck = std.Random.DefaultPrng.init(std.crypto.random.int(u64));
@@ -811,6 +888,7 @@ pub const Game = struct {
     }
 
     pub fn placeLiveFoes(g: *Game, area: *const arena.Arena) void {
+        if (g.foes.len == 0) g.holdSpawns(area.spawns());
         g.resetEncounter();
         for (area.spawns(), 0..) |spawn, i| {
             if (g.defeated_bosses.isSet(i)) continue;
@@ -828,13 +906,20 @@ pub const Game = struct {
         foe.initMotion(area);
     }
 
-    const Wildlife = enum { birds, rats, schools };
+    pub const Wildlife = enum { birds, rats, squirrels, crabs, schools, jellyfish };
 
     fn placeWildlife(g: *Game, comptime kind: Wildlife, p: placement.Placement, area: *const arena.Arena) void {
+        g.addWildlife(kind, p, area.cuts().fitting(p), area.groundMap());
+    }
+
+    pub fn addWildlife(g: *Game, comptime kind: Wildlife, p: placement.Placement, fitting: @import("wardrobe.zig").Fitting, ground: *const arena.terrain.Ground) void {
         switch (kind) {
-            .birds => g.birds.add(Bird.spawn(p, area.cuts().fitting(p))),
-            .rats => g.rats.add(Rat.spawn(p, area.cuts().fitting(p))),
-            .schools => if (School.spawn(p, area.groundMap())) |school| g.schools.add(school),
+            .birds => g.birds.add(.spawn(p, fitting)),
+            .rats => g.rats.add(.spawn(p, fitting)),
+            .squirrels => g.squirrels.add(.spawn(p, fitting)),
+            .crabs => g.crabs.add(.spawn(p, fitting)),
+            .jellyfish => if (Jellyfish.spawn(p, fitting, ground)) |jelly| g.jellyfish.add(jelly),
+            .schools => if (School.spawn(p, ground)) |school| g.schools.add(school),
         }
     }
 
@@ -941,21 +1026,53 @@ pub const Game = struct {
         return melee.bodyFrame(g.pos, g.aimFacing(), 0, 0).point(bow.shelfAt(bow.hand));
     }
 
-    pub fn aimProjectile(g: *const Game, origin: V, fallback_pitch: f32) V {
-        const aim = g.aimFacing();
-        const dir = if (g.target) |target| switch (target) {
+    pub fn projectileTarget(g: *const Game) ?V {
+        return switch (g.target orelse return null) {
             .foe => |i| g.foes[i].aimPoint(g.target_tail),
             .keg => |mark| mark.heart,
-        }.subtract(origin) else v(aim.x, fallback_pitch, aim.z);
+        };
+    }
+
+    pub fn aimProjectile(g: *const Game, origin: V, fallback_pitch: f32) V {
+        const aim = g.aimFacing();
+        const dir = if (g.projectileTarget()) |mark| mark.subtract(origin) else v(aim.x, fallback_pitch, aim.z);
         return if (rl.math.vector3LengthSqr(dir) == 0) aim else rl.math.vector3Normalize(dir);
+    }
+
+    fn selectedAmmo(g: *const Game) progression.Ammo {
+        return if (g.riding()) .normal else g.traveler.ammo;
+    }
+
+    pub fn usingIce(g: *const Game) bool {
+        return g.selectedAmmo() == .ice;
+    }
+
+    pub fn ammoCount(g: *const Game) u8 {
+        return g.traveler.ammoStack(g.selectedAmmo()).*;
+    }
+
+    pub fn hasArrow(g: *const Game) bool {
+        return g.riding() or g.ammoCount() != 0;
+    }
+
+    pub fn spendArrow(g: *Game) bool {
+        if (!g.hasArrow()) return false;
+        if (!g.riding()) g.traveler.ammoStack(g.traveler.ammo).* -= 1;
+        return true;
+    }
+
+    pub fn arrowCharge(g: *const Game) ?arena.Element {
+        return Arrow.initialCharge(g.current.weapon, g.selectedAmmo());
     }
 
     pub fn aimBow(g: *Game, shot: *const projectiles.BowShot, area: *arena.Arena) void {
         const shelf = g.bowShelf();
         g.bow_direction = if (g.target != null)
             g.aimProjectile(shelf, 0)
+        else if (g.riding())
+            g.aimFacing()
         else
-            projectiles.loft(shelf, g.aimFacing(), shot.reach * g.traveler.stats.factor(.bow_reach), .{ .arrow = Arrow.initialCharge(g.current.weapon) }, g.foes, area);
+            projectiles.loft(shelf, g.aimFacing(), shot.reach * g.bowReach(), .{ .arrow = g.arrowCharge() }, g.foes, area);
     }
 
     pub fn nearestPart(g: *const Game, foe: *const Foe) V {
@@ -971,16 +1088,24 @@ pub const Game = struct {
     }
 
     pub fn flashing(g: *const Game) bool {
-        return g.feel.flash > @max(0, g.feel.flash_duration - hero_flash_visible);
+        return g.feel.cloud_flash > 0 or g.feel.flash > @max(0, g.feel.flash_duration - hero_flash_visible);
     }
 
     pub fn poisoned(g: *const Game) bool {
         return g.traveler.ailments.poison.active();
     }
 
+    pub fn putGas(g: *Game, slot: usize, cloud: GasCloud) void {
+        g.gas[slot] = cloud;
+        if (cloud.kind == .smoke) g.smoke_end = @max(g.smoke_end, slot + 1);
+    }
+
     pub fn resetEncounter(g: *Game) void {
         g.clearFoes();
+        g.firebombs.len = 0;
+        g.pitch.len = 0;
         g.gas = @splat(.{});
+        g.smoke_end = 0;
         g.hazards = .{};
     }
 
@@ -991,6 +1116,7 @@ pub const Game = struct {
         g.fireballs.len = 0;
         g.quarrels.len = 0;
         g.fissures.len = 0;
+        g.fissure_rings.len = 0;
         g.fungi = .{};
         g.pods = .{};
         g.pending_foes.clear();
@@ -1095,6 +1221,7 @@ pub const Game = struct {
     };
 
     pub fn advanceScriptedTick(g: *Game, input: Input, area: *arena.Arena, map: ?*const world_file.World, held: bool) void {
+        if (@import("game_minecart.zig").advance(g, input, area, held)) return;
         g.recordAttackRoot();
         var step = Step{ .before = g.pos, .heading = g.face };
         defer {
@@ -1199,7 +1326,7 @@ pub const Game = struct {
         const gait_before = g.motion.gait;
         const roll_arch = if (g.current.action == .roll) calc.arch(g.actionProgress()) else 0;
         g.motion.step(v(g.pos.x - step.before.x, 0, g.pos.z - step.before.z), g.face, step.heading, .{ .walking = step.walking, .guarding = g.guard, .pivot = g.current.action.shot() != null or g.current.action == .cast or g.guard }, roll_arch, g.time, tick);
-        if (g.climb == null and g.pull() == null and g.state == .playing and g.resting == null) {
+        if (g.fall == 0 and g.climb == null and g.pull() == null and g.state == .playing and g.resting == null) {
             if (g.motion.footfall(gait_before) != null) area.bridgeFootfall(g.pos);
             game_surroundings.heroWade(g, step.before, gait_before, area);
         }
@@ -1215,9 +1342,9 @@ pub const Game = struct {
         g.motion.trackElevation(g.lockElevation(), tick);
     }
 
-    fn fadeReactions(g: *Game, held: bool) void {
+    pub fn fadeReactions(g: *Game, held: bool) void {
         g.feel.fade();
-        const drawing = g.current.action == .charged_shot and g.current.charge != null and g.target == null and g.traveler.arrows > 0;
+        const drawing = (g.current.action == .charged_shot and g.current.charge != null or g.riding()) and g.target == null and g.hasArrow();
         g.course_shown = calc.approach(g.course_shown, if (drawing) 1 else 0, tick / course_fade, tick / course_rise);
         g.traveler.poise.advance();
         countDown(&g.traveler.last_stand_grace);

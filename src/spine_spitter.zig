@@ -43,6 +43,7 @@ pub fn leaveTrail(f: *Foe, moved: ?f32, time: f32, area: *arena.Arena, effects: 
 pub const marks = paper.Marks{ .bar = 2.48 * scale, .lock = 1.03 * scale };
 pub const crumble_hold: f32 = 1.48;
 pub const settle_time: f32 = crumble_hold - 0.12;
+pub const breath_rate = 2.5;
 
 pub const Pose = struct {
     pos: V,
@@ -86,9 +87,9 @@ pub const Pose = struct {
     }
 
     fn liveMotion(p: Pose) Motion {
-        var m = Motion{ .retract = @max(p.retract, 0.42 * p.flinch.follow), .kick = 0.92 * p.flinch.kick - 0.21 * p.flinch.rebound };
+        var m = Motion{ .rock = p.fidget, .retract = @max(p.retract, 0.42 * p.flinch.follow), .kick = 0.92 * p.flinch.kick - 0.21 * p.flinch.rebound };
         switch (p.shot) {
-            .idle => m.rock = p.fidget,
+            .idle => {},
             .windup => |t| {
                 m.brace = calc.ease(t, 0, 0.26);
                 m.thrust = calc.ease(t, 0.84, 1);
@@ -98,7 +99,7 @@ pub const Pose = struct {
                 m.brace = 1 - calc.ease(t, 0.35, 0.84);
                 m.thrust = 1 - calc.ease(t, 0, 0.13);
                 m.kick += calc.window(t, 0, 0.12, 0.12, 0.41) - 0.32 * calc.window(t, 0.32, 0.49, 0.49, 0.74);
-                m.rock = calc.window(t, 0.06, 0.26, 0.27, 0.51) - 0.48 * calc.window(t, 0.41, 0.58, 0.61, 0.86);
+                m.rock += calc.window(t, 0.06, 0.26, 0.27, 0.51) - 0.48 * calc.window(t, 0.41, 0.58, 0.61, 0.86);
                 m.flick = calc.window(t, 0.12, 0.33, 0.35, 0.62) - 0.55 * calc.window(t, 0.49, 0.69, 0.71, 1);
             },
         }
@@ -110,7 +111,7 @@ pub const Pose = struct {
         m.belly = gait * @sin(p.stride - 1.55);
         m.heel = gait * @sin(p.stride - 3.10);
         m.tail = gait * @sin(p.stride - 4.35);
-        m.breath = (1 - m.brace) * (1 - p.pace) * @sin(2.5 * p.clock + 0.7 * p.pos.x);
+        m.breath = (1 - m.brace) * (1 - p.pace) * (1 - p.sleep) * @sin(breath_rate * p.clock);
         return m;
     }
 

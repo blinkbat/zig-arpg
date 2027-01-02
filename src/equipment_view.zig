@@ -13,6 +13,7 @@ const hud = @import("hud.zig");
 const art = @import("hud_art.zig");
 const item_facts = @import("item_facts.zig");
 const calc = @import("calc.zig");
+const sounds = @import("sound_bank.zig");
 const R = rl.Rectangle;
 const V = rl.Vector2;
 const State = @This();
@@ -40,8 +41,12 @@ const heading_space = 25;
 const move_note = 291;
 const utility_top = 322;
 const utility_pitch = 23;
+const lock_top = blk: {
+    var rows = 0;
+    for (std.enums.values(rules.Item)) |item| rows = @max(rows, item_facts.utility(item).len);
+    break :blk utility_top + rows * utility_pitch;
+};
 const grid_width = (hands.len - 1) * column_pitch + tile_width;
-const Items = std.BoundedArray(rules.Item, weapon_count);
 const weapon_count = std.enums.values(rules.Item).len - 1;
 
 const Place = union(enum) {
@@ -94,8 +99,8 @@ fn choices(place: Place, g: *const game.Game) Choices {
     var list = Choices{};
     if (!place.enabled(&g.traveler.rings)) return list;
     switch (place) {
-        .hand => |i| for (inventory(g.traveler.gear_access).constSlice()) |item| {
-            if (item.fits(hands[i][0])) list.appendAssumeCapacity(.{ .weapon = item });
+        .hand => |i| for (std.enums.values(rules.Item)) |item| {
+            if (item != .empty and g.traveler.gear_access.allows(item) and item.fits(hands[i][0])) list.appendAssumeCapacity(.{ .weapon = item });
         },
         .armor => |slot| {
             for (std.enums.values(armor.Piece)) |piece| {
@@ -129,17 +134,8 @@ pick: ?usize = null,
 last_pick: struct { slot: usize = 0, index: usize = 0 } = .{},
 motion: grid.Motion = .{},
 
-fn inventory(access: rules.GearAccess) Items {
-    var list = Items{};
-    for (std.enums.values(rules.Item)) |item| if (item != .empty and access.allows(item)) {
-        list.appendAssumeCapacity(item);
-    };
-    return list;
-}
-
-pub fn itemIndex(access: rules.GearAccess, item: rules.Item) ?usize {
-    const items = inventory(access);
-    return std.mem.indexOfScalar(rules.Item, items.constSlice(), item);
+pub fn itemIndex(s: State, g: *const game.Game, item: rules.Item) ?usize {
+    return indexOf(&choices(Place.at(s.slot), g), .{ .weapon = item });
 }
 
 const hand_numbers = blk: {
@@ -220,7 +216,10 @@ fn wear(s: State, g: *game.Game, chosen: ?Held) void {
             l.equip(hand, id, g.traveler.gear_access, if (chosen) |held| held.weapon else .empty);
             g.editLoadout(l);
         },
-        .armor => |slot| g.traveler.outfit.wear(slot, if (chosen) |held| held.armor else null),
+        .armor => |slot| {
+            g.traveler.outfit.wear(slot, if (chosen) |held| held.armor else null);
+            if (g.traveler.outfit.poisonProof()) g.traveler.ailments.poison = .{};
+        },
         .belt => |i| g.traveler.belt.put(i, if (chosen) |held| held.belt else null),
         .ring => |i| {
             var rings = g.traveler.rings;
@@ -249,8 +248,12 @@ pub fn update(s: *State, g: *game.Game, input: controls.MenuInput, mouse: V, ori
             chosen = chosen or input.mouse_pressed;
         }
     }
-    if (index != before) s.motion.flash();
+    if (index != before) {
+        s.motion.flash();
+        if (!chosen) sounds.emit(.menu_move);
+    }
     if (g.loadoutLocked()) {
+        if (chosen) sounds.emit(.menu_denied);
         if (s.pick != null) s.cancel() else s.slot = index;
         return;
     }
@@ -258,7 +261,9 @@ pub fn update(s: *State, g: *game.Game, input: controls.MenuInput, mouse: V, ori
         s.pick = index;
         if (!chosen) return;
         const held = offered.constSlice()[index];
-        s.wear(g, if (std.meta.eql(held, heldAt(place, g))) null else held);
+        const worn = std.meta.eql(held, heldAt(place, g));
+        s.wear(g, if (worn) null else held);
+        sounds.emit(if (worn) .remove_item else .equip_item);
         s.cancel();
         return;
     }
@@ -266,11 +271,13 @@ pub fn update(s: *State, g: *game.Game, input: controls.MenuInput, mouse: V, ori
     const target = Place.at(index);
     if (chosen) {
         const available = choices(target, g);
-        if (available.len == 0) return;
+        if (available.len == 0) return sounds.emit(.menu_denied);
+        sounds.emit(.menu_confirm);
         s.pick = indexOf(&available, heldAt(target, g)) orelse 0;
         s.motion.turn();
     } else if (input.remove and !heldAt(target, g).vacant()) {
         s.wear(g, null);
+        sounds.emit(.remove_item);
         s.motion.flash();
     }
 }
@@ -308,7 +315,7 @@ fn damage(s: State, g: *const game.Game, l: rules.Loadout, heavy: bool) ?f64 {
         weight.damage
     else
         combat.spellTuning(g.traveler.memorized orelse return null).damage.of(item);
-    return g.traveler.stats.previewDamage(item, base, selected);
+    return g.traveler.previewDamage(item, base, selected);
 }
 
 fn totalArmor(place: Place, g: *const game.Game, held: Held) [2]u16 {
@@ -325,6 +332,9 @@ fn inspectArmor(place: Place, g: *const game.Game, held: Held, x: f32, y: f32, a
     if (held.armor) |piece| {
         grid.detail(x, line, "Armor", total_text.print(&buf, .{piece.rating()}), hud.ivory, alpha);
         line += grid.detail_pitch;
+    }
+    if (held.armor == .sporetenders_hood) {
+        inline for (item_facts.hood_facts, 0..) |note, i| hud.label(art.data, note, x, line + grid.detail_pitch * (i + 1), 19, 0, art.faded(hud.gild, alpha));
     }
     const before, const after = totalArmor(place, g, held);
     grid.detail(x, line, "Total armor", if (before != after) change_text.print(&buf, .{ before, after }) else total_text.print(&buf, .{after}), grid.change(before, after), alpha);
@@ -365,7 +375,7 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, held: Held, x: f32, y: 
     const gold = art.faded(hud.gild, alpha);
     const dim = art.faded(hud.dim, alpha);
     hud.label(font, slot_names[s.slot], x, y, 23, 0, gold);
-    if (g.loadoutLocked()) hud.label(art.data, "Equipment locked in combat", x, y + 356, 19, 0, gold);
+    if (g.loadoutLocked()) hud.label(art.data, "Equipment locked in combat", x, y + lock_top, 19, 0, gold);
     if (s.pick != null) hud.right(art.data, if (std.meta.eql(held, heldAt(place, g))) "Equipped" else "Preview", x + grid.details_width, y, 19, 0, dim);
     hud.label(font, held.name(), x, y + 38, hud.fitSize(font, held.name(), 36, grid.details_width), 0, art.faded(hud.ivory, alpha));
     if (choices(place, g).len == 0) {
@@ -418,11 +428,11 @@ fn inspectWeapon(s: State, g: *const game.Game, item: rules.Item, x: f32, y: f32
         if (item.attack()) |attack| {
             grid.detail(x, y + 122, "Scaling", attack.scaling.name(), hud.ivory, alpha);
             var line = y + 157;
-            const arrows_text = text_format.Format("{d}", .{u8});
+            const arrows_text = text_format.Format("{d} normal, {d} ice", .{ u8, u8 });
             var arrows: arrows_text.Buffer = undefined;
             const extra: ?struct { [:0]const u8, [:0]const u8 } = switch (attack.kind) {
                 .spell => .{ "Spell", if (g.traveler.memorized) |spell| spell.name() else "None" },
-                .bow => .{ "Arrows", arrows_text.print(&arrows, .{g.traveler.arrows}) },
+                .bow => .{ "Arrows", arrows_text.print(&arrows, .{ g.traveler.arrows, g.traveler.ice_arrows }) },
                 .melee, .hook => null,
             };
             if (extra) |row| {
@@ -453,7 +463,7 @@ fn inspectWeapon(s: State, g: *const game.Game, item: rules.Item, x: f32, y: f32
             if (wielding.canGuard())
                 grid.detail(x, y + 122, "Actions", "Guard / Parry", hud.ivory, alpha)
             else
-                hud.label(art.data, "Left sword takes priority", x, y + 122, 20, 0, gold);
+                hud.label(art.data, "Left blade takes priority", x, y + 122, 20, 0, gold);
         }
         for (item_facts.utility(item), 0..) |note, i| {
             hud.label(art.data, note, x, y + utility_top + utility_pitch * calc.number(i), hud.fitSize(art.data, note, 19, grid.details_width), 0, gold);
@@ -540,7 +550,7 @@ test "the belt picker moves a stack between slots and never offers unowned items
     var g = game.Game{};
     var s = State{ .slot = first_belt + 2 };
     try std.testing.expectEqual(1, choices(.at(s.slot), &g).len);
-    @import("game_hero.zig").acquire(&g.traveler, .one(.empty_flask));
+    try std.testing.expect(@import("game_hero.zig").acquire(&g.traveler, .one(.empty_flask)));
     try std.testing.expectEqual(2, choices(.at(s.slot), &g).len);
     _ = g.traveler.pouch.add(.murkberry, 2);
     _ = g.traveler.pouch.add(.cracked_fragment, 3);
@@ -606,11 +616,36 @@ test "equipment previews use the same damage as each attack" {
         l.put(.right, 0, .bow);
         const shot = if (heavy) combat.charged_shot else combat.quick_shot;
         try std.testing.expectEqual(g.traveler.stats.weaponDamage(.bow, shot.weight.damage), s.damage(&g, l, heavy).?);
+        l.put(.right, 0, .flame_bow);
+        const plain = g.traveler.stats.weaponDamage(.flame_bow, shot.weight.damage);
+        try std.testing.expectEqual(plain + combat.flame_damage, s.damage(&g, l, heavy).?);
+        g.traveler.ammo = .ice;
+        try std.testing.expectEqual(plain, s.damage(&g, l, heavy).?);
+        g.traveler.ammo = .normal;
         l.put(.right, 0, .staff);
         for (std.enums.values(rules.Spell)) |spell| {
             g.traveler.memorized = spell;
             const base = combat.spellTuning(spell).damage.of(.staff);
             try std.testing.expectEqual(g.traveler.stats.weaponDamage(.staff, base), s.damage(&g, l, heavy).?);
+        }
+    }
+}
+
+test "wax adds to light and heavy melee previews even when both hands are occupied" {
+    var g = game.Game{};
+    const s = State{ .slot = 0 };
+    for ([_]rules.Item{ .mace, .poleaxe, .bow }) |item| {
+        var l = rules.Loadout{};
+        l.put(.right, 0, item);
+        for ([_]rules.Item{ .empty, .moth_lantern }) |offhand| {
+            l.put(.left, 0, offhand);
+            for ([_]bool{ false, true }) |heavy| {
+                g.traveler.buffs.wax = 0;
+                const plain = s.damage(&g, l, heavy).?;
+                g.traveler.buffs.wax = 1;
+                const extra: f64 = if (item == .bow) 0 else @import("consumables.zig").wax_damage;
+                try std.testing.expectEqual(plain + extra, s.damage(&g, l, heavy).?);
+            }
         }
     }
 }
@@ -660,14 +695,25 @@ test "choosing a slot edits that weapon without switching hands" {
     const origin = V.init(0, 0);
     const target = cell(origin, 1);
     s.update(&g, .{ .mouse_pressed = true }, .init(target.x + 5, target.y + 5), origin);
-    try std.testing.expectEqual(itemIndex(.all, .bow), s.pick);
-    s.pick = itemIndex(.all, .mace);
+    try std.testing.expectEqual(s.itemIndex(&g, .bow), s.pick);
+    s.pick = s.itemIndex(&g, .mace);
     s.update(&g, .{ .confirm = true }, origin, origin);
     const l = g.configuredLoadout();
     try std.testing.expectEqual(rules.Item.mace, l.right[1]);
     try std.testing.expectEqual(rules.Item.sword, l.wielded(.right).?);
     try std.testing.expectEqual(rules.Item.buckler, l.wielded(.left).?);
-    try std.testing.expectEqual(@as(?usize, 0), itemIndex(rules.GearAccess.unarmed.unlock(.wand), .wand));
+    g.traveler.gear_access = rules.GearAccess.unarmed.unlock(.wand);
+    try std.testing.expectEqual(@as(?usize, 0), s.itemIndex(&g, .wand));
+}
+
+test "equipment capture indices follow the weapons offered for each hand" {
+    const g = game.Game{};
+    for (hands, 0..) |entry, i| {
+        const s = State{ .slot = i };
+        const items = choices(.{ .hand = i }, &g);
+        try std.testing.expectEqual(entry[0] == .left, s.itemIndex(&g, .moth_lantern) != null);
+        try std.testing.expectEqual(rules.Item.needlepoint, items.constSlice()[s.itemIndex(&g, .needlepoint).?].weapon);
+    }
 }
 
 test "every slot is reachable with directions and has an independent click target" {
@@ -918,6 +964,11 @@ const Emblem = struct {
         const metal = art.faded(if (focused) hud.ivory else hud.gild, alpha);
         const trim = art.faded(if (focused) hud.gild else hud.bronze, alpha);
         switch (piece) {
+            .sporetenders_hood => {
+                sew(x, y, &.{ .{ -20, 11 }, .{ -15, -10 }, .{ 0, -21 }, .{ 16, -8 }, .{ 20, 12 }, .{ 0, 19 }, .{ -20, 11 } }, 3, metal);
+                sew(x, y, &.{ .{ -13, 8 }, .{ -8, -5 }, .{ 0, -9 }, .{ 8, -5 }, .{ 13, 8 }, .{ 0, 15 }, .{ -13, 8 } }, 3, trim);
+                for ([_]f32{ -1, 1 }) |side| rl.drawPoly(.init(x + side * 11, y - 9), 6, 3, 0, trim);
+            },
             .patched_cap => {
                 sew(x, y, &.{ .{ -18, 9 }, .{ -17, -3 }, .{ -11, -12 }, .{ -1, -17 }, .{ 10, -13 }, .{ 17, -3 }, .{ 18, 9 } }, 3, metal);
                 sew(x, y, &.{ .{ -23, 13 }, .{ -18, 9 }, .{ 18, 9 }, .{ 24, 14 }, .{ -23, 13 } }, 3, metal);
@@ -949,6 +1000,11 @@ const Emblem = struct {
         const core = V.init(x, y);
         switch (item) {
             .empty => unreachable,
+            .needlepoint => {
+                e.stroke(&.{ .{ -9, 3 }, .{ 0, -8 }, .{ 18, -18 }, .{ 8, 0 }, .{ -3, 9 }, .{ -9, 3 } }, 3, metal);
+                e.stroke(&.{ .{ -15, -3 }, .{ 3, 15 } }, 4, trim);
+                e.stroke(&.{ .{ -18, 18 }, .{ -6, 6 } }, 5, trim);
+            },
             .mirror_shield => {
                 rl.drawRing(core, 18, 22, 0, 360, 12, metal);
                 rl.drawPoly(core, 12, 16, 0, stone);
@@ -1050,4 +1106,30 @@ fn emptyMark(index: usize, x: f32, y: f32, color: rl.Color) void {
             rl.drawPoly(.init(x, y - 12), 4, 6, 0, color);
         },
     }
+}
+
+test "choosing, wearing and removing gear each sound once and locked slots refuse" {
+    var g = game.Game{};
+    defer g.deinit();
+    g.restoreCharacter(.everything);
+    const Ear = struct {
+        const away = V.init(-1, -1);
+        fn on(s: *State, world: *game.Game, input: controls.MenuInput) ?sounds.Cue {
+            _ = sounds.takeLatest();
+            s.update(world, input, away, away);
+            return sounds.takeLatest();
+        }
+    };
+    var s = State{};
+    const weapon = heldAt(Place.at(0), &g);
+    try std.testing.expectEqual(.menu_confirm, Ear.on(&s, &g, .{ .confirm = true }));
+    s.pick = for (choices(Place.at(0), &g).constSlice(), 0..) |choice, i| {
+        if (!std.meta.eql(choice, weapon)) break i;
+    } else unreachable;
+    try std.testing.expectEqual(.equip_item, Ear.on(&s, &g, .{ .confirm = true }));
+    try std.testing.expectEqual(.remove_item, Ear.on(&s, &g, .{ .remove = true }));
+    try std.testing.expectEqual(.menu_move, Ear.on(&s, &g, .{ .down = true }));
+    g.holdFoes(0);
+    g.foes[0] = .spawn(.pib, g.pos);
+    try std.testing.expectEqual(.menu_denied, Ear.on(&s, &g, .{ .confirm = true }));
 }

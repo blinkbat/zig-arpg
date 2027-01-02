@@ -110,6 +110,31 @@ test "location polygons and weather survive saving, translation and scaling" {
     try std.testing.expectError(error.UnknownOption, parsePlacementText("location 0 0 w=2 d=2 weather=snow", version));
 }
 
+test "weather strength and cycles survive saving on maps and locations and stay out of untouched ones" {
+    const tuned = "weather=fog nightWeather=custom weatherStrength=heavy nightStrength=light weatherCycle=length:150,fair:30,heavy_fog:60";
+    var map = try parse("version: 9\nclimate: light_fog\noptions: " ++ tuned ++ "\nat: location 0 0 w=8 d=8 " ++ tuned ++ "\nat: location 4 0 w=2 d=2 weather=fog\n");
+    defer map.deinit();
+    const local = map.placements.items[0];
+    inline for (.{ local, map.options }) |source| {
+        try std.testing.expect(source.weather_strength == .heavy and source.night_strength == .light);
+        try std.testing.expect(source.night_weather == .custom and source.weather_cycle.shares.heavy_fog == 60 and source.weather_cycle.length == 150);
+    }
+    const data = try map_format.encode(&map);
+    defer gpa.free(data);
+    try std.testing.expectEqual(2, std.mem.count(u8, data, "weatherStrength=heavy"));
+    try std.testing.expectEqual(2, std.mem.count(u8, data, "weatherCycle=length:150,fair:30,heavy_fog:60"));
+    var back = try parse(data);
+    defer back.deinit();
+    try std.testing.expectEqual(map.options, back.options);
+    try std.testing.expectEqual(map.climate, back.climate);
+    for (map.placements.items, back.placements.items) |a, b| try std.testing.expect(a.same(b));
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 9\nat: location 0 0 w=8 d=8 weatherCycle=fog:200\n"));
+    var tree = Placement{ .kind = .tree, .x = 0, .z = 0 };
+    try std.testing.expect(accepted(tree));
+    tree.weather_strength = .heavy;
+    try std.testing.expect(!accepted(tree));
+}
+
 test "location lights round trip without changing the script rectangle or old maps" {
     const record = "location 1 2 0 w=8 d=4 locationName=Ring";
     const unlit = try parsePlacementText(record, version);
@@ -435,7 +460,7 @@ test "legacy map and favorite loot records write the new Fragment tags" {
 }
 
 test "both loot placements round trip mixed items and arrow quantities" {
-    var map = try parse("version: 6\nat: cracked_fragment 0 0 item=arrows*12,bow,cracked_fragment*2,empty_flask,murkberry*3\nat: chest 1 0 item=sword,arrows,empty_flask*2\n");
+    var map = try parse("version: 6\nat: cracked_fragment 0 0 item=arrows*12,bow,cracked_fragment*2,empty_flask,murkberry*3,brineberry*2,firebomb*4,poison_vial*5,rancid_meat*6,glowcap_morsel*7,smokebomb*8,firefly_wax*9,duskroot*10,crystal_echo*11,chipped_fragment*12,balanced_fragment*13,prismatic_fragment*14\nat: chest 1 0 item=sword,arrows,empty_flask*2\n");
     defer map.deinit();
     const ground = map.placements.items[0].loot;
     try std.testing.expectEqual(@as(u8, 12), ground.count(.arrows));
@@ -443,6 +468,10 @@ test "both loot placements round trip mixed items and arrow quantities" {
     try std.testing.expectEqual(@as(u8, 2), ground.count(.cracked_fragment));
     try std.testing.expectEqual(@as(u8, 1), ground.count(.empty_flask));
     try std.testing.expectEqual(@as(u8, 3), ground.count(.murkberry));
+    try std.testing.expectEqual(@as(u8, 2), ground.count(.brineberry));
+    try std.testing.expectEqual(@as(u8, 4), ground.count(.firebomb));
+    try std.testing.expectEqual(@as(u8, 5), ground.count(.poison_vial));
+    for ([_]map_items.Item{ .rancid_meat, .glowcap_morsel, .smokebomb, .firefly_wax, .duskroot, .crystal_echo, .chipped_fragment, .balanced_fragment, .prismatic_fragment }, 6..) |item, count| try std.testing.expectEqual(count, ground.count(item));
     try std.testing.expectEqual(@as(u8, 2), map.placements.items[1].loot.count(.empty_flask));
     try std.testing.expectEqual(@as(u16, 4), map.placements.items[1].loot.total());
     const written = try map_format.encode(&map);

@@ -1,5 +1,4 @@
 const std = @import("std");
-const list = @import("list.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
@@ -88,9 +87,14 @@ pub const View = struct {
         };
     }
 
-    fn targetDistance(g: View, target: Target, range: f32, area: *arena.Arena) ?f32 {
+    fn candidateDistance(g: View, slot: usize, target: Target, range: f32, area: *arena.Arena) ?f32 {
         const distance = distXZ(g.pos, g.position(target));
-        if (distance > range or !g.stands(target, area) or !g.shows(target, area)) return null;
+        if (distance > range) return null;
+        const standing = switch (target) {
+            .foe => |i| eligible(&g.foes[i]),
+            .keg => area.kegs()[slot - g.foes.len].stands(),
+        };
+        if (!standing or !g.shows(target, area)) return null;
         return distance;
     }
 
@@ -107,7 +111,7 @@ pub const View = struct {
         var distance: f32 = acquire_range;
         for (first..end) |slot| {
             const target = g.candidate(slot, area);
-            distance = g.targetDistance(target, distance, area) orelse continue;
+            distance = g.candidateDistance(slot, target, distance, area) orelse continue;
             closest = target;
         }
         return closest;
@@ -121,29 +125,26 @@ pub const View = struct {
         return g.nearestFoe(area) orelse g.nearestAmong(g.foes.len, g.candidateCount(area), area);
     }
 
-    const Row = struct {
-        view: View,
-        area: *const arena.Arena,
-
-        fn leftOf(row: Row, a: usize, b: usize) bool {
-            const x = row.view.position(row.view.candidate(a, row.area)).x;
-            const y = row.view.position(row.view.candidate(b, row.area)).x;
-            return if (x == y) a < b else x < y;
-        }
-    };
-
     pub fn switchTarget(g: View, current: Target, forward: bool, area: *arena.Arena) Target {
-        var order = list.List(usize){};
-        defer order.deinit();
-        var held: ?usize = null;
+        if (current == .foe and current.foe >= g.foes.len) return current;
+        const origin = g.position(current).x;
+        var held = false;
+        var next: ?Target = null;
+        var wrap: ?Target = null;
         for (0..g.candidateCount(area)) |slot| {
             const target = g.candidate(slot, area);
-            if (std.meta.eql(target, current)) held = slot else if (g.targetDistance(target, acquire_range, area) == null) continue;
-            order.add(slot);
+            if (std.meta.eql(target, current)) {
+                held = true;
+                continue;
+            }
+            if (g.candidateDistance(slot, target, acquire_range, area) == null) continue;
+            const x = g.position(target).x;
+            const right = if (x == origin) held else x > origin;
+            const best = if (right == forward) &next else &wrap;
+            if (best.* == null or (x < g.position(best.*.?).x) == forward) best.* = target;
         }
-        const slots = order.slice();
-        std.mem.sort(usize, slots, Row{ .view = g, .area = area }, Row.leftOf);
-        return g.candidate(calc.stepIn(usize, slots, held orelse return current, forward), area);
+        if (!held) return current;
+        return next orelse wrap orelse current;
     }
 
     pub fn flickTarget(g: View, current: Target, direction: V, area: *arena.Arena) Target {
@@ -152,7 +153,7 @@ pub const View = struct {
         var best = std.math.inf(f32);
         for (0..g.candidateCount(area)) |slot| {
             const target = g.candidate(slot, area);
-            if (std.meta.eql(target, current) or g.targetDistance(target, acquire_range, area) == null) continue;
+            if (std.meta.eql(target, current) or g.candidateDistance(slot, target, acquire_range, area) == null) continue;
             const at = g.position(target);
             const alignment = dot(direction, calc.dirXZ(origin, at));
             if (alignment < 0.5) continue;
@@ -196,6 +197,21 @@ pub fn lockElevation(pos: V, foe: *const Foe, tail: bool) f32 {
     const mark = foe.aimPoint(tail);
     const height = mark.y - (pos.y + hero_motion.eye_y);
     return std.math.atan2(@max(0, height), @max(arena.touch_eps, distXZ(pos, mark)));
+}
+
+test "cycling wraps in both directions and breaks horizontal ties in slot order" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var foes: [4]Foe = undefined;
+    for (&foes, [_]f32{ 0, 2, -2, 0 }) |*foe, x| foe.* = .spawn(.pib, V.init(x, 0, 3));
+    const vision = @import("vision.zig").Vision{ .everything = true };
+    const view = View{ .pos = V.init(0, 0, 0), .foes = &foes, .vision = &vision, .sight_loss = 0 };
+    const order = [_]usize{ 2, 0, 3, 1 };
+    for (order, 0..) |slot, i| {
+        const next = order[(i + 1) % order.len];
+        try std.testing.expectEqual(next, view.switchTarget(.{ .foe = slot }, true, area).foe);
+        try std.testing.expectEqual(slot, view.switchTarget(.{ .foe = next }, false, area).foe);
+    }
 }
 
 test "a flick without a candidate preserves a hidden lock until its deadline" {

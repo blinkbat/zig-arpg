@@ -96,7 +96,9 @@ pub fn capture(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
             .bandit_crossbowman => bandit.BowMove,
         };
         const moves = std.enums.values(Move);
-        var sheet = capture_image.Sheet.init(5 * moves.len, 5, 480, 480);
+        const Marks = [4]f32;
+        const columns = @typeInfo(Marks).array.len + 1;
+        var sheet = capture_image.Sheet.init(columns * moves.len, columns, 480, 480);
         defer sheet.deinit();
         for (moves, 0..) |move, row| {
             shot_scene.restage(&g, gather(area, &spawns));
@@ -112,14 +114,34 @@ pub fn capture(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
             f.windUpMove(Move, move);
             const commit = bandit.commitOf(f);
             const aim = shot_scene.lookFrom(v(0, 17.05, 14.4), v(0, 0.6, 0), 6 * bandit.physique(breed).scale);
-            for ([_]f32{ 0.5 * commit, 0.97 * commit, 0.5 + 0.5 * commit, 1 }, 0..) |mark, i| {
+            const marks = Marks{ 0.5 * commit, 0.97 * commit, 0.5 + 0.5 * commit, 1 };
+            for (marks, 0..) |mark, i| {
                 try shot_scene.waitForWindup(&g, area, f, mark);
-                try shot_scene.sceneTile(&sheet, 5 * row + i, renderer, &g, aim, vision.noon, g.time, looks, area);
+                try shot_scene.sceneTile(&sheet, columns * row + i, renderer, &g, aim, vision.noon, g.time, looks, area);
             }
             run(&g, 0.3, area);
-            try shot_scene.sceneTile(&sheet, 5 * row + 4, renderer, &g, aim, vision.noon, g.time, looks, area);
+            try shot_scene.sceneTile(&sheet, columns * row + marks.len, renderer, &g, aim, vision.noon, g.time, looks, area);
         }
         try sheet.save(comptime subject(breed) ++ "-moves.png");
+    }
+
+    for ([_]bandit.LordMove{ .fissure, .earthpiercer }, [_]f32{ 0.5, 1.08 }, [_][2][]const u8{
+        .{ "nikol-fissure.png", "nikol-fissure-night.png" },
+        .{ "nikol-earthpiercer.png", "nikol-earthpiercer-night.png" },
+    }) |move, settle, names| {
+        shot_scene.restage(&g, gather(area, &spawns));
+        for (g.foes[0..lineup.len]) |*f| if (f.kind != .bandit_lord) {
+            f.hp = 0;
+        };
+        const f = &g.foes[std.enums.EnumIndexer(bandit.Breed).indexOf(.bandit_lord)];
+        f.pos = v(-2, 0, -2);
+        f.face = v(0.6, 0, 0.8);
+        f.initMotion(area);
+        g.pos = v(-1.4, 0, 2.6);
+        f.windUpMove(bandit.LordMove, move);
+        try shot_scene.waitForWindup(&g, area, f, 1);
+        run(&g, settle, area);
+        for ([_]f32{ vision.noon, vision.midnight }, names) |phase, name| try shot_scene.saveSceneAt(renderer, &g, cameraFor(&g), phase, g.time, looks, area, name);
     }
 
     shot_scene.restage(&g, gather(area, &spawns));

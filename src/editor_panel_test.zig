@@ -921,6 +921,8 @@ test "dark editor text and button states keep small text contrast" {
         .{ .ink = ui.muted, .fill = forest },
         .{ .ink = ui.muted, .fill = ui.tile },
         .{ .ink = ui.chosen, .fill = forest },
+        .{ .ink = forest, .fill = ui.water_blue },
+        .{ .ink = forest, .fill = ui.lilac },
     }) |pair| try std.testing.expect(colors.ratio(pair.ink, pair.fill) >= 4.5);
     for ([_]rl.Color{ ui.field_edge, ui.chosen, warn }) |edge| {
         for ([_]rl.Color{ forest, ui.surface, ui.tile }) |fill| try std.testing.expect(colors.ratio(edge, fill) >= 3);
@@ -1154,6 +1156,31 @@ test "Reset to Game View restores gameplay framing at the edited spot from eithe
     }
 }
 
+test "the top bar opens each workspace and stays clear of the panels" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    var look = editor_look.Look{};
+    var draft = wardrobe.Looks{};
+    const size = @import("menu.zig").min_window;
+    const view = ui.view(size);
+    for (std.enums.values(editor_panel.Workspace)) |w| {
+        var panel = Panel{};
+        const box = editor_panel.workspaceTab(w);
+        try std.testing.expect(box.x + box.width <= view.w and box.y + box.height < ui.bar_height);
+        try std.testing.expect(ui.bar_height < ui.withLabel(map_title_button).y and ui.bar_height < tabButton(view, .object).y);
+        const at = inside(view, box);
+        try std.testing.expect(panel.overUi(view, at));
+        look.isolated = true;
+        const request = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = at }, size, 0, area);
+        if (w == .map) {
+            try std.testing.expectEqual(editor_panel.Request.none, request);
+            try std.testing.expect(!look.isolated);
+        } else try std.testing.expectEqual(w, request.workspace);
+    }
+}
+
 test "the status bar along the viewport bottom is panel space" {
     const size = @import("menu.zig").min_window;
     const view = ui.view(size);
@@ -1360,6 +1387,65 @@ test "map options edit the day cycle and weather, preserve cave overrides and un
     try std.testing.expectEqual(edited, e.map.options);
     _ = try e.redo();
     try std.testing.expect(e.map.climate == .cave);
+}
+
+test "the weather page tunes strength and cycle shares, previews without edits and closes" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const Click = struct {
+        fn at(panel: *Panel, e: *editor.Editor, look: *editor_look.Look, draft: *wardrobe.Looks, view: hud.View, box: rl.Rectangle, to: f32, on: *arena.Arena) !void {
+            const point = pixels(view, box.x + box.width * to, box.y + box.height / 2);
+            _ = try panel.update(e, look, draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = point }, hud.View.reference, 0, on);
+            _ = try panel.update(e, look, draft, .{ .menu = .{ .mouse_released = true }, .pointer = point }, hud.View.reference, 0, on);
+        }
+    };
+    const view = ui.view(hud.View.reference);
+    for ([_]bool{ false, true }) |local| {
+        var e = editor.Editor.init(null);
+        defer e.deinit();
+        var panel = Panel{ .tab = .object };
+        defer panel.deinit();
+        var look = editor_look.Look{};
+        var draft = wardrobe.Looks{};
+        const id = if (local) try e.place(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 9, .d = 8 } }) else 0;
+        if (local) e.select(id, false) else e.arm(.map_options);
+        const main_rows = gaugesFor(&e).len;
+        const open = editor_panel.weatherButton(view, main_rows);
+        try std.testing.expect(open.y + open.height < view.h);
+        try Click.at(&panel, &e, &look, &draft, view, open, 0.5, area);
+        try std.testing.expect(e.weather_page);
+        const first: usize = if (local) 0 else 1;
+        try std.testing.expectEqual(first + 2, gaugesFor(&e).len);
+        const fog: f32 = @floatFromInt(@intFromEnum(map_placement.LocalWeather.fog));
+        const custom: f32 = @floatFromInt(@intFromEnum(map_placement.LocalWeather.custom));
+        const days: f32 = @floatFromInt(map_placement.LocalWeather.day_count - 1);
+        try Click.at(&panel, &e, &look, &draft, view, gaugeTrack(view, first), fog / days, area);
+        try Click.at(&panel, &e, &look, &draft, view, gaugeTrack(view, first + 1), 0.99, area);
+        try Click.at(&panel, &e, &look, &draft, view, gaugeTrack(view, first + 2), custom / (days + 1), area);
+        const rows = gaugesFor(&e);
+        const storm = (Gauge{ .tuning = .{ .share = .storm } }).index(rows.constSlice()).?;
+        try Click.at(&panel, &e, &look, &draft, view, gaugeTrack(view, storm), 0.5, area);
+        const plan = @import("weather_plan.zig").Choice;
+        const day: plan = if (local) .of(e.map.get(id).?, false) else .of(&e.map.options, false);
+        const night: plan = if (local) .of(e.map.get(id).?, true) else .of(&e.map.options, true);
+        try std.testing.expect(day.weather == .fog and day.strength == .heavy and night.weather == .custom);
+        try std.testing.expectEqual(50, night.cycle.shares.storm);
+        const next = editor_panel.nextSpellButton(view, rows.len);
+        try std.testing.expect(next.y + next.height < view.h);
+        const serial = e.history;
+        try Click.at(&panel, &e, &look, &draft, view, editor_panel.previewModeButton(view, rows.len, .night), 0.5, area);
+        try std.testing.expect(e.weather_preview.mode == .night);
+        e.weather_preview.advance(&e, 0);
+        const seed = e.weather_preview.local.playing(.custom).seed;
+        try Click.at(&panel, &e, &look, &draft, view, next, 0.5, area);
+        try std.testing.expect(seed != e.weather_preview.local.playing(.custom).seed);
+        try std.testing.expect(std.meta.eql(serial, e.history));
+        _ = try e.undo();
+        try std.testing.expectEqual(0, if (local) e.map.get(id).?.weather_cycle.shares.storm else e.map.options.weather_cycle.shares.storm);
+        try Click.at(&panel, &e, &look, &draft, view, editor_panel.weatherBack(view), 0.5, area);
+        try std.testing.expect(!e.weather_page);
+        try std.testing.expectEqual(main_rows, gaugesFor(&e).len);
+    }
 }
 
 test "the skybox tool isolates map settings and groups a color drag for undo" {
@@ -1597,10 +1683,15 @@ test "hover lists the current contents of a pickup or chest without selecting it
     try std.testing.expectEqualStrings("Chest\nCracked Fragment   3\n    Gives 20 Fragments when used\nArrows   12\n    Ammunition for the bow", hover.message.constSlice());
     for (map_items.Loot.items) |item| map.get(chest).?.loot.set(item, 255);
     Panel.placementTip(view, &map, chest, &hover);
-    try std.testing.expectEqual(map_items.Loot.items.len, std.mem.count(u8, hover.message.constSlice(), "   255"));
+    const total = map_items.Loot.items.len;
+    const room = @import("editor_tip.zig").max_rows - 2;
+    const named = if (total > room) room - 1 else total;
+    const more = if (named < total) std.fmt.comptimePrint("\n{d} more", .{total - named}) else "";
+    try std.testing.expectEqual(named, std.mem.count(u8, hover.message.constSlice(), "   255"));
+    try std.testing.expect(std.mem.endsWith(u8, hover.message.constSlice(), more));
     map.get(chest).?.loot.note = try .of("x" ** 64, "Text");
     Panel.placementTip(view, &map, chest, &hover);
-    try std.testing.expect(std.mem.endsWith(u8, hover.message.constSlice(), "\nNote   " ++ "x" ** 64));
+    try std.testing.expect(std.mem.endsWith(u8, hover.message.constSlice(), more ++ "\nNote   " ++ "x" ** 64));
 }
 
 test "every row of the loot dialog shows that item's facts" {

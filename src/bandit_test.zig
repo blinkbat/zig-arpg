@@ -1,7 +1,10 @@
 const std = @import("std");
 const arena = @import("arena.zig");
 const bandit = @import("bandit.zig");
+const bandit_ai = @import("bandit_ai.zig");
 const calc = @import("calc.zig");
+const Ring = @import("fissure.zig").Ring;
+const LordMove = bandit.LordMove;
 const fissure_art = @import("fissure_art.zig");
 const fixture = @import("game_fixture.zig");
 const foe_model = @import("foe.zig");
@@ -74,7 +77,7 @@ const Take = struct {
 };
 
 test "the bandits' poses can be filmed" {
-    var reel = try Reel.open("WANDERER_BANDIT_FRAMES", calc.zero) orelse return;
+    var reel = try Reel.open("REVERIE_BANDIT_FRAMES", calc.zero) orelse return;
     defer reel.deinit();
     const area = try arena.testArena();
     defer area.destroy();
@@ -244,13 +247,56 @@ test "every blade lands on a hero in its path and misses one who leaves after it
     for ([_]Breed{ .bandit_lord, .bandit_cutthroat }) |breed| for (foe_model.tuning(breed.kind()).blows, 0..) |blow, move| {
         errdefer std.debug.print("{s} blow {d}\n", .{ @tagName(breed), move });
         const size = bandit.physique(breed).scale;
-        const distance = if (blow.near > 0) blow.near + 0.2 else if (blow.trigger > 0) 0.8 * blow.trigger else 0.68 * blow.reach;
+        const pierce = breed == .bandit_lord and move == foe_model.blowIndex(LordMove, .earthpiercer);
+        const distance = if (pierce) 0.90 * blow.reach else if (blow.near > 0) blow.near + 0.2 else if (blow.trigger > 0) 0.8 * blow.trigger else 0.68 * blow.reach;
         _ = y.swing(breed, @intCast(move), distance, calc.zero);
         try expect(y.lost() > 0);
         const round = breed == .bandit_lord and blow.zone.arc < 0;
         _ = y.swing(breed, @intCast(move), distance, (if (round) v(0, 0, 1.9) else v(2, 0, 0)).scale(size));
         try expectEqual(0, y.lost());
     };
+}
+
+test "Nikol reaches the hero pressed against him with every sword strike" {
+    var y = try Yard.open();
+    defer y.close();
+    const contact = bandit.physique(.bandit_lord).girth() + arena.actor_radius;
+    for (std.enums.values(LordMove)) |move| {
+        const index = foe_model.blowIndex(LordMove, move);
+        for ([_]f32{ -90, -30, 0, 30, 90, 180 }) |degrees| {
+            const angle = std.math.degreesToRadians(degrees);
+            const dodge = v(@sin(angle), 0, @cos(angle) - 1).scale(contact);
+            _ = y.swing(.bandit_lord, index, contact, dodge);
+            errdefer std.debug.print("{s} at {d} degrees\n", .{ @tagName(move), degrees });
+            try expectEqual(@abs(degrees) <= 30 or (move == .sweep and @abs(degrees) == 90), y.lost() > 0);
+        }
+    }
+}
+
+test "Nikol mixes quick openers up close and can choose either long attack on approach" {
+    var y = try Yard.open();
+    defer y.close();
+    var random = std.Random.DefaultPrng.init(37);
+    const approach = foe_model.lord_blows.get(.stride_cleave).trigger;
+    for ([_]f32{ 1.2, approach }) |distance| {
+        var seen = std.EnumSet(LordMove).initEmpty();
+        for (0..32) |_| {
+            const f = y.meet(.bandit_lord, distance);
+            f.bandit_motion.?.pause = 0;
+            f.recharge = @splat(0);
+            bandit_ai.pursue(f, y.g.pos, y.g.pos, distance, y.area, random.random());
+            try expectEqual(.windup, f.state);
+            seen.insert(f.currentMove(LordMove));
+        }
+        const expected: std.EnumSet(LordMove) = if (distance == approach)
+            .initMany(&.{ .stride_cleave, .fissure })
+        else
+            .initMany(&.{ .cleave, .second_cleave, .sweep });
+        try expect(seen.eql(expected));
+    }
+    for ([_]LordMove{ .second_cleave, .sweep }) |move| {
+        try expect(foe_model.lord_blows.get(move).tell < 0.7 * foe_model.lord_blows.get(.cleave).tell);
+    }
 }
 
 test "a wind-up holds still long enough to read before anything moves fast" {
@@ -279,19 +325,339 @@ test "the fissure runs past the sword along the line it was aimed on" {
     }
 }
 
-test "a stun before the blow lands leaves the ground whole and the fissure recharging" {
+test "Nikol shakes the camera and pad at impact and along both fissures on a miss" {
+    const area = try fixture.arenaWith(&.{});
+    var y = Yard{ .area = area, .g = Game.fresh(area) };
+    defer y.close();
+    y.g.traveler.tips.skipPausing();
+    for ([_]LordMove{ .fissure, .earthpiercer }) |move| {
+        _ = y.swing(.bandit_lord, foe_model.blowIndex(LordMove, move), 7, v(1.5, 0, 0));
+        const impact = y.g.feel.ground_jolt.?;
+        try expectEqual(y.g.time, impact.began);
+        try expect(impact.duration > @import("combat.zig").quake_during);
+        try expect(y.g.feel.motor_low > 0.4 and y.g.feel.motor_high > 0);
+        if (move == .earthpiercer) y.g.pos = y.g.fissure_rings.constSlice()[0].center.add(v(0, 0, 7));
+        var pulses: usize = 0;
+        var began = impact.began;
+        var peak: f32 = 0;
+        for (0..sim.ticksOf(1.9)) |_| {
+            y.step();
+            if (y.g.cameraKick()) |kick| peak = @max(peak, kick.length());
+            const jolt = y.g.feel.ground_jolt orelse continue;
+            if (jolt.began == began) continue;
+            try expect(peak > 0.03);
+            try expect(y.g.feel.shake > 0 and y.g.feel.motor_low > 0 and y.g.feel.motor_high > 0);
+            began = jolt.began;
+            peak = 0;
+            pulses += 1;
+        }
+        try expectEqual(3, pulses);
+        try expect(peak > 0.03);
+        try expect(y.g.cameraKick() == null and y.g.feel.motor_low == 0 and y.g.feel.motor_high == 0);
+        try expectEqual(0, y.lost());
+    }
+}
+
+test "stunning Nikol before impact cancels either fissure and starts its cooldown" {
     var y = try Yard.open();
     defer y.close();
-    const f = y.meet(.bandit_lord, 6);
+    for ([_]LordMove{ .fissure, .earthpiercer }) |move| {
+        const f = y.meet(.bandit_lord, 6);
+        f.recharge = @splat(0);
+        f.hp = f.max_hp / 2;
+        f.windUpMove(LordMove, move);
+        while (f.attackProgress() < bandit.commitOf(f)) y.step();
+        game_foes.dazeFoe(&y.g.traveler.passives, f, 1000);
+        try expect(f.state == .stunned);
+        try expect(!f.ready(LordMove, move));
+        y.finish(1);
+        try expectEqual(0, y.g.fissures.len);
+        try expectEqual(0, y.g.fissure_rings.len);
+        try expect(y.g.feel.ground_jolt == null);
+        try expectEqual(0, y.lost());
+    }
+}
+
+test "Nikol can choose Earthpiercer at any combat distance without extending the straight fissure" {
+    const index = foe_model.blowIndex(LordMove, .earthpiercer);
+    const ready = @import("foe_ai.zig").readyBlowsWithClearSight;
+    for ([_]f32{ 1.5, 5, 12, 17 }) |distance| {
+        const area = try fixture.arenaWith(&.{});
+        var y = Yard{ .area = area, .g = Game.fresh(area) };
+        defer y.close();
+        y.g.traveler.tips.skipPausing();
+        const f = y.meet(.bandit_lord, distance);
+        errdefer std.debug.print("Earthpiercer at {d} units, state {s}\n", .{ distance, @tagName(f.state) });
+        try expect(y.area.clearWalk(f.pos, y.g.pos));
+        f.recharge = @splat(0);
+        const far = distance > foe_model.lord_blows.get(.fissure).trigger;
+        if (far) try expectEqual(0, ready(f, y.g.pos, distance, y.area).len);
+        f.hp = f.max_hp / 2;
+        const choices = ready(f, y.g.pos, distance, y.area);
+        try expect(std.mem.indexOfScalar(u8, choices.constSlice(), index) != null);
+        if (far) try expectEqual(1, choices.len);
+        if (!far) f.recharge = @splat(60);
+        f.recharge[index] = 0;
+        f.bandit_motion.?.pause = 0;
+        y.step();
+        try expect(f.state == .windup and f.using(LordMove, .earthpiercer));
+        while (f.state == .windup) y.step();
+        try expectEqual(Ring.radii.len, y.g.fissure_rings.len);
+        try expectEqual(0, y.g.fissures.len);
+        try expect(std.mem.indexOfScalar(u8, ready(f, y.g.pos, distance, y.area).constSlice(), index) == null);
+    }
+}
+
+test "Earthpiercer joins the available blows at half health and recharges independently" {
+    var y = try Yard.open();
+    defer y.close();
+    const f = y.meet(.bandit_lord, 5);
     f.recharge = @splat(0);
-    f.windUpMove(bandit.LordMove, .fissure);
-    while (f.attackProgress() < bandit.commitOf(f)) y.step();
-    game_foes.dazeFoe(&y.g.traveler.passives, f, 1000);
-    try expect(f.state == .stunned);
-    try expect(!f.ready(bandit.LordMove, .fissure));
-    y.finish(1);
+    const index = foe_model.blowIndex(LordMove, .earthpiercer);
+    const ready = @import("foe_ai.zig").readyBlowsWithClearSight;
+    f.hp = f.max_hp / 2 + 1;
+    try expect(std.mem.indexOfScalar(u8, ready(f, y.g.pos, 5, y.area).constSlice(), index) == null);
+    f.hp -= 1;
+    try expect(std.mem.indexOfScalar(u8, ready(f, y.g.pos, 5, y.area).constSlice(), index) != null);
+    f.windUp(index);
+    while (f.state == .windup) y.step();
+    try expect(!f.ready(LordMove, .earthpiercer));
+    try expect(f.ready(LordMove, .fissure));
     try expectEqual(0, y.g.fissures.len);
-    try expectEqual(0, y.lost());
+    try expectEqual(Ring.radii.len, y.g.fissure_rings.len);
+    const center = y.g.fissure_rings.constSlice()[0].center;
+    const tip = bandit.Pose.of(f, y.g.time).blades().get(0)[1];
+    try expect(tip.y < 0 and calc.distXZ(center, tip) < 0.01);
+    y.g.pos = calc.offsetXZ(center, f.face, Ring.radii[1]);
+    y.finish(1.8);
+    try expect(y.lost() > 0);
+    y.finish(1);
+    try expectEqual(0, y.g.fissure_rings.len);
+}
+
+test "Earthpiercer breaks three fixed rings in order with safe gaps and cover" {
+    for ([_]bool{ false, true }) |covered| {
+        const area = try fixture.arenaWith(if (covered) &.{.{ .kind = .iron_gate, .x = 0, .z = 4 }} else &.{});
+        defer area.destroy();
+        var g = Game.fresh(area);
+        defer g.deinit();
+        for ([_]f32{ 0, 1, 2, 3, 4, 5, 6, 7 }) |distance| {
+            var rings = Ring.Pool{};
+            Ring.launch(&rings, calc.zero, g.luck.random(), area);
+            var hits: usize = 0;
+            var breaks: usize = 0;
+            for (0..sim.ticksOf(2.7)) |tick| {
+                for (rings.slice()) |*ring| {
+                    const before = g.fx.next_particle;
+                    const target = @import("lantern_hazards.zig").Target{ .pos = v(0, 0, distance), .radius = arena.actor_radius, .vulnerable = true, .dodging = false };
+                    const event = ring.advance(target.pos, target, area, &g.fx) orelse continue;
+                    const source = event.tremor.?.at;
+                    try expect(@abs(calc.distXZ(source, ring.center) - Ring.radii[ring.index]) < 0.12);
+                    if (distance == Ring.radii[ring.index]) {
+                        try expectEqual(!covered or distance == 2, calc.distXZ(source, target.pos) < 0.12);
+                    }
+                    try expectEqual(breaks, ring.index);
+                    try expectEqual(sim.ticksOf(Ring.delay + Ring.interval * calc.number(breaks)), tick + 1);
+                    try expect(before != g.fx.next_particle);
+                    breaks += 1;
+                    if (event.hit) |hit| {
+                        try expectEqual(distance, Ring.radii[ring.index]);
+                        try expect(hit.crushing and hit.away.z > 0.99);
+                        hits += 1;
+                    }
+                }
+            }
+            try expectEqual(3, breaks);
+            const exposed = distance == 2 or (!covered and (distance == 4 or distance == 6));
+            try expectEqual(@as(usize, @intFromBool(exposed)), hits);
+        }
+    }
+}
+
+fn finishCut(y: *Yard, f: *foe_model.Foe, random: std.Random) !bool {
+    f.timer = sim.tick;
+    const prey = @import("foe_ai.zig").Prey{ .pos = y.g.pos, .radius = arena.actor_radius, .vulnerable = false };
+    _ = bandit_ai.strike(f, prey, y.g.time, y.area, &y.g.fx, random);
+    f.finishWindupIfDone();
+    try expect(!bandit_ai.followUp(f, y.g.pos));
+    f.timer *= 0.5;
+    const far: f32 = if (f.bandit_motion.?.follow_up == .sweep) 4 else 8;
+    try expect(!bandit_ai.followUp(f, v(0, 0, far)));
+    return bandit_ai.followUp(f, y.g.pos);
+}
+
+test "Nikol varies the length of his cleave chain at half health and stops out of reach" {
+    var y = try Yard.open();
+    defer y.close();
+    var random = std.Random.DefaultPrng.init(31);
+    for ([_]bool{ false, true }) |second_phase| {
+        var seen = [_]bool{false} ** 4;
+        for (0..64) |_| {
+            const f = y.meet(.bandit_lord, 3);
+            if (second_phase) f.hp = f.max_hp / 2;
+            f.windUpMove(LordMove, .cleave);
+            var count: usize = 0;
+            while (f.state == .windup) {
+                try expect(count < seen.len);
+                try expect(f.using(LordMove, if (count % 2 == 0) .cleave else .second_cleave));
+                count += 1;
+                if (!try finishCut(&y, f, random.random())) break;
+            }
+            seen[count - 1] = true;
+        }
+        try expectEqual([_]bool{ true, true, second_phase, second_phase }, seen);
+    }
+}
+
+test "either opening cleave can stop, switch shoulders or end with a close sweep" {
+    var y = try Yard.open();
+    defer y.close();
+    var random = std.Random.DefaultPrng.init(17);
+    for ([_]LordMove{ .cleave, .second_cleave }) |first| {
+        var stopped = false;
+        var swept = false;
+        var switched = false;
+        for (0..32) |_| {
+            const f = y.meet(.bandit_lord, 2);
+            f.recharge = @splat(0);
+            f.windUpMove(LordMove, first);
+            if (!try finishCut(&y, f, random.random())) {
+                stopped = true;
+                continue;
+            }
+            if (f.using(LordMove, .sweep)) {
+                swept = true;
+            } else {
+                try expect(f.using(LordMove, if (first == .cleave) .second_cleave else .cleave));
+                switched = true;
+            }
+            try expect(!try finishCut(&y, f, random.random()));
+        }
+        try expect(stopped and swept and switched);
+    }
+}
+
+test "Nikol carries each low finish into the next lift without losing the grip" {
+    var y = try Yard.open();
+    defer y.close();
+    const chains = [_][]const LordMove{
+        &.{ .stride_cleave, .second_cleave, .cleave, .second_cleave },
+        &.{ .cleave, .sweep },
+        &.{ .second_cleave, .sweep },
+    };
+    for (chains) |chain| {
+        const f = y.meet(.bandit_lord, 4);
+        f.hp = f.max_hp / 2;
+        f.windUpMove(LordMove, chain[0]);
+        for (chain[1..]) |next| try checkLift(&y, f, next);
+    }
+}
+
+fn checkLift(y: *Yard, f: *foe_model.Foe, next: LordMove) !void {
+    while (f.state == .windup) y.step();
+    try expect(f.state == .recover);
+    f.bandit_motion.?.follow_up = next;
+    y.g.pos = calc.offsetXZ(f.pos, f.face, if (next == .sweep) 3 else 4);
+    var last = bandit.Pose.of(f, y.g.time).blades().get(0);
+    while (f.state == .recover or (f.state == .windup and f.attackProgress() < next.commit())) {
+        y.step();
+        const pose = bandit.Pose.of(f, y.g.time);
+        const edge = pose.blades().get(0);
+        errdefer std.debug.print("{s} {s} at {d}, grip {d} tip {d}\n", .{ @tagName(next), @tagName(f.state), f.attackProgress(), edge[0].distance(last[0]), edge[1].distance(last[1]) });
+        try expect(edge[0].distance(last[0]) < 0.12 and edge[1].distance(last[1]) < 0.38);
+        const body = pose.body();
+        for (body.arms, pose.grips()) |arm, grip| try expect(body.tool[0].point(v(0, 0, grip)).distance(arm.end) < 0.03);
+        last = edge;
+    }
+    try expect(f.state == .windup and f.using(LordMove, next));
+}
+
+test "Nikol loads each cut on its own side and raises Fissure straight up" {
+    var y = try Yard.open();
+    defer y.close();
+    for (std.enums.values(LordMove)) |move| {
+        const f = y.meet(.bandit_lord, 9);
+        y.finish(0.3);
+        f.windUpMove(LordMove, move);
+        while (f.attackProgress() < 0.77 * move.commit()) y.step();
+        while (f.attackProgress() < 0.94 * move.commit()) : (y.step()) {
+            const body = bandit.Pose.of(f, y.g.time).body();
+            const sword = body.tool[0];
+            const point = sword.point(v(0, 0, bandit.greatsword_length));
+            errdefer std.debug.print("{s} at {d}, point {any}, hand {any}\n", .{ @tagName(move), f.attackProgress(), point, sword.origin });
+            switch (move) {
+                .cleave => try expect(point.x < -0.50 and point.y > 2.3),
+                .second_cleave => try expect(point.x > 0.50 and point.y > 2.3),
+                .stride_cleave => try expect(point.x < -0.55 and point.z < -0.40),
+                .sweep => try expect(point.x < -0.9 and point.y < body.head.origin.y + 0.15),
+                .fissure => try expect(@abs(point.x) < 0.18 and point.y > 2.8 and sword.z.y > 0.96),
+                .earthpiercer => try expect(sword.z.y < -0.80 and point.x < -0.40 and point.y > 0.15),
+            }
+        }
+    }
+}
+
+test "Nikol sword and Earthpiercer CPU study" {
+    const Study = @import("mesh_study.zig").SizedStudy("nikol", 420, 400);
+    var reel = try Study.open("REVERIE_NIKOL_FRAMES", calc.zero) orelse return;
+    defer reel.deinit();
+    const area = try fixture.arenaWith(&.{});
+    var y = Yard{ .area = area, .g = Game.fresh(area) };
+    defer y.close();
+    var body = paper.Mesh{};
+    defer body.deinit();
+    var floor = paper.Mesh{};
+    defer floor.deinit();
+    y.g.vision.everything = true;
+    for (std.enums.values(LordMove)) |move| {
+        if (move == .earthpiercer) reel.side.view = reel.play.view.scaled(0.42);
+        const f = y.meet(.bandit_lord, 9);
+        f.face = calc.heading(-0.62, 0);
+        y.g.pos = f.face.scale(9);
+        f.initMotion(y.area);
+        f.bandit_motion.?.pause = 9;
+        y.finish(0.3);
+        f.windUpMove(LordMove, move);
+        const blow = f.attack();
+        const ticks = sim.ticksOf(blow.tell + blow.recover);
+        var elapsed: usize = 0;
+        for (0..30) |i| {
+            const until = i * ticks / 29;
+            while (elapsed < until) : (elapsed += 1) y.step();
+            const pose = bandit.Pose.of(f, y.g.time);
+            bandit.dress(pose, false, &body);
+            _ = floor.start();
+            for (fissure_art.posesOf(&y.g, null, y.area)) |crack| if (crack) |open| open.append(&floor);
+            reel.frame(f.pos.add(v(0, 2.05, 0)));
+            if (move == .earthpiercer) reel.side.center = calc.offsetXZ(f.pos, f.face, 1.5);
+            try reel.add(&.{ &body, &floor }, false);
+        }
+    }
+}
+
+test "Earthpiercer and fissure keep the sword planted through the pull" {
+    var y = try Yard.open();
+    defer y.close();
+    for ([_]LordMove{ .earthpiercer, .fissure }) |move| {
+        const f = y.swing(.bandit_lord, foe_model.blowIndex(LordMove, move), 7, calc.zero);
+        const edge = bandit.Pose.of(f, y.g.time).blades().get(0);
+        while (f.state == .recover and f.recoverProgress() < bandit.Stuck.free) {
+            const held = bandit.Pose.of(f, y.g.time).blades().get(0);
+            errdefer std.debug.print("{s} at {d} drifted {d}\n", .{ @tagName(move), f.recoverProgress(), held[1].distance(edge[1]) });
+            for (held, edge) |a, b| try expect(a.distance(b) < 0.015);
+            y.step();
+        }
+        const along = edge[1].subtract(edge[0]).normalize();
+        var tip = edge[1];
+        while (f.state == .recover and tip.y < f.pos.y) : (y.step()) {
+            const blade = bandit.Pose.of(f, y.g.time).blades().get(0);
+            const slip = blade[1].subtract(edge[1]).crossProduct(along).length();
+            errdefer std.debug.print("{s} at {d}, slip {d}, height {d}\n", .{ @tagName(move), f.recoverProgress(), slip, blade[1].y });
+            try expect(slip < 0.015 and blade[1].y >= tip.y - 0.001);
+            tip = blade[1];
+        }
+        try expect(tip.y >= f.pos.y and f.recoverProgress() < 0.77);
+    }
 }
 
 test "a closed gate blocks the edge of a fissure from hitting the hero" {
@@ -309,6 +675,12 @@ test "a closed gate blocks the edge of a fissure from hitting the hero" {
         try expect(event.to.z > tip.z);
         try expectEqual(!covered, event.hit != null);
         try expectEqual(!covered, crack.struck);
+        crack = .start(v(0, 0, 2), v(0, 0, 1), g.luck.random(), area);
+        var pulses: usize = 0;
+        while (crack.advance(null, area, &g.fx)) |step| {
+            if (step.tremor != null) pulses += 1;
+        }
+        try expectEqual(@as(usize, if (covered) 0 else 3), pulses);
     }
 }
 
@@ -320,7 +692,7 @@ test "pursuit starts a ready crossbow shot only with a clear path" {
         const f = y.meet(.bandit_crossbowman, 7.5);
         f.bandit_motion.?.pause = 0;
         f.wait(bandit.BowMove, .shoot).* = 0;
-        @import("bandit_ai.zig").pursue(f, y.g.pos, y.g.pos, 7.5, area, y.g.luck.random());
+        bandit_ai.pursue(f, y.g.pos, y.g.pos, 7.5, area, y.g.luck.random());
         try expectEqual(!covered, f.state == .windup);
     }
 }
@@ -361,6 +733,36 @@ test "the crossbowman backs away from a hero who closes in and the others do not
         near.bandit_motion.?.pause = 0;
         y.finish(2);
         try expect(calc.distXZ(near.pos, y.g.pos) < 4);
+    }
+}
+
+test "the crossbowman sprints in short bursts, jogs while winded and the others never tire" {
+    const burst = bandit_ai.crossbow_burst;
+    var y = try Yard.open();
+    defer y.close();
+    for (std.enums.values(Breed)) |breed| {
+        errdefer std.debug.print("{s}\n", .{@tagName(breed)});
+        const build = bandit.physique(breed);
+        const f = y.meet(breed, 3);
+        const m = &f.bandit_motion.?;
+        var sprinting: [2]usize = @splat(0);
+        var jogging: usize = 0;
+        for (0..sim.ticksOf(2 * burst.time + burst.rest)) |i| {
+            f.state = .fleeing;
+            f.pos = v(0, 0, 3);
+            f.face = v(0, 0, 1);
+            m.roll_wait = 9;
+            const from = f.pos;
+            _ = bandit_ai.evade(f, y.g.pos, null, y.area, y.g.luck.random(), &y.g.fx);
+            bandit_ai.pursue(f, v(0, 0, 9), y.g.pos, 3, y.area, y.g.luck.random());
+            const speed = calc.distXZ(from, f.pos) / sim.tick;
+            if (speed > build.jog + 0.01) sprinting[@intFromBool(i > sim.ticksOf(burst.time + 0.5 * burst.rest))] += 1;
+            if (@abs(speed - build.jog) < 0.01) jogging += 1;
+        }
+        if (breed == .bandit_crossbowman) {
+            for (sprinting) |ticks| try std.testing.expectApproxEqAbs(calc.number(sim.ticksOf(burst.time)), calc.number(ticks), 2);
+            try std.testing.expectApproxEqAbs(calc.number(sim.ticksOf(burst.rest)), calc.number(jogging), 2);
+        } else try expectEqual(0, jogging);
     }
 }
 
@@ -433,19 +835,45 @@ test "a blow or a death during a roll lets the body finish it and keeps the wait
     }
 }
 
-test "both hands stay on the greatsword through every swing" {
+test "both hands stay on the greatsword through every swing and recovery" {
     var y = try Yard.open();
     defer y.close();
-    for (0..foe_model.tuning(.bandit_lord).blows.len) |move| {
+    for (std.enums.values(LordMove)) |move| {
         const f = y.meet(.bandit_lord, 9);
-        f.windUp(@intCast(move));
-        while (f.state != .chase) {
-            y.step();
-            const progress = f.attackProgress();
-            if (f.state == .windup and progress < 0.25) continue;
+        y.finish(0.3);
+        f.windUpMove(LordMove, move);
+        while (f.state == .windup or f.state == .recover) : (y.step()) {
             const pose = bandit.Pose.of(f, y.g.time);
             const b = pose.body();
-            for (b.arms, pose.grips()) |arm, grip| try expect(f.state != .windup or b.tool[0].point(v(0, 0, grip)).distance(arm.end) < 0.03);
+            const sword = b.tool[0];
+            const hood = b.head.point(v(0, 0.15, 0));
+            const along = std.math.clamp(hood.subtract(sword.origin).dotProduct(sword.z), bandit.pommel, bandit.greatsword_length);
+            errdefer std.debug.print("{s} {s} at {d}\n", .{ @tagName(move), @tagName(f.state), f.timer });
+            try expect(sword.point(v(0, 0, along)).distance(hood) > 0.18);
+            if (f.attackProgress() >= 0.25) {
+                for (b.arms, pose.grips()) |arm, grip| try expect(sword.point(v(0, 0, grip)).distance(arm.end) < 0.03);
+            }
+        }
+    }
+}
+
+test "Nikol plants his lead boot before each cleave and holds it through impact" {
+    var y = try Yard.open();
+    defer y.close();
+    for ([_]LordMove{ .cleave, .second_cleave, .stride_cleave }) |move| {
+        for ([_]f32{ 1.4, 9 }) |distance| {
+            const f = y.meet(.bandit_lord, distance);
+            y.finish(0.3);
+            f.windUpMove(LordMove, move);
+            while (f.state == .windup and f.timer > 0.055) y.step();
+            const plant = bandit.Pose.of(f, y.g.time).soles()[1];
+            while (f.state == .windup or (f.state == .recover and f.recoverProgress() < 0.12)) : (y.step()) {
+                const pose = bandit.Pose.of(f, y.g.time);
+                errdefer std.debug.print("{s} at {d} range, {s} at {d}, boot {any} from {any}\n", .{ @tagName(move), distance, @tagName(f.state), f.timer, pose.soles()[1], plant });
+                try expect(pose.boot(1).origin.y < 0.001);
+                try expect(pose.soles()[1].distance(plant) < 0.005);
+                try expect(pose.body().pelvis.origin.y > 0.56);
+            }
         }
     }
 }
@@ -480,6 +908,24 @@ test "a planted boot holds its spot while a bandit walks and runs" {
                 }
             }
             try expect(steps >= 6);
+        }
+    }
+}
+
+test "Nikol braces his boots the same way whichever way he faces" {
+    var ahead: [2][240]V = undefined;
+    for ([_]f32{ 0, 0.5 * std.math.pi, std.math.pi }) |yaw| {
+        var f = foe_model.Foe.spawn(.bandit_lord, calc.zero);
+        f.face = calc.heading(yaw, 0);
+        f.bandit_motion = .init(&f);
+        f.windUpMove(LordMove, .sweep);
+        for (0..ahead[0].len) |i| {
+            stepBandit(&f, if (i < 120) 2 else 0);
+            for (&f.bandit_motion.?.soles, &ahead) |*sole, *track| {
+                const away = sole.at.subtract(f.pos);
+                const at = v(calc.dotXZ(away, calc.rightXZ(f.face)), sole.at.y, calc.dotXZ(away, f.face));
+                if (yaw == 0) track[i] = at else try expect(at.distance(track[i]) < 0.005);
+            }
         }
     }
 }

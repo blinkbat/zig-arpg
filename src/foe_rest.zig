@@ -120,6 +120,7 @@ fn same(before: *const Foe, after: *const Foe) bool {
 fn digest(f: *const Foe) u64 {
     var still = f.*;
     still.wander.wait = 0;
+    still.pitch_ticks = 0;
     still.rest = undefined;
     @memset(std.mem.asBytes(&still.rest), 0);
     return std.hash.Wyhash.hash(0, std.mem.asBytes(&still));
@@ -167,6 +168,10 @@ test "a distant foe comes to rest and wakes for damage, a neighbor and the hero"
         g.foes[0].hp = 0;
         g.pos = v(-40, 0, 0);
         for (0..600) |_| g.update(.{}, area);
+        try std.testing.expect(g.foe_watch.resting(f, g.pos));
+        f.pitch_ticks = 2;
+        for (0..2) |_| g.update(.{}, area);
+        try std.testing.expectEqual(0, f.pitch_ticks);
         try std.testing.expect(g.foe_watch.resting(f, g.pos));
         const at = f.pos;
         switch (case) {

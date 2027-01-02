@@ -222,6 +222,32 @@ pub fn captureSplitMorel(renderer: *lighting.Renderer, looks: Looks, area: *aren
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "split-morel-shrooms.png");
     restart(&g, &original, v(0, 0, 1));
     g.fungi = .{};
+    g.pos = Stand.at;
+    foe.windUpMove(morel.Move, .puffs);
+    foe.setWindupProgress(1);
+    for (0..sim_time.ticksOf(1.5)) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "split-morel-seeds.png");
+    try shot_scene.saveSceneAt(renderer, &g, cameraFor(&g), vision.midnight, 0, looks, area, "split-morel-seeds-night.png");
+    const seed = farthest: {
+        var best = g.fungi.puffs.constSlice()[0];
+        for (g.fungi.puffs.constSlice()) |puff| {
+            if (calc.distXZ(puff.pos(), foe.pos) > calc.distXZ(best.pos(), foe.pos)) best = puff;
+        }
+        break :farthest best;
+    };
+    var seeds = capture_image.Sheet.init(8, 4, 480, 400);
+    defer seeds.deinit();
+    for (0..8) |i| {
+        g.fungi.puffs.clear();
+        var turning = seed;
+        turning.age = 1.5 + 0.2 * @as(f32, @floatFromInt(i));
+        g.fungi.puffs.appendAssumeCapacity(turning);
+        const middle = turning.pos().add(v(0, 0.25, 0));
+        try sceneTile(&seeds, i, renderer, &g, lookFrom(middle.add(v(0, 2.2, 3)), middle, 1.3), vision.noon, g.time, looks, area);
+    }
+    try seeds.save("split-morel-seeds-turning.png");
+    restart(&g, &original, v(0, 0, 1));
+    g.fungi = .{};
     g.landWeaponHit(0, hero_action.light_strike.hit, @floatFromInt(foe.hp), foe.ownBody(), g.face, .hit, area);
     for (0..sim_time.ticksOf(0.75 * morel.corpse_hold)) |_| g.update(.{}, area);
     try saveScene(renderer, &g, close, looks, area, "split-morel-dead.png");
@@ -445,6 +471,16 @@ pub fn captureTall(renderer: *lighting.Renderer, looks: Looks, area: *arena.Aren
     }
 }
 
+pub fn advanceIdleRig(foe: *foe_model.Foe, ticks: usize) void {
+    if (foe.lantern_motion) |*m| {
+        for (0..ticks) |_| m.follow(foe);
+    } else if (foe.fungal_motion) |*m| {
+        for (0..ticks) |_| m.follow(foe);
+    } else if (foe.bandit_motion) |*m| {
+        for (0..ticks) |_| m.follow(foe);
+    }
+}
+
 pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
@@ -494,8 +530,21 @@ pub fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.
         foe.initMotion(area);
         const target = v(0, camera_height, 0);
         const camera = lookFrom(target.add(v(2.4, 1.65, 5.4).scale(@max(1, field / 5.4))), target, field);
-        const times: [frames]f32 = if (kind == .golem) .{ 0.55, 1.8, 4.26, 5.4 } else .{ 0.55, 1.6, 3.60, 6.25 };
+        const times: [frames]f32 = switch (kind) {
+            .golem => .{ 0.55, 1.8, 4.26, 5.4 },
+            .mother_lantern => .{ 0.15, 1.6, 2.35, 3.60 },
+            .bandit_lord => .{ 0.55, 1.6, 3.25, 5.60 },
+            .bandit_cutthroat => .{ 0.15, 0.66, 1.25, 1.85 },
+            .bandit_crossbowman => .{ 0.55, 1.6, 4.50, 5.75 },
+            .slime, .regal_slime => .{ 0.15, 1.12, 1.91, 3.60 },
+            .sporeling, .larva, .spine_spitter, .split_morel, .fungal_devourer, .fungal_oaf, .fungal_ravager => .{ 0.55, 1.08, 1.38, 1.85 },
+            else => .{ 0.55, 1.6, 3.60, 6.25 },
+        };
+        var elapsed: usize = 0;
         for (times, 0..) |time, column| {
+            const now = sim_time.ticksOf(time);
+            advanceIdleRig(foe, now - elapsed);
+            elapsed = now;
             g.time = time;
             if (kind == .twinned_centipede and column > 0) {
                 const duration: f32 = switch (column) {
@@ -559,13 +608,20 @@ pub fn captureScavengers(renderer: *lighting.Renderer, looks: Looks, area: *aren
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "scavenger-play.png");
 
     const columns = 6;
-    var sheet = capture_image.Sheet.init(7 * columns, columns, 300, 300);
-    defer sheet.deinit();
     const Beat = struct { move: ?scavenger.Move = null, t: f32 = 0, back: ?f32 = null };
     const beats = [_]Beat{
         .{ .t = 0.4 },                       .{ .t = 3.0 },                       .{ .t = 4.3 },                    .{ .t = 9.8 },                    .{ .move = .peck, .t = 0.6 },     .{ .move = .peck, .t = 1 },
         .{ .move = .swipe_left, .t = 0.55 }, .{ .move = .swipe_left, .t = 0.82 }, .{ .move = .swipe_left, .t = 1 }, .{ .move = .swallow, .t = 0.62 }, .{ .move = .swallow, .t = 0.92 }, .{ .move = .swallow, .t = 1, .back = 0.4 },
     };
+    const moments = [_]f32{
+        0.01, 0.08, 0.14, 0.19, 0.23, 0.30,
+        0.36, 0.38, 0.41, 0.45, 0.50, 0.59,
+        0.68, 0.78, 0.82, 0.84, 0.86, 0.88,
+    };
+    const movement_start = beats.len + moments.len;
+    const movement_count = 2 * columns;
+    var sheet = capture_image.Sheet.init(movement_start + movement_count, columns, 300, 300);
+    defer sheet.deinit();
     const side = lookFrom(v(5.6, 2.6, 1.6), v(0, 1.6, 0.7), 5);
     g.clearFoes();
     for (beats, 0..) |beat, i| {
@@ -596,11 +652,6 @@ pub fn captureScavengers(renderer: *lighting.Renderer, looks: Looks, area: *aren
         bird.face = g.face.negate();
         bird.windUpMove(scavenger.Move, .swallow);
         const tossed = lookFrom(v(5.6, 4.1, 1.6), v(0, 2.88, 0.9), 6.8);
-        const moments = [3 * columns]f32{
-            0.01, 0.08, 0.14, 0.19, 0.23, 0.30,
-            0.36, 0.38, 0.41, 0.45, 0.50, 0.59,
-            0.68, 0.78, 0.82, 0.84, 0.86, 0.88,
-        };
         var elapsed: usize = 0;
         for (moments, 0..) |moment, i| {
             try advanceSwallow(&g, bird, &elapsed, moment, area);
@@ -609,7 +660,7 @@ pub fn captureScavengers(renderer: *lighting.Renderer, looks: Looks, area: *aren
         restage(&g, shot_scene.freshScene(area, true));
     }
     g.pos = v(0, 0, 9);
-    for (0..2 * columns) |i| {
+    for (0..movement_count) |i| {
         const foe = &g.foes[0];
         foe.* = .spawn(.quayside_scavenger, calc.zero);
         const u = @as(f32, @floatFromInt(i % columns)) / (columns - 1);
@@ -637,7 +688,7 @@ pub fn captureScavengers(renderer: *lighting.Renderer, looks: Looks, area: *aren
             }
         }
         const view = if (i >= columns and i < columns + 4) lookFrom(v(3.6, 4.6, 4.4), v(0, 1.4, 0), 4.7) else side;
-        try sceneTile(&sheet, 5 * columns + i, renderer, &g, view, vision.noon, 1, looks, area);
+        try sceneTile(&sheet, movement_start + i, renderer, &g, view, vision.noon, 1, looks, area);
     }
     try sheet.save("scavenger-moves.png");
 

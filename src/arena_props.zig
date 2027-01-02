@@ -250,7 +250,7 @@ pub const Brazier = struct {
     const camp_fire = Fire{ .light = 3, .smoke = bowl_fire.smoke, .flame_width = bowl_fire.flame_width, .flame_rise = bowl_fire.flame_rise };
     const embers = Fire{ .light = 0.09, .smoke = 0.7, .flame_width = 0, .flame_rise = 0 };
     const torch_fire = Fire{ .light = 0.42, .smoke = 0.48, .flame_width = 0.235, .flame_rise = 0.38 };
-    const lantern_fire = Fire{ .light = 0.42, .smoke = 0, .flame_width = 0.105, .flame_rise = 0.15 };
+    pub const lantern_fire = Fire{ .light = 0.42, .smoke = 0, .flame_width = 0.105, .flame_rise = 0.15 };
     const candle_flame = Fire{ .light = 0.3, .smoke = 0, .flame_width = 0.085, .flame_rise = 0.14 };
     const cold_glow = Fire{ .light = 0.3, .smoke = 0, .flame_width = 0.83, .flame_rise = 0.45 };
     pub const full_sight_light = @min(bowl_fire.light, camp_fire.light, torch_fire.light, lantern_fire.light, cold_glow.light);
@@ -346,10 +346,7 @@ pub const Brazier = struct {
     };
 
     pub fn catches(b: Brazier) ?Catch {
-        switch (b.kind) {
-            .smoldering_campfire, .lantern_post, .wagon, .wunda, .candles, .melting_candles, .candelabra, .ritual_stand => return null,
-            .brazier, .standing_torch, .wall_torch, .campfire, .frost_bowl => {},
-        }
+        if (!b.switchable() and b.source() == null) return null;
         const full = b.fullFire();
         return .{ .base = b.flameBase(), .rise = full.flame_rise * b.scale, .radius = 0.5 * full.flame_width * b.scale + Catch.margin };
     }

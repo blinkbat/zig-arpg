@@ -4,7 +4,7 @@ Run the Windows commands from the checkout root.
 
 ## Rules
 
-- Keep `.\watch.cmd` running in a separate terminal while editing. It type-checks the game and tests on save. Restart it after adding, moving or removing maps.
+- Keep `.\watch.cmd` running in a separate terminal while editing. It type-checks the game and tests on save. Restart it after adding, moving or removing maps. If the watcher reports a missing method that `.\check.cmd` accepts, restart the watcher to clear stale incremental results.
 - After the last code or map edit, check, test and install to the default `zig-out`, so `run.cmd` starts without compiling. If the open game locks the install, tell David. The compiled build stays cached.
 
   ```powershell
@@ -42,7 +42,7 @@ Gameplay and rendering share [placement transforms](../src/placing.zig), [camera
 ## Game captures and timing
 
 - Use one mode per run. Pass game arguments after `--` with `run.cmd` or `build.cmd run`. `shot.cmd` and `bench.cmd` supply their own. `--map` works in normal play and with `--bench` only. [Argument handling](../src/main.zig)
-- Use `play_view.cameraFor` and stage the hero for scale, as in `captureMotherLantern`. [Fixtures](../src/shot.zig)
+- Use `play_view.cameraFor` and stage the hero for scale, as in [`captureMotherLantern`](../src/shot_bosses.zig). [Fixtures](../src/shot.zig)
 - [`shot_scene.capture`](../src/shot_scene.zig) starts each screenshot with settled HUD indicators and computes sight from the selected trunk recipes. To check a fade, draw consecutive frames of the same scene.
 - **Software captures.** Put [Mesa's](https://github.com/pal1000/mesa-dist-win/) `opengl32.dll` and `libgallium_wgl.dll` beside a temporary executable. Set `GALLIUM_DRIVER=llvmpipe` and `LIBGL_ALWAYS_SOFTWARE=true` for that process. Use a separate Windows desktop without switching to it. Verify `llvmpipe` in the renderer log. Wait for `--shot` to exit, since it also checks fixture setup beyond unit coverage.
 - Software timings measure rasterization. Benchmark on the GPU.
@@ -52,7 +52,7 @@ Gameplay and rendering share [placement transforms](../src/placing.zig), [camera
 | `.\shot.cmd` | Game, model and editor captures in `shots/`. |
 | `.\run.cmd -- --shot-wide` | Captures the middle, far out, the return, the rim and the editor in `shots/wide/`. Uses the start map at its original size, then each [probe size](../src/large_worlds.zig) larger than both dimensions. |
 | `.\build.cmd run -Doptimize=ReleaseFast -- --check-render` | [Rendered pixel checks](#render-checks-in-ci) without the full suite. |
-| `.\run.cmd -- --shot-ui` | Boss bars, combat effects, equipment, menus, crystal, warp, tip, dialogue and map editor fixtures. Use this mode for the Portraits tabs and the figure, mood and filter sheets. |
+| `.\run.cmd -- --shot-ui` | Boss bars, combat effects, equipment, menus, crystal, warp, tip, dialogue and map editor fixtures. Use this mode for the `sounds-*.png` captures, the Portraits tabs and the figure, mood and filter sheets. |
 | `.\run.cmd -- --film` | [Fungal Warden stills](#clips), or one clip with `--clip`. |
 | `.\run.cmd -- --ground-examples` | Terrain, relief, cliff rim and brush scenes. |
 | `.\build.cmd run -Doptimize=ReleaseFast -- --probe` | CPU-only timings and memory for the simulation, scenery and editor at the same sizes as `--shot-wide`. Opens no window. |
@@ -62,6 +62,9 @@ Gameplay and rendering share [placement transforms](../src/placing.zig), [camera
 | Captures | What to check |
 | --- | --- |
 | `amphis-hud.png`, `ljosa-hud.png` | Boss names |
+| `sounds-sound.png`, `sounds-layers.png`, `sounds-silent.png` | One layer without side buttons, four with them, and the choices an empty sound offers |
+| `sounds-layers.png`, `sounds-layer.png`, `sounds-master.png` | Gold, blue and lilac panels. The banner names what is being edited and the timeline lights the blocks it changes |
+| `sounds-effects.png`, `sounds-presets.png`, `sounds-picker.png`, `sounds-more.png` | **Reverb** open below the collapsed effects, every preset and effect name fitting its button, and menus inside the frame |
 | `amphis-impact.png`, `ljosa-last-spit.png` | Effects at play zoom |
 | `dodge-launch.png`, `dodge-tumble.png`, `dodge-landing.png` | Dust trailing the roll at play zoom, with older puffs fading first |
 | `warrior-walk.png`, `warrior-walk-play.png` | One stride of patrol and pursuit: dragged foot, hanging skull, limp at play zoom |
@@ -69,6 +72,7 @@ Gameplay and rendering share [placement transforms](../src/placing.zig), [camera
 | `mimic-play.png`, `mimic-close.png` | Disguise, reveal, slap and bite from left to right, and where tentacles meet the chest |
 | `scavenger-play.png`, `scavenger-close.png`, `scavenger-head.png` | Quayside Scavenger from four sides at play zoom, then body and head close up |
 | `scavenger-moves.png` | Glances, peck, sweep, missed grab, live swallow, walk, flight and fall. Check [every tick](#frame-by-frame-grab-review) for contact and release. |
+| `nikol-fissure.png`, `nikol-earthpiercer.png` and their `-night` versions | Thin branching cracks with a bright core, dirt and dust in the air, embers, and a mild glow on the ground |
 | `regal-slime-teleport.png`, `regal-slime-teleport-close.png` | Twist, drain, crystal motes and crown-first return behind the hero, at play zoom and close up |
 | `tall-front.png`, `tall-turn.png`, `tall-back.png`, `tall-stride.png` | [Tall enemies](CREATURES.md#tall-enemies-at-play-zoom) and comparison foes from the play camera. Check faces, chest, hands and feet in guard and mid-step. |
 | `tall-bosses.png`, `tall-bosses-side.png` | Warden, Mother Lantern and Toad at the same zoom. Check eyes, necks and arms against the body. |
@@ -77,20 +81,29 @@ Gameplay and rendering share [placement transforms](../src/placing.zig), [camera
 | `shambler-curled.png`, `shambler-curled-night.png`, `shambler-demise.png` | Curl, spreading glow and blast |
 | `corruptor-play.png`, `corruptor-pulse.png`, `corruptor-ring.png`, `corruptor-spent.png`, `corruptor-night.png` | Tell, moving hazard, defeated pose and glow |
 | `split-morel-play.png`, `split-morel-night.png`, `split-morel-turns.png`, `split-morel-close.png` | Puffball pore, three eyes and curled tentacles at play zoom, in darkness and from all sides |
+| `split-morel-seeds.png`, `split-morel-seeds-night.png` | Dandelion seeds in the air at play zoom, by day and night |
+| `split-morel-seeds-turning.png` | One seed every fifth of a second. Check that the tuft keeps its depth as it turns. |
 | `split-morel-inhale.png`, `split-morel-screech.png`, `split-morel-screech-close.png`, `split-morel-shrooms.png`, `split-morel-dead.png` | Crouch, open jaw, moving ring, mushroom size and defeated pose |
 | `fungal-devourer-play.png`, `fungal-devourer-night.png`, `fungal-devourer-turns.png`, `fungal-devourer-close.png` | Horns, three sockets, claws and back crystals at play zoom, in darkness and from all sides |
 | `fungal-devourer-headbutt.png`, `fungal-devourer-charge.png`, `fungal-devourer-sweep.png`, `fungal-devourer-rake.png` | Raised muzzle before the headbutt, lowered horns during the run and the cutting edge on each swipe |
 | `split-morel-stride.png`, `fungal-devourer-stride.png` | Eight views through a stride with the camera fixed. Check foot contact, weight transfer and the outline of each limb. |
+| `drawbridge-play.png`, `drawbridge-raised.png`, `drawbridge-chain-parting.png`, `drawbridge-one-chain.png`, `drawbridge-falling.png`, `drawbridge-lowered.png`, `drawbridge-far-bank.png`, `drawbridge-editor.png` | Both ringed posts and chains at play zoom, links fading as a chain parts, the lean on one chain, the fall and the crossing |
+| `minecart-pieces.png`, `minecart-start.png`, `minecart-ambush.png`, `minecart-switch.png`, `minecart-trestle.png`, `minecart-narrows.png`, `minecart-station.png` | Every cart, switch and hazard together, then the ride at play zoom. Check lit switch plates, hazards readable well ahead and rails unbroken except at gaps |
 | `graves.png`, `graves-night.png` and their two close-ups | Every tombstone outline, the crumbled builds and three small snags at play zoom and in darkness |
 | `ritual.png`, `ritual-night.png` and their four close-ups | Ritual stands, candelabras and candles. Check that each flame sits on its wick and lights the ground at night. |
 | `broken-wagons.png`, `broken-wagons-night.png` and their two close-ups | Lost wheel, canopy and loads, with no part below the ground |
 | `swamp-clear.png`, `swamp-sunbeams.png`, `swamp-murk.png`, `swamp-murk-night.png` | Bed visible through the shallows. Beams, green fog and the dimmer night murk |
+| `fog-light.png`, `fog-normal.png`, `fog-heavy.png`, `fog-heavy-night.png` | Separate smoke tufts with ground between them, filling in with strength. Ground still shows through the heaviest. The hero stays clear and no tuft ends in a flat edge at the ground. |
+| `editor-weather-day.png`, `editor-weather-night.png` | **Weather settings** with a full custom cycle, and the preview of each time of day |
 | `lava-cave.png`, `lava-cave-close.png` | Crust, shallows and spill against [cave formations](MAP_EDITOR.md#cave-formations) |
 | `ambience-dragonflies.png`, `ambience-dragonfly-close.png` | Dragonflies at play zoom and perched on a seed head |
+| `wildlife.png`, `wildlife-night.png` | Jellyfish in a pond beside squirrels, crabs and rats at play zoom, by day and night |
+| `jellyfish-open.png`, `jellyfish-squeezed.png` | The bell wide, then narrow and tall, with the tentacles trailing |
+| `squirrel-sitting.png`, `squirrel-running.png`, `crab-resting.png`, `crab-fleeing.png` | Each pose close up. Check feet on the ground, the tail's curl and raised claws |
 | `ambience-spores-day.png`, `ambience-spores-night.png` | Sun shafts beside the caps by day only, spores at both hours |
 | `ambience-glints-left.png`, `ambience-glints-right.png` | Crystal glints shift with the lantern while motes stay put |
 | `formations.png` and its two close-ups | Basalt meets without gaps. Crystals differ in size, layout and color. |
-| `captureRockShapes` | Both shapes for each rock |
+| `rock-shapes.png` | [Both shapes](../src/shot_world.zig) for boulders, rocks and small rocks |
 
 [Creature review](CREATURES.md#review-a-change) · [HUD checks](LANTERN_HUD_PLAN.md) · [Toad motion](TOAD_MOTION.md#checking-a-change)
 
@@ -110,22 +123,39 @@ The filenames below are relative to `shots/` after [the full capture run](#game-
 
 For a new sequence, capture rest, anticipation, commitment, contact, follow-through and return. Include the last tick before a state change and the first tick after it. Add frames at each hit or change of support. For speed and continuity use consecutive ticks from one run, as in the [grab review](#frame-by-frame-grab-review).
 
+### Idle motion
+
+Keep each `REVERIE_*_FRAMES` variable set only for the test that needs it. The [preview code](../src/mesh_study.zig) checks for its presence, so even `0` makes later test runs draw and save the sheets. Use `finally` to remove it even if the test fails.
+
+```powershell
+$env:REVERIE_IDLE_FRAMES = '1'
+try {
+    .\test.cmd "-Dtest-filter=every foe has motion at rest" --summary all
+} finally {
+    Remove-Item Env:REVERIE_IDLE_FRAMES
+}
+```
+
+Read the static CPU previews in `shots/idles/play-*.png`, then compare the matching side views. Each row follows one stationary foe in [Kind order](../src/foe_kind.zig). The samples include pauses and gestures, with the camera fixed on the first pose. The Slime membranes appear opaque in these previews.
+
+The [test](../src/art.zig) checks the silhouette at play scale, including both sizes of split Slime. It checks two foes without writing rows. The Centipede stays buried and Amphis carries motion data for the shader. Check his blinks and gulps in a lit game capture.
+
 ### Light stagger
 
 Run the [roster tests](../src/art.zig) to check motion and bounds at every tick. Enable CPU previews to see one row per [foe kind](../src/foe_kind.zig), including both slime descendants.
 
 ```powershell
-$env:WANDERER_RECOIL_FRAMES = '1'
-$env:WANDERER_RECOVERY_FRAMES = '1'
-$env:WANDERER_STUN_FRAMES = '1'
-$env:WANDERER_FIDGET_FRAMES = '1'
-$env:WANDERER_SIDE_HIT_FRAMES = '1'
-$env:WANDERER_RESTING_FRAMES = '1'
+$env:REVERIE_RECOIL_FRAMES = '1'
+$env:REVERIE_RECOVERY_FRAMES = '1'
+$env:REVERIE_STUN_FRAMES = '1'
+$env:REVERIE_FIDGET_FRAMES = '1'
+$env:REVERIE_SIDE_HIT_FRAMES = '1'
+$env:REVERIE_RESTING_FRAMES = '1'
 try {
     .\test.cmd "-Dtest-filter=every foe" "-Dtest-filter=fungal fidgets" "-Dtest-filter=resting gestures" --summary all
 } finally {
-    Remove-Item Env:WANDERER_RECOIL_FRAMES, Env:WANDERER_RECOVERY_FRAMES, Env:WANDERER_STUN_FRAMES, Env:WANDERER_FIDGET_FRAMES
-    Remove-Item Env:WANDERER_SIDE_HIT_FRAMES, Env:WANDERER_RESTING_FRAMES
+    Remove-Item Env:REVERIE_RECOIL_FRAMES, Env:REVERIE_RECOVERY_FRAMES, Env:REVERIE_STUN_FRAMES, Env:REVERIE_FIDGET_FRAMES
+    Remove-Item Env:REVERIE_SIDE_HIT_FRAMES, Env:REVERIE_RESTING_FRAMES
 }
 ```
 
@@ -143,14 +173,14 @@ In `shots/fidgets/`, read down from the Sporeling to the Creeping Puffball, Devo
 
 ### Attack finishes
 
-Set `WANDERER_FINISH_FRAMES` for the [roster tests](../src/art.zig) to see six poses per kind in `shots/finishes/`.
+Set `REVERIE_FINISH_FRAMES` for the [roster tests](../src/art.zig) to see six poses per kind in `shots/finishes/`.
 
 ```powershell
-$env:WANDERER_FINISH_FRAMES = '1'
+$env:REVERIE_FINISH_FRAMES = '1'
 try {
     .\test.cmd "-Dtest-filter=every foe finishes" "-Dtest-filter=both severed" --summary all
 } finally {
-    Remove-Item Env:WANDERER_FINISH_FRAMES
+    Remove-Item Env:REVERIE_FINISH_FRAMES
 }
 ```
 
@@ -160,26 +190,30 @@ The [Twinned Centipede test](../src/twinned_centipede.zig) also writes `shots/se
 
 ### Fungal motion
 
-Set `WANDERER_FUNGAL_FRAMES=1` and run `.\test.cmd "-Dtest-filter=fungal motion stays" "-Dtest-filter=fungal miniboss" "-Dtest-filter=puffball" "-Dtest-filter=spore puffs"`. Unset the variable afterward. [The fixture](../src/fungal_motion_test.zig) records CPU meshes in `shots/fungal-motion/` every four simulation ticks. Read the play sheets before the matching side sheets. Each full sheet spans one second at 30 fps.
+Set `REVERIE_FUNGAL_FRAMES=1` and run `.\test.cmd "-Dtest-filter=fungal motion stays" "-Dtest-filter=fungal miniboss" "-Dtest-filter=puffball" "-Dtest-filter=spore puffs"`. Use the [idle motion cleanup pattern](#idle-motion) for each fungal preview, including the separate recordings below. [The fixture](../src/fungal_motion_test.zig) records CPU meshes in `shots/fungal-motion/` every four simulation ticks. Read the play sheets before the matching side sheets. Each full sheet spans one second at 30 fps.
 
 Each creature turns once, walks in place, then shows its attacks in move order. Follow the Shambler's head past the raised trumpet, the Creeping Puffball's eyes narrowing before its pore snaps open and the Devourer's skull and claws through each strike. The pose study omits travel, the hero, materials and effects. The combat tests run the game tick separately for move selection, staggered growth, interruptions, claw trails, hits and misses.
 
-Set `WANDERER_DEVOURER_FRAMES=1` and use the filters `fungal motion stays` and `devourer charge plants` to record the Devourer separately. In `shots/devourer-moves/` compare the raised muzzle with the low charge. In `shots/devourer-charge/` follow each tick as a wall stops the run, then as a stun interrupts it.
+Set `REVERIE_PUFFBALL_FRAMES=1` and use the filter `fungal motion stays` to record the Creeping Puffball separately. In `shots/puffball-moves/` follow the sweep of the golden trumpet through the turn and compare its width as the puffball draws tight, launches spores and settles.
+
+Set `REVERIE_DEVOURER_FRAMES=1` and use the filters `fungal motion stays` and `devourer charge plants` to record the Devourer separately. In `shots/devourer-moves/` compare the raised muzzle with the low charge. In `shots/devourer-charge/` follow each tick as a wall stops the run, then as a stun interrupts it.
 
 ### Bandit motion
 
-Set `WANDERER_BANDIT_FRAMES=1` and use the filter `poses can be filmed` to record [Nikol and his bandits](../src/bandit_test.zig) in `shots/bandits/`. The run prints the frame each clip starts on. Read `play-*.png` before the matching `side-*.png`. `.\shot.cmd` adds [staged fights](../src/shot_bandits.zig), portraits and the robbery line.
+Use the [idle motion cleanup pattern](#idle-motion) for both bandit previews. Set `REVERIE_BANDIT_FRAMES=1` and use the filter `poses can be filmed` to record [Nikol and his bandits](../src/bandit_test.zig) in `shots/bandits/`. The run prints the frame each clip starts on. Read `play-*.png` before the matching `side-*.png`. `.\shot.cmd` adds [staged fights](../src/shot_bandits.zig), portraits and the robbery line.
+
+Set `REVERIE_NIKOL_FRAMES=1` and use the filter `Nikol sword` to record each greatsword attack from guard through recovery in `shots/nikol/`. The last sheet pairs the play view with a wider view of all three Earthpiercer rings. These CPU previews show the posed meshes without particles or scene lighting.
 
 ### Frame-by-frame grab review
 
 Run the [Scavenger test](../src/quayside_scavenger_test.zig) with frame output enabled. This uses the CPU and opens no window.
 
 ```powershell
-$env:WANDERER_SWALLOW_FRAMES = '1'
+$env:REVERIE_SWALLOW_FRAMES = '1'
 try {
     .\test.cmd "-Dtest-filter=scavenger swallow frame by frame" --summary all
 } finally {
-    Remove-Item Env:WANDERER_SWALLOW_FRAMES
+    Remove-Item Env:REVERIE_SWALLOW_FRAMES
 }
 ```
 
@@ -201,13 +235,15 @@ In the CPU capture, the chain catches at frame 18. The reverse view shows the sh
 
 The play camera shows a Pib across the clearing for the hook and spells, and at close range for melee. Close repeats the stationary v2 exercise. Reverse changes the sight line and replaces the spear, mace and poleaxe heavy finishes with a second light attack. The caster and archer can move while charging. Play and reverse include movement out of recovery, a full turn at bow anchor and two staged incoming hits for the buckler. Keep the ruin's depth test intact during the wall impacts. The scene uses the normal game update and draws without the HUD. Four game ticks elapse per frame.
 
-In reverse, check the launcher and the raised staff against the clearing, away from the wall. Watch the string side through the charged release and the following quick shot in take 8. In take 9 the left hand casts twice. Check the first bright frame against the wand end in both hands. The full set produces 778 play, 588 close and 790 reverse frames. Compare the two close sequences by input frame at half speed, keeping differences in startup and recovery intact. Use the play and reverse takes at 30 fps to judge the pace.
+In reverse, check the launcher and the raised staff against the clearing, away from the wall. Watch the string side through the charged release and the following quick shot in take 8. In take 9 the left hand casts twice. Check the first bright frame against the wand end in both hands. The recorded baseline spans 778 play, 588 close and 790 reverse frames. For a new run, check [`takes` and `shoot`](../src/shot_weapons.zig) for the base lengths and extra movement frames. Compare the two close sequences by input frame at half speed, keeping differences in startup and recovery intact. Use the play and reverse takes at 30 fps to judge the pace.
 
 The local sixth reel, `shots/weapon-motion-v6.mp4`, opens each chapter at play zoom, compares a fresh recording of the preceding build against the revision, then shows the reverse take. The shorter `shots/weapon-motion-v2-v6.mp4` pairs the original v2 frames with the same new close takes. Both use silent CPU captures. The Pib gets inside the spear point in the play take. Check a hit at full reach separately with the spear tests. The shot of the buckler uses timed incoming damage, so it shows the guard reaction without showing an attacking weapon.
 
 Use `--film --clip weapons-travel` in the same software workflow for the dry roll and the terrain fixture's ladder. Check `weapons-roll-*.qoi` for the push, tuck and landing. Check `weapons-ladder-<view>-*.qoi` in play, close and reverse for pauses, direction changes, the step over the lip and the descent. The fourth and fifth reels compare the close views at half speed. For the revised staff, compare take 1 across all three views. Check the free hand in idle, both grips during the lift and the upright shaft as the bolt leaves the raised crown. The separate staff clip repeats the close take beside the fourth reel. The weapon baselines come from the v2 frame sequences. Travel uses separate captures made before the ladder and roll changes.
 
 `--film` saves the [Fungal Warden](FUNGAL_WARDEN.md) stills. Add `--clip <name>` to save one staged move as numbered 30 fps frames in `shots/`, named `clip-<name>-0000.qoi`. [Clip names and staging](../src/shot_fungal.zig)
+
+Use `--film --clip minecart` for a whole staged [minecart ride](SYSTEMS.md#minecart-ride), or add `-ambush`, `-trap`, `-trestle`, `-narrows` or `-station` for one stretch. `minecart-stills` writes only the stills. [Staging](../src/shot_minecart.zig)
 
 Use `strides` for weight transfer, `stomp` for commitment, `whip` for the arm and trail, and `slaps` for the accelerating chain and two-arm finish. Check releases in `shrooms` and `spores`, arrival in `summon`, the transition between phases in `fight` and the cap's separate landing in `death`. Each recorded frame spans four simulation ticks. Test fast contacts at tick resolution.
 
@@ -224,7 +260,7 @@ ffmpeg -framerate 30 -i shots/clip-whip-%04d.qoi -c:v libx264 -crf 18 -pix_fmt y
 
 ### Frame watch
 
-**Debug → Frame watch** logs slow frames, uneven ticks and F8 marks to `frame-watch-*.log` in checkout `shots/` or Wanderer app data. GPU intervals can include idle time. The log omits zero event counts. [Toad mesh check](CREATURES.md#spend-detail-where-it-moves) · [Code](../src/frame_watch.zig)
+**Debug → Frame watch** logs slow frames, uneven ticks and F8 marks to `frame-watch-*.log` in checkout `shots/` or Reverie app data. GPU intervals can include idle time. The log omits zero event counts. [Toad mesh check](CREATURES.md#spend-detail-where-it-moves) · [Code](../src/frame_watch.zig)
 
 ## Editor UI
 
@@ -244,7 +280,7 @@ Compare `progression-equipment` and its `-bow`, `-picker`, `-armor`, `-armor-pic
 
 ## Panel previews
 
-Panel PNGs come from `zig-roguelike-scratch/assets/ui/`. Use that project's `raster.frame` in `src/gfx/raster.zig` for cuts and compare copies with `Get-FileHash`. Wanderer's `hud-border-small.png` intentionally omits dark pixels beside gold corners. Check pixel snapping, native corners, cropped final rail repeats and visible center backing against the original slices at compact, large and scaled sizes. Label CPU results as static previews. [Panel renderer](../src/hud_art.zig)
+Panel PNGs come from `zig-roguelike-scratch/assets/ui/`. Use that project's `raster.frame` in `src/gfx/raster.zig` for cuts and compare copies with `Get-FileHash`. Reverie's `hud-border-small.png` intentionally omits dark pixels beside gold corners. Check pixel snapping, native corners, cropped final rail repeats and visible center backing against the original slices at compact, large and scaled sizes. Label CPU results as static previews. [Panel renderer](../src/hud_art.zig)
 
 ## Simulation refactors
 
@@ -290,21 +326,21 @@ To reproduce on Ubuntu, install `libgl1-mesa-dri libglx-mesa0 xvfb xauth` and ru
 ```sh
 (
   ulimit -s 131072
-  LIBGL_ALWAYS_SOFTWARE=true GALLIUM_DRIVER=llvmpipe xvfb-run -a -s '-screen 0 1280x720x24' ./wanderer --check-render
+  LIBGL_ALWAYS_SOFTWARE=true GALLIUM_DRIVER=llvmpipe xvfb-run -a -s '-screen 0 1280x720x24' ./reverie --check-render
 )
 ```
 
 ## Playtest builds
 
-Each push to `main` builds [playtest archives](../.github/workflows/check.yml) after Windows checks and tests pass. For a one-off, select a branch in **Actions → Check → Run workflow**. Pull requests alone skip uploads. Download from **Artifacts** in the run summary within 14 days. Testers extract outside the checkout to use embedded maps and per-user data. They need OpenGL 3.3 and no build tools.
+After Windows checks and tests pass, pushes to `main` and manual runs publish [playtest archives](../.github/workflows/check.yml) for all three platforms. For a one-off, select a branch in **Actions → Check → Run workflow**. Pull requests and pushes to other branches build only the Linux archive for render checks and skip uploads. Download from **Artifacts** in the run summary within 14 days. Testers extract outside the checkout to use embedded maps and per-user data. They need OpenGL 3.3 and no build tools.
 
 | Archive suffix | How to play |
 | --- | --- |
 | `windows-x86_64.zip` | Open the extracted `.exe` on 64-bit Windows. |
 | `macos-universal.zip` | Open the `.app` on Apple Silicon or Intel, macOS 11 or newer. CI signs the bundle ad hoc. It is not notarized. |
-| `linux-x86_64.tar.gz` | Extract with `tar -xzf` and run `./wanderer` in the extracted folder. Requires glibc 2.31 or newer and X11 or XWayland. |
+| `linux-x86_64.tar.gz` | Extract with `tar -xzf` and run `./reverie` in the extracted folder. Requires glibc 2.31 or newer and X11 or XWayland. |
 
-`Wanderer-v0.1.0-build42.1-3aaa5f871e-windows-x86_64.zip` encodes the `build.zig.zon` version, workflow run 42, attempt 1 and ten commit characters. Local builds use UTC timestamps and append `-dirty` for working changes. Quote the build name from `Play.txt` in bug reports.
+`Reverie-v0.1.0-build42.1-3aaa5f871e-windows-x86_64.zip` encodes the `build.zig.zon` version, workflow run 42, attempt 1 and ten commit characters. Local builds use UTC timestamps and append `-dirty` for working changes. Quote the build name from `Play.txt` in bug reports.
 
 ### Local packaging
 

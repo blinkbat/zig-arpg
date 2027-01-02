@@ -60,4 +60,4 @@ pub fn boundedName(name: []const u8) Name {
     return bounded;
 }
 
-pub const app_name = "Wanderer";
+pub const app_name = "Reverie";

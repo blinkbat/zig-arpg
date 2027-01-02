@@ -22,7 +22,6 @@ const crystal_model = @import("crystal.zig");
 const crystalline_bud = @import("crystalline_bud.zig");
 const hazard_model = @import("lantern_hazards.zig");
 const progression = @import("progression.zig");
-const foe_ai = @import("foe_ai.zig");
 const combat = @import("combat.zig");
 const sim_time = @import("sim_time.zig");
 const vision = @import("vision.zig");
@@ -68,7 +67,7 @@ test "the sword tip waits for the Tome to close and follows a left-hand equip" {
     defer g.deinit();
     g.clearFoes();
     game_rest.restoreCharacter(&g, .new_game);
-    game_hero.acquire(&g.traveler, .one(.sword));
+    try std.testing.expect(game_hero.acquire(&g.traveler, .one(.sword)));
     const hud = @import("hud.zig");
     const hud_tips = @import("hud_tips.zig");
     const size = hud.View.reference;
@@ -101,12 +100,12 @@ test "bow, buckler and flask tips pause once per pickup and dismiss separately" 
     const hud_tips = @import("hud_tips.zig");
     var g = Game{};
     game_rest.restoreCharacter(&g, .new_game);
-    game_hero.acquire(&g.traveler, .one(.arrows));
+    try std.testing.expect(game_hero.acquire(&g.traveler, .one(.arrows)));
     try std.testing.expect(!g.tutorialPauses());
     var loot = Loot.one(.bow);
     loot.set(.buckler, 1);
     loot.set(.empty_flask, 1);
-    game_hero.acquire(&g.traveler, loot);
+    try std.testing.expect(game_hero.acquire(&g.traveler, loot));
     inline for (.{ Game.Tutorial.bow, Game.Tutorial.buckler, Game.Tutorial.empty_flask }) |tip| {
         try std.testing.expectEqual(tip, g.tutorial(true).?);
         try std.testing.expect(hud_tips.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade / 2));
@@ -118,7 +117,7 @@ test "bow, buckler and flask tips pause once per pickup and dismiss separately" 
         _ = hud_tips.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade);
     }
     try std.testing.expect(!g.tutorialPauses());
-    game_hero.acquire(&g.traveler, loot);
+    try std.testing.expect(game_hero.acquire(&g.traveler, loot));
     try std.testing.expect(!g.tutorialPauses());
 }
 
@@ -127,14 +126,14 @@ test "first pickups stack, repeat toasts stack by item and both expire independe
     defer area.destroy();
     var g = Game.fresh(area);
     defer g.deinit();
-    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
+    try std.testing.expect(game_hero.acquire(&g.traveler, .one(.cracked_fragment)));
     g.advanceNotices(1);
-    game_hero.acquire(&g.traveler, .one(.sword));
+    try std.testing.expect(game_hero.acquire(&g.traveler, .one(.sword)));
     try std.testing.expectEqual(@as(usize, 2), g.traveler.loot_notices.popups.len);
     g.traveler.tips.sword = .{};
-    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
-    game_hero.acquire(&g.traveler, .one(.sword));
-    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
+    try std.testing.expect(game_hero.acquire(&g.traveler, .one(.cracked_fragment)));
+    try std.testing.expect(game_hero.acquire(&g.traveler, .one(.sword)));
+    try std.testing.expect(game_hero.acquire(&g.traveler, .one(.cracked_fragment)));
     try std.testing.expect(!g.traveler.tips.sword.active);
     try std.testing.expectEqual(@as(u16, 3), g.traveler.pouch.count(.cracked_fragment));
     try std.testing.expectEqual(@as(usize, 2), g.traveler.loot_notices.toasts.len);
@@ -149,7 +148,7 @@ test "first pickups stack, repeat toasts stack by item and both expire independe
     g.advanceNotices(1);
     try std.testing.expect(g.traveler.loot_notices.popups.len == 0 and g.traveler.loot_notices.toasts.len == 0);
     try std.testing.expectEqual(@as(f32, 0), g.traveler.loot_notices.time);
-    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
+    try std.testing.expect(game_hero.acquire(&g.traveler, .one(.cracked_fragment)));
     try std.testing.expect(g.traveler.loot_notices.popups.len == 0 and g.traveler.loot_notices.toasts.len == 1);
 }
 
@@ -168,14 +167,14 @@ test "the mana flask stays locked until a second charge, then joins the belt onc
         game_fixture.seatedAtCrystal(&g);
         try std.testing.expect(!game_rest.allotFlasks(&g, 0));
 
-        game_hero.acquire(hero, .one(.empty_flask));
+        try std.testing.expect(game_hero.acquire(hero, .one(.empty_flask)));
         try std.testing.expect(hero.hasManaFlask() and hero.belt.slotOf(.mana) != null);
         try std.testing.expectEqual(BeltItem.life, hero.belt.current().?);
         try std.testing.expect(game_rest.allotFlasks(&g, 0));
         try std.testing.expectEqual(hero.flask_capacity, hero.mana_flasks);
 
         hero.belt.remove(.mana);
-        game_hero.acquire(hero, .one(.empty_flask));
+        try std.testing.expect(game_hero.acquire(hero, .one(.empty_flask)));
         try std.testing.expect(hero.belt.slotOf(.mana) == null);
     }
 }
@@ -185,13 +184,13 @@ test "Empty Flasks add only available capacity and leave spent charges empty" {
     game_rest.restoreCharacter(&g, .{ .flask_capacity = 254, .flask_life = 0 });
     g.traveler.mana_flasks = 0;
     const loot = Loot{ .counts = .{ .empty_flask = 2 } };
-    game_hero.acquire(&g.traveler, loot);
+    try std.testing.expect(game_hero.acquire(&g.traveler, loot));
     try std.testing.expectEqual(@as(u8, 255), g.traveler.flask_capacity);
     try std.testing.expectEqual(@as(u8, 1), g.traveler.flask_life);
     try std.testing.expectEqual(@as(u8, 0), g.traveler.life_flasks);
     try std.testing.expectEqual(@as(u8, 0), g.traveler.mana_flasks);
     try std.testing.expectEqual(@as(u16, 1), g.traveler.loot_notices.popups.constSlice()[0].count);
-    game_hero.acquire(&g.traveler, loot);
+    try std.testing.expect(game_hero.acquire(&g.traveler, loot));
     try std.testing.expectEqual(@as(usize, 0), g.traveler.loot_notices.toasts.len);
     game_rest.refillFlasks(&g.traveler);
     try std.testing.expectEqual(@as(u8, 1), g.traveler.life_flasks);
@@ -203,9 +202,9 @@ test "a full pouch leaves no loot notice and a full purse keeps the item" {
     var g = Game{};
     defer g.deinit();
     g.traveler.pouch.counts.cracked_fragment = most - 1;
-    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
+    try std.testing.expect(game_hero.acquire(&g.traveler, .one(.cracked_fragment)));
     try std.testing.expectEqual(@as(u16, 1), g.traveler.loot_notices.popups.constSlice()[0].count);
-    game_hero.acquire(&g.traveler, .one(.cracked_fragment));
+    try std.testing.expect(game_hero.acquire(&g.traveler, .one(.cracked_fragment)));
     try std.testing.expectEqual(@as(usize, 0), g.traveler.loot_notices.toasts.len);
     g.traveler.fragments = most - cracked_fragment_value;
     try std.testing.expect(!g.traveler.useItems(.cracked_fragment, 2));
@@ -238,9 +237,9 @@ test "pickup popups and timed toasts follow the traveler across maps" {
     var surface = Game.fresh(area);
     defer surface.deinit();
     surface.time = 60;
-    game_hero.acquire(&surface.traveler, .default);
+    try std.testing.expect(game_hero.acquire(&surface.traveler, .default));
     surface.advanceNotices(0.5);
-    game_hero.acquire(&surface.traveler, .default);
+    try std.testing.expect(game_hero.acquire(&surface.traveler, .default));
     surface.advanceNotices(0.5);
     surface.traveler.loot_notices.dismissPopup();
 
@@ -260,7 +259,7 @@ test "pickup popups and timed toasts follow the traveler across maps" {
     try std.testing.expectEqual(@as(usize, 1), cave.traveler.loot_notices.toasts.len);
     cave.advanceNotices(LootNotices.duration);
     try std.testing.expect(cave.traveler.loot_notices.toasts.len == 0);
-    game_hero.acquire(&cave.traveler, .default);
+    try std.testing.expect(game_hero.acquire(&cave.traveler, .default));
     try std.testing.expect(cave.traveler.loot_notices.popups.len == 0 and cave.traveler.loot_notices.toasts.len == 1);
 }
 
@@ -307,7 +306,7 @@ test "crystal gains, spells and loadout survive death while carried fragments go
     defer area.destroy();
     var g = Game.fresh(area);
     defer g.deinit();
-    game_hero.acquire(&g.traveler, .{ .counts = .{ .empty_flask = 2 } });
+    try std.testing.expect(game_hero.acquire(&g.traveler, .{ .counts = .{ .empty_flask = 2 } }));
     try std.testing.expectEqual(@as(u8, 3), g.traveler.flask_capacity);
     try std.testing.expectEqual(@as(u8, 1), g.traveler.life_flasks);
     const spare = 11;

@@ -50,11 +50,12 @@ pub const Critter = struct {
 pub const Fixture = struct {
     foot: V,
     turn: @import("masonry.zig").Turn,
+    scale: f32 = 1,
     pub const rod_sides = 4;
 
     pub fn point(m: Fixture, a: V) V {
-        const o = m.turn.apply(a.x, a.z);
-        return V.init(m.foot.x + o.x, m.foot.y + a.y, m.foot.z + o.y);
+        const o = m.turn.apply(a.x * m.scale, a.z * m.scale);
+        return V.init(m.foot.x + o.x, m.foot.y + a.y * m.scale, m.foot.z + o.y);
     }
 
     // The ground-fixture tag preserves vertex colors in the terrain pass.
@@ -142,6 +143,10 @@ pub fn tintChannels(color: u24, factors: [3]f32) u24 {
         out |= @as(u24, tintChannel(@truncate(color >> shift), factor)) << shift;
     }
     return out;
+}
+
+pub fn tempered(color: u24, shade: f32, warmth: f32) u24 {
+    return tintChannels(color, .{ (1 + 0.07 * warmth) * shade, shade, (1 - 0.09 * warmth) * shade });
 }
 
 test "enclosing bounds hold both spheres' far points and keep a sphere already inside" {
@@ -893,6 +898,8 @@ pub const Mesh = struct {
             flock,
             dragonflies,
             rats,
+            squirrels,
+            crabs,
             campers,
             quayside_scavenger,
             bandit: struct { breed: @import("bandit.zig").Breed, lit: bool },

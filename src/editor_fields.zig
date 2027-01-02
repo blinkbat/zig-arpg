@@ -116,7 +116,7 @@ pub const Field = enum {
 
     fn forSaved(f: placement.Field) ?Field {
         return switch (f) {
-            .mirror, .round, .raised, .unlit, .boss, .item, .note, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .path => null,
+            .mirror, .round, .raised, .unlit, .boss, .item, .note, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .weather_strength, .night_strength, .weather_cycle, .path => null,
             inline else => |tag| @field(Field, @tagName(tag)),
         };
     }

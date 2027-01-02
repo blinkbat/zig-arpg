@@ -7,6 +7,7 @@ const calc = @import("calc.zig");
 const enum_fields = @import("enum_fields.zig");
 const hero_motion = @import("hero_motion.zig");
 const progression = @import("progression.zig");
+const consumables = @import("consumables.zig");
 const Rings = @import("rings.zig").Rings;
 
 const V = rl.Vector3;
@@ -106,11 +107,6 @@ pub const Stats = struct {
         return 0.20 * gained(s.intelligence) * s.factor(.mana_regen);
     }
 
-    pub fn previewDamage(s: Stats, weapon: Weapon, base: u8, loadout: progression.Loadout) f64 {
-        const lightning: f64 = if (weapon.twoHanded()) 0 else @floatFromInt(lightningBonus(loadout));
-        return s.weaponDamage(weapon, base) + lightning + @as(f64, if (weapon == .flame_bow) flame_damage else 0);
-    }
-
     pub fn weaponDamage(s: Stats, weapon: Weapon, base: u8) f64 {
         const attack = weapon.attack().?;
         const stat = enum_fields.at(&s, attack.scaling).*;
@@ -136,6 +132,7 @@ pub const light_reach: f32 = 1.85;
 
 pub fn strikeReach(weapon: Weapon) f32 {
     return switch (weapon) {
+        .needlepoint => 1.28,
         .mace => 1.56,
         .poleaxe => 2.19,
         .spear => 2.48,
@@ -307,8 +304,14 @@ pub const Weapon = progression.Item;
 pub const flame_damage = 4;
 pub const moth_damage = 3;
 
-pub fn lightningBonus(loadout: progression.Loadout) u8 {
-    return if (loadout.wielded(.left) == .moth_lantern) moth_damage else 0;
+pub fn flameBonus(weapon: Weapon, burning: bool) u8 {
+    return if (weapon == .flame_bow and burning) flame_damage else 0;
+}
+
+pub fn lightningBonus(loadout: progression.Loadout, weapon: Weapon, buffs: consumables.Buffs) u8 {
+    const moth: u8 = if (!weapon.twoHanded() and loadout.wielded(.left) == .moth_lantern) moth_damage else 0;
+    const wax: u8 = if (buffs.wax > 0 and Weapon.isMelee(weapon)) consumables.wax_damage else 0;
+    return moth + wax;
 }
 
 pub const HeldItem = struct {
@@ -346,6 +349,16 @@ pub fn strikeWeight(item: Weapon, action: Action) ?Weight {
     var weight = action.strike() orelse return null;
     const heavy = action == .heavy;
     switch (item) {
+        .needlepoint => {
+            weight.time = if (heavy) 0.42 else 0.25;
+            weight.damage = if (heavy) 10 else 6;
+            weight.cost = if (heavy) 14 else 9;
+            weight.advance = if (heavy) 0.44 else 0.18;
+            weight.hit.stun *= 0.45;
+            weight.hit.knockback *= 0.35;
+            weight.hit.buildup = .bleed;
+            weight.rumble *= 0.7;
+        },
         .mace => {
             weight.time = if (heavy) 0.87 else 0.56;
             weight.damage = if (heavy) 27 else 16;
@@ -476,6 +489,7 @@ pub const starting_mana_flasks: u8 = 0;
 pub const drink_time: f32 = 1.5;
 pub const drink_commit: f32 = 0.2;
 pub const drink_effect: f32 = 0.7;
+pub const echo_release: f32 = 0.94;
 pub const roll_cost: f32 = 20;
 pub const block_cost: f32 = 20;
 pub const parry_refund: f32 = 12;
@@ -549,7 +563,8 @@ pub const action_recovery_delay: f32 = 0.28;
 pub const cast_stamina: f32 = 12;
 
 test "committing to a heavy blow buys more damage per stamina at later contact" {
-    for ([_]Weapon{ .sword, .mace, .spear, .poleaxe }) |weapon| {
+    for (std.enums.values(Weapon)) |weapon| {
+        if (!weapon.isMelee()) continue;
         const quick = strikeWeight(weapon, .swing).?;
         const committed = strikeWeight(weapon, .heavy).?;
         try std.testing.expect(committed.time * committed.contact > 1.8 * quick.time * quick.contact);

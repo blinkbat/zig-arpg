@@ -604,7 +604,6 @@ const Skin = struct {
         return blend(color, s.glow, 0.42 * s.heat);
     }
 
-    // The glow catches one facet at a time, so it spreads across the caps as he heats up.
     fn coat(s: Skin, fig: Figure, color: u24, salt: usize, light: f32) struct { Figure, u24 } {
         const catches = 0.08 + 0.5 * calc.scatter(salt);
         const caught = calc.ramp(s.heat, catches, catches + 0.4);
@@ -942,7 +941,6 @@ fn hornArm(s: Skin, rig: Rig) void {
 
 const Thread = struct { at: V, fall: f32, wide: f32 };
 
-// Loose growth that hangs off him and swings as he moves.
 fn threads(s: Skin, rig: Rig, p: Pose) void {
     const a = rig.arms;
     const cap = rig.cap;

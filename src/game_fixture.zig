@@ -10,6 +10,8 @@ const sim_time = @import("sim_time.zig");
 const hero_action = @import("hero_action.zig");
 const crystal_model = @import("crystal.zig");
 const game = @import("game.zig");
+const game_projectiles = @import("game_projectiles.zig");
+const game_surroundings = @import("game_surroundings.zig");
 const world = @import("world.zig");
 const progression = @import("progression.zig");
 const cave_travel = @import("cave_travel.zig");
@@ -141,6 +143,18 @@ pub fn arenaWith(placements: []const placement.Placement) !*arena.Arena {
     return loadedArena(&map);
 }
 
+pub fn barrel(x: f32, z: f32) placement.Placement {
+    return .{ .kind = .explosive_barrel, .x = x, .z = z, .seed = 7 };
+}
+
+pub fn settle(g: *Game, area: *arena.Arena, seconds: f32) void {
+    for (0..sim_time.ticksOf(seconds)) |_| {
+        game_projectiles.advanceArrows(g, area, true);
+        game_projectiles.advanceFirebolts(g, area, true);
+        game_surroundings.landImpacts(g, game_surroundings.advanceSurroundings(g, area), area);
+    }
+}
+
 pub fn particles(effects: *const fx.Effects, kind: fx.Kind) usize {
     var n: usize = 0;
     for (&effects.particles) |*p| n += @intFromBool(p.life > 0 and p.kind == kind);
@@ -153,7 +167,6 @@ pub fn archer(area: *arena.Arena, pos: V, face: V) Game {
     return g;
 }
 
-// Returns the lowest point of the mesh.
 pub fn expectMeshFits(mesh: *const paper.Mesh, bounds: paper.Bounds, triangle_budget: usize) !f32 {
     try std.testing.expect(!mesh.out_of_memory);
     try std.testing.expect(mesh.vertices.items.len / 3 <= triangle_budget);

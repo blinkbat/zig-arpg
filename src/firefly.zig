@@ -27,7 +27,9 @@ fn flightReach(extent: f32) f32 {
 
 const preview_floor: f32 = 0.22;
 const glow_color = rl.Color{ .r = 234, .g = 255, .b = 147, .a = 255 };
-pub const Flies = @import("list.zig").List(rl.Vector4);
+const list = @import("list.zig");
+const Flies = list.List(rl.Vector4);
+const sight_fade = vision.TerrainFade.seconds;
 
 const Fly = struct {
     phase: V,
@@ -66,7 +68,47 @@ pub const Observer = struct {
     blindness: f32 = 0,
 };
 
-pub fn gather(flies: *Flies, groups: []const arena.FireflyGroup, observer: ?Observer, time: f32, hour: f32, area: *arena.Arena, view: water_art.LightView) []const rl.Vector4 {
+pub const Flock = struct {
+    flies: Flies = .{},
+    seen: []Seen = &.{},
+    eye: V = calc.zero,
+    time: f32 = 0,
+    map: u64 = 0,
+
+    const Seen = struct { time: f32 = -1, shown: f32 = 0 };
+
+    const Step = struct {
+        from: f32,
+        to: f32,
+        share: f32,
+
+        fn advance(step: Step, seen: *Seen, clear: bool) f32 {
+            const target: f32 = if (clear) 1 else 0;
+            seen.shown = if (seen.time == step.from) calc.approach(seen.shown, target, step.share, step.share) else target;
+            seen.time = step.to;
+            return seen.shown;
+        }
+    };
+
+    pub fn deinit(f: *Flock) void {
+        f.flies.deinit();
+        list.allocator.free(f.seen);
+        f.* = .{};
+    }
+
+    fn observe(f: *Flock, groups: usize, eye: V, time: f32, map: u64) Step {
+        list.hold(Seen, &f.seen, groups * max_group, .{});
+        const jumped = f.map != map or time < f.time or (time == f.time and !std.meta.eql(f.eye, eye));
+        const step = Step{ .from = f.time, .to = time, .share = if (jumped) 1 else (time - f.time) / sight_fade };
+        f.eye = eye;
+        f.time = time;
+        f.map = map;
+        return step;
+    }
+};
+
+pub fn gather(flock: *Flock, groups: []const arena.FireflyGroup, observer: ?Observer, time: f32, hour: f32, area: *arena.Arena, view: water_art.LightView) []const rl.Vector4 {
+    const flies = &flock.flies;
     flies.clear();
     if (groups.len == 0) return &.{};
     const observer_eye = if (observer) |o| o.eye else null;
@@ -75,8 +117,9 @@ pub fn gather(flies: *Flies, groups: []const arena.FireflyGroup, observer: ?Obse
     const near = std.math.lerp(fade_from, vision.blind_radius * (1 - vision.falloff_fraction), blindness);
     const ground = area.groundMap();
     const floor = ground.floor();
+    const step = if (observer_eye) |eye| flock.observe(groups.len, eye, time, area.version()) else null;
     var sight: ?arena.visibility.EyeSection = null;
-    for (groups) |group| {
+    for (groups, 0..) |group, g| {
         const active = if (observer_eye != null) group.time.weight(hour) else 1;
         const extent = flight_radius * group.scale;
         if (active == 0 or !view.seesSphere(group.pos.add(v(0, flight_height, 0)), flightReach(extent) + light_radius)) continue;
@@ -85,18 +128,21 @@ pub fn gather(flies: *Flies, groups: []const arena.FireflyGroup, observer: ?Obse
             if (calc.distSquaredXZ(pos, group.pos) >= limit * limit) continue;
         }
         var animation = animate(group, time, if (observer_eye == null) preview_floor else 0);
-        for (animation.slice()) |*fly| {
+        for (animation.slice(), 0..) |*fly, i| {
+            if (fly.w == 0) continue;
             const at = v(fly.x, fly.y, fly.z);
             if (!view.seesSphere(at, light_radius)) continue;
             const edge = floor.edgeFade(at.x, at.z);
             if (edge == 0) continue;
             if (observer_eye) |pos| {
                 const distance = 1 - calc.ease(calc.distXZ(pos, at), near, far);
-                if (distance == 0 or !ground.overlooks(.{ pos.x, pos.z }, .{ at.x, at.z }, pos.y)) continue;
+                if (distance == 0) continue;
+                const shown = step.?.advance(&flock.seen[g * max_group + i], ground.overlooks(.{ pos.x, pos.z }, .{ at.x, at.z }, pos.y));
+                if (shown == 0) continue;
                 const clearance = calc.ease(at.y - (arena.floor_y + area.flightFloor(at)), 0.02, 0.23);
                 if (clearance == 0) continue;
                 if (sight == null) sight = area.sight().atEye(pos.y, .observer);
-                fly.w *= distance * clearance * sight.?.transmission(pos, at).object;
+                fly.w *= distance * shown * clearance * sight.?.transmission(pos, at).object;
             }
             fly.w *= active * edge;
             if (fly.w > 0) flies.add(fly.*);
@@ -113,7 +159,6 @@ fn animate(group: arena.FireflyGroup, time: f32, minimum: f32) std.BoundedArray(
     for (0..count) |_| {
         const fly = Fly.init(random);
         const opacity = std.math.lerp(minimum, 1, fly.pulse(time));
-        if (opacity == 0) continue;
         const at = fly.position(group, time);
         result.appendAssumeCapacity(.init(at.x, at.y, at.z, opacity));
     }
@@ -169,7 +214,7 @@ test "a bank outside the screen keeps its firefly light in visible water" {
     defer area.destroy();
     const groups = [_]arena.FireflyGroup{ .{ .pos = v(0, 3.2, 0) }, .{ .pos = v(6, 3.2, 0) } };
     const screen = @import("scene_view.zig").View{ .ortho = .init(rl.math.matrixOrtho(-2, 2, -5, 0.5, -10, 10)) };
-    var lists: [3]Flies = @splat(.{});
+    var lists: [3]Flock = @splat(.{});
     defer for (&lists) |*l| l.deinit();
     const direct = gather(&lists[0], &groups, null, 0, 0, area, .{ .screen = &screen });
     try std.testing.expectEqual(@as(usize, 0), direct.len);
@@ -190,7 +235,7 @@ test "placed fireflies fade at dusk and stay visible beyond ordinary night sight
     const time = 3.2;
     try std.testing.expectEqual(@as(usize, 1), area.fireflies().len);
     const sight_uses = area.sight_uses;
-    var lists: [3]Flies = @splat(.{});
+    var lists: [3]Flock = @splat(.{});
     defer for (&lists) |*l| l.deinit();
     try std.testing.expectEqual(@as(usize, 0), gather(&lists[0], area.fireflies(), .{ .eye = at }, time, 12, area, .{}).len);
     try std.testing.expectEqual(sight_uses, area.sight_uses);
@@ -217,7 +262,7 @@ test "placed fireflies fade at dusk and stay visible beyond ordinary night sight
     try std.testing.expect(gather(&lists[1], area.fireflies(), null, time, 12, area, .{}).len >= 2);
 }
 
-test "fireflies above a cliff come into view at the climbing hero's eye height" {
+test "fireflies above a cliff fade into view at the climbing hero's eye height" {
     const terrain = arena.terrain;
     var map = try map_format.parse("version: 7\nat: fireflies 3 0 seed=17\n");
     defer map.deinit();
@@ -229,8 +274,21 @@ test "fireflies above a cliff come into view at the climbing hero's eye height" 
     const walking = v(foot.x, fog.eyeHeight(foot, area), foot.z);
     fog.climbing = true;
     const climbing = v(foot.x, fog.eyeHeight(foot, area), foot.z);
-    var flies = Flies{};
-    defer flies.deinit();
-    try std.testing.expectEqual(@as(usize, 0), gather(&flies, area.fireflies(), .{ .eye = walking }, 3.2, 0, area, .{}).len);
-    try std.testing.expect(gather(&flies, area.fireflies(), .{ .eye = climbing }, 3.2, 0, area, .{}).len > 0);
+    var flock = Flock{};
+    defer flock.deinit();
+    var settled = Flock{};
+    defer settled.deinit();
+    const groups = area.fireflies();
+    var time: f32 = 3.2;
+    try std.testing.expectEqual(@as(usize, 0), gather(&flock, groups, .{ .eye = walking }, time, 0, area, .{}).len);
+    for ([_]V{ climbing, climbing, walking }, [_]f32{ 0.5, 1, 0.5 }) |eye, share| {
+        time += sight_fade / 2;
+        const full = gather(&settled, groups, .{ .eye = climbing }, time, 0, area, .{});
+        const fading = gather(&flock, groups, .{ .eye = eye }, time, 0, area, .{});
+        try std.testing.expect(full.len > 0);
+        try std.testing.expectEqual(full.len, fading.len);
+        for (full, fading) |whole, part| try std.testing.expectApproxEqAbs(whole.w * share, part.w, 1e-4);
+    }
+    time += sight_fade;
+    try std.testing.expectEqual(@as(usize, 0), gather(&flock, groups, .{ .eye = walking }, time, 0, area, .{}).len);
 }

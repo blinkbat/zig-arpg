@@ -1,22 +1,158 @@
 const std = @import("std");
 const enum_fields = @import("enum_fields.zig");
+const calc = @import("calc.zig");
+const ticksOf = @import("sim_time.zig").ticksOf;
+
+pub const brineberry_life = 100;
+pub const brineberry_seconds = 20;
+pub const brineberry_ticks = ticksOf(brineberry_seconds);
+
+pub const glowcap_light: f32 = 1.5;
+pub const wax_damage = 8;
+pub const duskroot_gain_percent = 50;
+pub const duskroot_seconds = 20;
+pub const duskroot_cost_percent = 25;
+pub const duskroot_slump_seconds = 10;
+pub const echo_seconds = 3;
+
+pub const Buff = enum {
+    glowcap,
+    wax,
+    duskroot,
+    poison_immunity,
+    bleed_immunity,
+
+    pub fn seconds(buff: Buff) comptime_int {
+        return switch (buff) {
+            .glowcap => 90,
+            .wax, .poison_immunity, .bleed_immunity => 30,
+            .duskroot => duskroot_seconds + duskroot_slump_seconds,
+        };
+    }
+
+    pub fn of(item: Consumable) ?Buff {
+        return switch (item) {
+            .glowcap_morsel => .glowcap,
+            .firefly_wax => .wax,
+            .duskroot => .duskroot,
+            .murkberry => .poison_immunity,
+            .bloodcap => .bleed_immunity,
+            .cracked_fragment, .chipped_fragment, .balanced_fragment, .prismatic_fragment, .brineberry, .firebomb, .poison_vial, .pitch_jar, .rancid_meat, .smokebomb, .crystal_echo => null,
+        };
+    }
+};
+
+pub const Buffs = struct {
+    const fade_ticks = ticksOf(1);
+    const mote_ticks: u16 = ticksOf(0.6);
+    const slump_ticks = ticksOf(duskroot_slump_seconds);
+
+    glowcap: u16 = 0,
+    wax: u16 = 0,
+    duskroot: u16 = 0,
+    poison_immunity: u16 = 0,
+    bleed_immunity: u16 = 0,
+
+    pub fn left(b: *const Buffs, buff: Buff) u16 {
+        return enum_fields.at(b, buff).*;
+    }
+
+    pub fn full(buff: Buff) u16 {
+        return switch (buff) {
+            inline else => |tag| comptime ticksOf(tag.seconds()),
+        };
+    }
+
+    pub fn start(b: *Buffs, buff: Buff) void {
+        enum_fields.at(b, buff).* = full(buff);
+    }
+
+    pub fn shedsMote(b: *const Buffs) bool {
+        return b.glowcap > 0 and b.glowcap % mote_ticks == 0;
+    }
+
+    pub fn advance(b: *Buffs) void {
+        for (std.enums.values(Buff)) |buff| enum_fields.at(b, buff).* -|= 1;
+    }
+
+    pub fn strength(b: *const Buffs, buff: Buff) f32 {
+        const remaining = b.left(buff);
+        const age = full(buff) - remaining;
+        return calc.ease(@floatFromInt(@min(remaining, age)), 0, fade_ticks);
+    }
+
+    pub fn light(b: *const Buffs) f32 {
+        return glowcap_light * b.strength(.glowcap);
+    }
+
+    pub fn slumping(b: *const Buffs) bool {
+        return b.duskroot > 0 and b.duskroot <= slump_ticks;
+    }
+
+    pub fn startsSlump(b: *const Buffs) bool {
+        return b.duskroot == slump_ticks;
+    }
+
+    pub fn staminaFactor(b: *const Buffs) f32 {
+        if (b.duskroot == 0) return 1;
+        const slump = b.slumping();
+        return @import("hero_action.zig").percentFactor(if (slump) duskroot_cost_percent else duskroot_gain_percent, slump);
+    }
+};
+
+pub const Gesture = enum { drink, throw, rub, raise };
 
 pub const Consumable = enum {
     cracked_fragment,
+    chipped_fragment,
+    balanced_fragment,
+    prismatic_fragment,
     murkberry,
+    brineberry,
+    firebomb,
+    poison_vial,
+    rancid_meat,
+    glowcap_morsel,
+    smokebomb,
+    firefly_wax,
+    duskroot,
+    crystal_echo,
+    bloodcap,
+    pitch_jar,
 
     pub fn name(item: Consumable) [:0]const u8 {
         return switch (item) {
             .cracked_fragment => "Cracked Fragment",
+            .chipped_fragment => "Chipped Fragment",
+            .balanced_fragment => "Balanced Fragment",
+            .prismatic_fragment => "Prismatic Fragment",
             .murkberry => "Murkberry",
+            .bloodcap => "Bloodcap",
+            .pitch_jar => "Pitch Jar",
+            .brineberry => "Brineberry",
+            .firebomb => "Firebomb",
+            .poison_vial => "Poison Vial",
+            .rancid_meat => "Rancid Meat",
+            .glowcap_morsel => "Glowcap Morsel",
+            .smokebomb => "Smokebomb",
+            .firefly_wax => "Firefly Wax",
+            .duskroot => "Duskroot",
+            .crystal_echo => "Crystal Echo",
         };
     }
 
     pub fn fragments(item: Consumable) u16 {
         return switch (item) {
             .cracked_fragment => 20,
-            .murkberry => 0,
+            .chipped_fragment => 50,
+            .balanced_fragment => 100,
+            .prismatic_fragment => 250,
+            else => 0,
         };
+    }
+
+    pub fn beltOnly(item: Consumable) bool {
+        return BeltItem.of(item).isThrown() or item == .crystal_echo;
     }
 };
 
@@ -24,7 +160,34 @@ pub const BeltItem = enum {
     life,
     mana,
     cracked_fragment,
+    chipped_fragment,
+    balanced_fragment,
+    prismatic_fragment,
     murkberry,
+    brineberry,
+    firebomb,
+    poison_vial,
+    rancid_meat,
+    glowcap_morsel,
+    smokebomb,
+    firefly_wax,
+    duskroot,
+    crystal_echo,
+    bloodcap,
+    pitch_jar,
+
+    pub fn gesture(item: BeltItem) Gesture {
+        return switch (item) {
+            .firebomb, .poison_vial, .pitch_jar, .rancid_meat, .smokebomb => .throw,
+            .firefly_wax => .rub,
+            .crystal_echo => .raise,
+            .life, .mana, .cracked_fragment, .chipped_fragment, .balanced_fragment, .prismatic_fragment, .murkberry, .bloodcap, .brineberry, .glowcap_morsel, .duskroot => .drink,
+        };
+    }
+
+    pub fn isThrown(item: BeltItem) bool {
+        return item.gesture() == .throw;
+    }
 
     pub fn of(kind: Consumable) BeltItem {
         return switch (kind) {
@@ -128,12 +291,42 @@ pub const Pouch = struct {
     }
 
     pub fn usable(pouch: Pouch, item: Consumable, purse: u16) u16 {
-        return switch (item) {
-            .cracked_fragment => @min(pouch.count(item), (std.math.maxInt(u16) - purse) / item.fragments()),
-            .murkberry => @min(pouch.count(item), 1),
-        };
+        if (item.beltOnly()) return 0;
+        const worth = item.fragments();
+        const limit = if (worth > 0) (std.math.maxInt(u16) - purse) / worth else 1;
+        return @min(pouch.count(item), limit);
     }
 };
+
+test "a duskroot boost runs its full length before the slump and both end" {
+    var buffs = Buffs{};
+    try std.testing.expectEqual(1, buffs.staminaFactor());
+    buffs.start(.duskroot);
+    var ticks = [2]usize{ 0, 0 };
+    while (buffs.duskroot > 0) : (buffs.advance()) {
+        const slumping = buffs.slumping();
+        try std.testing.expectEqual(slumping, buffs.staminaFactor() < 1);
+        ticks[@intFromBool(slumping)] += 1;
+    }
+    try std.testing.expectEqual([2]usize{ ticksOf(duskroot_seconds), ticksOf(duskroot_slump_seconds) }, ticks);
+    try std.testing.expectEqual(1, buffs.staminaFactor());
+}
+
+test "a buff fades in and out and holds its full strength between" {
+    for (std.enums.values(Buff)) |buff| {
+        var buffs = Buffs{};
+        buffs.start(buff);
+        try std.testing.expectEqual(0, buffs.strength(buff));
+        for (0..Buffs.fade_ticks / 2) |_| buffs.advance();
+        try std.testing.expect(buffs.strength(buff) > 0 and buffs.strength(buff) < 1);
+        for (0..Buffs.fade_ticks) |_| buffs.advance();
+        try std.testing.expectEqual(1, buffs.strength(buff));
+        while (buffs.left(buff) > Buffs.fade_ticks / 2) buffs.advance();
+        try std.testing.expect(buffs.strength(buff) > 0 and buffs.strength(buff) < 1);
+        while (buffs.left(buff) > 0) buffs.advance();
+        try std.testing.expectEqual(0, buffs.strength(buff));
+    }
+}
 
 test "cycling skips gaps, holding returns to the first assignment and an empty belt stays empty" {
     var belt = Belt{};

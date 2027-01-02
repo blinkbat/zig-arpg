@@ -102,12 +102,16 @@ pub const WeaponAilments = struct {
     };
 
     pub fn apply(a: *WeaponAilments, kind: Kind, marks: *Indicators) void {
+        a.applyDose(kind, hit_buildup, marks);
+    }
+
+    pub fn applyDose(a: *WeaponAilments, kind: Kind, dose: f32, marks: *Indicators) void {
         const effect = kind.effect();
         switch (kind) {
             inline else => |k| {
                 const status = &@field(a, @tagName(k));
                 if (status.active()) return;
-                status.add(effect, hit_buildup);
+                status.add(effect, dose);
                 if (status.active()) marks.show(@field(Indicators.Kind, @tagName(k)), effect.duration);
             },
         }
@@ -227,16 +231,25 @@ pub const GasCloud = struct {
     pub const Kind = enum {
         poison,
         spores,
+        vial,
+        smoke,
 
         pub fn duration(kind: Kind) u16 {
             return switch (kind) {
-                .poison => lifetime,
+                .smoke => smoke_lifetime,
+                .poison, .vial => lifetime,
                 .spores => spore_lifetime,
             };
         }
     };
-    pub const lifetime: u16 = ticksOf(8);
+    pub const poison_seconds = 8;
+    pub const lifetime: u16 = ticksOf(poison_seconds);
     pub const spore_lifetime: u16 = ticksOf(6);
+    pub const smoke_seconds = 6;
+    pub const smoke_radius: f32 = 3;
+    const smoke_lifetime: u16 = ticksOf(smoke_seconds);
+    const smoke_height: f32 = 2.4;
+    const seen_through_smoke: f32 = 1.6;
     pub const interval: u16 = ticksOf(pulse_time);
     pub const damage: u16 = 15;
     pub const foe_damage: u8 = 5;
@@ -256,9 +269,17 @@ pub const GasCloud = struct {
     }
 
     pub fn radius(c: GasCloud) f32 {
+        if (c.kind == .smoke) return smoke_radius * calc.ease(c.age(), 0, 0.35) * std.math.lerp(0.6, 1, calc.ease(c.timeLeft(), 0, 0.8));
         if (c.kind == .spores) return 2.6 * calc.ease(c.age(), 0, 0.5) * std.math.lerp(0.55, 1, calc.ease(c.timeLeft(), 0, 0.6));
         const t = calc.ramp(c.age(), 0, 2.5);
-        return 0.5 + 3.25 * t * (2 - t);
+        const spread = 0.5 + 3.25 * t * (2 - t);
+        return if (c.kind == .vial) 0.6 * spread else spread;
+    }
+
+    pub fn hides(c: GasCloud, from: V, to: V) bool {
+        if (c.kind != .smoke or c.remaining == 0 or calc.distXZ(from, to) <= seen_through_smoke) return false;
+        const nearest = calc.closestPointXZ(from, to, c.pos, 0, 1);
+        return @abs(nearest.y - c.pos.y) < smoke_height and calc.distXZ(nearest, c.pos) < c.radius();
     }
 
     pub fn covers(c: GasCloud, pos: V, area: *arena.Arena) bool {

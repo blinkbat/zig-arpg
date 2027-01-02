@@ -74,6 +74,15 @@ pub fn waitForTicks(g: *sim.Game, area: *arena.Arena, ticks: usize, context: any
     return timeout;
 }
 
+pub fn waitForDrink(g: *sim.Game, area: *arena.Arena, stage: f32) !void {
+    try waitFor(g, area, stage, struct {
+        fn done(mark: f32, game: *const sim.Game) bool {
+            return game.current.action != .drink or game.actionProgress() >= mark;
+        }
+    }.done, error.DrinkStageMissed);
+    if (g.current.action != .drink) return error.DrinkStageMissed;
+}
+
 pub fn waitForWindup(g: *sim.Game, area: *arena.Arena, f: *const foe_model.Foe, mark: f32) !void {
     const Windup = struct {
         foe: *const foe_model.Foe,
@@ -274,6 +283,14 @@ pub fn sceneTile(sheet: *capture_image.Sheet, index: usize, renderer: *lighting.
     defer rl.endDrawing();
     try drawScene(renderer, g, camera, phase, fx_time, looks, area);
     try sheet.addScreen(capture_image.squareView(), index);
+}
+
+pub fn heroTile(sheet: *capture_image.Sheet, index: usize, renderer: *lighting.Renderer, g: *const sim.Game, looks: Looks, area: *arena.Arena) !void {
+    const view = play_view.cameraFor(g);
+    const frame = try captureSceneAt(renderer, g, view, vision.noon, g.time, looks, area);
+    defer rl.unloadImage(frame);
+    const hero = rl.getWorldToScreen(g.pos.add(v(0, 0.9, 0)), view);
+    sheet.addImage(frame, .init(hero.x - 90, hero.y - 90, 180, 180), index);
 }
 
 pub fn drawSceneFrame(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena) !void {

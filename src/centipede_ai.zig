@@ -140,7 +140,7 @@ fn finishStep(f: *Foe, previous_head: V, goal: V) void {
 }
 
 fn escapeBody(f: *const Foe, hero: V, area: *const arena.Arena) ?centipede.Body {
-    const goal = if (f.state == .returning) f.home else hero;
+    const goal = if (f.state == .returning) f.returnGoal() else hero;
     const preferred = offset(f.pos, faceToward(f.pos, goal, f.face), @min(5.5, distXZ(f.pos, goal)));
     const nearby = arena.terrain.Window.around(preferred.x, preferred.z, 5, 5);
     const near_goal = arena.terrain.Window.around(goal.x, goal.z, 3, 3);
@@ -253,7 +253,7 @@ pub fn burrow(f: *Foe, prey: Prey, area: *arena.Arena, random: std.Random, effec
                 return .{};
             }
             const mending = !c.escaping and !c.resting_dive;
-            if (mending) crawl(f, prey.pos, area, random);
+            if (mending) crawl(f, if (f.state == .returning) f.returnGoal() else prey.pos, area, random);
             dig(c, area, effects);
             if (puff and !splash(effects, head, area, burrow_drops, 0.86)) effects.burst(.landing_dust, head, zero, 3, 0.45);
             if (c.burrow_ticks < ticksOf(centipede.dive_time)) return .{};
@@ -292,7 +292,7 @@ pub fn burrow(f: *Foe, prey: Prey, area: *arena.Arena, random: std.Random, effec
                 return breach(f);
             }
             const hunting = f.state != .returning;
-            crawl(f, if (hunting) prey.pos else f.home, area, random);
+            crawl(f, if (hunting) prey.pos else f.returnGoal(), area, random);
             if (puff) trail(effects, c.lead.frame(&c.body).pos, area);
             if (c.burrow_ticks < ticksOf(Centipede.tunnel_min)) return .{};
             const middle = c.body[centipede.middle];
@@ -447,6 +447,8 @@ fn writhe(f: *Foe, age: f32, area: *arena.Arena, effects: *fx.Effects) void {
         const next = offset(head.pos, heading, speed * tick);
         const reached = area.moveWithRadius(head.pos, next, centipede.girth);
         if (distXZ(reached, next) > arena.touch_eps) continue;
+        const travel = distXZ(head.pos, next);
+        c.leg_stride[side] += end.strideOver(travel);
         c.body[end.index(0)] = v(next.x, reached.y, next.z);
         for (1..end.half()) |distance| {
             const i = end.index(distance);
@@ -467,6 +469,20 @@ fn trail(effects: *fx.Effects, at: V, area: *const arena.Arena) void {
 
 const splash = fx.splashAt;
 pub const burrow_drops = 6;
+
+test "a centipede tunneling back follows a lead before heading home" {
+    const area = try @import("game_fixture.zig").arenaWith(&.{});
+    defer area.destroy();
+    var f = Foe.spawn(.twinned_centipede, calc.zero);
+    f.home = v(-8, 0, 0);
+    f.smell(v(8, 0, 0), 0);
+    const hero = v(0, 0, 8);
+    const toward_meal = escapeBody(&f, hero, area).?;
+    try std.testing.expect(toward_meal[centipede.middle].x > 0);
+    f.headHome();
+    const toward_home = escapeBody(&f, hero, area).?;
+    try std.testing.expect(toward_home[centipede.middle].x < 0);
+}
 
 test "a centipede escape cannot tunnel through a fog door" {
     var map = try map_format.parse(

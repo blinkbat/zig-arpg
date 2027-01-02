@@ -20,10 +20,12 @@ const equal = std.testing.expectEqual;
 test "variant loot unlocks independent items and the lantern only fits on the left" {
     const loot = try @import("map_items.zig").Loot.read("barbed_hookshot,flame_bow,black_widow,mirror_shield,moth_lantern");
     var hero = game.Traveler{ .gear_access = .unarmed, .loadout = .unarmed };
-    @import("game_hero.zig").acquire(&hero, loot);
+    try expect(hero.loadout.hook(hero.gear_access) == null);
+    try std.testing.expect(@import("game_hero.zig").acquire(&hero, loot));
     for ([_]rules.Item{ .barbed_hookshot, .flame_bow, .black_widow, .mirror_shield, .moth_lantern }) |item| try expect(hero.gear_access.allows(item));
     try expect(!hero.gear_access.allows(.bow));
-    try equal(rules.Item.barbed_hookshot, hero.loadout.hook(hero.gear_access));
+    try expect(hero.loadout.hook(hero.gear_access) == .barbed_hookshot);
+    try expect(hero.loadout.hook(.all) == .hookshot);
     hero.loadout.equip(.right, 0, .all, .moth_lantern);
     try expect(hero.loadout.wielded(.right) == null);
     hero.loadout.equip(.left, 0, .all, .moth_lantern);
@@ -147,10 +149,33 @@ test "Moth Lantern extends midnight sight and adds lightning to sword hits and w
     attack.beginAction(&g, .cast, .wand, false, null);
     projectiles.fireBolt(&g, area);
     g.traveler.loadout.put(.right, 0, .flame_bow);
-    try equal(@as(u8, 0), action.lightningBonus(g.traveler.loadout));
+    try equal(@as(u8, 0), action.lightningBonus(g.traveler.loadout, .flame_bow, g.traveler.buffs));
     driver.prime(&g, vision.midnight, area);
     try equal(vision.lantern_radius, g.vision.reach);
     const before = f.hp;
     for (0..ticksOf(1)) |_| projectiles.advanceFirebolts(&g, area, true);
     try equal(@as(u16, action.firebolt.damage.wand + action.moth_damage), before - f.hp);
+}
+
+test "Needlepoint cuts faster and shorter than the sword and builds bleed on contact" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = fixture.loneFoe(.slime, 0.95, area);
+    defer g.deinit();
+    g.face = north;
+    g.traveler.loadout.put(.right, 0, .needlepoint);
+    const foe = &g.foes[0];
+    fixture.sturdy(foe);
+    for ([_]action.Action{ .swing, .heavy }) |move| {
+        const dagger = action.strikeWeight(.needlepoint, move).?;
+        try expect(dagger.time < action.strikeWeight(.sword, move).?.time);
+        try expect(action.strikeReach(.needlepoint) < action.strikeReach(.sword));
+        const before = foe.hp;
+        g.pos = calc.zero;
+        attack.startWith(&g, move, .needlepoint, false, null);
+        var walking = false;
+        for (0..ticksOf(dagger.time) + 1) |_| attack.advanceAction(&g, .{}, &walking, area);
+        try expect(foe.hp < before);
+    }
+    try expect(foe.weapon_ailments.bleed.active());
 }

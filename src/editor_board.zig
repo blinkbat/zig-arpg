@@ -14,6 +14,8 @@ const R = rl.Rectangle.init;
 const Size = ui.Size;
 
 pub const frame_margin = 26;
+const frame_gap = 12;
+const bar_bottom = ui.bar_height * ui.zoom;
 pub const max_width = 1280;
 pub const inset = 22;
 pub const row_height = 34;
@@ -37,7 +39,8 @@ pub const Layout = struct {
 
     pub fn init(view: hud.View) Layout {
         const width = @min(max_width, view.w - frame_margin * 2);
-        const panel = R((view.w - width) / 2, frame_margin, width, view.h - frame_margin * 2);
+        const top = bar_bottom + frame_gap;
+        const panel = R((view.w - width) / 2, top, width, view.h - top - frame_gap);
         const left = R(panel.x + inset, panel.y + 112, @min(250, panel.width * 0.27), panel.height - 170);
         return .{
             .bounds = panel,
@@ -67,7 +70,7 @@ pub fn uncover(p: anytype, covered: bool, click: bool) void {
 
 fn frame(l: Layout, p: anytype) void {
     if (p.font == null) return;
-    ui.dim(p.view);
+    hud.rect(0, bar_bottom, p.view.w, p.view.h - bar_bottom, hud.scrim);
     ui.surfacePanel(l.bounds);
     rl.drawRectangleRec(R(l.bounds.x + 8, l.bounds.y + 8, l.bounds.width - 16, 93), ui.forest);
     rl.drawRectangleRec(R(l.left.x + l.left.width + 12, l.left.y, 1, l.left.height), ui.rule);
@@ -115,7 +118,6 @@ pub fn Pass(comptime Command: type) type {
 
         pub const Typing = struct { edit: *script_text.Edit, at: Command };
 
-        // Returns whether it is being typed in.
         fn locate(p: *Self, box: rl.Rectangle, command: Command) bool {
             if (p.measuring and command.fieldKind() == .edit) p.fields.append(command) catch {};
             if (p.seek) |seek| if (std.meta.eql(seek, command)) {
@@ -162,6 +164,14 @@ pub fn Pass(comptime Command: type) type {
         }
 
         pub fn text(p: *const Self, value: []const u8, box: rl.Rectangle, size: f32, color: rl.Color) void {
+            p.alignedText(value, box, size, color, false);
+        }
+
+        pub fn textEnd(p: *const Self, value: []const u8, box: rl.Rectangle, size: f32, color: rl.Color) void {
+            p.alignedText(value, box, size, color, true);
+        }
+
+        fn alignedText(p: *const Self, value: []const u8, box: rl.Rectangle, size: f32, color: rl.Color, end: bool) void {
             if (!p.visible(box)) return;
             const heading = p.font orelse return;
             const font = if (size >= Size.subheading) heading else art.data;
@@ -169,7 +179,8 @@ pub fn Pass(comptime Command: type) type {
             const shown = ui.fitName(font, &buf, value, box.width, @min(Size.small, size));
             if (!std.mem.eql(u8, shown, value)) p.help(box, value);
             const actual = hud.fitSize(font, shown, size, box.width);
-            ui.text(font, shown, box.x, ui.middleY(box, actual), actual, color);
+            const x = if (end) hud.alignX(font, shown, box.x + box.width, actual, 0, .right) else box.x;
+            ui.text(font, shown, x, ui.middleY(box, actual), actual, color);
         }
 
         pub fn paragraph(p: *const Self, box: rl.Rectangle, value: []const u8, size: f32, count: usize) void {
@@ -189,6 +200,10 @@ pub fn Pass(comptime Command: type) type {
         }
 
         pub fn button(p: *Self, box: rl.Rectangle, value: []const u8, command: ?Command, selected: bool) void {
+            p.accentButton(box, value, command, selected, ui.chosen);
+        }
+
+        pub fn accentButton(p: *Self, box: rl.Rectangle, value: []const u8, command: ?Command, selected: bool, accent: rl.Color) void {
             if (command) |op| if (op.fieldKind() != null) return p.fieldInput(box, null, value, value, op);
             if (!p.visible(box)) return;
             const hover = p.hit(box) and command != null;
@@ -196,7 +211,7 @@ pub fn Pass(comptime Command: type) type {
             if (hover and p.click) p.command = command;
             const active = selected and command != null;
             if (p.font != null) {
-                rl.drawRectangleRec(box, if (active) ui.chosen else if (hover) ui.active_row else if (command == null) ui.tile else ui.row_fill);
+                rl.drawRectangleRec(box, if (active) accent else if (hover) ui.active_row else if (command == null) ui.tile else ui.row_fill);
                 if (hover) rl.drawRectangleLinesEx(box, 2, if (active) ui.forest else ui.moss_ink);
             }
             const color = if (active) ui.forest else if (command != null) ui.pen else ui.muted;

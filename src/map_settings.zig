@@ -1,7 +1,17 @@
 const enum_fields = @import("enum_fields.zig");
 const LocalWeather = @import("placement.zig").LocalWeather;
+const weather_plan = @import("weather_plan.zig");
 
-pub const Climate = enum { clear, showers, cave };
+pub const Climate = enum {
+    clear,
+    showers,
+    light_fog,
+    cave,
+
+    pub fn cycles(c: Climate) bool {
+        return c == .showers or c == .light_fog;
+    }
+};
 pub const Options = struct {
     pub const Cycle = enum { running, fixed };
     pub const minutes_range = [2]f32{ 1, 60 };
@@ -10,6 +20,9 @@ pub const Options = struct {
 
     weather: LocalWeather = .map,
     night_weather: LocalWeather = .map,
+    weather_strength: weather_plan.Strength = .normal,
+    night_strength: weather_plan.Strength = .normal,
+    weather_cycle: weather_plan.Cycle = .{},
     cycle: Cycle = .running,
     hour: ?u8 = null,
     day_minutes: f32 = default_minutes,

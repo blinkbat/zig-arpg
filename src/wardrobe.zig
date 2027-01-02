@@ -145,6 +145,7 @@ pub const Model = enum {
     great_twinned_toad,
     rope_bridge,
     wood_bridge,
+    drawbridge,
     sporeling,
     fire_imp,
     skeleton_warrior,
@@ -193,6 +194,9 @@ pub const Model = enum {
     lying_skeleton,
     pointing_skeleton,
     dragonfly,
+    jellyfish,
+    squirrel,
+    crab,
     smoldering_campfire,
     small_snag,
     large_tombstone,
@@ -206,6 +210,12 @@ pub const Model = enum {
     bandit_lord,
     bandit_cutthroat,
     bandit_crossbowman,
+    minecart,
+    track_switch,
+    track_barrier,
+    rockfall,
+    mine_track,
+    mine_cavern,
 
     pub fn fullName(m: Model) [:0]const u8 {
         return switch (m) {
@@ -223,6 +233,9 @@ pub const Model = enum {
             .dragonfly => "Dragonfly",
             .rat => "Rat",
             .fish => "Fish",
+            .jellyfish => "Jellyfish",
+            .squirrel => "Squirrel",
+            .crab => "Crab",
             .fireflies => "Fireflies",
             .cracked_fragment => map_items.Item.cracked_fragment.name(),
             .chest => "Chest",
@@ -335,6 +348,13 @@ pub const Model = enum {
             .snag_bridge => "Snag bridge",
             .rope_bridge => "Rope bridge",
             .wood_bridge => "Wood bridge",
+            .drawbridge => "Drawbridge",
+            .minecart => "Minecart",
+            .track_switch => "Track switch",
+            .track_barrier => "Track barricade",
+            .rockfall => "Rockfall",
+            .mine_track => "Mine track",
+            .mine_cavern => "Mine cavern",
             .iron_gate => "Iron gate",
             .fog_door => "Fog door",
             .cave => "Cave door",
@@ -362,11 +382,11 @@ pub const Model = enum {
 
     pub fn group(m: Model) Group {
         return switch (m) {
-            .hero, .bird, .dragonfly, .fish, .rat, .fireflies, .great_twinned_toad, .luido, .wunda, .wolf => .units,
-            .tree, .bush, .snag, .fungal_snag, .stump, .arch, .pier, .wall, .gate, .boulder, .rock, .shipwreck, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .wagon, .tent, .campfire, .smoldering_campfire, .lantern_post, .log_seat, .huddled_corpse, .lying_corpse, .pointing_corpse, .small_snag, .large_tombstone, .small_tombstone, .crumbled_tombstone, .broken_wagon, .candelabra, .ritual_stand => .props,
+            .hero, .bird, .dragonfly, .fish, .jellyfish, .rat, .squirrel, .crab, .fireflies, .great_twinned_toad, .luido, .wunda, .wolf => .units,
+            .tree, .bush, .snag, .fungal_snag, .stump, .arch, .pier, .wall, .gate, .boulder, .rock, .shipwreck, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .wagon, .tent, .campfire, .smoldering_campfire, .lantern_post, .log_seat, .huddled_corpse, .lying_corpse, .pointing_corpse, .small_snag, .large_tombstone, .small_tombstone, .crumbled_tombstone, .broken_wagon, .candelabra, .ritual_stand, .mine_track, .mine_cavern => .props,
             .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll, .floating_crate, .floating_barrel, .floating_plank, .cliff_vines, .candles, .melting_candles => .decor,
             .floor => .ground,
-            .chest, .cracked_fragment, .crystal, .crystalline_bud, .cave, .iron_gate, .fog_door, .ladder, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .hook_pole, .brazier, .standing_torch, .wall_torch, .frost_bowl, .ricochet_stone, .explosive_barrel => .interactables,
+            .chest, .cracked_fragment, .crystal, .crystalline_bud, .cave, .iron_gate, .fog_door, .ladder, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .drawbridge, .hook_pole, .brazier, .standing_torch, .wall_torch, .frost_bowl, .ricochet_stone, .explosive_barrel, .minecart, .track_switch, .track_barrier, .rockfall => .interactables,
             inline else => |model| block: {
                 if (comptime model.foeKind() != null) break :block .units;
                 if (comptime model.sceneryKind()) |kind| {
@@ -428,6 +448,9 @@ pub const Model = enum {
             .bird => &.{.plumage},
             .dragonfly => &.{ .dragonfly_body, .dragonfly_wings },
             .rat => &.{.fur},
+            .jellyfish => &.{ .jellyfish_bell, .jellyfish_arms },
+            .squirrel => &.{ .squirrel_fur, .squirrel_belly },
+            .crab => &.{ .crab_shell, .crab_legs, .crab_claws },
             .corruptor => &.{ .corruptor_skin, .corruptor_bulbs },
             .fungal_devourer => &.{ .devourer_hood, .devourer_brain, .devourer_gills, .devourer_roots, .devourer_eyes },
             .split_morel => &.{ .morel_folds, .morel_skull, .morel_flesh, .morel_eyes, .morel_shrooms },
@@ -461,6 +484,13 @@ pub const Model = enum {
             .snag_bridge => &.{ .snag_bridge_wood, .snag_bridge_rings },
             .rope_bridge => &.{ .rope_planks, .bridge_rope },
             .wood_bridge => &.{ .wood_planks, .bridge_frame },
+            .minecart => &.{ .minecart_wood, .minecart_iron, .minecart_cloth },
+            .track_switch => &.{ .switch_iron, .switch_plate, .switch_mark },
+            .track_barrier => &.{ .barrier_wood, .barrier_paint },
+            .rockfall => &.{.rockfall_rock},
+            .mine_track => &.{ .track_rails, .track_ties, .track_ballast, .track_trestle },
+            .mine_cavern => &.{ .mine_wall, .mine_floor, .mine_timber, .mine_iron },
+            .drawbridge => &.{ .drawbridge_planks, .drawbridge_frame, .drawbridge_posts, .drawbridge_iron, .drawbridge_chains },
             .grass => &.{.blades},
             .arch => &.{.stone},
             .pier => &.{.pier_stone},
@@ -678,6 +708,11 @@ pub const Part = enum {
     bridge_rope,
     wood_planks,
     bridge_frame,
+    drawbridge_planks,
+    drawbridge_frame,
+    drawbridge_posts,
+    drawbridge_iron,
+    drawbridge_chains,
     sporeling_cap,
     sporeling_spots,
     sporeling_gills,
@@ -861,6 +896,13 @@ pub const Part = enum {
     pointing_skeleton_bone,
     dragonfly_body,
     dragonfly_wings,
+    jellyfish_bell,
+    jellyfish_arms,
+    squirrel_fur,
+    squirrel_belly,
+    crab_shell,
+    crab_legs,
+    crab_claws,
     smoldering_stones,
     smoldering_logs,
     smoldering_ash,
@@ -893,6 +935,23 @@ pub const Part = enum {
     ritual_stand_herbs,
     ritual_stand_wax,
     ritual_stand_wick,
+    minecart_wood,
+    minecart_iron,
+    minecart_cloth,
+    switch_iron,
+    switch_plate,
+    switch_mark,
+    barrier_wood,
+    barrier_paint,
+    rockfall_rock,
+    track_rails,
+    track_ties,
+    track_ballast,
+    track_trestle,
+    mine_wall,
+    mine_floor,
+    mine_timber,
+    mine_iron,
 
     pub fn savedPart(p: Part) Part {
         return switch (p) {
@@ -915,9 +974,29 @@ pub const Part = enum {
 
     pub fn name(p: Part) [:0]const u8 {
         return switch (p) {
-            .rope_planks, .wood_planks => "Planks",
+            .rope_planks, .wood_planks, .drawbridge_planks => "Planks",
             .bridge_rope => "Rope",
-            .bridge_frame => "Frame",
+            .bridge_frame, .drawbridge_frame => "Frame",
+            .drawbridge_posts => "Posts",
+            .minecart_wood => "Boards",
+            .minecart_iron => "Iron",
+            .minecart_cloth => "Cloth",
+            .switch_iron => "Iron",
+            .switch_plate => "Plate",
+            .switch_mark => "Arrow",
+            .barrier_wood => "Boards",
+            .barrier_paint => "Stripes",
+            .rockfall_rock => "Rock",
+            .track_rails => "Rails",
+            .track_ties => "Ties",
+            .track_ballast => "Ballast",
+            .track_trestle => "Trestle",
+            .mine_wall => "Walls",
+            .mine_floor => "Floor",
+            .mine_timber => "Timber",
+            .mine_iron => "Iron",
+            .drawbridge_iron => "Iron",
+            .drawbridge_chains => "Chains",
             .sporeling_cap => "Cap",
             .huddled_corpse_skin, .lying_corpse_skin, .pointing_corpse_skin => "Skin",
             .huddled_corpse_leather, .lying_corpse_leather, .pointing_corpse_leather => "Leather",
@@ -941,6 +1020,13 @@ pub const Part = enum {
             .plumage => "Plumage",
             .dragonfly_body => "Body",
             .dragonfly_wings => "Wings",
+            .jellyfish_bell => "Bell",
+            .jellyfish_arms => "Arms and tentacles",
+            .squirrel_fur => "Fur",
+            .squirrel_belly => "Belly",
+            .crab_shell => "Shell",
+            .crab_legs => "Legs",
+            .crab_claws => "Claws",
             .luido_hide => "Hide",
             .luido_coat => "Greatcoat",
             .luido_trousers => "Trousers",
@@ -1266,6 +1352,28 @@ pub const Part = enum {
             .bridge_rope => 0xd5ab67,
             .wood_planks => 0xad8054,
             .bridge_frame => 0x674532,
+            .minecart_wood => 0x7a5a42,
+            .minecart_iron => 0x6f7479,
+            .minecart_cloth => 0x8e3b34,
+            .switch_iron => 0x767d80,
+            .switch_plate => 0xd8c9a0,
+            .switch_mark => 0xb8452e,
+            .barrier_wood => 0xc2a474,
+            .barrier_paint => 0xb8452e,
+            .rockfall_rock => 0xa98a68,
+            .track_rails => 0x8b8f92,
+            .track_ties => 0x6b4f3a,
+            .track_ballast => 0x65564a,
+            .track_trestle => 0x75573d,
+            .mine_wall => 0x795a40,
+            .mine_floor => 0x8a6a4a,
+            .mine_timber => 0x6d4f38,
+            .mine_iron => 0x5a4c42,
+            .drawbridge_planks => 0x9b704a,
+            .drawbridge_frame => 0x5d3f33,
+            .drawbridge_posts => 0x70503c,
+            .drawbridge_iron => 0x6b747d,
+            .drawbridge_chains => 0x99a3a8,
             .sporeling_cap => 0x6950c9,
             .huddled_skeleton_bone, .lying_skeleton_bone, .pointing_skeleton_bone => 0xb2a789,
             .huddled_corpse_skin, .lying_corpse_skin, .pointing_corpse_skin => 0x958269,
@@ -1292,6 +1400,13 @@ pub const Part = enum {
             .plumage => 0xf6f3e9,
             .dragonfly_body => 0x3f8088,
             .dragonfly_wings => 0xb9c4b6,
+            .jellyfish_bell => 0xa58ce0,
+            .jellyfish_arms => 0xe8709c,
+            .squirrel_fur => 0x8d5536,
+            .squirrel_belly => 0xdcc9a6,
+            .crab_shell => 0xa9503a,
+            .crab_legs => 0xb97b58,
+            .crab_claws => 0xc96846,
             .luido_hide => 0xa67062,
             .luido_coat => 0x37585c,
             .luido_trousers => 0x56565d,
@@ -1582,7 +1697,7 @@ pub const Part = enum {
 
     fn polished(p: Part) bool {
         return switch (p) {
-            .luido_brass, .wunda_brass, .wolf_brass, .wagon_iron, .wagon_brass, .campfire_iron, .lantern_post_iron, .weapon_rack_steel, .weapon_rack_brass, .goods_table_steel, .goods_table_brass, .ricochet_plate, .hook_pole_iron, .candelabra_metal, .ritual_stand_gold, .nikol_steel, .cutthroat_steel, .crossbowman_steel => true,
+            .luido_brass, .wunda_brass, .wolf_brass, .wagon_iron, .wagon_brass, .campfire_iron, .lantern_post_iron, .weapon_rack_steel, .weapon_rack_brass, .goods_table_steel, .goods_table_brass, .ricochet_plate, .hook_pole_iron, .drawbridge_iron, .drawbridge_chains, .minecart_iron, .switch_iron, .candelabra_metal, .ritual_stand_gold, .nikol_steel, .cutthroat_steel, .crossbowman_steel => true,
             else => false,
         };
     }
@@ -1599,6 +1714,8 @@ pub const Part = enum {
             .imp_horns => 56,
             .dragonfly_body => 140,
             .dragonfly_wings => 96,
+            .jellyfish_bell => 168,
+            .crab_shell, .crab_claws => 132,
             .spar, .crown_spar, .cluster_spar, .ridge_spar, .prism, .floor_shard, .wall_shard => 123,
             .warrior_iron => 212,
             .toad_skin => 154,
@@ -1622,6 +1739,7 @@ pub const Part = enum {
             .wolf_claws => 150,
             .wolf_harness => 70,
             .wagon_goods => 70,
+            .track_rails, .mine_iron => 150,
             .goods_table_glass => 190,
             .bedroll_strap => 40,
             .candles_wax, .melting_candles_wax, .candelabra_wax, .ritual_stand_wax => 70,
@@ -1705,7 +1823,7 @@ pub const Part = enum {
                 m.pattern = .wood_grain;
                 m.variance = 14;
             },
-            .rope_planks, .wood_planks, .bridge_frame, .stump_bark, .heartwood, .wreck_wood, .debris_wood, .explosive_barrel_wood => {
+            .rope_planks, .wood_planks, .bridge_frame, .drawbridge_planks, .drawbridge_frame, .drawbridge_posts, .stump_bark, .heartwood, .wreck_wood, .debris_wood, .explosive_barrel_wood => {
                 m.pattern = .wood_grain;
                 m.variance = 36;
             },
@@ -1725,7 +1843,7 @@ pub const Part = enum {
                 m.pattern = .crosshatch;
                 m.variance = 18;
             },
-            .luido_scarf, .wagon_cloth, .goods_table_cloth, .ritual_stand_cloth => {
+            .luido_scarf, .wagon_cloth, .goods_table_cloth, .ritual_stand_cloth, .minecart_cloth => {
                 m.pattern = .herringbone;
                 m.variance = 34;
             },
@@ -1756,7 +1874,7 @@ pub const Part = enum {
                 m.pattern = .mottled;
                 m.variance = 28;
             },
-            .wunda_staff, .campfire_logs, .smoldering_logs, .lantern_post_wood, .weapon_rack_wood, .goods_table_wood, .hook_pole_wood, .small_snag_wood, .broken_wagon_timber, .broken_wagon_boards, .broken_wagon_wheels, .ritual_stand_wood, .crossbowman_wood => {
+            .wunda_staff, .campfire_logs, .smoldering_logs, .lantern_post_wood, .weapon_rack_wood, .goods_table_wood, .hook_pole_wood, .small_snag_wood, .broken_wagon_timber, .broken_wagon_boards, .broken_wagon_wheels, .ritual_stand_wood, .crossbowman_wood, .minecart_wood, .barrier_wood, .track_ties, .track_trestle, .mine_timber => {
                 m.pattern = .wood_grain;
                 m.variance = 40;
             },
@@ -1798,7 +1916,7 @@ pub const Part = enum {
                 m.pattern = .crosshatch;
                 m.variance = 28;
             },
-            .large_tombstone_stone, .small_tombstone_stone, .crumbled_tombstone_stone, .ritual_stand_bowl => {
+            .large_tombstone_stone, .small_tombstone_stone, .crumbled_tombstone_stone, .ritual_stand_bowl, .rockfall_rock, .mine_wall => {
                 m.pattern = .pitted;
                 m.variance = 34;
             },
@@ -1818,7 +1936,7 @@ pub const Part = enum {
                 m.pattern = .ash;
                 m.variance = 20;
             },
-            .campfire_stones, .smoldering_stones => {
+            .campfire_stones, .smoldering_stones, .mine_floor, .track_ballast => {
                 m.pattern = .pebbles;
                 m.variance = 34;
             },
@@ -2368,7 +2486,7 @@ pub fn valueOf(looks: Looks, part: Part, s: Slider) u8 {
 }
 
 pub const Looks = blk: {
-    @setEvalBranchQuota(4000);
+    @setEvalBranchQuota(10_000);
     const shared = [_]std.builtin.Type.StructField{
         lookField("generators", gen.Recipes{}),
         lookField("strata", Strata{}),

@@ -4,7 +4,6 @@ const v = V.init;
 const calc = @import("calc.zig");
 const camp = @import("camp.zig");
 const gen = @import("generation.zig");
-const paper = @import("paper.zig");
 const wagon = @import("wagon.zig");
 const Figure = @import("creature_figure.zig").Figure;
 const Part = @import("wardrobe.zig").Part;
@@ -71,7 +70,6 @@ fn planks(bed: Figure, r: gen.BrokenWagon) void {
     }
 }
 
-// The far end is snapped into two splinters.
 fn plank(wood: camp.Ink(Figure), root: V, end: V, half: f32, thick: f32, shade: f32, salt: usize) void {
     const along = end.subtract(root).normalize();
     const side = calc.leftXZ(along).scale(half);

@@ -26,7 +26,7 @@ Read [Feeling and discovery](DISCOVERY.md) first. References: [Mother Lantern](M
 - Raise weapons beside or in front of the body. The steep camera hides anything behind the head.
 - Flare only the striking weapon, with light spreading down the blade. A tip halo disappears at play zoom.
 - Signal the end of an opening. Light returns before the soft tail lifts. A stuck tail tugs before coming free.
-- Mother Lantern needs at least 0.35 seconds before fast motion and 0.2 seconds from flare to tell end. Measure from near-peak brightness on the opener and flare onset on the quicker follow-up jab. First contact may come earlier. [Tests](../src/mother_lantern_test.zig)
+- For Mother Lantern, check the [fixture minimums](../src/game_fixture.zig) `min_tell` before fast motion and `min_flare_lead` from flare to tell end. Measure from near-peak brightness on the opener and flare onset on the quicker follow-up jab. First contact may come earlier. [Tests](../src/mother_lantern_test.zig)
 
 ### Fairness
 

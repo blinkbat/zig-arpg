@@ -1,4 +1,5 @@
 const std = @import("std");
+const weather_plan = @import("weather_plan.zig");
 const gen = @import("generation.zig");
 const wardrobe = @import("wardrobe.zig");
 const foe_kinds = @import("foe_kind.zig");
@@ -144,6 +145,10 @@ pub const Kind = enum(u8) {
     melting_candles,
     candelabra,
     ritual_stand,
+    jellyfish,
+    squirrel,
+    crab,
+    drawbridge,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
@@ -151,7 +156,7 @@ pub const Kind = enum(u8) {
         return switch (k) {
             .tree, .bush, .snag, .fungal_snag => .trunk,
             .grass => .tuft,
-            .bird, .fish, .rat, .fireflies, .dragonfly => .wildlife,
+            .bird, .fish, .jellyfish, .rat, .squirrel, .crab, .fireflies, .dragonfly => .wildlife,
             .cracked_fragment => .item,
             .chest => .container,
             .crystal => .shrine,
@@ -162,7 +167,7 @@ pub const Kind = enum(u8) {
             .location => .location,
             .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .basalt_column, .basalt_row, .basalt_trio, .basalt_stubs, .crystal_spire, .crystal_crown, .crystal_cluster, .crystal_ridge, .luido, .wunda, .wolf, .wagon, .tent, .campfire, .smoldering_campfire, .lantern_post, .log_seat, .sack, .weapon_rack, .goods_table, .ricochet_stone, .hook_pole, .explosive_barrel, .huddled_corpse, .lying_corpse, .pointing_corpse, .huddled_skeleton, .lying_skeleton, .pointing_skeleton, .small_snag, .large_tombstone, .small_tombstone, .crumbled_tombstone, .broken_wagon, .candelabra, .ritual_stand => .prop,
             .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel, .mushroom_cluster, .puffballs, .crystal_growth, .floor_crystals, .wall_crystals, .bedroll, .candles, .melting_candles => .decor,
-            .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge => .bridge,
+            .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .drawbridge => .bridge,
             inline else => |kind| if (comptime kind.spawnKind() != null) .foe else @compileError("missing placement group for " ++ @tagName(kind)),
         };
     }
@@ -223,7 +228,11 @@ pub const Kind = enum(u8) {
     }
 
     pub fn aquatic(k: Kind) bool {
-        return k == .fish or k.floating();
+        return k.swims() or k.floating();
+    }
+
+    pub fn swims(k: Kind) bool {
+        return k == .fish or k == .jellyfish;
     }
 
     pub fn floating(k: Kind) bool {
@@ -331,6 +340,7 @@ pub const LocalWeather = enum {
     map,
     clear,
     showers,
+    custom,
     light,
     moderate,
     acid_rain,
@@ -353,11 +363,23 @@ pub const LocalWeather = enum {
         return @intFromEnum(w) < day_count;
     }
 
+    pub fn cycles(w: LocalWeather) bool {
+        return w == .showers or w == .custom;
+    }
+
+    pub fn hasStrength(w: LocalWeather) bool {
+        return switch (w) {
+            .showers, .light, .moderate, .acid_rain, .storm, .fog, .sunbeams, .swamp, .moonbeams => true,
+            .map, .clear, .custom, .clearing, .fair, .birds => false,
+        };
+    }
+
     pub fn label(w: LocalWeather) [:0]const u8 {
         return switch (w) {
             .map => "Map default",
             .clear => "Clear",
             .showers => "Showers",
+            .custom => "Custom cycle",
             .light => "Light rain",
             .moderate => "Rain",
             .acid_rain => "Acid rain",
@@ -414,6 +436,9 @@ pub const Placement = struct {
     path: area_map.Path = empty_path,
     weather: LocalWeather = .map,
     night_weather: LocalWeather = .map,
+    weather_strength: weather_plan.Strength = .normal,
+    night_strength: weather_plan.Strength = .normal,
+    weather_cycle: weather_plan.Cycle = .{},
     light: u8 = 0,
     light_tint: u8 = 0,
     light_fade: u8 = 45,
@@ -592,7 +617,10 @@ pub const light_tints = [_]struct { name: [:0]const u8, rgb: u24 }{
     .{ .name = "Mint", .rgb = 0x90ffc4 },
 };
 
-pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, note, destination, door_name, target_door, location_name, crystal_name, roll_to, fell_from_far, ricketiness, brittle, round, raised, unlit, spawn_time, ai, boss, light, light_tint, light_fade, light_round, light_night, light_sight, weather, night_weather, path };
+pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, note, destination, door_name, target_door, location_name, crystal_name, roll_to, fell_from_far, ricketiness, brittle, round, raised, unlit, spawn_time, ai, boss, light, light_tint, light_fade, light_round, light_night, light_sight, weather, night_weather, weather_strength, night_strength, weather_cycle, path };
+
+pub const weather_fields = [_]Field{ .weather, .night_weather, .weather_strength, .night_strength, .weather_cycle };
+const location_fields = [_]Field{ .w, .d, .location_name, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight } ++ weather_fields ++ [_]Field{.path};
 
 pub fn styleKey(comptime row: []const u8) []const u8 {
     comptime {
@@ -637,15 +665,15 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .fungal_shambler, .bandit_cutthroat, .bandit_crossbowman => &.{ .spawn_time, .ai },
         .cracked_fragment, .chest => &.{ .item, .note },
         .bird, .fireflies, .dragonfly => &.{ .lift, .seed, .spawn_time },
-        .rat, .fish, .mimic => &.{ .seed, .spawn_time },
+        .rat, .squirrel, .crab, .fish, .jellyfish, .mimic => &.{ .seed, .spawn_time },
         .shipwreck, .plank, .crate, .barrel, .explosive_barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
         .crystal => &.{ .seed, .crystal_name },
         .cliff_vines => &.{.seed},
         .cave, .vine_cave, .cave_exit => &.{ .seed, .destination, .door_name, .target_door },
         .ladder => &.{.raised},
         .ramp => &.{ .w, .d },
-        .location => &.{ .w, .d, .location_name, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .path },
-        .trunk_bridge, .snag_bridge => &.{ .w, .d, .seed, .fell_from_far },
+        .location => &location_fields,
+        .trunk_bridge, .snag_bridge, .drawbridge => &.{ .w, .d, .seed, .fell_from_far },
         .rope_bridge, .wood_bridge => &.{ .w, .d, .seed, .ricketiness },
         inline else => |k| if (comptime k.foe()) &.{ .spawn_time, .ai } else @compileError("missing map fields for " ++ @tagName(k)),
     };
@@ -661,7 +689,7 @@ pub fn scalarOf(p: *Placement, field: Field) ?Scalar {
         inline .ricketiness, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => |f| .{ .count = &@field(p, @tagName(f)) },
         .mirror => .{ .flag = &p.shape.mirror },
         inline .fell_from_far, .round, .raised, .unlit => |f| .{ .flag = &@field(p, @tagName(f)) },
-        .seed, .item, .note, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .spawn_time, .ai, .boss, .weather, .night_weather, .path => null,
+        .seed, .item, .note, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .spawn_time, .ai, .boss, .weather, .night_weather, .weather_strength, .night_strength, .weather_cycle, .path => null,
     };
 }
 
@@ -722,7 +750,7 @@ pub fn limits(kind: Kind, field: Field) ?[2]f32 {
         .light, .light_fade, .light_round => .{ 0, full_percent },
         .light_tint => .{ 0, light_tints.len - 1 },
         .light_night, .light_sight => .{ 0, 1 },
-        .ricketiness, .lean_dir, .seed, .mirror, .item, .note, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .unlit, .spawn_time, .ai, .boss, .weather, .night_weather, .path => null,
+        .ricketiness, .lean_dir, .seed, .mirror, .item, .note, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .unlit, .spawn_time, .ai, .boss, .weather, .night_weather, .weather_strength, .night_strength, .weather_cycle, .path => null,
     };
 }
 
@@ -756,7 +784,11 @@ pub fn accepted(p: Placement) bool {
         }
         if (!area_map.simple(p.path.constSlice(), true)) return false;
     }
-    if ((p.weather != .map and !p.kind.has(.weather)) or (p.night_weather != .map and !p.kind.has(.night_weather))) return false;
+    const default = Placement{ .kind = p.kind, .x = 0, .z = 0 };
+    inline for (weather_fields) |f| {
+        if (!p.kind.has(f) and !std.meta.eql(@field(p, @tagName(f)), @field(default, @tagName(f)))) return false;
+    }
+    if (!p.weather_cycle.valid()) return false;
     const counts = comptime blk: {
         var fields: std.BoundedArray(Field, std.enums.values(Field).len) = .{};
         var probe = Placement{ .kind = .location, .x = 0, .z = 0 };
@@ -765,7 +797,6 @@ pub fn accepted(p: Placement) bool {
         }
         break :blk fields;
     };
-    const default = Placement{ .kind = p.kind, .x = 0, .z = 0 };
     inline for (comptime counts.constSlice()) |f| {
         if (numberOf(p, f) != numberOf(default, f) and !p.kind.has(f)) return false;
     }

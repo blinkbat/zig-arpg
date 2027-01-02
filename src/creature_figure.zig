@@ -15,6 +15,16 @@ const scatter = calc.scatter;
 
 pub const frameOf = melee.groundFrame;
 
+pub fn step(phase: f32, cycle: f32) struct { ahead: f32, lift: f32 } {
+    const t = @mod(phase / tau, 1);
+    const swing = calc.ramp(t, 0.5, 1);
+    const arch = calc.parabola(swing);
+    return .{
+        .ahead = cycle * (0.25 - t + calc.ease(swing, 0, 1)),
+        .lift = arch * arch,
+    };
+}
+
 pub fn blendRig(a: anytype, b: @TypeOf(a), t: f32) @TypeOf(a) {
     const T = @TypeOf(a);
     if (T == f32) return lerp(a, b, t);
@@ -57,13 +67,17 @@ pub const Map = struct {
     }
 
     pub fn worn(m: Map, i: usize, amount: f32) f32 {
-        return 1 + amount * m.wear * (m.noise(i) - 0.5);
+        return seededWear(m.seed, i, amount * m.wear);
     }
 };
 pub const Figure = paper.Figure(Map);
 
 pub fn seededNoise(seed: usize, i: usize) f32 {
     return scatter(i + 131 * seed);
+}
+
+pub fn seededWear(seed: usize, i: usize, amount: f32) f32 {
+    return 1 + amount * (seededNoise(seed, i) - 0.5);
 }
 
 pub fn framed(p: Figure, frame: paper.Frame) Figure {
@@ -83,7 +97,7 @@ pub const Slice = struct {
     }
 };
 
-// The base stays open. Its rim comes back for figures that show it.
+// The base stays open.
 pub fn spike(p: Figure, root: V, tip: V, width: f32, depth: f32, color: u24) [3]V {
     const axes = paper.basis(normalize(tip.subtract(root)), v(0, 1, 0), 0.93);
     const rim = paper.section(3, root, axes.x, axes.y, width, depth);

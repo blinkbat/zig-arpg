@@ -23,7 +23,7 @@ const shot_ground = @import("shot_ground.zig");
 const hero_action = @import("hero_action.zig");
 const calc = @import("calc.zig");
 const bird_model = @import("bird.zig");
-const rat_model = @import("rat.zig");
+const scamper = @import("scamper.zig");
 
 const V = rl.Vector3;
 const v = V.init;
@@ -240,7 +240,7 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
         var g = sim.Game.fresh(area);
         defer g.deinit();
         g.pos = switch (model) {
-            .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .fireflies, .dragonfly, .iron_gate, .fog_door, .chest, .cracked_fragment, .crystal, .cave, .cliff_vines, .wall_torch, .ladder, .crystalline_bud => continue,
+            .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .drawbridge, .fireflies, .dragonfly, .iron_gate, .fog_door, .chest, .cracked_fragment, .crystal, .cave, .cliff_vines, .wall_torch, .ladder, .crystalline_bud, .jellyfish => continue,
             .tree, .snag => blk: {
                 const t = try shot_scene.firstTree(model == .snag, area);
                 break :blk infront(t.x, t.z);
@@ -249,8 +249,8 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
                 const bowl = try shot_scene.firstBrazier(area);
                 break :blk infront(bowl.pos.x, bowl.pos.z);
             },
-            .hero, .grass, .floor, .bird, .fish, .rat => area.heroStart(),
-            inline else => |kind| if (comptime scenerySource(kind)) |source| {
+            .hero, .grass, .floor, .bird, .fish, .rat, .squirrel, .crab => area.heroStart(),
+            inline else => |kind| if (comptime @hasDecl(@import("minecart_art.zig").preview, @tagName(kind))) continue else if (comptime scenerySource(kind)) |source| {
                 try checkSceneryParts(renderer, area, model, source);
                 continue;
             } else if (comptime kind.foeKind() != null) area.heroStart() else @compileError("missing material fixture for " ++ @tagName(kind)),
@@ -277,10 +277,10 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             g.birds.clear();
             try g.birds.append(bird_model.Bird.spawn(.{ .kind = .bird, .x = g.pos.x + 1, .z = g.pos.z + 1 }, .{}));
         }
-        if (model == .rat) {
-            g.rats.clear();
-            try g.rats.append(rat_model.Rat.spawn(.{ .kind = .rat, .x = g.pos.x + 1, .z = g.pos.z + 1, .scale = 2 }, .{}));
-        }
+        inline for (scamper.kinds, scamper.packs) |kind, name| if (model == comptime wardrobe.Model.of(kind)) {
+            @field(g, name).clear();
+            try @field(g, name).append(.spawn(.{ .kind = kind, .x = g.pos.x + 1, .z = g.pos.z + 1, .scale = 2 }, .{}));
+        };
         if (model == .bloat) {
             const b = &g.foes[try fixtureSpawn(.bloat, area)];
             b.pos = v(g.pos.x + 2.2, 0, g.pos.z + 1);

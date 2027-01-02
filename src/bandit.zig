@@ -89,6 +89,7 @@ pub const LordMove = enum {
     stride_cleave,
     sweep,
     fissure,
+    earthpiercer,
 
     pub fn commit(m: LordMove) f32 {
         return switch (m) {
@@ -97,11 +98,17 @@ pub const LordMove = enum {
             .stride_cleave => 0.76,
             .sweep => 0.70,
             .fissure => 0.80,
+            .earthpiercer => 0.78,
         };
     }
 
-    pub fn next(m: LordMove) ?LordMove {
-        return if (m == .cleave) .second_cleave else null;
+    pub fn next(m: LordMove, phase_two: bool) ?LordMove {
+        return switch (m) {
+            .cleave => .second_cleave,
+            .stride_cleave => if (phase_two) .second_cleave else null,
+            .second_cleave => .cleave,
+            .sweep, .fissure, .earthpiercer => null,
+        };
     }
 
     // Ground covered in body units, over the given span of the wind-up.
@@ -112,6 +119,7 @@ pub const LordMove = enum {
             .stride_cleave => .{ .from = 0.42, .to = 0.95, .distance = 2.25 },
             .sweep => .{ .from = 0.55, .to = 0.92, .distance = 0.40 },
             .fissure => .{ .from = 0.70, .to = 0.95, .distance = 0.33 },
+            .earthpiercer => .{ .from = 0.60, .to = 0.84, .distance = 0.28 },
         };
     }
 };
@@ -137,7 +145,7 @@ pub const KnifeMove = enum {
         };
     }
 
-    // The knife that cuts, or null for both.
+    // Null cuts with both.
     pub fn side(m: KnifeMove) ?usize {
         return switch (m) {
             .right => 0,
@@ -185,6 +193,8 @@ pub fn commitOf(f: *const Foe) f32 {
 pub const swipe_tint = 0xf5e9ca;
 pub const sides = [_]f32{ -1, 1 };
 pub const greatsword_length: f32 = 1.34;
+pub const pommel: f32 = -0.225;
+const blade_start: f32 = 0.20;
 pub const knife_length: f32 = 0.47;
 pub const bow_nose: f32 = 0.50;
 pub const string_rest: f32 = 0.34;
@@ -293,16 +303,18 @@ fn carry(breed: Breed) Rig {
 
 fn guard(breed: Breed, clock: f32) Rig {
     const sway = @sin(3.1 * clock);
+    const breath = @sin(3.1 * clock + 0.65);
     return switch (breed) {
         .bandit_lord => .{
-            .drop = 0.045,
-            .lean = 0.10,
+            .drop = 0.055 - 0.016 * breath,
+            .lean = 0.12 - 0.035 * breath,
+            .nod = 0.015 * breath,
             .hips = -0.22,
             .twist = -0.30,
             .gaze = 0.22,
             .grip = 1,
             .feet = .{ v(-0.19, 0, -0.17), v(0.16, 0, 0.20) },
-            .tools = .{ .{ .at = v(-0.15, 1.13 + 0.012 * sway, 0.27), .pitch = deg(98) + 0.025 * sway, .yaw = 0.25 }, off_belt },
+            .tools = .{ .{ .at = v(-0.18, 1.10 + 0.025 * sway, 0.29), .pitch = deg(101) + 0.045 * sway, .yaw = 0.48 }, off_belt },
         },
         .bandit_cutthroat => .{
             .drop = 0.135 + 0.012 * sway,
@@ -370,29 +382,58 @@ fn toward(a: Tool, b: Tool, t: f32) Tool {
 }
 
 fn lordAttack(r: *Rig, move: LordMove, t: f32) void {
-    const u = calc.plunge(t, move.commit());
-    const raise = calc.ease(t, 0, 0.62 * move.commit() + 0.10);
-    const tension = calc.window(t, 0.62 * move.commit(), 0.8 * move.commit(), move.commit(), move.commit() + 0.08);
+    const commit = move.commit();
+    const raise = calc.ease(t, 0, 0.82 * commit);
+    const tension = calc.window(t, 0.55 * commit, commit, commit, commit + 0.12);
+    const drive = calc.ease(t, commit - 0.08, 0.94);
+    const ribs = calc.ease(t, commit - 0.03, 1);
+    const swing = calc.ramp(t, commit, 1);
+    const hands = calc.ease(swing, 0, 1);
+    const edge = swing * swing * (2.3 - 1.3 * swing);
+    const crouch = calc.window(t, 0, 0.32 * commit, 0.35 * commit, 0.86 * commit);
     r.grip = lerp(r.grip, 1, calc.ease(t, 0, 0.2));
     r.gaze *= 1 - raise;
+    if (move == .earthpiercer) {
+        const turn = calc.ease(t, 0.05, 0.48);
+        const high = Tool{ .at = v(-0.06, 1.64 + 0.055 * tension, 0.40), .pitch = deg(-62), .yaw = -1.06 };
+        const buried = Tool{ .at = v(0, 1.14, 0.66), .pitch = deg(-84) };
+        const invert = calc.window(t, 0.03, 0.27, 0.40, 0.67);
+        r.tools[0] = swept(r.tools[0], v(-0.44, 1.03, 0.45), high, turn);
+        r.tools[0].yaw -= 0.95 * invert;
+        r.tools[0].at.y -= 0.19 * invert;
+        if (swing > 0) r.tools[0] = swept(high, v(0, 1.57, 0.65), buried, edge);
+        r.twist = lerp(r.twist, 0, raise) - 0.44 * crouch;
+        r.hips *= 1 - raise;
+        r.lean = lerp(lerp(r.lean, -0.07, raise), 0.63, ribs) + 0.12 * crouch;
+        r.drop = lerp(lerp(r.drop, 0, raise), 0.25, drive) + 0.09 * crouch;
+        r.nod = lerp(0.23 * raise, 0.06, ribs);
+        r.roll = 0.15 * invert;
+        r.shift = v(-0.08 * invert, 0, lerp(-0.045 * raise, 0.14, drive));
+        r.step(0.35, -0.26, raise);
+        return;
+    }
     if (move == .sweep) {
-        const load = Tool{ .at = v(-0.32, 0.96, 0.16), .pitch = deg(10), .yaw = -2.15, .turn = 0.5 * std.math.pi };
+        const load = Tool{ .at = v(-0.32, 0.96, 0.16), .pitch = deg(10), .yaw = -2.15 - 0.10 * tension, .turn = 0.5 * std.math.pi };
         const through = Tool{ .at = v(0.32, 0.84, 0.20), .pitch = deg(-14), .yaw = 1.95, .turn = 0.5 * std.math.pi };
         r.tools[0] = toward(r.tools[0], load, raise);
-        if (u > 0) r.tools[0] = swept(load, v(0, 0.68, 0.62), through, u);
-        r.twist = lerp(lerp(r.twist, -0.92, raise), 0.85, u);
-        r.hips = lerp(lerp(r.hips, -0.45, raise), 0.42, u);
-        r.gaze = lerp(0.62 * raise, -0.45, u);
-        r.lean = lerp(lerp(r.lean, 0.06, raise), 0.36, u);
-        r.drop = lerp(lerp(r.drop, 0.12, raise), 0.19, u);
+        if (swing > 0) {
+            r.tools[0] = swept(load, v(0, 0.74, 0.68), through, hands);
+            r.tools[0].yaw = lerp(load.yaw, through.yaw, edge);
+        }
+        r.twist = lerp(lerp(r.twist, -0.92, raise), 0.85, ribs);
+        r.hips = lerp(lerp(r.hips, -0.45, raise), 0.42, drive);
+        r.gaze = lerp(0.62 * raise, -0.45, ribs);
+        r.lean = lerp(lerp(r.lean, 0.06, raise), 0.36, ribs);
+        r.drop = lerp(lerp(r.drop, 0.12, raise), 0.19, drive);
         r.step(0.30, -0.24, raise);
-        r.shift = v(0, 0, lerp(-0.06 * raise, 0.09, u));
+        r.shift = v(lerp(-0.06 * raise, 0.07, drive), 0, lerp(-0.06 * raise, 0.09, drive));
         return;
     }
     const left: f32 = if (move == .second_cleave) 1 else 0;
+    const side = lerp(-1, 1, left);
     const deep: f32 = if (move == .fissure) 1 else 0;
     const load = Tool{
-        .at = v(lerp(-0.04, 0.12, left), lerp(1.70, 1.76, deep), 0.17 - 0.03 * tension),
+        .at = v(lerp(-0.11, 0.14, left), lerp(1.68, 1.76, deep), 0.25 - 0.04 * tension),
         .pitch = deg(lerp(116, 108, deep)) + 0.09 * tension,
         .yaw = lerp(0.12, -0.40, left),
     };
@@ -402,14 +443,42 @@ fn lordAttack(r: *Rig, move: LordMove, t: f32) void {
         .yaw = lerp(-0.05, 0.22, left),
     };
     r.tools[0] = toward(r.tools[0], load, raise);
-    if (u > 0) r.tools[0] = swept(load, v(0, 1.42, 0.78), through, u);
-    r.twist = lerp(lerp(r.twist, lerp(-0.16, 0.24, left), raise), lerp(0.10, -0.16, left), u);
-    r.hips = lerp(r.hips, 0.06, raise);
-    r.lean = lerp(lerp(r.lean, -0.17 - 0.05 * deep, raise) - 0.04 * tension, lerp(0.72, 0.84, deep), u);
-    r.nod = lerp(lerp(r.nod, 0.12, raise), -0.22, u);
-    r.drop = lerp(lerp(r.drop, -0.015, raise), lerp(0.20, 0.26, deep), u);
-    r.shift = v(0, 0, lerp(-0.07 * raise - 0.02 * tension, 0.12, u));
-    r.step(lerp(0.16, 0.42, calc.ease(t, move.commit() - 0.16, 0.95)), lerp(-0.20, -0.32, u), raise);
+    if (swing > 0) {
+        r.tools[0] = swept(load, v(0, 1.40, 0.80), through, hands);
+        r.tools[0].pitch = lerp(load.pitch, through.pitch, edge);
+    }
+    r.twist = lerp(lerp(r.twist, 0.32 * side, raise), -0.16 * side, ribs);
+    r.hips = lerp(lerp(r.hips, 0.16 * side, raise), -0.12 * side, drive);
+    r.lean = lerp(lerp(r.lean, -0.15 - 0.05 * deep, raise) - 0.04 * tension, lerp(0.72, 0.84, deep), ribs) + 0.11 * crouch;
+    r.nod = lerp(lerp(r.nod, 0.12, raise), -0.22, hands);
+    r.drop = lerp(lerp(r.drop, 0, raise), lerp(0.20, 0.26, deep), drive) + 0.08 * crouch;
+    r.shift = v(lerp(-0.04 * raise, 0.05, drive), 0, lerp(-0.07 * raise - 0.02 * tension, 0.12, drive));
+    const short = move == .cleave or move == .second_cleave;
+    const gather: f32 = if (short) 0.10 else -0.20;
+    r.step(lerp(0.16, 0.42, calc.ease(t, commit - 0.16, 0.95)), lerp(gather, -0.32, drive), if (short) calc.ease(t, 0, 0.4) else raise);
+    const wind = calc.window(t, 0.10 * commit, 0.72 * commit, 0.91 * commit, commit + 0.36 * (1 - commit));
+    const sword = &r.tools[0];
+    if (move == .fissure) {
+        sword.at.x += 0.11 * wind;
+        sword.at.y -= 0.34 * crouch;
+        sword.at.z += 0.12 * wind;
+        sword.pitch -= deg(26) * wind + deg(38) * crouch;
+        r.twist += 0.32 * wind;
+        r.roll -= 0.28 * hands;
+        r.drop += 0.10 * crouch;
+        r.nod += 0.22 * crouch;
+    } else {
+        const stride: f32 = if (move == .stride_cleave) 1 else 0;
+        sword.at.x += side * 0.15 * wind;
+        sword.at.z += 0.06 * wind + 0.045 * crouch;
+        sword.at.y -= lerp(0.10, 0.31, stride) * wind;
+        sword.pitch += deg(lerp(12, 28, stride)) * wind;
+        sword.yaw -= side * 0.58 * wind;
+        r.twist += side * 0.23 * wind;
+        r.roll -= side * 0.13 * wind;
+        r.shift.x += (side * 0.085 + 0.04) * wind;
+        r.gaze -= side * 0.20 * wind;
+    }
 }
 
 fn knifeAttack(r: *Rig, move: KnifeMove, t: f32) void {
@@ -483,7 +552,7 @@ fn aimed(r: Rig, pitch: f32, kick: f32) Rig {
     return out;
 }
 
-// Seconds since the shot, as a share of the reload.
+// `t` is the share of the reload that has passed.
 fn reloading(r: *Rig, t: f32) void {
     const bent = calc.window(t, 0.10, 0.26, 0.82, 0.98);
     const pull = calc.ease(t, 0.34, 0.68);
@@ -622,7 +691,7 @@ const Key = struct {
     }
 };
 
-// The world-bound sole of one boot, with `at.y` measured above the ground under him.
+// In world space, with `at.y` measured above the ground under him.
 const Sole = struct {
     at: V,
     yaw: f32,
@@ -655,11 +724,13 @@ pub const Motion = struct {
     clock: f32,
     roll: ?Tumble = null,
     roll_wait: f32 = 0,
+    sprint_wait: f32 = 0,
     alarm: f32 = 0,
     circle: f32 = 1,
     circle_time: f32 = 0,
     pause: f32 = 0,
-    chain: bool = false,
+    follow_up: ?LordMove = null,
+    links: u8 = 0,
     fleeing: bool = false,
     aim_pitch: f32 = 0,
 
@@ -708,13 +779,14 @@ pub const Motion = struct {
         const progress: f32 = if (m.roll) |roll| roll.progress() else 1;
         const rolling = progress < hero_action.roll_landing;
         const traveling = calc.lengthXZ(delta) > 0.5 * tick;
-        const walking = traveling and !rolling and f.hp > 0 and !f.state.disrupted();
+        const braced = f.kind == .bandit_lord and f.state == .windup and !f.using(LordMove, .stride_cleave);
+        const walking = traveling and !braced and !rolling and f.hp > 0 and !f.state.disrupted();
         m.gait.step(delta, f.face, m.last_face, .{ .walking = walking }, if (rolling) calc.arch(progress) else 0, m.clock, tick);
         const key = Key.of(f);
         if (std.meta.eql(key, m.key)) {
             m.since += tick;
         } else {
-            m.blend = key.blendFrom(m.key);
+            m.blend = if (f.kind == .bandit_lord and key.beat == .windup and m.key.beat == .recover) 0.32 else key.blendFrom(m.key);
             m.from = m.shown;
             m.since = 0;
             m.key = key;
@@ -735,7 +807,13 @@ pub const Motion = struct {
         const outer = ground(f);
         const scale = physique(Breed.of(f.kind).?).scale;
         const facing = calc.yawOf(f.face) + toeOut(sides[i]);
-        if (walking) {
+        const cleaving = f.kind == .bandit_lord and f.state == .windup and switch (f.currentMove(LordMove)) {
+            .cleave, .second_cleave, .stride_cleave => true,
+            else => false,
+        };
+        const plant: f32 = if (i == 1) 0.12 else -0.02;
+        const landing = cleaving and f.timer <= step_time + plant;
+        if (walking and !landing) {
             const path = strideSole(&m.gait, i);
             const at = outer.point(path.at);
             sole.at = sole.at.lerp(v(at.x, path.at.y, at.z), m.gait.moving);
@@ -745,14 +823,17 @@ pub const Motion = struct {
             return;
         }
         const want = m.shown.feet[i];
-        const lead = outer.point(want.add(delta.scale(0.4 * step_time / tick * @as(f32, if (f.state == .windup) 1 else 0))));
+        if (cleaving and !landing and f.timer < 0.40 and sole.age == null and sole.at.y < 0.004) return;
+        const lead_time = if (cleaving) @min(0.05, @max(0, f.timer - 0.06)) else 0.4 * step_time;
+        const travel = if (f.state == .windup) delta.scale(scale * lead_time / tick) else calc.zero;
+        const lead = outer.point(want).add(travel);
         const goal = v(lead.x, want.y, lead.z);
         if (sole.age == null) {
             const gap = calc.distXZ(sole.at, goal) / scale;
             const airborne = @abs(sole.at.y - want.y) > 0.004;
             const busy = m.soles[1 - i].age != null;
             const turn = @abs(calc.wrapAngle(facing - sole.yaw));
-            if (!airborne and (gap < step_gap and turn < step_turn or busy and gap < 3 * step_gap)) {
+            if (!airborne and (gap < step_gap and turn < step_turn or busy and gap < 3 * step_gap and !landing)) {
                 sole.pitch = 0;
                 return;
             }
@@ -858,26 +939,45 @@ fn recovering(r: *Rig, f: *const Foe, settled: Rig) void {
     const spent = r.*;
     switch (Breed.of(f.kind).?) {
         .bandit_lord => switch (f.currentMove(LordMove)) {
-            .cleave => {
-                r.* = spent.mix(settled, calc.ease(t, 0.45, 1));
-                r.drop += 0.03 * calc.window(t, 0, 0.18, 0.25, 0.7);
-            },
-            .second_cleave, .stride_cleave => {
-                r.* = spent.mix(settled, calc.ease(t, 0.38, 1));
-                r.drop += 0.035 * calc.window(t, 0, 0.12, 0.2, 0.5);
+            .cleave, .second_cleave, .stride_cleave => {
+                const catch_weight = calc.window(t, 0, 0.10, 0.13, 0.38);
+                const rebound = calc.window(t, 0.12, 0.28, 0.29, 0.47);
+                r.* = spent.mix(settled, calc.ease(t, 0.26, 0.97));
+                r.drop += 0.045 * catch_weight;
+                r.lean += 0.065 * catch_weight;
+                r.nod += 0.19 * catch_weight - 0.12 * rebound;
+                r.roll += 0.09 * std.math.sign(spent.twist) * catch_weight;
+                r.tools[0] = toward(spent.tools[0], settled.tools[0], calc.ease(t, 0.34, 1));
+                r.tools[0].pitch += deg(5) * rebound;
+                r.tools[0].at.z -= 0.12 * calc.window(t, 0.25, 0.55, 0.57, 0.92);
             },
             .sweep => {
-                r.* = spent.mix(settled, calc.ease(t, 0.22, 1));
-                r.twist += 0.14 * calc.window(t, 0, 0.12, 0.16, 0.5);
+                const follow = calc.window(t, 0, 0.13, 0.15, 0.47);
+                r.* = spent.mix(settled, calc.ease(t, 0.16, 1));
+                r.twist += 0.14 * follow;
+                r.shift.x += 0.04 * follow;
+                r.roll -= 0.12 * follow;
+                r.tools[0].at.z += 0.18 * calc.window(t, 0.27, 0.60, 0.70, 0.94);
+                r.tools[0].yaw = lerp(spent.tools[0].yaw, settled.tools[0].yaw, calc.ease(t, 0.45, 1)) + 0.22 * follow;
+                r.tools[0].pitch = lerp(spent.tools[0].pitch, settled.tools[0].pitch, calc.ease(t, 0.15, 0.85));
             },
-            .fissure => {
-                const heave = calc.window(t, 0.16, 0.25, 0.28, 0.36) + 1.25 * calc.window(t, 0.40, 0.50, 0.53, 0.62);
+            .fissure, .earthpiercer => {
+                const sink = calc.window(t, 0, 0.055, 0.08, 0.21);
+                const pull = 0.55 * calc.window(t, 0.13, 0.26, 0.28, 0.39) + calc.window(t, 0.41, Stuck.free, Stuck.free, 0.83);
                 r.* = spent.mix(settled, calc.ease(t, Stuck.free, 1));
-                const held = 1 - calc.ease(t, Stuck.free, Stuck.free + 0.08);
-                r.lean -= 0.20 * heave * held;
-                r.shift.z -= 0.09 * heave * held;
-                r.drop += 0.05 * heave * held;
-                r.nod += 0.16 * calc.window(t, 0, 0.1, 0.2, 0.4);
+                r.lean -= 0.17 * pull;
+                r.roll -= 0.08 * sink;
+                r.shift.z -= 0.055 * pull;
+                r.drop += 0.055 * sink - 0.045 * pull;
+                r.nod -= 0.12 * pull;
+                const lift = calc.ease(t, Stuck.free, 0.76);
+                const rise = lift * (1 - calc.ease(t, 0.76, 0.92));
+                r.drop -= 0.09 * rise;
+                r.shift.z += 0.055 * rise;
+                var clear = spent.tools[0];
+                clear.at = clear.at.subtract(clear.frame().z.scale(0.27 * lift));
+                r.tools[0] = swept(clear, v(-0.24, 1.42, 0.50), settled.tools[0], calc.ease(t, 0.74, 1));
+                if (f.using(LordMove, .earthpiercer)) r.tools[0].yaw -= 1.45 * calc.window(t, 0.74, 0.84, 0.86, 1);
             },
         },
         .bandit_cutthroat => {
@@ -950,8 +1050,17 @@ pub const Pose = struct {
         const goal = target(f, m, clock);
         var p = Pose{ .pos = f.pos, .face = f.face, .breed = breed, .fitting = f.fitting, .rig = goal, .lit = breed.part(.eyes).pigment() };
         if (m) |own| {
-            if (std.meta.eql(own.key, Key.of(f))) p.rig = own.mixed(goal);
+            if (std.meta.eql(own.key, Key.of(f))) {
+                p.rig = own.mixed(goal);
+            } else if (breed == .bandit_lord and f.state == .windup and f.attackProgress() == 0) {
+                p.rig = own.shown;
+            }
             p.gait = own.gait;
+            if (breed == .bandit_lord) switch (f.state) {
+                .windup => p.gait.moving *= 1 - calc.ease(f.attackProgress(), commitOf(f), 1),
+                .recover => p.gait.moving = 0,
+                else => {},
+            };
             p.boots = localBoots(f, &own.soles);
             if (own.roll) |roll| p.tuck(roll);
         }
@@ -1096,7 +1205,6 @@ pub const Pose = struct {
         return out;
     }
 
-    // Where along the weapon each hand closes.
     pub fn grips(p: Pose) [2]f32 {
         return switch (p.breed) {
             .bandit_lord => .{ main_grip, off_grip },
@@ -1115,16 +1223,19 @@ pub const Pose = struct {
     pub const edge_capacity = 2;
     pub const Edges = std.BoundedArray([2]V, edge_capacity);
 
-    // World points from the shoulder of each blade to its tip.
     pub fn blades(p: Pose) Edges {
         const b = p.body();
         var out = Edges{};
         switch (p.breed) {
-            .bandit_lord => out.appendAssumeCapacity(.{ p.world(b.tool[0].point(v(0, 0, 0.20))), p.world(b.tool[0].point(v(0, 0, greatsword_length))) }),
+            .bandit_lord => out.appendAssumeCapacity(.{ p.world(b.tool[0].point(v(0, 0, blade_start))), p.world(b.tool[0].point(v(0, 0, greatsword_length))) }),
             .bandit_cutthroat => for (b.tool) |tool| out.appendAssumeCapacity(.{ p.world(tool.point(v(0, 0, 0.06))), p.world(tool.point(v(0, 0, knife_length))) }),
             .bandit_crossbowman => {},
         }
         return out;
+    }
+
+    pub fn swordHilt(edge: [2]V) V {
+        return edge[0].lerp(edge[1], (pommel - blade_start) / (greatsword_length - blade_start));
     }
 
     pub fn swinging(p: Pose, f: *const Foe) Edges {

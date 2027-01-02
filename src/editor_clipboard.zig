@@ -282,7 +282,7 @@ pub fn transformGroup(e: *Editor, action: GroupEdit, positive: bool) !void {
         if (listed(fields, .lean_dir)) Field.lean_dir.shift(p, angle);
         if (listed(fields, .scale)) p.scale *= scale;
         for (map_placement.fieldsOf(p.kind)) |f| switch (f) {
-            .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .path => {},
+            .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .weather_strength, .night_strength, .weather_cycle, .path => {},
             .w, .d, .top => map_placement.floatOf(p, f).?.* *= scale,
             .lean, .lean_dir, .lift, .seed, .missing, .mirror, .item, .note, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .ricketiness, .brittle, .round, .raised, .unlit, .spawn_time, .ai, .boss => {},
         };

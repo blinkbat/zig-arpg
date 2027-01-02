@@ -73,6 +73,28 @@ const Yard = struct {
     }
 };
 
+test "Neruj turns before tipping his cap at idle and releases the glance on pursuit" {
+    var y = try Yard.open();
+    defer y.close();
+    const f = y.boss();
+    const m = &f.fungal_motion.?;
+    const feet = m.feet;
+    f.easeRest(1, 1, 1);
+    for (0..ticksOf(2.55)) |_| m.follow(f);
+    try expect(m.rig.turn > 0.3 and m.rig.tilt == 0);
+    for (0..ticksOf(0.7)) |_| m.follow(f);
+    try expect(m.rig.turn > 0.45 and m.rig.tilt > 0.15);
+    f.state = .chase;
+    for (0..ticksOf(0.3)) |_| {
+        const last = m.rig;
+        f.easeRest(f.idleBlend(), f.calmBlend(), f.patrolBlend());
+        m.follow(f);
+        try expect(@abs(m.rig.turn - last.turn) < 0.025 and @abs(m.rig.tilt - last.tilt) < 0.01);
+    }
+    try expect(m.rig.turn == 0 and m.rig.tilt == 0);
+    try std.testing.expectEqualDeep(feet, m.feet);
+}
+
 test "his mesh stays inside its bounds, on the ground and within a boss's triangle budget" {
     var y = try Yard.open();
     defer y.close();

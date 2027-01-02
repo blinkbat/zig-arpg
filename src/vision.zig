@@ -29,6 +29,8 @@ pub const murk_reach: f32 = 1.22;
 pub const lantern_radius: f32 = 5.5;
 pub const moth_radius: f32 = 7.5;
 pub const moth_scale = moth_radius / lantern_radius;
+pub const glowcap_scale = @import("consumables.zig").glowcap_light / lantern_radius;
+pub const brightest_scale = moth_scale + glowcap_scale;
 pub const blind_radius: f32 = 0.8;
 
 const allocator = if (@import("builtin").is_test) std.testing.allocator else std.heap.page_allocator;
@@ -563,9 +565,10 @@ const FireAxisCache = struct {
             candidates.* = geometry.revealCandidates(fire, fire.subtract(extent), fire.add(extent));
         }
         const origin = if (axis == .x) fire.x else fire.z;
+        var mask: arena.SightBlocks = undefined;
         var cells = missing.iterator(.{});
         while (cells.next()) |cell| {
-            const mask = geometry.revealAxis(axis, origin, cellCenter(base + cell), &candidates.*.?);
+            geometry.revealAxis(axis, origin, cellCenter(base + cell), &candidates.*.?, &mask);
             masks.cells[cell] = mask.copyTo(masks.storage[cell * stride ..][0..stride]);
         }
         cache.valid[i].setUnion(needed);
@@ -610,14 +613,16 @@ const FireCache = struct {
 
 var fire_cache = FireCache{};
 
-fn fireCanReachObserver(observer: V, fire: V) bool {
-    const limit = day_radius + fire_reach;
-    return calc.distSquaredXZ(observer, fire) <= limit * limit;
-}
-
 fn withinFireReach(fire: V, at: V) ?f32 {
     const d2 = calc.distSquaredXZ(fire, at);
     return if (d2 < fire_reach * fire_reach) d2 else null;
+}
+
+const FireCandidates = @import("arena_buckets.zig").Near;
+
+fn firesAt(at: V, area: *const arena.Arena, reach: f32) FireCandidates {
+    const count = area.braziers().len;
+    return if (count > Bits.word_bits) area.loaded_layout.braziersNear(at, reach) else .{ .all = count };
 }
 
 const NearFires = union(enum) {
@@ -655,19 +660,37 @@ const FireLines = struct {
     by_column: [widest]FireSet = undefined,
     active: std.BoundedArray(FireIndex, fire_slots) = .{},
 
-    fn prepare(lines: *FireLines, observer: V, columns: CellRange, rows: CellRange, geometry: arena.visibility.Geometry) void {
+    fn gather(lines: *FireLines, observer: V, area: *const arena.Arena, reach: f32) f32 {
+        const limit = day_radius + fire_reach;
+        var nearby = firesAt(observer, area, limit);
+        var radius = reach;
+        lines.active.len = 0;
+        while (nearby.next()) |i| {
+            const b = &area.braziers()[i];
+            if (b.heat == 0 or calc.distSquaredXZ(observer, b.pos) > limit * limit) continue;
+            lines.active.appendAssumeCapacity(@intCast(i));
+            if (radius == day_radius) continue;
+            const outer = calc.distXZ(observer, b.pos) + fire_reach + cell_size;
+            radius = @max(radius, @min(day_radius, outer));
+        }
+        return radius;
+    }
+
+    fn prepare(lines: *FireLines, columns: CellRange, rows: CellRange, geometry: arena.visibility.Geometry) void {
         fire_cache.sync(geometry.area);
         lines.left = columns.start;
-        @memset(lines.by_column[0 .. columns.end - columns.start], @splat(0));
+        const gathered = lines.active.constSlice();
         lines.active.len = 0;
-        for (geometry.area.braziers(), 0..) |brazier, i| {
-            const fire = brazier.pos;
-            if (brazier.heat == 0 or !fireCanReachObserver(observer, fire)) continue;
+        for (gathered) |i| {
+            const fire = geometry.area.braziers()[i].pos;
             const near_columns = CellRange.cover(fire.x - fire_reach, fire.x + fire_reach);
             const near_rows = CellRange.cover(fire.z - fire_reach, fire.z + fire_reach);
             const visible_columns = near_columns.intersection(columns) orelse continue;
             const visible_rows = near_rows.intersection(rows) orelse continue;
             const slot = lines.active.len;
+            if (slot % Bits.word_bits == 0) {
+                for (lines.by_column[0 .. columns.end - columns.start]) |*near| near[slot / Bits.word_bits] = 0;
+            }
             lines.active.appendAssumeCapacity(@intCast(i));
             const section = geometry.forSource(fire, .{ .brazier = i });
             lines.by_slot[slot] = .{ .geometry = section, .base_column = near_columns.start, .base_row = near_rows.start };
@@ -862,7 +885,7 @@ fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer: ?*const Visio
     }
     const beyond_reach = local == 0;
     const braziers = area.braziers();
-    var nearby: @import("arena_buckets.zig").Near = undefined;
+    var nearby: FireCandidates = undefined;
     const no_fires = NearFires{ .all = .{ .end = 0 } };
     const near_fires: NearFires = if (limit <= local) no_light: {
         if (beyond_reach) return .{};
@@ -882,12 +905,10 @@ fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer: ?*const Visio
         break :masked .{ .slots = .{ .set = common, .lines = g.fires } };
     } else all: {
         if (beyond_reach and braziers.len == 0) return .{};
-        if (braziers.len > Bits.word_bits) {
-            nearby = area.loaded_layout.braziersNear(at, fire_reach);
-            if (nearby.all == null) {
-                if (beyond_reach and nearby.len == 0) return .{};
-                break :all .{ .nearby = nearby.ids[0..nearby.len] };
-            }
+        nearby = firesAt(at, area, fire_reach);
+        if (nearby.all == null) {
+            if (beyond_reach and nearby.len == 0) return .{};
+            break :all .{ .nearby = nearby.ids[0..nearby.len] };
         }
         break :all .{ .all = .{ .end = braziers.len } };
     };
@@ -953,13 +974,14 @@ const RevealRows = struct {
 
     fn run(r: *const RevealRows, first: usize, end: usize) void {
         var fire_row = FireRow{};
+        var row_blocks: arena.SightBlocks = undefined;
         const pixels = r.vision.pixels;
         const bounds = r.vision.bounds;
         for (r.rows.start + first..r.rows.start + end) |z| {
             const world_z = cellCenter(z);
             const circle = circleSpan(r.last, r.pos, world_z, r.swept_radius) orelse continue;
             const span_x = r.columns.intersection(circle) orelse continue;
-            const row_blocks = r.geometry.revealAxis(.z, r.pos.z, world_z, r.candidates);
+            r.geometry.revealAxis(.z, r.pos.z, world_z, r.candidates, &row_blocks);
             if (r.night) fire_row.prepare(r.fires, z, r.area.braziers());
             const row = pixels[bounds.index(span_x.start, z)..][0 .. span_x.end - span_x.start];
             const pool_row = if (r.mask) |mask| mask.rowFor(z) else null;
@@ -1017,7 +1039,7 @@ pub const Patch = struct {
         if (output.pos != out.len) return error.InvalidFogSize;
     }
 
-    // Packs every explored patch the fog holds that `kept` does not. The caller owns the list and its data.
+    // Skips what `kept` holds. The caller owns the list and its data.
     fn capture(fog: *const Vision, kept: ?Bounds) ![]Patch {
         if (fog.pixels.len == 0) return &.{};
         var found = std.ArrayList(Patch).init(allocator);
@@ -1315,6 +1337,7 @@ pub const Vision = struct {
     observer_eye: f32 = 0,
     climbing: bool = false,
     reach: f32 = day_radius,
+    lamp_reach: f32 = day_radius,
     blindness: f32 = 0,
     night_weight: f32 = 0,
     revealed_night: f32 = 0,
@@ -1324,7 +1347,7 @@ pub const Vision = struct {
     revealed_fires: u64 = 0,
     everything: bool = false,
 
-    pub const sight_fields = [_][]const u8{ "pixels", "everything", "reach", "night_weight", "blindness", "climbing" };
+    pub const sight_fields = [_][]const u8{ "pixels", "everything", "reach", "lamp_reach", "night_weight", "blindness", "climbing" };
     pub const cache_fields = [_][]const u8{ "bounds", "elsewhere", "row_versions", "row_changes", "observer", "observer_eye", "revealed_reach", "revealed_night", "revealed_radius", "revealed_revision", "revealed_fires" };
 
     comptime {
@@ -1458,9 +1481,30 @@ pub const Vision = struct {
 
     pub fn setLampLighting(self: *Vision, ambient_phase: f32, clock: f32, dt: ?f32, radius: f32) void {
         self.night_weight = placement.SpawnTime.night.weight(hourOf(clock));
-        const reach = std.math.lerp(reachFrom(ambient_phase, radius), blind_radius, self.blindness);
+        self.lamp_reach = reachFrom(ambient_phase, radius);
+        const reach = std.math.lerp(self.lamp_reach, blind_radius, self.blindness);
         const next = if (dt) |elapsed| std.math.lerp(self.reach, reach, 1 - @exp(-5 * elapsed)) else reach;
         self.reach = if (@abs(next - reach) < 0.0001) reach else next;
+    }
+
+    // In the dark the hero's own light gives them away, and firelight shows them as plainly as day.
+    pub fn noticeReach(self: *const Vision, at: V, area: *arena.Arena) f32 {
+        if (self.lamp_reach >= day_radius) return day_radius;
+        return std.math.lerp(self.lamp_reach, day_radius, self.lightOn(at, area));
+    }
+
+    fn lightOn(self: *const Vision, at: V, area: *arena.Arena) f32 {
+        var lit: f32 = 0;
+        for (area.locationLights()) |*light| lit = @max(lit, light.sightAt(at, self.night_weight));
+        var candidates = firesAt(at, area, fire_reach);
+        while (candidates.next()) |i| {
+            const fire = &area.braziers()[i];
+            if (fire.heat == 0) continue;
+            const d2 = withinFireReach(fire.pos, at) orelse continue;
+            const power = falloff(@sqrt(d2), fire_reach) * fire.sightShare();
+            if (power > lit) lit = @max(lit, power * area.sight().sightTransmissionFrom(fire.pos, at, .{ .brazier = i }).object);
+        }
+        return lit;
     }
 
     // Ignore dawn and dusk drift below this threshold when sampling the footprint.
@@ -1503,7 +1547,7 @@ pub const Vision = struct {
         if (stationary and self.revealedCurrent(area)) return;
         var pools = std.BoundedArray(*const arena.LocationLight, arena.PlacementCap.locations.drawn()){};
         var radius = self.reach;
-        var night = false;
+        var fires = FireLines{};
         var night_pool = false;
         if (radius < day_radius and calc.toByte(poolSight(radius)) != 0) {
             for (area.locationLights()) |*light| {
@@ -1516,13 +1560,7 @@ pub const Vision = struct {
                 pools.appendAssumeCapacity(light);
                 radius = day_radius;
             }
-            for (area.braziers()) |b| {
-                if (b.heat == 0 or !fireCanReachObserver(pos, b.pos)) continue;
-                night = true;
-                const outer = calc.distXZ(pos, b.pos) + fire_reach + cell_size;
-                radius = @max(radius, @min(day_radius, outer));
-                if (radius == day_radius) break;
-            }
+            radius = fires.gather(pos, area, radius);
         }
         self.revealed_night = self.night_weight;
         if (stationary and !night_pool and self.reachCurrent() and self.revealed_revision.eql(revision) and self.firesCurrent(area)) return;
@@ -1550,9 +1588,9 @@ pub const Vision = struct {
         const bounds_min = V.init(cellCenter(columns.start), 0, cellCenter(rows.start));
         const bounds_max = V.init(cellCenter(columns.end - 1), 0, cellCenter(rows.end - 1));
         const candidates = geometry.revealCandidates(pos, bounds_min, bounds_max);
-        for (columns.start..columns.end, 0..) |x, i| column_blocks[i] = geometry.revealAxis(.x, pos.x, cellCenter(x), &candidates);
-        var fires = FireLines{};
-        if (night) fires.prepare(pos, columns, rows, scene) else fire_cache.retain(&.{});
+        for (columns.start..columns.end, 0..) |x, i| geometry.revealAxis(.x, pos.x, cellCenter(x), &candidates, &column_blocks[i]);
+        const night = fires.active.len != 0;
+        if (night) fires.prepare(columns, rows, scene) else fire_cache.retain(&.{});
         // The sweep may wrap. Only rows inside the current disk can write the mask.
         const mask = pool_mask.prepare(pools.constSlice(), CellRange.cover(pos.z - day_radius, pos.z + day_radius));
         const sweep = RevealRows{ .rows = rows, .vision = self, .last = last, .pos = pos, .swept_radius = swept_radius, .columns = columns, .geometry = &geometry, .candidates = &candidates, .terrain_eye = terrain_eye, .night = night, .pools = pools.constSlice(), .mask = mask, .fires = &fires, .version = version, .area = area };
@@ -2121,7 +2159,8 @@ test "braziers outside the revealed rows, columns or observer reach prepare no s
     var lines = FireLines{};
     const distant = fire.add(V.init(day_radius + fire_reach + 1, 0, 0));
     for ([_]CellRange{ col, far, col, col }, [_]CellRange{ far, row, row, row }, [_]V{ fire, fire, distant, fire }, [_]bool{ false, false, false, true }) |cols, rows, observer, active| {
-        lines.prepare(observer, cols, rows, area.sight());
+        _ = lines.gather(observer, area, day_radius);
+        lines.prepare(cols, rows, area.sight());
         var fire_row = FireRow{};
         fire_row.prepare(&lines, row.start, area.braziers());
         const held = std.mem.indexOfScalar(FireIndex, lines.active.constSlice(), 0);
@@ -2161,8 +2200,10 @@ test "brazier masks persist across reveals and reset on a map or trunk change" {
     const row = CellRange.cover(fire.z, fire.z);
     var lines = FireLines{};
     const next_row = CellRange{ .start = row.end, .end = row.end + 1 };
-    lines.prepare(fire, col, row, area.sight());
-    lines.prepare(fire, next, next_row, area.sight());
+    _ = lines.gather(fire, area, day_radius);
+    lines.prepare(col, row, area.sight());
+    _ = lines.gather(fire, area, day_radius);
+    lines.prepare(next, next_row, area.sight());
     const words = lines.by_slot[0].geometry.maskWords();
     try std.testing.expect(words < arena.SightBlocks.max_words);
     try std.testing.expectEqual(fire_cells * words, fire_cache.columns.masks[0].?.storage.len);
@@ -2172,17 +2213,41 @@ test "brazier masks persist across reveals and reset on a map or trunk change" {
     var recipes = area.trunkRecipes();
     recipes.tree.seed_variation +%= 1;
     area.applyTrunks(recipes);
-    lines.prepare(fire, next, row, area.sight());
+    _ = lines.gather(fire, area, day_radius);
+    lines.prepare(next, row, area.sight());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.columns.valid[0].count());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.rows.valid[0].count());
     var map = try map_bundle.loadBundled(map_bundle.fixture_map);
     defer map.deinit();
     try area.loadEditor(&map);
-    lines.prepare(fire, col, row, area.sight());
+    _ = lines.gather(fire, area, day_radius);
+    lines.prepare(col, row, area.sight());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.columns.valid[0].count());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.rows.valid[0].count());
     try std.testing.expect(fire_cache.columns.valid[0].isSet(col.start - lines.by_slot[0].base_column));
     try std.testing.expect(fire_cache.rows.valid[0].isSet(row.start - lines.by_slot[0].base_row));
+}
+
+test "night sight gathers only nearby lit fires while preserving their map indices" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var map = World{ .floor_w = 128, .floor_d = 48 };
+    defer map.deinit();
+    for (0..128) |_| _ = try map.add(.{ .kind = .brazier, .x = -50, .z = 0 });
+    _ = try map.add(.{ .kind = .brazier, .x = 8, .z = 0 });
+    _ = try map.add(.{ .kind = .brazier, .x = 0, .z = 0, .unlit = true });
+    _ = try map.add(.{ .kind = .brazier, .x = -6, .z = 0 });
+    try area.load(&map);
+    const origin = v(0, 0, 0);
+    const candidates = firesAt(origin, area, day_radius + fire_reach);
+    try std.testing.expect(candidates.all == null and candidates.len == 3);
+    var lines = FireLines{};
+    const radius = lines.gather(origin, area, lantern_radius);
+    try std.testing.expectEqual(@as(f32, 8 + fire_reach + cell_size), radius);
+    try std.testing.expectEqualSlices(FireIndex, &.{ 128, 130 }, lines.active.constSlice());
+    const left = CellRange.cover(-6, -6);
+    lines.prepare(left, CellRange.cover(0, 0), area.sight());
+    try std.testing.expectEqualSlices(FireIndex, &.{130}, lines.active.constSlice());
 }
 
 test "night fog includes the last of more than 256 nearby fires" {
@@ -2198,6 +2263,8 @@ test "night fog includes the last of more than 256 nearby fires" {
     fog.setPhase(midnight, null);
     const origin = v(0, 0, 0);
     const at = v(8 + cell_size * 0.5, 0, cell_size * 0.5);
+    try std.testing.expect(fog.noticeReach(at, area) > fog.lamp_reach);
+    try std.testing.expectEqual(fog.lamp_reach, fog.noticeReach(origin, area));
     fog.reveal(origin, area);
     var expected = rl.Color.blank;
     sight(origin, at, fog.reach, null, area).record(&expected);
@@ -2467,7 +2534,7 @@ test "revealed and direct sight clear a low pier when standing on a bridge above
         map.terrain.levels.put(terrain.cellAt(0.25, 8.25).?, peak);
         try area.loadEditor(&map);
         try std.testing.expect(area.bridges()[1].usable);
-        area.restoreBridgeFalls(&.{ null, 1 });
+        area.restoreBridges(&.{ .{}, .{ .fall = 1 } });
         const low = area.grounded(V.init(-0.75, 0, target.z));
         const high = V.init(low.x, area.bridges()[1].root.y, low.z);
         var fog = Vision{};

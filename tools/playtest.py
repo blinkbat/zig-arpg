@@ -1,4 +1,4 @@
-"""Build shareable Wanderer archives with the project's pinned Zig."""
+"""Build shareable Reverie archives with the project's pinned Zig."""
 
 import argparse
 from datetime import datetime, timezone
@@ -18,7 +18,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "zig-out" / "playtest"
 ZIG = os.getenv("ZIG", "zig")
-EXE = "wanderer"
+APP_NAME = "Reverie"
+EXE = APP_NAME.lower()
 GLIBC = "2.31"
 MACOS = "11.0"
 TARGETS = {
@@ -97,12 +98,12 @@ def universal_mac(binaries, dest):
 def mac_app(app, binaries, base, number):
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)
-    binary = contents / "MacOS" / "Wanderer"
+    binary = contents / "MacOS" / APP_NAME
     universal_mac(binaries, binary)
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleExecutable": binary.name,
-        "CFBundleIdentifier": "com.blinkbat.wanderer",
-        "CFBundleName": "Wanderer",
+        "CFBundleIdentifier": f"com.blinkbat.{EXE}",
+        "CFBundleName": APP_NAME,
         "NSMicrophoneUsageDescription": "Record takes in the Sounds editor.",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": base,
@@ -141,7 +142,8 @@ def archive(folder, dest, name):
 def package(system, version_info, linux_prefix):
     base, number, label = version_info
     targets = TARGETS[system]
-    name = f"Wanderer-{label}-{system}-{'universal' if len(targets) > 1 else arch(targets[0])}"
+    build_name = f"{APP_NAME}-{label}"
+    name = f"{build_name}-{system}-{'universal' if len(targets) > 1 else arch(targets[0])}"
     binaries = [compile_game(target, linux_prefix) for target in targets]
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         folder = Path(tmp) / "game"
@@ -149,13 +151,13 @@ def package(system, version_info, linux_prefix):
             (folder / notice).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / notice, folder / notice)
         if system == "macos":
-            mac_app(folder / f"Wanderer-{label}.app", binaries, base, number)
-            launch = "Open the Wanderer app. This playtest build is not notarized."
+            mac_app(folder / f"{build_name}.app", binaries, base, number)
+            launch = f"Open the {APP_NAME} app. This playtest build is not notarized."
         elif system == "linux":
             shutil.copyfile(binaries[0], folder / EXE)
             launch = f"Run ./{EXE} in this folder. Requires glibc {GLIBC}+ and X11 or XWayland."
         else:
-            exe = f"Wanderer-{label}.exe"
+            exe = f"{build_name}.exe"
             shutil.copyfile(binaries[0], folder / exe)
             launch = f"Open {exe}."
         (folder / "Play.txt").write_text(

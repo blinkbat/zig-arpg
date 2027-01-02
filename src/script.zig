@@ -412,6 +412,7 @@ pub const Runtime = struct {
     pub fn openShop(rt: *Runtime, shop: map_script.Shop) void {
         rt.open(0);
         rt.shop = shop;
+        @import("sound_bank.zig").emit(.open_shop);
     }
 
     pub fn options(rt: *const Runtime, s: *const Script) Options {

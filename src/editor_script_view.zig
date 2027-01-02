@@ -203,7 +203,7 @@ fn paintTyping(edit: *const script_text.Edit, p: *Pass, bottom: rl.Rectangle) vo
     row.draw(R(bottom.x + usage_width, bottom.y, bottom.width - 2 * usage_width, bottom.height), ui.muted);
 }
 
-fn paintDetails(s: *const editor_script.Workspace, w: *const World, p: *Pass, details: *Column, portrait: ?rl.Texture2D, missing_location: bool) void {
+fn paintDetails(s: *editor_script.Workspace, w: *const World, p: *Pass, details: *Column, portrait: ?rl.Texture2D, missing_location: bool) void {
     const data = &w.script;
     if (s.selected == 0) {
         p.text(switch (s.page) {
@@ -350,7 +350,7 @@ fn conditionRow(p: *Pass, col: *Column, data: *const script.Script, condition: s
     removeButton(p, row, remove);
 }
 
-fn paintTrigger(s: *const editor_script.Workspace, w: *const World, p: *Pass, col: *Column, missing_location: bool) void {
+fn paintTrigger(s: *editor_script.Workspace, w: *const World, p: *Pass, col: *Column, missing_location: bool) void {
     const data = &w.script;
     const rule = s.selectedTrigger(data);
     col.title(p, "Trigger");
@@ -422,7 +422,8 @@ fn paintTrigger(s: *const editor_script.Workspace, w: *const World, p: *Pass, co
             },
             .shop => p.fieldInput(value, "Shop", if (action.shop) |shop| shop_view.title(shop) else "", "Choose a shop", .{ .pick = .{ .kind = .action_shop, .index = i } }),
             .boulder_location => {
-                const name = if (p.font == null) "" else if (w.namedLocation(action.boulderLocation(rule))) |loc| loc.location_name.constSlice() else "";
+                const index = if (p.font == null) null else s.locationOptions(w, p.editor, null).boulders[i];
+                const name = if (index) |at| w.placements.items[at].location_name.constSlice() else "";
                 p.fieldInput(value, "Location", name, "Choose a location", .{ .pick = .{ .kind = .action_location, .index = i } });
             },
             .title => p.fieldInput(value, "Title", action.text.items(), "Enter title", .{ .text = .{ .kind = .title, .index = i } }),
@@ -447,7 +448,11 @@ pub fn paintPicker(s: *editor_script.Workspace, w: *const World, p: *Pass, l: La
     var line_names: LineNames = undefined;
     const portrait_refs = s.library().refs();
     var portrait_names: [portraits.Library.max_refs]portraits.NameBuffer = undefined;
-    const current = s.currentValue(w, pick);
+    const locations = switch (pick.kind) {
+        .location, .action_location => s.locationOptions(w, p.editor, pick),
+        else => null,
+    };
+    const current = if (locations) |list| list.current else s.currentValue(w, pick);
     switch (pick.kind) {
         .branch, .choice_branch => {
             options.add(0, end_conversation);
@@ -483,7 +488,7 @@ pub fn paintPicker(s: *editor_script.Workspace, w: *const World, p: *Pass, l: La
         .action_target => options.addTargets(data, s.selectedTrigger(data).actions.items()[pick.index].kind.targetKind(), &line_names),
         .location, .action_location => {
             const rule = s.selectedTrigger(data);
-            if (pick.kind == .action_location and w.namedLocation(rule.locationName()) != null) {
+            if (locations.?.use_trigger) {
                 options.add(script_command.trigger_location, "Use trigger location");
             }
             if (pick.kind == .location) {
@@ -491,8 +496,9 @@ pub fn paintPicker(s: *editor_script.Workspace, w: *const World, p: *Pass, l: La
                     options.add(area_map.id(i), face.title.constSlice());
                 };
             }
-            for (w.placements.items) |*placement| {
-                if (placement.kind == .location and placement.location_name.len > 0) options.add(placement.id, placement.location_name.constSlice());
+            for (locations.?.indices.constSlice()) |i| {
+                const placement = &w.placements.items[i];
+                options.add(placement.id, placement.location_name.constSlice());
             }
         },
         .delay => options.addTimes(delays, current.?, &seconds, secondsLabel),

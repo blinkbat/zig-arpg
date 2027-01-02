@@ -99,16 +99,15 @@ fn displayArea(map: ?*const world.World, name: []const u8, pos: V) map_names.Nam
     }
     return area;
 }
-const version = 9;
+const version = 10;
+const version_before_needlepoint = 9;
 const version_before_full_access_mark = 8;
-const version_before_fog_patches = 7;
 const version_before_variants = 6;
 const version_before_world = 5;
 const version_before_side_paths = 4;
 const version_before_ring_slots = 3;
 const version_before_flasks = 2;
 const version_before_hookshot = 1;
-const full_before_mark = 0x7dff;
 const byte_limit = 32 * 1024 * 1024 + preview.encoded_size + 32;
 const bridge_capacity = arena.PlacementCap.bridges.limit();
 const cave_limit = arena.PlacementCap.caves.limit();
@@ -308,9 +307,10 @@ const Bridge = struct {
     kind: map_placement.Kind,
     seed: u64,
     fell_from_far: bool,
-    progress: f32,
+    progress: ?f32,
+    broken: [arena.bridge.Hoist.sides.len]bool = @splat(false),
 
-    fn of(p: *const map_placement.Placement, progress: f32) Bridge {
+    fn of(p: *const map_placement.Placement, held: arena.bridge.Progress) Bridge {
         return .{
             .x = p.x,
             .z = p.z,
@@ -320,12 +320,17 @@ const Bridge = struct {
             .kind = p.kind,
             .seed = p.seed,
             .fell_from_far = p.fell_from_far,
-            .progress = progress,
+            .progress = held.fall,
+            .broken = held.broken,
         };
     }
 
+    fn state(saved: Bridge) arena.bridge.Progress {
+        return .{ .fall = saved.progress, .broken = saved.broken };
+    }
+
     fn matches(saved: Bridge, p: *const map_placement.Placement) bool {
-        return std.meta.eql(saved, of(p, saved.progress));
+        return std.meta.eql(saved, of(p, saved.state()));
     }
 };
 
@@ -343,6 +348,7 @@ pub const MapProgress = struct {
     const ScriptState = @import("script.zig").Runtime.Checkpoint;
 
     comptime {
+        checkArrayLengths(Bridge, .{ .broken = 2 });
         checkArrayLengths(ScriptState, .{ .flags = 32, .conversations = 96, .triggers = 48, .ready = 48, .steps = 48, .crossings = 48 });
     }
 
@@ -368,27 +374,26 @@ pub const MapProgress = struct {
     bosses: MapSlots(?Boss, arena.max_spawns, null) = .{},
     exploration: @import("vision.zig").Exploration = .{},
 
-    fn ofSlots(comptime T: type) bool {
-        return @typeInfo(T) == .@"struct" and @hasDecl(T, "dupe");
-    }
-
     fn deinit(state: *const MapProgress, gpa: std.mem.Allocator) void {
         inline for (std.meta.fields(MapProgress)) |field| {
+            if (field.type == ScriptState) continue;
             const value = &@field(state, field.name);
             if (comptime @typeInfo(field.type) == .optional) {
                 if (value.*) |*held| held.deinit(gpa);
-            } else if (comptime ofSlots(field.type)) value.deinit(gpa);
+            } else value.deinit(gpa);
         }
     }
 
     fn dupe(state: *const MapProgress, gpa: std.mem.Allocator) !MapProgress {
-        var copy = MapProgress{ .script = state.script };
+        var copy = MapProgress{};
         errdefer copy.deinit(gpa);
         inline for (std.meta.fields(MapProgress)) |field| {
             const value = &@field(state, field.name);
-            if (comptime @typeInfo(field.type) == .optional) {
+            if (field.type == ScriptState) {
+                @field(copy, field.name) = value.*;
+            } else if (comptime @typeInfo(field.type) == .optional) {
                 if (value.*) |*held| @field(copy, field.name) = try held.dupe(gpa);
-            } else if (comptime ofSlots(field.type)) @field(copy, field.name) = try value.dupe(gpa);
+            } else @field(copy, field.name) = try value.dupe(gpa);
         }
         return copy;
     }
@@ -424,7 +429,8 @@ pub const MapProgress = struct {
         for (map.placements.items) |*p| {
             switch (arena.PlacementCap.of(p.kind) orelse continue) {
                 .bridges => {
-                    if (progress.bridges.constSlice()[bridge]) |fall| try state.bridges.put(gpa, bridge, .of(p, fall));
+                    const held = progress.bridges.constSlice()[bridge];
+                    if (held.touched()) try state.bridges.put(gpa, bridge, .of(p, held));
                     bridge += 1;
                 },
                 .gates => {
@@ -493,7 +499,7 @@ pub const MapProgress = struct {
         defer ladders.deinit();
         for (map.placements.items) |*p| {
             switch (arena.PlacementCap.of(p.kind) orelse continue) {
-                .bridges => try progress.bridges.append(if (bridges.take(p)) |bridge| bridge.progress else null),
+                .bridges => try progress.bridges.append(if (bridges.take(p)) |bridge| bridge.state() else .{}),
                 .gates => {
                     const saved = if (p.kind == .iron_gate) gates.take(p) else null;
                     try progress.gates.append(if (saved) |gate| gate.lift else null);
@@ -752,6 +758,7 @@ pub const Checkpoint = struct {
         g.face = state.spawn.face;
         g.respawn = .{ .pos = g.pos, .face = g.face, .crystal_name = state.spawn.crystal_name };
         routes.rememberCrystal();
+        g.traveler.rested = true;
         g.traveler.arrows = state.arrows;
         g.traveler.lantern = state.lantern or state.character.gear_access != .all;
         g.traveler.tips.sword = .{ .waiting_for_equip = state.sword_equip_tip_pending orelse false };
@@ -785,7 +792,7 @@ fn finiteIn(x: f32, lo: f32, hi: f32) bool {
 }
 
 fn fractionsIn(entries: anytype, comptime field: []const u8) bool {
-    for (entries) |entry| if (entry) |saved| if (!finiteIn(@field(saved, field), 0, 1)) return false;
+    for (entries) |entry| if (entry) |saved| if (@as(?f32, @field(saved, field))) |share| if (!finiteIn(share, 0, 1)) return false;
     return true;
 }
 
@@ -851,37 +858,27 @@ fn read(dir: std.fs.Dir, slot: Slot) !Checkpoint {
     return decode(bytes);
 }
 
+fn migrateGearAccess(access: progression.GearAccess, saved_version: u16) progression.GearAccess {
+    const last_full_version: u16 = switch (@intFromEnum(access)) {
+        0x00ff => version_before_hookshot,
+        0x01ff => version_before_variants,
+        0x7dff => version_before_full_access_mark,
+        0x7fff => version_before_needlepoint,
+        else => return access,
+    };
+    return if (saved_version <= last_full_version) .all else access;
+}
+
 fn decode(bytes: []const u8) !Checkpoint {
     var parsed = try parseCheckpoint(bytes);
     defer parsed.deinit();
     const state = &parsed.value;
-    if (state.version == version_before_hookshot) {
-        state.character.gear_access = state.character.gear_access.fromBeforeHookshot();
-        state.version = version_before_flasks;
-    }
-    if (state.version == version_before_flasks) {
-        state.character.flask_capacity = 3;
-        state.version = version_before_ring_slots;
-    }
-    if (state.version == version_before_ring_slots) {
-        state.character.rings.unlocked = @import("rings.zig").Rings.slots;
-        state.version = version_before_side_paths;
-    }
-    if (state.version == version_before_side_paths) {
-        try state.character.tree.migrateSidePaths();
-        state.version = version_before_world;
-    }
-    if (state.version == version_before_world) state.version = version_before_variants;
-    if (state.version == version_before_variants) {
-        if (@intFromEnum(state.character.gear_access) == 0x1ff) state.character.gear_access = .all;
-        state.version = version_before_fog_patches;
-    }
-    if (state.version == version_before_fog_patches) state.version = version_before_full_access_mark;
-    if (state.version == version_before_full_access_mark) {
-        if (@intFromEnum(state.character.gear_access) == full_before_mark) state.character.gear_access = .all;
-        state.version = version;
-    }
-    if (state.version != version) return error.UnsupportedSaveVersion;
+    if (state.version < version_before_hookshot or state.version > version) return error.UnsupportedSaveVersion;
+    state.character.gear_access = migrateGearAccess(state.character.gear_access, state.version);
+    if (state.version <= version_before_flasks) state.character.flask_capacity = 3;
+    if (state.version <= version_before_ring_slots) state.character.rings.unlocked = @import("rings.zig").Rings.slots;
+    if (state.version <= version_before_side_paths) try state.character.tree.migrateSidePaths();
+    state.version = version;
     if (!state.character.tree.valid()) return error.InvalidPassiveTree;
     if (!state.character.belt.valid(state.character.pouch)) return error.InvalidBelt;
     if (state.character.flask_capacity == 0 or state.character.flask_life > state.character.flask_capacity) return error.InvalidFlaskAllotment;
@@ -1107,8 +1104,9 @@ test "checkpoint equipment respects unique weapons and full access" {
         switch (gear) {
             .weapon => |weapon| state.character.gear_access = state.character.gear_access.unlock(weapon),
             .armor => |piece| {
+                const before = state.character.outfit.at(piece.slot());
                 state.character.outfit.wear(piece.slot(), piece);
-                try std.testing.expectEqual(null, state.character.outfit.at(piece.slot()));
+                try std.testing.expectEqual(before, state.character.outfit.at(piece.slot()));
                 state.character.outfit.collect(piece);
                 state.character.outfit.wear(piece.slot(), piece);
             },
@@ -1220,12 +1218,16 @@ test "a save from before the hookshot keeps its full access and no later save ga
     var state = blankCheckpoint(map_bundle.fixture_map);
     state.character = .new_game;
     const everything_before: progression.GearAccess = @enumFromInt(0xff);
+    const full_before_mark = 0x7dff;
     for ([_]struct { version: u16, access: progression.GearAccess, restored: progression.GearAccess }{
         .{ .version = version_before_hookshot, .access = everything_before, .restored = .all },
         .{ .version = version_before_hookshot, .access = .sword, .restored = .sword },
         .{ .version = version_before_variants, .access = @enumFromInt(0x1ff), .restored = .all },
         .{ .version = version, .access = @enumFromInt(0x1ff), .restored = @enumFromInt(0x1ff) },
+        .{ .version = version_before_needlepoint, .access = @enumFromInt(0x7fff), .restored = .all },
+        .{ .version = version, .access = @enumFromInt(0x7fff), .restored = @enumFromInt(0x7fff) },
         .{ .version = version_before_full_access_mark, .access = @enumFromInt(full_before_mark), .restored = .all },
+        .{ .version = version_before_needlepoint, .access = @enumFromInt(full_before_mark), .restored = @enumFromInt(full_before_mark) },
         .{ .version = version, .access = @enumFromInt(full_before_mark), .restored = @enumFromInt(full_before_mark) },
         .{ .version = version, .access = everything_before, .restored = everything_before },
     }, 0..) |saved, i| {
@@ -1450,6 +1452,12 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     chest.set(.empty_flask, 2);
     chest.set(.cracked_fragment, 3);
     chest.set(.murkberry, 2);
+    chest.set(.brineberry, 3);
+    chest.set(.firebomb, 4);
+    chest.set(.poison_vial, 5);
+    chest.set(.ice_arrows, 9);
+    const field_items = [_]map_items.Item{ .rancid_meat, .glowcap_morsel, .smokebomb, .firefly_wax, .duskroot, .crystal_echo, .chipped_fragment, .balanced_fragment, .prismatic_fragment, .bloodcap, .pitch_jar };
+    for (field_items, 6..) |item, held| chest.set(item, @intCast(held));
     _ = try map.add(.{ .kind = .chest, .x = 3, .z = 3, .loot = chest });
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
@@ -1472,7 +1480,11 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     try std.testing.expect(g.traveler.loot_notices.seen.contains(.buckler) and g.traveler.loot_notices.seen.contains(.spear));
     try std.testing.expectEqual(@as(u16, 20), g.traveler.loot_notices.toasts.constSlice()[0].count);
     try std.testing.expectEqual(5, g.traveler.beltCount(.murkberry));
+    g.traveler.ammo = .ice;
     g.traveler.belt.put(4, .murkberry);
+    g.traveler.belt.put(3, .brineberry);
+    g.traveler.belt.put(2, .firebomb);
+    g.traveler.belt.put(1, .poison_vial);
     g.traveler.belt.index = 4;
 
     var routes = travel.Travel{};
@@ -1493,11 +1505,81 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     try std.testing.expectEqual(@as(u8, 4), g.traveler.life_flasks);
     try std.testing.expectEqual(5, g.traveler.beltCount(.murkberry));
     try std.testing.expect(g.traveler.belt.current() == .murkberry and g.traveler.belt.index == 4);
+    try std.testing.expectEqual(3, g.traveler.beltCount(.brineberry));
+    try std.testing.expectEqual(3, g.traveler.belt.slotOf(.brineberry).?);
+    try std.testing.expectEqual(4, g.traveler.beltCount(.firebomb));
+    try std.testing.expectEqual(2, g.traveler.belt.slotOf(.firebomb).?);
+    try std.testing.expectEqual(5, g.traveler.beltCount(.poison_vial));
+    try std.testing.expect(g.usingIce() and g.ammoCount() == 9);
+    try std.testing.expectEqual(1, g.traveler.belt.slotOf(.poison_vial).?);
+    for (field_items, 6..) |item, held| try std.testing.expectEqual(held, g.traveler.pouch.count(item.consumable().?));
+    try std.testing.expect(g.traveler.rested);
     map.get(pickup).?.loot.set(.arrows, 13);
     try area.loadPlayable(&map, saved.spawn.pos);
     saved.restore(&g, &map, &routes, area);
     try std.testing.expectEqual(@as(u8, 13), g.items.constSlice()[0].loot.count(.arrows));
     try std.testing.expect(g.items.constSlice()[0].collected == null);
+}
+
+test "a full notebook refuses new notes without spending pickups or granting the rest twice" {
+    const Note = @import("notes.zig").Note;
+    const note = try Note.of("New", "");
+    const loot = map_items.Loot{ .counts = .{ .arrows = 1 }, .note = note };
+    const area = try @import("game_fixture.zig").arenaWith(&.{
+        .{ .kind = .cracked_fragment, .x = -3, .z = 3, .loot = loot },
+        .{ .kind = .chest, .x = 3, .z = 3, .loot = loot },
+    });
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    const slots = &g.traveler.notes.slots.items;
+    @memset(slots, try Note.of("Known", ""));
+    g.traveler.arrows = 0;
+    g.chests.slice()[0].opened = g.time;
+    g.pos = g.items.constSlice()[0].pos;
+    for (0..2) |_| {
+        g.collectChestLoot(0);
+        g.update(.{ .interact = true }, area);
+    }
+    try std.testing.expect(g.items.constSlice()[0].collected == null and g.chests.constSlice()[0].collected == null);
+    try std.testing.expectEqual(0, g.traveler.arrows);
+    slots[0] = note;
+    g.collectChestLoot(0);
+    g.update(.{ .interact = true }, area);
+    try std.testing.expectEqual(2, g.traveler.arrows);
+}
+
+test "bestiary kills survive a checkpoint and death" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const area = try arena.testArena();
+    defer area.destroy();
+    var map = world.World{};
+    defer map.deinit();
+    try area.loadPlayable(&map, null);
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    g.respawn = .{ .pos = g.pos, .face = g.face };
+    g.holdFoes(1);
+    for (0..5) |_| {
+        g.foes[0] = .spawn(.pib, calc.zero);
+        @import("game_foes.zig").defeat(&g, &g.foes[0], area);
+    }
+    try std.testing.expectEqual(1, g.traveler.loot_notices.toasts.len);
+    try std.testing.expectEqual(5, g.traveler.bestiary.kills(.pib));
+    var routes = travel.Travel{};
+    defer routes.deinit();
+    const state = try Checkpoint.capture(&g, &map, map_bundle.fixture_map, 0.4, &routes, area);
+    defer state.deinit();
+    try write(tmp.dir, .one, &state, .replace);
+    var saved = try read(tmp.dir, .one);
+    defer saved.deinit();
+    g.traveler.bestiary = .{};
+    saved.restore(&g, &map, &routes, area);
+    try std.testing.expectEqual(5, g.traveler.bestiary.kills(.pib));
+    g.state = .dead;
+    @import("game_rest.zig").rise(&g, area);
+    try std.testing.expectEqual(5, g.traveler.bestiary.kills(.pib));
 }
 
 test "found notes survive a checkpoint and rewording one leaves its chest emptied" {
@@ -2217,6 +2299,34 @@ test "a checkpoint restores the fallen bridge before seating the hero on its dec
     try std.testing.expect(!area.bridges()[0].landed());
     try std.testing.expect(area.bridges()[bridge_index].landed());
     try std.testing.expectEqual(seat, g.pos);
+}
+
+test "a checkpoint keeps a drawbridge's one broken chain and reads bridges saved without chains" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var map = try map_bundle.loadBundled(map_bundle.drawbridge_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.playable(&map, null);
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    g.respawn = .{ .pos = g.pos, .face = g.face };
+    try std.testing.expect(area.breakChain(0, 1));
+    var routes = travel.Travel{};
+    defer routes.deinit();
+    const state = try Checkpoint.capture(&g, &map, map_bundle.drawbridge_fixture, 0.4, &routes, area);
+    defer state.deinit();
+    try write(tmp.dir, .one, &state, .replace);
+    var saved = try read(tmp.dir, .one);
+    defer saved.deinit();
+    const progress = try saved.layoutProgress(&map);
+    try std.testing.expectEqual(arena.bridge.Progress{ .broken = .{ false, true } }, progress.bridges.constSlice()[0]);
+    try std.testing.expectEqual(arena.bridge.Progress{}, progress.bridges.constSlice()[1]);
+    const older = try std.json.parseFromSlice(Bridge, std.testing.allocator,
+        \\{"x":0,"z":1,"yaw":90,"w":6,"d":1,"kind":"trunk_bridge","seed":3,"fell_from_far":false,"progress":1}
+    , .{});
+    defer older.deinit();
+    try std.testing.expectEqual(arena.bridge.Progress{ .fall = 1 }, older.value.state());
 }
 
 test "a full group of triggered boulders fits in a save slot" {

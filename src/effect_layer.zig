@@ -101,6 +101,55 @@ pub const Layer = struct {
     }
 };
 
+pub const Wisp = struct {
+    roll: f32,
+    reach: f32,
+    size: f32,
+    at: V,
+
+    const inner: f32 = 0.10;
+    const outer: f32 = 0.74;
+    const reach_pulse: f32 = 0.06;
+    const size_base: f32 = 0.19;
+    const size_range: f32 = 0.14;
+    const size_pulse: f32 = 0.045;
+    const height_range: f32 = 0.48;
+    const height_pulse: f32 = 0.17;
+    const width: f32 = 1.18;
+    const width_pulse: f32 = 0.12;
+    const rise: f32 = 0.62;
+    const rise_pulse: f32 = 0.10;
+    pub const tallest = rise + rise_pulse;
+    pub const lowest: f32 = 0.20;
+    pub const highest = lowest + height_range + 2 * height_pulse;
+    pub const farthest = inner + outer + reach_pulse;
+    pub const widest = (size_base + size_range + size_pulse) * (width + width_pulse);
+
+    pub fn sample(rng: std.Random, i: usize, count: usize, age: f32, spread: f32) Wisp {
+        const axis = tau * rng.float(f32);
+        const roll = tau * rng.float(f32) + age * (0.35 + 0.65 * rng.float(f32));
+        const bearing = axis + 0.35 * @sin(roll);
+        const reach = inner + outer * @sqrt((f(i) + rng.float(f32)) / f(count)) + reach_pulse * @sin(roll);
+        const size = spread * (size_base + size_range * rng.float(f32) + size_pulse * @cos(roll));
+        const height = lowest + height_range * rng.float(f32) + height_pulse * (1 + @sin(roll));
+        return .{ .roll = roll, .reach = reach, .size = size, .at = v(spread * reach * @cos(bearing), height, spread * reach * @sin(bearing)) };
+    }
+
+    pub fn radius(w: Wisp) f32 {
+        return w.size * (width + width_pulse);
+    }
+
+    pub fn thickness(w: Wisp) f32 {
+        return (0.84 + 0.16 * @cos(w.roll)) * (1 - 0.23 * w.reach);
+    }
+
+    pub fn layer(w: Wisp, center: V, loft: f32, color: Color, view: anytype) Layer {
+        const dx = view.right.scale(w.size * (width + width_pulse * @sin(w.roll)));
+        const dy = view.up.scale(w.size * (rise + 0.27 * loft + rise_pulse * @cos(w.roll)));
+        return .vapor(center, dx, dy, color, view.forward);
+    }
+};
+
 pub fn deeperFirst(comptime T: type) fn (void, T, T) bool {
     return struct {
         fn order(_: void, a: T, b: T) bool {

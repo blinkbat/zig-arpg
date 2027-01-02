@@ -1,9 +1,15 @@
 const std = @import("std");
 const map_format = @import("map_format.zig");
 const placement = @import("placement.zig");
+const map_settings = @import("map_settings.zig");
+const weather_plan = @import("weather_plan.zig");
+const enum_fields = @import("enum_fields.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const LocalWeather = placement.LocalWeather;
+const Choice = weather_plan.Choice;
+const Cycle = weather_plan.Cycle;
+const Spell = weather_plan.Spell;
 const calc = @import("calc.zig");
 const vision = @import("vision.zig");
 const bird = @import("bird.zig");
@@ -39,8 +45,9 @@ const durations = std.EnumArray(Phase, [2]f32).init(.{
     .clearing = .{ 35, 80 },
     .birds = .{ 8, 11 },
     .fair = .{ 180, 480 },
-    .fog = .{ 30, 80 },
+    .fog = .{ 90, 240 },
 });
+const passing_fog = [2]f32{ 30, 80 };
 
 const Salt = enum(u32) {
     flock_count = 3,
@@ -80,6 +87,43 @@ fn spellLength(phase: Phase, seed: u32) f32 {
     const bounds = durations.get(phase);
     return std.math.lerp(bounds[0], bounds[1], unit(salted(seed, Salt.spell)));
 }
+
+const Cast = struct {
+    phase: Phase,
+    amount: f32 = 1,
+
+    fn of(spell: Spell) Cast {
+        return switch (spell) {
+            .fair => .{ .phase = .fair },
+            .light_fog => .{ .phase = .fog, .amount = weather_plan.Strength.light.amount() },
+            .fog => .{ .phase = .fog },
+            .heavy_fog => .{ .phase = .fog, .amount = weather_plan.Strength.heavy.amount() },
+            .light_rain => .{ .phase = .light },
+            .rain => .{ .phase = .moderate },
+            .storm => .{ .phase = .storm },
+        };
+    }
+
+    // Shares are of time, so a spell that runs long is drawn less often.
+    fn drawn(cycle: Cycle, roll: f32) Cast {
+        var odds: [std.enums.values(Spell).len]f32 = undefined;
+        var total: f32 = 0;
+        for (std.enums.values(Spell), &odds) |spell, *odd| {
+            const bounds = durations.get(of(spell).phase);
+            odd.* = @as(f32, @floatFromInt(enum_fields.at(&cycle.shares, spell).*)) / (bounds[0] + bounds[1]);
+            total += odd.*;
+        }
+        var left = roll * total;
+        var last = Spell.fair;
+        for (std.enums.values(Spell), odds) |spell, odd| {
+            if (odd == 0) continue;
+            last = spell;
+            if (left < odd) break;
+            left -= odd;
+        }
+        return .of(last);
+    }
+};
 
 const Shower = struct { strength: f32, density: f32, fall: f32, streak: f32, slant: f32, ripple: f32, gust: f32 };
 
@@ -165,6 +209,7 @@ const seed_step: u32 = @truncate(calc.seed_mix >> 32);
 const spell_ramp: f32 = 6;
 const fog_ramp: f32 = 9;
 const cloud_build: f32 = 22;
+const skip_tries = 16;
 const cloud_clear: f32 = 30;
 const strike_interval: f32 = 14;
 const strike_attack: f32 = 0.016;
@@ -184,7 +229,7 @@ fn strikeStart(seed: u32) f32 {
 }
 
 const WeatherWindow = struct { start: f32, duration: f32 };
-const PreviousRain = struct { phase: Phase, duration: f32, seed: u32 };
+const PreviousRain = struct { phase: Phase, duration: f32, seed: u32, amount: f32 };
 
 pub const Weather = struct {
     phase: Phase = .clear,
@@ -196,6 +241,8 @@ pub const Weather = struct {
     rays: ?Rays = null,
     cloud_from: f32 = 0,
     previous_rain: ?PreviousRain = null,
+    amount: f32 = 1,
+    cycle: ?Cycle = null,
 
     pub fn clearSkies(seed: u32) Weather {
         return .{ .seed = seed, .duration = spellLength(.clear, seed) };
@@ -207,12 +254,58 @@ pub const Weather = struct {
         return .{ .phase = phase, .seed = seed, .duration = spellLength(phase, seed) };
     }
 
+    pub fn cycling(cycle: Cycle, seed: u32) Weather {
+        const first = Cast.drawn(cycle, unit(salted(seed, Salt.initial)));
+        var w = Weather{ .phase = first.phase, .amount = first.amount, .seed = seed, .cycle = cycle };
+        w.duration = w.length();
+        return w;
+    }
+
+    pub fn forClimate(climate: map_settings.Climate, seed: u32) Weather {
+        return switch (climate) {
+            .showers => .showers(seed),
+            .light_fog => .cycling(.{}, seed),
+            .clear, .cave => .clearSkies(seed),
+        };
+    }
+
     pub fn forArea(area: *const arena.Arena, seed: u32) Weather {
-        return if (area.hasShowers()) .showers(seed) else .clearSkies(seed);
+        return .forClimate(area.climate(), seed);
+    }
+
+    fn length(w: Weather) f32 {
+        return spellLength(w.phase, w.seed) * if (w.cycle) |cycle| cycle.pace() else 1;
+    }
+
+    pub fn title(w: Weather) [:0]const u8 {
+        return switch (w.phase) {
+            .fog => if (w.amount < 1) "Light fog" else if (w.amount > 1) "Heavy fog" else LocalWeather.fog.label(),
+            inline else => |tag| @field(LocalWeather, @tagName(tag)).label(),
+        };
+    }
+
+    pub fn settle(w: *Weather, pos: V) void {
+        w.anchor = pos;
+        w.sunbeam_anchor = pos;
+        w.age = @min(cloud_build, w.duration / 2);
+    }
+
+    pub fn skip(w: *Weather, pos: V) void {
+        if (w.duration == 0 or !std.math.isFinite(w.duration)) return;
+        const from = w.*;
+        for (0..skip_tries) |_| {
+            w.advance(w.duration - w.age, pos);
+            if (w.phase != from.phase or w.amount != from.amount) break;
+        }
+        w.settle(pos);
     }
 
     fn rainfall(w: Weather) ?Shower {
-        return vary(Shower, showerBounds(w.phase) orelse return null, w.seed);
+        var s = vary(Shower, showerBounds(w.phase) orelse return null, w.seed);
+        const each = @sqrt(w.amount);
+        s.strength *= each;
+        s.density = @min(1, s.density * each);
+        return s;
     }
 
     fn fairFlockStart(w: Weather) f32 {
@@ -249,8 +342,8 @@ pub const Weather = struct {
             .clear, .clearing, .fair => {},
             .light, .moderate, .storm, .birds => return null,
         }
-        const bounds = durations.get(.fog);
-        const duration = @min(w.duration * 0.8, std.math.lerp(bounds[0], bounds[1], unit(salted(w.seed, Salt.fog_duration))));
+        if (w.cycle != null) return null;
+        const duration = @min(w.duration * 0.8, std.math.lerp(passing_fog[0], passing_fog[1], unit(salted(w.seed, Salt.fog_duration))));
         return w.placeWindow(duration, 0.12, 0.81, Salt.fog_start);
     }
 
@@ -260,7 +353,7 @@ pub const Weather = struct {
     }
 
     pub fn fogCover(w: Weather, phase: f32) f32 {
-        if (w.rays == .murk) return swamp_fog;
+        if (w.rays == .murk) return swamp_fog * w.amount;
         const window = w.fogWindow() orelse return 0;
         const age = w.age - window.start;
         const opacity = windowEnvelope(age, window.duration, fog_ramp);
@@ -270,13 +363,18 @@ pub const Weather = struct {
         const dawn = calc.window(hour, 1, 4.5, 6, 9);
         const chance = 0.075 + 0.43 * night + 0.38 * dawn;
         const roll = unit(salted(w.seed, Salt.fog_roll));
-        const chance_fade = if (w.phase == .fog) 1 else calc.ease(chance - roll, 0, 0.20);
-        const coverage = std.math.lerp(0.36, 0.92, unit(salted(w.seed, Salt.fog_density)));
-        return opacity * chance_fade * coverage * std.math.lerp(0.42, 1, @max(night * 0.82, dawn));
+        const chosen = w.phase == .fog;
+        const chance_fade = if (chosen) 1 else calc.ease(chance - roll, 0, 0.20);
+        const coverage = std.math.lerp(@as(f32, if (chosen) 0.74 else 0.36), 0.92, unit(salted(w.seed, Salt.fog_density)));
+        return opacity * chance_fade * coverage * w.amount * std.math.lerp(@as(f32, if (chosen) 0.8 else 0.42), 1, @max(night * 0.82, dawn));
     }
 
-    fn nextPhase(w: Weather) Phase {
+    fn next(w: Weather) Cast {
         const roll = unit(w.seed +% seed_step);
+        return if (w.cycle) |cycle| .drawn(cycle, roll) else .{ .phase = w.phaseAfter(roll), .amount = w.amount };
+    }
+
+    fn phaseAfter(w: Weather, roll: f32) Phase {
         const previous = if (w.previous_rain) |rain| rain.phase else null;
         return switch (w.phase) {
             .light => if (previous != .moderate and roll < 0.46) .moderate else .clearing,
@@ -302,14 +400,15 @@ pub const Weather = struct {
                 return;
             }
             next_age -= w.duration;
-            const next = w.nextPhase();
+            const following = w.next();
             w.cloud_from = w.cloudCoverAt(w.duration);
-            w.previous_rain = if (w.phase.rainy() and next.rainy()) .{ .phase = w.phase, .duration = w.duration, .seed = w.seed } else null;
+            w.previous_rain = if (w.phase.rainy() and following.phase.rainy()) .{ .phase = w.phase, .duration = w.duration, .seed = w.seed, .amount = w.amount } else null;
             w.age = 0;
             w.seed +%= seed_step;
-            w.phase = next;
+            w.phase = following.phase;
+            w.amount = following.amount;
             w.anchor = pos;
-            w.duration = spellLength(w.phase, w.seed);
+            w.duration = w.length();
         }
     }
 
@@ -324,9 +423,9 @@ pub const Weather = struct {
             .moderate => std.math.lerp(0.43, 0.67, roll),
             .storm => 1,
             .clear, .clearing, .birds, .fair, .fog => 0,
-        };
+        } * w.amount;
         const duration = if (target > w.cloud_from) cloud_build else cloud_clear;
-        return std.math.lerp(w.cloud_from, target, calc.ease(age, 0, duration));
+        return std.math.lerp(w.cloud_from, @min(1, target), calc.ease(age, 0, duration));
     }
 
     pub fn cloudCover(w: Weather) f32 {
@@ -342,7 +441,7 @@ pub const Weather = struct {
     }
 
     fn rainStrength(w: Weather, s: Shower, blend: f32) f32 {
-        const easing = if (w.nextPhase().rainy()) 1 else calc.ease(w.duration - w.age, 0, w.rainRamp());
+        const easing = if (w.next().phase.rainy()) 1 else calc.ease(w.duration - w.age, 0, w.rainRamp());
         return s.strength * blend * easing;
     }
 
@@ -363,7 +462,7 @@ pub const Weather = struct {
     fn overlappingRain(w: Weather, blend: f32) ?OverlappingRain {
         const previous = w.previous_rain orelse return null;
         if (blend >= 1) return null;
-        const old = Weather{ .phase = previous.phase, .age = previous.duration + w.age, .duration = previous.duration, .seed = previous.seed };
+        const old = Weather{ .phase = previous.phase, .age = previous.duration + w.age, .duration = previous.duration, .seed = previous.seed, .amount = previous.amount };
         const s = old.rainfall() orelse return null;
         return .{ .weather = old, .shower = s, .strength = s.strength * (1 - blend) };
     }
@@ -428,7 +527,15 @@ pub const Weather = struct {
 };
 
 const transition_time = 2.0;
-const Layer = struct { sky: Weather = .{}, weight: f32 = 0, acid: f32 = 0 };
+const Layer = struct {
+    sky: Weather = .{},
+    weight: f32 = 0,
+    acid: f32 = 0,
+
+    fn runsAnother(layer: *const Layer, choice: Choice) bool {
+        return layer.weight > 0 and choice.weather == .custom and !std.meta.eql(layer.sky.cycle, choice.cycle);
+    }
+};
 const layer_count = std.enums.values(LocalWeather).len;
 
 pub const Locations = struct {
@@ -440,29 +547,47 @@ pub const Locations = struct {
         zones.basin = calc.fadeToward(zones.basin, inside, dt / transition_time);
     }
 
-    pub fn advance(zones: *Locations, dt: f32, pos: V, map: Weather, target: LocalWeather) void {
+    pub fn advance(zones: *Locations, dt: f32, pos: V, map: Weather, target: Choice) void {
         const step = dt / transition_time;
+        const replacing = zones.layers.getPtr(target.weather).runsAnother(target);
         var total: f32 = 0;
         for (std.enums.values(LocalWeather)) |kind| {
-            if (kind == .map or kind == target) continue;
+            if (kind == .map or (kind == target.weather and !replacing)) continue;
             const layer = zones.layers.getPtr(kind);
             if (layer.weight == 0) continue;
             layer.weight = @max(0, layer.weight - step);
             total += layer.weight;
             if (layer.weight > 0) advanceLayer(&layer.sky, dt, pos, kind);
         }
-        if (target == .map) return;
-        const layer = zones.layers.getPtr(target);
-        if (layer.weight == 0) layer.sky = start(target, map.seed +% seed_step, pos);
+        if (target.weather == .map or replacing) return;
+        const layer = zones.layers.getPtr(target.weather);
+        const amount = target.strength.amount();
+        if (layer.weight == 0) {
+            layer.sky = start(target, map.seed +% seed_step, pos);
+            if (target.weather.hasStrength()) layer.sky.amount = amount;
+        }
         layer.weight = @min(1 - total, layer.weight + step);
-        advanceLayer(&layer.sky, dt, pos, target);
+        if (target.weather.hasStrength()) layer.sky.amount = calc.approach(layer.sky.amount, amount, step, step);
+        advanceLayer(&layer.sky, dt, pos, target.weather);
     }
 
-    fn start(kind: LocalWeather, seed: u32, pos: V) Weather {
-        const phase: Phase = switch (kind) {
+    pub fn settled(pos: V, map: Weather, target: Choice) Locations {
+        var zones = Locations{};
+        zones.advance(transition_time, pos, map, target);
+        if (target.weather.cycles()) zones.playing(target.weather).settle(pos);
+        return zones;
+    }
+
+    pub fn playing(zones: *Locations, kind: LocalWeather) *Weather {
+        return &zones.layers.getPtr(kind).sky;
+    }
+
+    fn start(choice: Choice, seed: u32, pos: V) Weather {
+        const phase: Phase = switch (choice.weather) {
             .map => unreachable,
             .clear => return .{},
             .showers => return .showers(seed),
+            .custom => return .cycling(choice.cycle, seed),
             .acid_rain => .moderate,
             .moonbeams => return .{ .rays = .moon, .seed = seed },
             .sunbeams => return .{ .rays = .sun, .seed = seed },
@@ -480,10 +605,12 @@ pub const Locations = struct {
     fn advanceLayer(w: *Weather, dt: f32, pos: V, kind: LocalWeather) void {
         if (w.rays != null) {
             w.age += dt;
-        } else if (kind == .showers or w.age + dt < w.duration) {
+        } else if (kind.cycles() or w.age + dt < w.duration) {
             w.advance(dt, pos);
         } else if (kind != .clear) {
-            w.* = start(kind, w.seed +% seed_step, pos);
+            const amount = w.amount;
+            w.* = start(.{ .weather = kind }, w.seed +% seed_step, pos);
+            w.amount = amount;
         }
     }
 
@@ -880,7 +1007,7 @@ pub fn draw(sky: *const Mix, pos: V, camera: rl.Camera3D, flash: f32, fog: *cons
     for (sky.layers.constSlice()) |layer| {
         const w = layer.sky;
         if (w.rays) |rays| {
-            const strength = layer.weight * rays.strength(elevation);
+            const strength = layer.weight * w.amount * rays.strength(elevation);
             if (strength > 0) paper.translucentColor(standingRays, .{ rays, w, strength, pos, sun, camera, fog, fade, area });
         } else if (w.rainTransition()) |rain| {
             const colors = RainColors.at(layer.acid);
@@ -900,10 +1027,10 @@ test "acid rain changes only the rain colors and adds a hint of rising mist" {
     const pos = v(0, 0, 0);
     const base = Weather.clearSkies(42);
     var local = Locations{};
-    local.advance(transition_time, pos, base, .moderate);
+    local.advance(transition_time, pos, base, .{ .weather = .moderate });
     const plain = local.mix(base);
     try std.testing.expectEqual(@as(f32, 0), plain.risingMist());
-    local.advance(transition_time, pos, base, .acid_rain);
+    local.advance(transition_time, pos, base, .{ .weather = .acid_rain });
     const acid = local.mix(base);
     try std.testing.expectEqual(plain.landing(), acid.landing());
     try std.testing.expectEqual(plain.cloudCover(), acid.cloudCover());
@@ -911,9 +1038,9 @@ test "acid rain changes only the rain colors and adds a hint of rising mist" {
     const colors = RainColors.at(acid.layers.constSlice()[0].acid);
     try std.testing.expect(colors.streak.g > colors.streak.r and colors.splash.g > colors.splash.r);
     try std.testing.expect(colors.streak.b < RainColors.at(0).streak.b);
-    local.advance(transition_time / 2, pos, base, .clear);
+    local.advance(transition_time / 2, pos, base, .{ .weather = .clear });
     try std.testing.expectApproxEqAbs(acid.risingMist() / 2, local.mix(base).risingMist(), 0.001);
-    local.advance(transition_time / 2, pos, base, .clear);
+    local.advance(transition_time / 2, pos, base, .{ .weather = .clear });
     try std.testing.expectEqual(@as(f32, 0), local.mix(base).risingMist());
 }
 
@@ -939,13 +1066,13 @@ test "moonbeams replace day rain gradually and keep a cool tint" {
     const base = Weather.clearSkies(45);
     var local = Locations{};
     const pos = v(0, 0, 0);
-    local.advance(transition_time, pos, base, .light);
+    local.advance(transition_time, pos, base, .{ .weather = .light });
     const rain = local.mix(base).landing().strength;
     try std.testing.expect(rain > 0 and rain <= showerBounds(.light).?[1].strength);
-    local.advance(transition_time / 2, pos, base, .moonbeams);
+    local.advance(transition_time / 2, pos, base, .{ .weather = .moonbeams });
     try std.testing.expectApproxEqAbs(rain / 2, local.mix(base).landing().strength, 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), local.layers.get(.moonbeams).weight, 0.001);
-    local.advance(transition_time / 2, pos, base, .moonbeams);
+    local.advance(transition_time / 2, pos, base, .{ .weather = .moonbeams });
     try std.testing.expect(local.layers.get(.moonbeams).sky.rays == .moon);
     try std.testing.expectEqual(@as(f32, 0), local.mix(base).landing().strength);
     const core = beamTint(0.18, .moon);
@@ -960,14 +1087,14 @@ test "sunbeams need daylight while swamp murk keeps its fog and a weaker glow at
     try std.testing.expectEqual(@as(f32, 0), Rays.sun.strength(midnight));
     try std.testing.expect(Rays.murk.strength(midnight) > 0 and Rays.murk.strength(midnight) < Rays.murk.strength(noon));
     var local = Locations{};
-    local.advance(transition_time / 2, pos, base, .swamp);
+    local.advance(transition_time / 2, pos, base, .{ .weather = .swamp });
     const half = local.mix(base);
-    local.advance(transition_time / 2, pos, base, .swamp);
+    local.advance(transition_time / 2, pos, base, .{ .weather = .swamp });
     const full = local.mix(base);
     try std.testing.expectApproxEqAbs(full.fogCover(vision.noon) / 2, half.fogCover(vision.noon), 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 1), full.standing(.murk), 1e-6);
     try std.testing.expectEqual(full.fogCover(vision.noon), full.fogCover(vision.midnight));
-    local.advance(transition_time, pos, base, .sunbeams);
+    local.advance(transition_time, pos, base, .{ .weather = .sunbeams });
     const sunny = local.mix(base);
     try std.testing.expectEqual(@as(f32, 0), sunny.standing(.murk));
     try std.testing.expectEqual(@as(f32, 0), sunny.fogCover(vision.noon));
@@ -987,17 +1114,17 @@ test "location weather fades inside the polygon and releases back to the moving 
     const area = try arena.Arena.loaded(&map);
     defer area.destroy();
     const pos = v(-1, 0, -1);
-    try std.testing.expectEqual(LocalWeather.storm, area.weatherAt(pos, false));
-    try std.testing.expectEqual(LocalWeather.clear, area.weatherAt(v(-2, 0, -2), false));
-    try std.testing.expectEqual(LocalWeather.map, area.weatherAt(v(2, 0, 2), false));
+    try std.testing.expectEqual(LocalWeather.storm, area.weatherAt(pos, false).weather);
+    try std.testing.expectEqual(LocalWeather.clear, area.weatherAt(v(-2, 0, -2), false).weather);
+    try std.testing.expectEqual(LocalWeather.map, area.weatherAt(v(2, 0, 2), false).weather);
     map.options = .{ .weather = .fog, .night_weather = .moonbeams };
     area.setMapSettings(&map);
-    try std.testing.expectEqual(LocalWeather.fog, area.weatherAt(v(2, 0, 2), false));
-    try std.testing.expectEqual(LocalWeather.storm, area.weatherAt(pos, false));
-    try std.testing.expectEqual(LocalWeather.moonbeams, area.weatherAt(pos, true));
+    try std.testing.expectEqual(LocalWeather.fog, area.weatherAt(v(2, 0, 2), false).weather);
+    try std.testing.expectEqual(LocalWeather.storm, area.weatherAt(pos, false).weather);
+    try std.testing.expectEqual(LocalWeather.moonbeams, area.weatherAt(pos, true).weather);
     map.climate = .cave;
     area.setMapSettings(&map);
-    try std.testing.expectEqual(LocalWeather.map, area.weatherAt(pos, true));
+    try std.testing.expectEqual(LocalWeather.map, area.weatherAt(pos, true).weather);
     map.climate = .clear;
     map.options = .{};
     area.setMapSettings(&map);
@@ -1006,27 +1133,38 @@ test "location weather fades inside the polygon and releases back to the moving 
     local.advance(transition_time / 2, pos, base, area.weatherAt(pos, false));
     const half = local.mix(base);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), half.cloudCover(), 0.001);
-    local.advance(transition_time / 2, pos, base, .storm);
+    local.advance(transition_time / 2, pos, base, .{ .weather = .storm });
     const full = local.mix(base);
     try std.testing.expect(full.landing().strength > 0);
     try std.testing.expectApproxEqAbs(full.landing().strength / 2, half.landing().strength, 0.001);
-    local.advance(180, pos, base, .storm);
+    local.advance(180, pos, base, .{ .weather = .storm });
     try std.testing.expectEqual(@as(f32, 1), local.mix(base).cloudCover());
     base = .{ .phase = .moderate, .age = 25, .duration = 100, .seed = 31 };
-    local.advance(transition_time, pos, base, .clear);
+    local.advance(transition_time, pos, base, .{ .weather = .clear });
     try std.testing.expectEqual(@as(f32, 0), local.mix(base).landing().strength);
-    local.advance(transition_time / 2, pos, base, .map);
+    local.advance(transition_time / 2, pos, base, .{ .weather = .map });
     try std.testing.expectApproxEqAbs(base.landing().strength / 2, local.mix(base).landing().strength, 0.001);
-    local.advance(transition_time / 2, pos, base, .map);
+    local.advance(transition_time / 2, pos, base, .{ .weather = .map });
     try std.testing.expectEqual(base.landing(), local.mix(base).landing());
-    local.advance(transition_time, pos, base, .fog);
+    local.advance(transition_time, pos, base, .{ .weather = .fog });
     try std.testing.expect(local.mix(base).fogCover(vision.midnight) > 0);
     for (std.enums.values(LocalWeather)) |kind| {
-        local.advance(transition_time, pos, base, kind);
+        local.advance(transition_time, pos, base, .{ .weather = kind });
         const sky = local.mix(base);
         try std.testing.expect(std.math.isFinite(sky.cloudCover() + sky.fogCover(vision.midnight) + sky.lightning().power + sky.landing().strength));
         _ = sky.flyers();
     }
+}
+
+test "skipping into an active sunbeam window anchors it at the current preview position" {
+    const base = Weather.clearSkies(0x5eed);
+    var zones = Locations.settled(calc.zero, base, .{ .weather = .custom, .cycle = .{ .shares = .{ .fair = 100, .fog = 33 }, .length = 25 } });
+    const sky = zones.playing(.custom);
+    sky.skip(calc.zero);
+    sky.skip(calc.zero);
+    const pos = v(80, 0, 70);
+    sky.skip(pos);
+    try std.testing.expectEqual(pos, (sky.sunbeams(1) orelse return error.MissingBeams).anchor);
 }
 
 test "clear skies schedule sunbeams that fade with the spell and the daylight" {
@@ -1211,6 +1349,83 @@ test "fog windows vary in time and density and favor dawn and night" {
     try std.testing.expect(by_day > 0 and at_night > 3 * by_day and at_dawn > at_night);
     try std.testing.expect(longest - shortest > 35 and latest - earliest > 25);
     try std.testing.expect(strongest - weakest > 0.45);
+}
+
+test "a custom cycle gives each spell its share of the time at any length" {
+    const cycle = Cycle{ .shares = .{ .fair = 30, .heavy_fog = 50, .storm = 20 }, .length = 200 };
+    var w = Weather.cycling(cycle, 42);
+    var held = std.EnumArray(Phase, f32).initFill(0);
+    var total: f32 = 0;
+    for (0..4000) |_| {
+        const bounds = durations.get(w.phase);
+        try std.testing.expect(w.duration >= 2 * bounds[0] and w.duration <= 2 * bounds[1]);
+        try std.testing.expect(w.phase != .fog or w.amount > 1);
+        held.getPtr(w.phase).* += w.duration;
+        total += w.duration;
+        w.advance(w.duration - w.age, calc.zero);
+    }
+    for ([_]Phase{ .fair, .fog, .storm }, [_]Spell{ .fair, .heavy_fog, .storm }) |phase, spell| {
+        try std.testing.expectApproxEqAbs(cycle.share(spell), held.get(phase) / total, 0.03);
+    }
+    w = .cycling(.{ .shares = .{} }, 42);
+    for (0..20) |_| {
+        try std.testing.expectEqual(Phase.fair, w.phase);
+        w.advance(w.duration - w.age, calc.zero);
+    }
+}
+
+test "a Light fog climate drifts between fair spells and thin fog" {
+    var w = Weather.forClimate(.light_fog, 42);
+    var seen = std.EnumSet(Phase).initEmpty();
+    for (0..40) |_| {
+        seen.insert(w.phase);
+        if (w.phase == .fog) try std.testing.expectEqualStrings("Light fog", w.title());
+        w.advance(w.duration - w.age, calc.zero);
+    }
+    try std.testing.expect(seen.eql(.initMany(&.{ .fair, .fog })));
+}
+
+test "light weather stays under normal and heavy stays over it at every hour" {
+    for ([_]f32{ vision.noon, vision.midnight, vision.phaseAtHour(5) }) |hour| {
+        var bounds: [3][2]f32 = @splat(.{ std.math.inf(f32), 0 });
+        for (&bounds, std.enums.values(weather_plan.Strength)) |*bound, strength| for (0..64) |i| {
+            const w = Weather{ .phase = .fog, .age = cloud_build, .duration = 90, .amount = strength.amount(), .seed = nthSeed(0, @intCast(i)) };
+            const cover = w.fogCover(hour);
+            bound.* = .{ @min(bound[0], cover), @max(bound[1], cover) };
+        };
+        try std.testing.expect(bounds[0][0] > 0 and bounds[0][1] < bounds[1][0] and bounds[1][1] < bounds[2][0]);
+    }
+    for ([_]Phase{ .light, .moderate, .storm }) |phase| {
+        var w = Weather{ .phase = phase, .age = cloud_build, .duration = 120, .seed = 42 };
+        var last: f32 = 0;
+        for (std.enums.values(weather_plan.Strength)) |strength| {
+            w.amount = strength.amount();
+            const strength_now = w.landing().strength;
+            try std.testing.expect(strength_now > last);
+            last = strength_now;
+        }
+    }
+}
+
+test "strength eases in place and a location with another cycle fades the last one out first" {
+    const base = Weather{};
+    const fog = Choice{ .weather = .custom, .cycle = .{ .shares = .{ .fog = 100 } } };
+    const storm = Choice{ .weather = .custom, .cycle = .{ .shares = .{ .storm = 100 } } };
+    var local = Locations.settled(calc.zero, base, fog);
+    try std.testing.expectEqual(Phase.fog, local.playing(.custom).phase);
+    local.advance(transition_time / 2, calc.zero, base, storm);
+    try std.testing.expect(local.playing(.custom).phase == .fog and local.layers.get(.custom).weight == 0.5);
+    local.advance(transition_time / 2, calc.zero, base, storm);
+    local.advance(transition_time / 2, calc.zero, base, storm);
+    try std.testing.expect(local.playing(.custom).phase == .storm and local.layers.get(.custom).weight == 0.5);
+
+    local = .settled(calc.zero, base, .{ .weather = .fog, .strength = .heavy });
+    const heavy = local.playing(.fog).amount;
+    local.advance(0.25 * transition_time, calc.zero, base, .{ .weather = .fog, .strength = .light });
+    const easing = local.playing(.fog).amount;
+    try std.testing.expect(easing < heavy and easing > weather_plan.Strength.light.amount());
+    local.advance(transition_time, calc.zero, base, .{ .weather = .fog, .strength = .light });
+    try std.testing.expectEqual(weather_plan.Strength.light.amount(), local.playing(.fog).amount);
 }
 
 test "fog softens at both spell edges and as the clock moves through dawn" {

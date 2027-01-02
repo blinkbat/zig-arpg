@@ -23,10 +23,12 @@ const editor_tool = @import("editor_tool.zig");
 const editor_input = @import("editor_input.zig");
 const editor_view = @import("editor_view.zig");
 const editor_panel = @import("editor_panel.zig");
+const Workspace = editor_panel.Workspace;
 const editor_look = @import("editor_look.zig");
 const editor_ui = @import("editor_ui.zig");
 const tips = @import("editor_tip.zig");
 const editor_script = @import("editor_script.zig");
+const editor_sounds = @import("editor_sounds.zig");
 const script_text = @import("editor_script_text.zig");
 const dialogue = @import("dialog_view.zig");
 const wardrobe = @import("wardrobe.zig");
@@ -650,7 +652,7 @@ pub const Session = struct {
     tip_pointer: ?rl.Vector2 = null,
     tip_dt: f32 = 0,
     script: editor_script.Workspace = .{},
-    studio: ?*@import("editor_sounds.zig").Desk = null,
+    studio: ?*editor_sounds.Desk = null,
     sounds: @import("sound_bank.zig").Bank = .{},
     shelf: @import("portraits.zig").Shelf = .{},
     portraits: @import("editor_portraits.zig").Desk = .{},
@@ -662,6 +664,7 @@ pub const Session = struct {
     look_idle: f32 = 0,
     started: bool = false,
     quit: bool = false,
+    route: ?struct { to: Workspace, leaving: Workspace } = null,
     saved_map: world.World = .{},
     saved_name: map_names.Name = map_names.no_name,
     renamed_map: ?editor_panel.MapRename = null,
@@ -995,6 +998,14 @@ pub const Session = struct {
         const menu_input = frame.menu;
         const prompt_was_open = s.panel.prompt != null;
         const context = Context{ .renderer = renderer, .store = store, .saved = saved, .viewer = viewer };
+        if (menu_input.mouse_pressed and !prompt_was_open and s.covered() and !s.asking()) {
+            if (editor_panel.workspaceAt(editor_ui.view(size).toView(frame.pointer))) |to| {
+                try s.head(to);
+                try s.view.frame(&s.editor, renderer, s.draft, dt, area);
+                return false;
+            }
+        }
+        defer s.followRoute();
         if (s.soundDesk()) |studio| {
             studio.update(frame, size, dt);
             if (studio.quit) {
@@ -1085,7 +1096,7 @@ pub const Session = struct {
     fn handle(s: *Session, request: editor_panel.Request, c: Context, area: *arena.Arena) !bool {
         switch (request) {
             .none, .opened, .renamed, .fight => {},
-            .script, .portraits, .sounds => try s.cancelInteraction(),
+            .workspace => {},
             .save, .save_as, .leave, .transition, .discard, .playtest, .play_here, .isolate => try s.finishGesture(),
         }
         switch (request) {
@@ -1107,15 +1118,7 @@ pub const Session = struct {
             .playtest => s.startPlaytest(c.renderer, area),
             .fight => |kind| try s.startFight(kind, c.renderer, area),
             .play_here => |target| s.playFrom(c.renderer, area, target),
-            .script => {
-                s.script.shelf = &s.shelf;
-                s.script.show(&s.editor);
-            },
-            .sounds => {
-                if (s.studio == null) s.studio = try @import("editor_sounds.zig").Desk.create(&s.sounds);
-                s.studio.?.show(&s.editor);
-            },
-            .portraits => s.portraits.show(&s.shelf.library, null),
+            .workspace => |to| try s.head(to),
             .isolate => try s.isolate(c.viewer),
             .transition => |dest| {
                 const dirty = if (dest.includesLooks()) s.unsaved(c.saved.*) else s.editor.dirty();
@@ -1155,13 +1158,69 @@ pub const Session = struct {
         return false;
     }
 
-    fn soundDesk(s: *const Session) ?*@import("editor_sounds.zig").Desk {
+    fn soundDesk(s: *const Session) ?*editor_sounds.Desk {
         const studio = s.studio orelse return null;
         return if (studio.open) studio else null;
     }
 
+    fn workspace(s: *const Session) Workspace {
+        if (s.soundDesk() != null) return .sounds;
+        if (s.portraits.open) return .portraits;
+        return if (s.script.open) .script else .map;
+    }
+
     pub fn covered(s: *const Session) bool {
-        return s.script.open or s.portraits.open or s.soundDesk() != null;
+        return s.workspace() != .map;
+    }
+
+    fn asking(s: *const Session) bool {
+        return switch (s.workspace()) {
+            .map => false,
+            .script => s.script.modal() != null or s.script.preview != null,
+            .portraits => s.portraits.modal() != null,
+            .sounds => s.soundDesk().?.asking(),
+        };
+    }
+
+    fn head(s: *Session, to: Workspace) !void {
+        try s.cancelInteraction();
+        if (to == .sounds and s.studio == null) s.studio = try editor_sounds.Desk.create(&s.sounds);
+        s.advance(to);
+    }
+
+    fn advance(s: *Session, to: Workspace) void {
+        s.route = null;
+        while (s.workspace() != to) {
+            const at = s.workspace();
+            switch (at) {
+                .map => {
+                    switch (to) {
+                        .map => unreachable,
+                        .script => {
+                            s.script.shelf = &s.shelf;
+                            s.script.show(&s.editor);
+                        },
+                        .portraits => s.portraits.show(&s.shelf.library, null),
+                        .sounds => s.studio.?.show(&s.editor),
+                    }
+                    return;
+                },
+                .script => s.script.requestClose(&s.editor),
+                .portraits => s.portraits.requestClose(&s.shelf),
+                .sounds => s.soundDesk().?.requestClose(),
+            }
+            if (s.workspace() == at) {
+                if (s.asking()) s.route = .{ .to = to, .leaving = at };
+                return;
+            }
+        }
+    }
+
+    fn followRoute(s: *Session) void {
+        const route = s.route orelse return;
+        if (s.workspace() == route.leaving) {
+            if (!s.asking()) s.route = null;
+        } else s.advance(route.to);
     }
 
     const TipLayer = enum { map, menu, script, picker, hidden };
@@ -1205,11 +1264,12 @@ pub const Session = struct {
                 }
             else
                 null;
-            s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, .{ .pad = pad, .covered = s.covered() }, if (layer == .map) &hover else &ignored, sky);
+            s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, .{ .pad = pad, .workspace = s.workspace() }, if (layer == .map) &hover else &ignored, sky);
         } else {
             s.panel.drawModal(&s.editor, font);
         }
         if (layer == .menu) s.panel.menuTip(view, &hover);
+        if (layer == .script) editor_panel.barTips(&hover, editor_ui.zoom);
         if (s.panel.prompt == null) {
             if (s.soundDesk()) |studio|
                 studio.draw(font, pad, &hover)
@@ -1220,6 +1280,40 @@ pub const Session = struct {
         }
         s.tooltip.draw(&hover, view, s.tip_dt);
         return scene;
+    }
+
+    test "the top bar switches workspaces and waits for an unsaved portrait" {
+        var s = Session.init(null);
+        defer s.deinit();
+        try std.testing.expectEqual(Workspace.map, s.workspace());
+        try s.head(.script);
+        try std.testing.expectEqual(Workspace.script, s.workspace());
+        try s.head(.sounds);
+        try std.testing.expectEqual(Workspace.sounds, s.workspace());
+        try std.testing.expect(!s.script.open);
+        try s.head(.portraits);
+        try std.testing.expectEqual(Workspace.portraits, s.workspace());
+
+        s.portraits.draft.turn += 5;
+        try s.head(.script);
+        try std.testing.expectEqual(Workspace.portraits, s.workspace());
+        try std.testing.expect(s.asking());
+        s.followRoute();
+        try std.testing.expect(s.route != null);
+        s.portraits.leaving = null;
+        s.followRoute();
+        try std.testing.expect(s.route == null);
+        try std.testing.expectEqual(Workspace.portraits, s.workspace());
+
+        try s.head(.script);
+        s.portraits.leaving = null;
+        s.portraits.open = false;
+        s.followRoute();
+        try std.testing.expectEqual(Workspace.script, s.workspace());
+
+        s.portraits.show(&s.shelf.library, null);
+        try s.head(.map);
+        try std.testing.expectEqual(Workspace.map, s.workspace());
     }
 
     test "editor tooltip follows only the active panel, context menu or Script picker" {
@@ -1241,14 +1335,14 @@ pub const Session = struct {
         s.portraits.finding = true;
         try std.testing.expect(s.tipLayer(false) == .hidden);
         s.portraits.open = false;
-        s.studio = try @import("editor_sounds.zig").Desk.create(&s.sounds);
+        s.studio = try editor_sounds.Desk.create(&s.sounds);
         const desk = s.studio.?;
         desk.open = true;
         try std.testing.expect(s.tipLayer(false) == .script);
         desk.typing = .library_search;
         try std.testing.expect(s.tipLayer(false) == .hidden);
         desk.typing = null;
-        desk.modal = .copy;
+        desk.modal = .shelve;
         try std.testing.expect(s.tipLayer(false) == .hidden);
         desk.open = false;
         s.script.open = true;

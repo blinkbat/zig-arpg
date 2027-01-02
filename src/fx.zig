@@ -8,7 +8,7 @@ const V = rl.Vector3;
 const v = V.init;
 const zero = calc.zero;
 
-pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, dust_haze, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, soup_splash, soup_gas, violet_spore, volatile_spore, volatile_smoke, cinder, splinter, lava_splash, scorch, crystal_mote, crystal_chip, crystal_smoke, frost_mist, rime, fall_mist, board, hoop, cloth, blade, ware, leaf, bone, skull };
+pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, dust_haze, cave_smoke, stone_chip, clod, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, soup_splash, soup_gas, violet_spore, volatile_spore, volatile_smoke, cinder, splinter, lava_splash, scorch, crystal_mote, crystal_chip, crystal_smoke, frost_mist, rime, fall_mist, board, hoop, cloth, blade, ware, leaf, bone, skull };
 
 pub fn splashAt(effects: *Effects, at: V, area: *const arena.Arena, count: usize, power: f32) bool {
     const ground = area.groundMap();
@@ -80,6 +80,7 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .dust_haze = .{ .life = .{ 0.38, 0.72 }, .height = .{ 0.06, 0.16 }, .size = .{ 0.17, 0.32 }, .gravity = -0.3, .drag = air_drag, .rise_cap = 0.45 },
     .cave_smoke = .{ .life = .{ 1.25, 2.35 }, .height = .{ 0.08, 0.28 }, .size = .{ 0.36, 0.68 }, .gravity = -0.40, .drag = air_drag, .rise_cap = 0.9 },
     .stone_chip = .{ .life = .{ 0.48, 0.95 }, .height = .{ 0.06, 0.30 }, .size = .{ 0.06, 0.13 }, .gravity = 15, .bounce = .{ .up = 0.32, .keep = 0.55 } },
+    .clod = .{ .life = .{ 0.55, 1.05 }, .height = .{ 0.02, 0.12 }, .size = .{ 0.06, 0.16 }, .gravity = 14, .bounce = .{ .up = 0.2, .keep = 0.4 } },
     .scorch = .{ .life = .{ 1.0, 2.1 }, .height = .{ 0.02, 0.14 }, .size = .{ 0.20, 0.40 }, .gravity = -0.7, .drag = 2.6, .rise_cap = 0.95 },
     .crystal_mote = .{ .life = .{ 0.6, 1.6 }, .height = .{ 0.2, 0.75 }, .size = .{ 0.03, 0.07 }, .gravity = -0.35, .drag = 4.5, .rise_cap = 0.7 },
     .crystal_chip = .{ .life = .{ 0.5, 1.05 }, .height = .{ 0.15, 0.6 }, .size = .{ 0.05, 0.12 }, .gravity = 14, .bounce = .{ .up = 0.36, .keep = 0.55 } },
@@ -304,6 +305,14 @@ pub const Effects = struct {
 
     pub fn random(e: *Effects) std.Random {
         return e.prng.random();
+    }
+
+    pub fn shift(e: *Effects, by: V) void {
+        inline for (.{ "particles", "stains", "ripples", "belches" }) |name| {
+            for (&@field(e, name)) |*item| if (item.life > 0) {
+                item.pos = item.pos.add(by);
+            };
+        }
     }
 
     fn between(e: *Effects, lo: f32, hi: f32) f32 {

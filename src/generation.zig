@@ -601,6 +601,9 @@ pub const Recipes = struct {
         const limbs = "Angle the dead limbs\nalong their length.";
         const crown = "Change the number of\nprongs at the break.";
         const roots = "Shape the exposed roots\nwhere they meet the ground.";
+        const face = "Leave the face plain or\ncarve letters or a sun.";
+        const wear = "Chip the edges or break off\na corner.";
+        const moss = "Set how much moss grows\non the stone.";
         return switch (kind) {
             .tree, .bush => switch (rowField(Tree, row)) {
                 .trunk => "Shape the main stem\nfrom root to crown.",
@@ -816,23 +819,23 @@ pub const Recipes = struct {
             },
             .large_tombstone => switch (rowField(LargeTombstone, row)) {
                 .shape => "Shape the stone or\ncarve it into a cross.",
-                .face => "Leave the face plain or\ncarve letters or a sun.",
-                .wear => "Chip the edges or break off\na corner.",
-                .moss => "Set how much moss grows\non the stone.",
+                .face => face,
+                .wear => wear,
+                .moss => moss,
                 .seed_variation => "Vary the chips, carving\nand moss.",
             },
             .small_tombstone => switch (rowField(SmallTombstone, row)) {
                 .shape => "Shape the top of the stone.",
-                .face => "Leave the face plain or\ncarve letters or a sun.",
-                .wear => "Chip the edges or break off\na corner.",
-                .moss => "Set how much moss grows\non the stone.",
+                .face => face,
+                .wear => wear,
+                .moss => moss,
                 .seed_variation => "Vary the chips, carving,\nmoss and tilt.",
             },
             .crumbled_tombstone => switch (rowField(CrumbledTombstone, row)) {
                 .stump => "Shape the piece still\nstanding.",
                 .fallen => "Lay the broken top flat, lean it\nor stand it on edge.",
                 .rubble => "Set how many pieces lie\naround the stone.",
-                .moss => "Set how much moss grows\non the stone.",
+                .moss => moss,
                 .seed_variation => "Vary the breaks, rubble\nand moss.",
             },
             .broken_wagon => switch (rowField(BrokenWagon, row)) {

@@ -16,10 +16,14 @@ const Figure = figure.Figure;
 const Frame = paper.Frame;
 
 pub const scale: f32 = 0.85;
+pub const speed: f32 = 2.9;
+const cycle: f32 = 0.64;
+pub const cadence = speed * std.math.tau / cycle;
 pub const marks = paper.Marks{ .bar = 0.98 * scale, .lock = 0.36 * scale };
 pub const snap_start: f32 = 0.8;
 pub const settle_time: f32 = 1.1;
 pub const hatch_time: f32 = 2.1;
+pub const hatch_cadence: f32 = 17;
 pub const hatch_lag: f32 = 0.28;
 const flop_at: f32 = 0.76;
 // Claw scuffs and slime release as fractions of hatch time.
@@ -130,15 +134,7 @@ pub const Pose = struct {
         var m = Motion{};
         var calm: f32 = 1;
         switch (p.shot) {
-            .idle => if (p.idle > 0 and p.orphan == null) {
-                const t = @mod(p.clock, 4.7);
-                const resting = p.idle * (1 - p.pace) * calc.ease(p.hatch, 0.88, 1);
-                const listen = resting * calc.window(t, 0.75, 0.98, 1.24, 1.64);
-                m.hop += 0.12 * listen;
-                m.turn += 0.42 * listen;
-                m.roll -= 0.19 * listen;
-                m.gape -= 0.54 * resting * calc.window(t, 1.01, 1.11, 1.18, 1.43);
-            },
+            .idle => {},
             .windup => |t| {
                 const coil = calc.ease(t, 0, 0.6);
                 const snap = calc.ease(t, snap_start, 1);
@@ -162,11 +158,21 @@ pub const Pose = struct {
                 m.hop = 0.12 * snap_back;
             },
         }
+        if (p.idle > 0 and p.orphan == null) {
+            const t = @mod(p.clock, 4.7);
+            const resting = p.idle * (1 - p.pace) * calc.ease(p.hatch, 0.88, 1);
+            const listen = resting * calc.window(t, 0.75, 0.98, 1.24, 1.64);
+            m.hop += 0.12 * listen;
+            m.turn += 0.42 * listen;
+            m.roll -= 0.19 * listen;
+            m.gape -= 0.54 * resting * calc.window(t, 1.01, 1.11, 1.18, 1.43);
+        }
         m.pace = p.pace * calm;
         m.turn += calm * p.idle * 0.32 * @sin(0.9 * p.clock) * @sin(0.37 * p.clock);
         m.gape += calm * 0.07 * @sin(lerp(5.2, 2.3, p.idle) * p.clock);
         m.pitch += calm * 0.025 * @sin(1.7 * p.clock) + m.pace * 0.05 * @sin(2 * p.stride);
-        m.roll += m.pace * 0.07 * @sin(p.stride) + 0.20 * p.sway;
+        m.roll += m.pace * 0.11 * @sin(p.stride - 0.35) + 0.20 * p.sway;
+        m.turn -= m.pace * 0.095 * @sin(p.stride - 0.91);
         m.turn += 0.3 * p.sway;
         m.pitch += 0.30 * p.reel;
         m.shift -= 0.075 * p.flick;
@@ -448,12 +454,20 @@ const legs = [_]Leg{
     .{ .root = -0.32, .knee = -0.44, .ankle = -0.53, .tip = -0.52 },
 };
 
-fn appendLegs(p: Figure, m: Motion, stride: f32) void {
+fn legStep(pose: Pose, i: usize, j: usize) V {
+    const phase = pose.stride + pi * calc.number((i + j) % 2);
+    if (pose.hatch < 1 or pose.orphan != null)
+        return v(0, 0.09 * @max(0, @sin(phase)), -0.11 * @cos(phase));
+    const step = figure.step(phase - 0.23 * calc.number(i), cycle / pose.size());
+    const out: f32 = if (j == 0) -1 else 1;
+    return v(out * 0.07 * step.lift, 0.14 * step.lift, step.ahead);
+}
+
+fn appendLegs(p: Figure, m: Motion, pose: Pose) void {
     const body = m.body();
     const chitin = p.painted(.larva_legs);
     for (legs, 0..) |leg, i| for ([_]f32{ -1, 1 }, 0..) |side, j| {
-        const phase = stride + pi * @as(f32, @floatFromInt((i + j) % 2));
-        const step = v(0, 0.09 * m.pace * @max(0, @sin(phase)), -0.11 * m.pace * @cos(phase));
+        const step = legStep(pose, i, j).scale(m.pace);
         const standing = [_]V{
             v(0.54 * side, 0.30, leg.knee).add(step.scale(0.6)),
             v(0.67 * side, 0.16, leg.ankle).add(step),
@@ -465,7 +479,7 @@ fn appendLegs(p: Figure, m: Motion, stride: f32) void {
         for (joints[1..], standing, folded) |*at, stand, fold| at.* = stand.add(v(0, 0, 0.4 * m.shift * m.footed)).lerp(body.point(fold), m.curl);
         if (m.footed < 1) {
             const hold = if (i == 0) m.hook[j] else 0;
-            const strain = 0.03 * @sin(stride + 2 * @as(f32, @floatFromInt(j)));
+            const strain = 0.03 * @sin(pose.stride + 2 * @as(f32, @floatFromInt(j)));
             const hooked = [_]V{ v(0.52 * side, 0.34 + strain, rim_at - 0.16), v(0.50 * side, 0.30 + strain, rim_at + 0.02), hookedTip(side) };
             for (joints[1..], standing, hooked) |*at, stand, hook| at.* = body.point(stand).lerp(hook, hold).lerp(at.*, m.footed);
         }
@@ -491,7 +505,7 @@ pub fn append(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
         .flash_tint = mother.flash_tint,
     };
     const m = pose.motion();
-    appendLegs(base, m, pose.stride);
+    appendLegs(base, m, pose);
     const body = figure.framed(base, m.body());
     figure.blob(body.painted(.larva_head), .{ .center = v(0, 0.20, -0.20), .radii = v(0.31, 0.13, 0.38), .salt = 600, .rough = 0.08 }, paper.tintHex(wardrobe.Part.larva_head.pigment(), 0.62));
     appendShell(body, m, pose.eyes);
@@ -499,6 +513,24 @@ pub fn append(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
 }
 
 const test_shots = [_]paper.Strike{ .idle, .{ .windup = 0.3 }, .{ .windup = 0.7 }, .{ .windup = 0.9 }, .{ .windup = 1 }, .{ .recover = 0.5 } };
+
+test "larva feet hold through the support half of a scuttle at different sizes" {
+    for ([_]u32{ 0, 1, 137, 910 }) |seed| {
+        var p = Pose{ .pos = calc.zero, .face = v(0, 0, 1), .seed = seed, .pace = 1 };
+        for (0..legs.len) |i| for (0..2) |j| {
+            const start = 0.23 * calc.number(i) + pi * calc.number((i + j) % 2);
+            for (0..13) |k| {
+                const travel = cycle * calc.number(k) / 24;
+                p.stride = start + cadence * travel / speed;
+                const step = legStep(p, i, j);
+                try std.testing.expectApproxEqAbs(@as(f32, 0), step.y, 0.0001);
+                try std.testing.expectApproxEqAbs(cycle / 4, travel + step.z * p.size(), 0.0001);
+            }
+            p.stride = start + 1.5 * pi;
+            try std.testing.expect(legStep(p, i, j).y > 0.13);
+        };
+    }
+}
 
 test "a resting larva lifts its shell before working its jaws with the wing cases shut" {
     var pose = Pose{ .pos = calc.zero, .face = v(0, 0, 1), .clock = 0.98 };
@@ -508,6 +540,8 @@ test "a resting larva lifts its shell before working its jaws with the wing case
     try std.testing.expect(raised.hop > 0.1 and nip.gape < raised.gape - 0.45);
     try std.testing.expect(nip.flare == 0 and pose.glows()[2].power == 0);
     pose.shot = .{ .windup = 0 };
+    try std.testing.expectEqual(nip.hop, pose.motion().hop);
+    pose.idle = 0;
     try std.testing.expectEqual(@as(f32, 0), pose.motion().hop);
 }
 

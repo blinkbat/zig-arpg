@@ -31,6 +31,7 @@ const section = paper.section;
 const sim = @import("game.zig");
 const melee = @import("melee.zig");
 const bow = @import("bow.zig");
+const firebomb = @import("firebomb.zig");
 const hookshot = @import("hookshot.zig");
 const motion = @import("hero_motion.zig");
 const Folds = motion.Folds;
@@ -196,7 +197,8 @@ pub const Rig = struct {
     spear_slide: f32 = 0,
     hook_opacity: f32 = 1,
     support: f32 = 0,
-    flask: ?struct { kind: @import("consumables.zig").BeltItem, opacity: f32 } = null,
+    flask: ?struct { kind: @import("consumables.zig").BeltItem, opacity: f32, off_hand: bool = false } = null,
+    wax: f32 = 0,
     wake_hands: ?struct { forward: V, up: V, plant: f32, relax: f32 } = null,
     mood: expression.Expression = .{},
 
@@ -300,6 +302,7 @@ pub const Rig = struct {
             .bow_raise = bow_raise,
             .bow_draw = 0,
             .nock_opacity = 0,
+            .wax = g.traveler.buffs.strength(.wax),
         };
         r.hold(stroke);
         if (trapped.hold > 0) {
@@ -313,7 +316,7 @@ pub const Rig = struct {
                 const weight = tuning.weight;
                 for (strip, 0..) |*fold, i| {
                     const wave = phase + 0.48 * @as(f32, @floatFromInt(i)) - 0.8 * weight;
-                    fold.x += weight * climb.weight * (0.055 * @sin(wave) + 0.014 * @sin(4 * g.time));
+                    fold.x += weight * climb.weight * (0.050 * @sin(wave) + 0.014 * @sin(4 * g.time));
                     fold.z -= weight * climb.weight * (0.033 + 0.020 * @cos(wave));
                 }
             }
@@ -427,7 +430,7 @@ pub const Rig = struct {
             }
         }
         if (r.left_attack) {
-            const engage = if (returning) melee.strikeLink(g.current.chain) else if (striking and (g.current.weapon == .sword or g.current.weapon == .mace))
+            const engage = if (returning) melee.strikeLink(g.current.chain) else if (striking and (g.current.weapon.isBlade() or g.current.weapon == .mace))
                 std.math.lerp(g.current.strike_link, 1, calc.ease(t, 0, 0.14)) * (if (g.current.action == .heavy) 1 - calc.ease(t, 0.84, 1) else 1)
             else
                 calc.window(t, 0, 0.14, 0.84, 1);
@@ -452,7 +455,14 @@ pub const Rig = struct {
         }
         if (climb.weight > 0) r.onLadder(climb, g);
         r.aimHook(g);
-        if (g.drinking) |kind| Draught.at(t).pose(&r, kind);
+        if (g.drinking) |kind| {
+            switch (kind.gesture()) {
+                .throw => r.throwItem(t, kind),
+                .rub => r.rubWax(t, kind),
+                .raise => r.raiseEcho(t, kind),
+                .drink => Draught.at(t).pose(&r, kind),
+            }
+        }
         if (g.script.wake) |wake| r.wakeUp(wake);
         if (r.wake_hands == null) {
             r.grip = melee.fitGrip(r.torso(melee.shoulderSocket(1)), r.grip, r.mainHandAxis());
@@ -460,6 +470,82 @@ pub const Rig = struct {
         }
         r.lamp.origin = r.torso(hook);
         return r;
+    }
+
+    fn throwItem(r: *Rig, t: f32, kind: @import("consumables.zig").BeltItem) void {
+        const reach = calc.window(t, 0, 0.16, 0.75, 1);
+        const windup = calc.ease(t, 0.14, 0.43);
+        const swing = calc.ease(t, 0.43, firebomb.release);
+        const follow = calc.ease(t, firebomb.release, 0.78);
+        const load = windup - swing;
+        const lean = swing * reach;
+        r.bend = .of(r.bend.radians() - 0.14 * load + 0.29 * lean);
+        r.twist = .of(r.twist.radians() + 0.46 * load - 0.42 * lean);
+        const back = Draught.belt.lerp(v(0.54, 1.51, -0.37), windup);
+        const cast = back.lerp(v(0.34, 1.48, 0.64), swing).add(v(0, 0.21 * calc.arch(swing), 0));
+        r.grip = r.grip.lerp(cast.lerp(v(0.19, 0.92, 0.59), follow), reach);
+        r.hand = r.hand.lerp(v(-0.49, 1.16, 0.43 - 0.72 * swing), windup * reach);
+        r.axis = blendDirection(r.mainHandAxis(), v(0, 1, 0), reach);
+        r.weapon_opacity *= 1 - calc.window(t, 0, 0.1, 0.88, 1);
+        if (t > 0.09 and t < firebomb.release) r.flask = .{ .kind = kind, .opacity = calc.ease(t, 0.09, 0.21) };
+    }
+
+    fn waxedHand(r: *const Rig) ?progression.Hand {
+        if (progression.Item.isMelee(r.weapon)) return .right;
+        return if (progression.Item.isMelee(r.off_weapon)) .left else null;
+    }
+
+    fn waxedAt(r: *const Rig, fraction: f32) V {
+        if (r.waxedHand() == .left) return melee.bladeAt(r.hand, r.off_axis, r.edgeReach(r.off_weapon), fraction);
+        return melee.bladeAt(along(r.grip, r.axis, r.spear_slide), r.axis, r.edgeReach(r.weapon), fraction);
+    }
+
+    pub fn waxGlow(r: *const Rig) ?struct { at: V, strength: f32 } {
+        const hand = r.waxedHand() orelse return null;
+        const strength = r.wax * if (hand == .left) r.off_opacity else r.weapon_opacity;
+        return if (strength > 0) .{ .at = r.point(r.waxedAt(0.62)), .strength = strength } else null;
+    }
+
+    fn rubWax(r: *Rig, t: f32, kind: @import("consumables.zig").BeltItem) void {
+        const reach = calc.window(t, 0, 0.18, 0.82, 1);
+        const left = r.waxedHand() == .left;
+        const side: f32 = if (left) -1 else 1;
+        const stroke = calc.window(t, 0.16, 0.3, 0.72, 0.84) * (0.5 + 0.5 * @sin(std.math.tau * (3 * t - 0.25)));
+        const axis = rl.math.vector3Normalize(v(-0.86 * side, 0.34, 0.3));
+        const held = v(0.33 * side, 0.93, 0.33);
+        const lump = along(held, axis, 0.2 + 0.34 * stroke).add(v(0, 0.05, 0.03));
+        const holding, const rubbing = if (left) .{ &r.hand, &r.grip } else .{ &r.grip, &r.hand };
+        const holding_axis, const rubbing_axis = if (left) .{ &r.off_axis, &r.axis } else .{ &r.axis, &r.off_axis };
+        holding.* = holding.lerp(held, reach);
+        rubbing.* = rubbing.lerp(lump, reach);
+        holding_axis.* = blendDirection(holding_axis.*, axis, reach);
+        rubbing_axis.* = blendDirection(rubbing_axis.*, v(0, 1, 0), reach);
+        if (left) r.weapon_opacity *= 1 - reach else r.off_opacity *= 1 - reach;
+        r.bend = .of(r.bend.radians() + 0.13 * reach);
+        r.head = .of(r.head.radians() + 0.2 * reach);
+        r.flask = .{ .kind = kind, .opacity = calc.window(t, 0.06, 0.15, 0.78, 0.9), .off_hand = !left };
+    }
+
+    fn raiseEcho(r: *Rig, t: f32, kind: @import("consumables.zig").BeltItem) void {
+        const reach = calc.window(t, 0, 0.08, hero_action.echo_release, 1);
+        const lift = calc.ease(t, 0.05, 0.24);
+        const tremble = 0.008 * calc.ease(t, 0.4, hero_action.echo_release) * @sin(std.math.tau * 31 * t);
+        r.grip = r.grip.lerp(v(0.13, 1.08, 0.38).lerp(v(0.11 + tremble, 1.7, 0.34), lift), reach);
+        r.hand = r.hand.lerp(v(-0.13, 1.04, 0.38).lerp(v(-0.1 + tremble, 1.67, 0.34), lift), reach);
+        r.axis = blendDirection(r.axis, v(0, 1, 0), reach);
+        r.off_axis = blendDirection(r.off_axis, v(0, 1, 0), reach);
+        r.head = .of(r.head.radians() - 0.24 * lift * reach);
+        r.weapon_opacity *= 1 - calc.window(t, 0, 0.05, 0.95, 1);
+        r.off_opacity *= 1 - calc.window(t, 0, 0.05, 0.95, 1);
+        r.flask = .{ .kind = kind, .opacity = calc.window(t, 0.03, 0.07, hero_action.echo_release - 0.03, hero_action.echo_release) };
+    }
+
+    pub fn echoCenter(r: *const Rig) V {
+        return r.point(along(r.grip, r.axis, 0.21));
+    }
+
+    pub fn bombCenter(r: *const Rig) V {
+        return r.point(along(r.grip, r.axis, firebomb.radius));
     }
 
     fn onLadder(r: *Rig, climb: arena.Climb.Pose, g: *const sim.Game) void {
@@ -470,12 +556,12 @@ pub const Rig = struct {
         const phase = climb.rungPhase(1) / spacing;
         const sway = @sin(std.math.pi * phase);
         const reach = @cos(std.math.pi * phase);
-        const shift = v(0.049 * sway, -0.04 + 0.022 * reach * reach, -0.092 + 0.024 * @abs(sway)).scale(support);
+        const shift = v(0.044 * sway, -0.04 + 0.022 * reach * reach, -0.092 + 0.024 * @abs(sway)).scale(support);
         r.frame.origin = r.frame.point(shift);
         r.bend = .of(0.095 * support + 0.37 * calc.window(climb.remaining, 0, 0.39, 0.39, 0.89));
-        r.twist = .of(0.21 * reach * support);
-        r.lean = .of(-0.09 * sway * support);
-        r.look = .of(-0.17 * reach * support);
+        r.twist = .of(0.19 * reach * support);
+        r.lean = .of(-0.081 * sway * support);
+        r.look = .of(-0.15 * reach * support);
         r.head = .of(-0.32 * support);
         r.ladder_grip = weight;
         const stow = calc.ease(weight, 0, 0.72);
@@ -1312,6 +1398,15 @@ fn handGear(p: Paper, item: hero_action.Weapon, grip: V, axis: V, offhand: bool)
     var steel = p.banded(wardrobe.steel_band);
     steel.map.offhand = offhand;
     switch (item) {
+        .needlepoint => {
+            const base = melee.bladeAt(grip, axis, r.reach, 0);
+            const end = melee.bladeAt(grip, axis, melee.swipeReach(item, r.reach), 1);
+            const cross = paper.orthogonal(v(1, 0, 0), axis);
+            p.rod(along(grip, axis, -0.12), base, 0.034, 0.03, 0x702f46);
+            steel.rod(along(base, cross, -0.12), along(base, cross, 0.12), 0.026, 0.026, 0xb88a59);
+            steel.rod(base, along(base, axis, 0.09), 0.04, 0.06, 0x785676);
+            steel.rod(along(base, axis, 0.09), end, 0.06, 0.003, 0xb2c9d2);
+        },
         .sword => if (offhand) {
             const base = melee.bladeAt(grip, axis, r.reach, 0);
             const tip = melee.bladeAt(grip, axis, r.reach, 1);
@@ -1483,17 +1578,52 @@ fn emit(figure: Paper) void {
     if (figure.map.rig.lantern) beltLantern(p);
     if (rig.weapon) |weapon| handGear(faded(p, rig.weapon_opacity), weapon, along(grip, main_axis, rig.spear_slide), main_axis, false);
     if (rig.off_weapon) |weapon| handGear(faded(p, rig.off_opacity), weapon, hand, off_axis, true);
+    if (rig.waxGlow()) |glow| {
+        const film = faded(p, glow.strength);
+        for ([_]f32{ 0.34, 0.5, 0.66, 0.82 }, 0..) |fraction, i| {
+            const bead = rig.waxedAt(fraction).add(v(0, if (i % 2 == 0) 0.014 else -0.014, 0));
+            film.rod(along(bead, v(0, 1, 0), -0.034), along(bead, v(0, 1, 0), 0.034), 0.038, 0.024, 0xe4f58c);
+        }
+    }
     if (rig.flask) |flask| {
         p = faded(p, flask.opacity);
         if (flask.kind.consumable()) |item| {
             const tip = along(grip, main_axis, Draught.mouth_to_grip);
             switch (item) {
-                .murkberry => {
-                    p.rod(grip, along(tip, main_axis, -0.045), 0.035, 0.067, 0x673769);
-                    p.rod(along(tip, main_axis, -0.045), tip, 0.067, 0.032, 0x995287);
+                .firebomb, .poison_vial, .pitch_jar, .rancid_meat, .smokebomb => firebomb.model(p, item, along(grip, main_axis, firebomb.radius), main_axis),
+                .murkberry, .brineberry => {
+                    const brine = item == .brineberry;
+                    p.rod(grip, along(tip, main_axis, -0.045), 0.035, 0.067, if (brine) 0xa13943 else 0x673769);
+                    p.rod(along(tip, main_axis, -0.045), tip, 0.067, 0.032, if (brine) 0xde6051 else 0x995287);
                     p.rod(grip, along(grip, main_axis, -0.052), 0.041, 0.012, 0x68934f);
                 },
-                .cracked_fragment => p.rod(along(grip, main_axis, -0.11), tip, 0.055, 0.015, 0x86bcba),
+                .cracked_fragment, .chipped_fragment, .balanced_fragment, .prismatic_fragment => p.rod(along(grip, main_axis, -0.11), tip, 0.055, 0.015, switch (item) {
+                    .chipped_fragment => 0x72b5df,
+                    .balanced_fragment => 0xe4b568,
+                    .prismatic_fragment => 0xc394e9,
+                    else => 0x86bcba,
+                }),
+                .glowcap_morsel, .bloodcap => {
+                    p.rod(along(grip, main_axis, -0.06), along(tip, main_axis, -0.05), 0.03, 0.036, 0xd8dcb4);
+                    p.rod(along(tip, main_axis, -0.055), along(tip, main_axis, -0.02), 0.105, 0.09, if (item == .bloodcap) 0x932942 else 0x5fae8a);
+                    p.rod(along(tip, main_axis, -0.02), along(tip, main_axis, 0.03), 0.09, 0.03, if (item == .bloodcap) 0xe35348 else 0x9be7ae);
+                },
+                .duskroot => {
+                    p.rod(along(grip, main_axis, -0.12), grip, 0.01, 0.036, 0x4a3350);
+                    p.rod(grip, along(tip, main_axis, -0.03), 0.036, 0.062, 0x6b4668);
+                    p.rod(along(tip, main_axis, -0.03), tip, 0.062, 0.03, 0x8a5b6e);
+                    p.rod(tip, along(tip, main_axis, 0.07), 0.018, 0.006, 0x6f8a4f);
+                },
+                .firefly_wax => {
+                    const palm = if (flask.off_hand) hand else grip;
+                    p.rod(along(palm, v(0, 1, 0), -0.05), palm, 0.052, 0.075, 0xa88a3c);
+                    p.rod(palm, along(palm, v(0, 1, 0), 0.05), 0.075, 0.046, 0xe4f58c);
+                },
+                .crystal_echo => {
+                    const heart = along(grip, main_axis, 0.21);
+                    p.rod(along(heart, main_axis, -0.19), heart, 0.014, 0.092, 0x5f9ec4);
+                    p.rod(heart, along(heart, main_axis, 0.23), 0.092, 0.008, 0xa9e0f0);
+                },
             }
             return;
         }
@@ -2134,6 +2264,7 @@ test "ladder ascent and descent keep a boot and a glove on the rungs and step ac
         var previous = g.figurePosition();
         var plants = [_]usize{ 0, 0 };
         var grips = [_]usize{ 0, 0 };
+        var peak_sway: f32 = 0;
         for (0..sim_time.ticksOf((l.high - l.low) / arena.terrain.climb_speed) + 2) |_| {
             if (g.climb == null) break;
             g.update(.{ .move = v(0, 0, if (up) -1 else 1) }, area);
@@ -2145,6 +2276,7 @@ test "ladder ascent and descent keep a boot and a glove on the rungs and step ac
             if (climb.travel < 0.36 or climb.remaining < 1.11) continue;
             try std.testing.expect(rig.weapon_opacity == 0 and rig.off_opacity == 0);
             const frame = melee.bodyFrame(g.pos, g.face, 0, 0);
+            peak_sway = @max(peak_sway, @abs(rig.frame.origin.subtract(g.figurePosition()).dotProduct(frame.x)));
             for (rig.legs, [_]V{ rig.hand, rig.grip }, leg_sides, 0..) |leg, hand, side, i| {
                 try std.testing.expectApproxEqAbs(motion.Motion.thigh_length, leg.hip.distance(leg.knee), 0.001);
                 try std.testing.expectApproxEqAbs(motion.Motion.shin_length, leg.knee.distance(leg.ankle), 0.001);
@@ -2166,6 +2298,7 @@ test "ladder ascent and descent keep a boot and a glove on the rungs and step ac
             }
         }
         try std.testing.expect(g.climb == null);
+        try std.testing.expect(peak_sway > 0.040 and peak_sway < 0.045);
         for (plants, grips) |feet, hands| try std.testing.expect(feet > 15 and hands > 15);
         try std.testing.expectEqual(l.endpoint(if (up) .top else .foot), g.pos);
     }

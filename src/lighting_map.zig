@@ -1,6 +1,5 @@
 const std = @import("std");
 const list = @import("list.zig");
-const map_bundle = @import("map_bundle.zig");
 const placement = @import("placement.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
@@ -35,6 +34,9 @@ pub fn binnedAt(data: *const MapData, table: BinTable, x: f32, z: f32) []const f
 pub const min_map_width = 1024;
 // Rows longer than this fold onto the texture lines below.
 pub const map_wrap = 4096;
+comptime {
+    std.debug.assert(std.math.isPowerOfTwo(@as(usize, map_wrap)));
+}
 pub const fire_bin_reach = @max(fire_range, vision.fire_reach);
 
 const TileSpan = Tiles.Span;

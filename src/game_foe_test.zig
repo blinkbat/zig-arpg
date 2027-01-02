@@ -23,6 +23,7 @@ const centipede = @import("twinned_centipede.zig");
 const centipede_ai = @import("centipede_ai.zig");
 const foe_kind = @import("foe_kind.zig");
 const fx = @import("fx.zig");
+const imp = @import("fire_imp.zig");
 const hazard_model = @import("lantern_hazards.zig");
 const hero_motion = @import("hero_motion.zig");
 const mother_lantern = @import("mother_lantern.zig");
@@ -404,6 +405,34 @@ test "a crowd reserves room for every slime quarter" {
     try std.testing.expectEqual(g.foes.len, g.foe_trails.len);
 }
 
+test "the bestiary waits for the last piece of each separate slime" {
+    var map = world_file.World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game{};
+    defer g.deinit();
+    g.placeFoes(&.{
+        .{ .kind = .slime, .pos = zero },
+        .{ .kind = .slime, .pos = v(4, 0, 0) },
+    }, area);
+    var halves: [2]usize = undefined;
+    for (&halves, 0..) |*half, i| {
+        g.foes[i].hp = 40;
+        half.* = game_foes.split(&g, i, v(0, 0, 1), area).?;
+    }
+    for (0..2) |i| game_foes.defeat(&g, &g.foes[i], area);
+    try std.testing.expectEqual(0, g.traveler.bestiary.kills(.slime));
+    g.foes[halves[0]].hp = 8;
+    const quarter = game_foes.split(&g, halves[0], v(0, 0, 1), area).?;
+    game_foes.defeat(&g, &g.foes[halves[0]], area);
+    try std.testing.expectEqual(0, g.traveler.bestiary.kills(.slime));
+    game_foes.defeat(&g, &g.foes[halves[1]], area);
+    try std.testing.expectEqual(1, g.traveler.bestiary.kills(.slime));
+    game_foes.defeat(&g, &g.foes[quarter], area);
+    try std.testing.expectEqual(2, g.traveler.bestiary.kills(.slime));
+}
+
 test "a poison split beyond a healer's cached peers takes its turn in the same tick" {
     var map = world_file.World{};
     defer map.deinit();
@@ -439,7 +468,8 @@ test "Mother Lantern extends a cached peer range when her brood fills a later sl
     for (1..foe_slots - 1) |i| g.pending_foes.set(i);
     var peers = foe_ai.Peers{ .slots = g.foes };
     try std.testing.expectEqual(@as(usize, 1), peers.occupied().len);
-    game_foes.stepFoe(&g, mother, area, &peers);
+    var smoke = @import("game_surroundings.zig").Smoke{};
+    game_foes.stepFoe(&g, mother, area, &peers, &smoke);
     try std.testing.expect(g.foes[foe_slots - 1].summoner != null);
     try std.testing.expectEqual(@as(usize, foe_slots), peers.occupied().len);
 }
@@ -1296,6 +1326,27 @@ fn besideNeutralToad(area: *arena.Arena) Game {
     return g;
 }
 
+test "firebombs and vial gas provoke neutral foes while environmental gas leaves them idle" {
+    const surroundings = @import("game_surroundings.zig");
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]enum { firebomb, vial, gas }{ .firebomb, .vial, .gas }) |source| {
+        var g = besideNeutralToad(area);
+        defer g.deinit();
+        const f = &g.foes[0];
+        if (source == .firebomb) {
+            surroundings.blowFirebomb(&g, f.pos, true, area);
+        } else {
+            g.gas[0] = .{ .pos = f.pos, .remaining = ailment_model.GasCloud.interval + 1 };
+            if (source == .vial) g.gas[0].kind = .vial;
+            surroundings.advanceGas(&g, area, true);
+        }
+        try std.testing.expect(f.hp > 0 and f.hp < f.max_hp);
+        for (0..ticksOf(1)) |_| g.advanceFoe(f, area);
+        try std.testing.expectEqual(source == .gas, f.state == .idle or f.state == .returning);
+    }
+}
+
 test "a neutral foe staggered on its way home by another foe still goes home" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -1445,7 +1496,7 @@ const Perch = struct {
     g: Game,
     area: *arena.Arena,
 
-    const Kind = enum { ledge, walls, island, open };
+    const Kind = enum { ledge, walls, island, nook, terrace, open };
 
     fn init(kind: Kind, foe: FoeKind, distance: f32) !Perch {
         var map = world_file.World{ .floor_w = 80, .floor_d = 80 };
@@ -1463,6 +1514,14 @@ const Perch = struct {
                     map.terrain.levels.put(cell, -1);
                     map.terrain.water.put(cell, arena.terrain.WaterKind.clear.store(0));
                 }
+            },
+            .nook => {
+                for ([_]f32{ -1, 1 }) |side| arena.terrain.paint(&map, @min(1.5 * side, 12 * side), @max(1.5 * side, 12 * side), -3, 2.5, 1);
+                arena.terrain.paint(&map, -12, 12, 6, 9, 1);
+            },
+            .terrace => {
+                arena.terrain.paint(&map, -12, 12, 6, 20, 1);
+                _ = try map.add(.{ .kind = .ramp, .x = 0, .z = 4.25, .yaw = 90, .shape = .{ .w = 1.75, .d = 3 } });
             },
             .open => {},
         }
@@ -1598,6 +1657,49 @@ test "a foe that turns for home forgets the shot that would have scattered it" {
         p.run(0.1);
         try std.testing.expectEqual(.chase, f.state);
     }
+}
+
+test "a foe backing off stays where the hero can see it instead of slipping behind a bluff or up a slope" {
+    const hideouts = [_]struct { ground: Perch.Kind, way: V, dark: V }{
+        .{ .ground = .nook, .way = v(0, 0, 4.5), .dark = v(5, 0, 4.5) },
+        .{ .ground = .terrace, .way = v(0, 0, 2), .dark = v(0, terrain.step, 8) },
+    };
+    for (hideouts) |hideout| for ([_]FoeKind{ .bandit_crossbowman, .split_morel, .regal_slime, .fire_imp, .fungal_warden }) |kind| {
+        var p = try Perch.init(hideout.ground, kind, if (kind == .fire_imp) 1.8 else 2.4);
+        defer p.deinit();
+        const f = &p.g.foes[0];
+        errdefer std.debug.print("{s}, {s} at {d:.2}, {d:.2}, {d:.2}\n", .{ @tagName(hideout.ground), @tagName(kind), f.pos.x, f.pos.y, f.pos.z });
+        const sight = p.area.sight();
+        try std.testing.expect(p.area.clearWalk(hideout.way, hideout.dark) and p.area.groundMap().direct(.{ hideout.way.x, hideout.way.y, hideout.way.z }, .{ hideout.dark.x, hideout.dark.z }));
+        try std.testing.expectEqual(@as(f32, 0), sight.sightCoverage(p.g.pos, hideout.dark));
+        if (kind == .fungal_warden) {
+            p.g.foes[1] = .spawn(.fungal_oaf, p.area.walkingPoint(v(0, 0, -20)));
+            p.g.foes[1].ai = .idle;
+            p.g.foes[1].summoner = 0;
+        }
+        const began = p.gap();
+        var widest = began;
+        for (0..ticksOf(8)) |_| {
+            f.recharge = @splat(60);
+            if (kind == .fire_imp) f.wait(imp.Move, .retreat).* = 0;
+            if (kind == .regal_slime) f.warp.wait = 60;
+            const before = p.gap();
+            const seen = sight.sightCoverage(p.g.pos, f.pos);
+            p.run(tick);
+            widest = @max(widest, p.gap());
+            if (p.gap() > before) try std.testing.expect(sight.sightCoverage(p.g.pos, f.pos) >= seen);
+        }
+        if (hideout.ground == .nook) try std.testing.expect(widest > began + 0.5);
+    };
+}
+
+test "a foe already out of sight may still back away" {
+    var p = try Perch.init(.nook, .bandit_crossbowman, 4.5);
+    defer p.deinit();
+    const f = &p.g.foes[0];
+    f.pos = p.area.walkingPoint(v(5, 0, 4.5));
+    try std.testing.expectEqual(@as(f32, 0), p.area.sight().sightCoverage(p.g.pos, f.pos));
+    try std.testing.expect(foe_ai.escape(f, p.g.pos, p.area) != null);
 }
 
 test "a fleeing foe turns on the hero as soon as the way is clear" {

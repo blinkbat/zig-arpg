@@ -80,7 +80,7 @@ pub const stance = farthest: {
 pub const sides = [_]f32{ -1, 1 };
 pub const whip_side = 1;
 const hip_height: f32 = 5.0;
-// Where each leg leaves his trunk, measured from the hips. No two match.
+// `root` is measured from the hips.
 const Leg = struct { thigh: f32, shin: f32, root: V, girth: f32 };
 const uneven_legs = [leg_count]Leg{
     .{ .thigh = 2.28, .shin = 2.52, .root = v(-0.18, 0.30, 0.05), .girth = 1.08 },
@@ -728,7 +728,13 @@ pub const Motion = struct {
     pub fn rigged(m: *const Motion, f: *const foes.Foe) Rig {
         const beat = Beat.of(f);
         if (!std.meta.eql(Key.of(beat), m.key)) return m.rig;
-        const target = posed(beat, m.clock);
+        var target = posed(beat, m.clock);
+        if (beat == .rest) {
+            const t = @mod(m.clock, 8.4);
+            const idle = f.fidgetWeight();
+            target.turn += 0.48 * idle * calc.window(t, 2.1, 2.78, 3.57, 4.44);
+            target.tilt += 0.16 * idle * calc.window(t, 2.56, 3.15, 3.63, 4.74);
+        }
         return if (m.blend == 0) target else m.from.mix(target, calc.ease(m.since, 0, m.blend));
     }
 };
@@ -1229,7 +1235,7 @@ pub const Pose = struct {
     }
 };
 
-// Where each arm leaves his trunk, measured from the collar.
+// Measured from the collar.
 const shoulders = [2]V{ v(-0.15, -0.52, 0.02), v(0.15, -0.10, 0.11) };
 const arm_girth: f32 = 0.13;
 

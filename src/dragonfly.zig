@@ -177,7 +177,6 @@ pub const Pose = struct {
     beat: f32 = 0,
     shade: f32 = 1,
     warmth: f32 = 0,
-    // How far the reed below carries it in the wind.
     sway: f32 = 0,
     opacity: f32 = 1,
     fitting: wardrobe.Fitting = .{},

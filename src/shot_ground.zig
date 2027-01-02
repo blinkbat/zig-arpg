@@ -702,7 +702,7 @@ pub fn captureSwamp(renderer: *lighting.Renderer, looks: Looks, area: *arena.Are
     g.clearFoes();
     g.pos = v(1.4, 0, 2.9);
     g.time = 20;
-    const Study = struct { phase: f32, weather: placement.LocalWeather, name: []const u8, basin: bool = false };
+    const Study = struct { phase: f32, weather: placement.LocalWeather, strength: @import("weather_plan.zig").Strength = .normal, name: []const u8, basin: bool = false };
     for ([_]Study{
         .{ .phase = vision.noon, .weather = .clear, .name = "swamp-clear.png" },
         .{ .phase = vision.noon, .weather = .clear, .basin = true, .name = "swamp-rising-mist.png" },
@@ -711,10 +711,14 @@ pub fn captureSwamp(renderer: *lighting.Renderer, looks: Looks, area: *arena.Are
         .{ .phase = vision.noon, .weather = .sunbeams, .name = "swamp-sunbeams.png" },
         .{ .phase = vision.noon, .weather = .swamp, .name = "swamp-murk.png" },
         .{ .phase = vision.midnight, .weather = .swamp, .name = "swamp-murk-night.png" },
+        .{ .phase = vision.noon, .weather = .fog, .strength = .light, .name = "fog-light.png" },
+        .{ .phase = vision.noon, .weather = .fog, .name = "fog-normal.png" },
+        .{ .phase = vision.noon, .weather = .fog, .strength = .heavy, .name = "fog-heavy.png" },
+        .{ .phase = vision.midnight, .weather = .fog, .strength = .heavy, .name = "fog-heavy-night.png" },
     }) |study| {
         g.local_weather = .{};
         g.local_weather.advanceBasin(4, study.basin);
-        g.local_weather.advance(4, g.pos, g.weather, study.weather);
+        g.local_weather.advance(4, g.pos, g.weather, .{ .weather = study.weather, .strength = study.strength });
         try shot_scene.saveSceneAt(renderer, &g, play_view.cameraFor(&g), study.phase, 0, looks, area, study.name);
     }
 }

@@ -47,12 +47,12 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
     const run = b.addRunArtifact(exe);
     if (b.args) |args| run.addArgs(args);
-    b.step("run", "Play Wanderer").dependOn(&run.step);
+    b.step("run", "Play Reverie").dependOn(&run.step);
     const tests = b.addTest(.{ .root_module = root, .filters = filters });
     tests.stack_size = exe.stack_size;
     const test_step = b.step("test", "Run gameplay and engine tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
-    const verify = b.step("verify", "Compile and install Wanderer and run its tests");
+    const verify = b.step("verify", "Compile and install Reverie and run its tests");
     verify.dependOn(b.getInstallStep());
     verify.dependOn(test_step);
     // Artifacts whose binary nothing asks for compile with -fno-emit-bin: analysis without LLVM.
@@ -62,7 +62,7 @@ pub fn build(b: *std.Build) void {
 }
 
 fn addGame(b: *std.Build, root: *std.Build.Module) *std.Build.Step.Compile {
-    const exe = b.addExecutable(.{ .name = "wanderer", .root_module = root });
+    const exe = b.addExecutable(.{ .name = "reverie", .root_module = root });
     if (root.resolved_target.?.result.os.tag == .windows) exe.subsystem = .Windows;
     exe.stack_size = 512 * 1024 * 1024;
     return exe;

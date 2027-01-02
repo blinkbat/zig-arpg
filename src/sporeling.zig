@@ -177,6 +177,7 @@ pub const Pose = struct {
     arms: f32 = 0,
     kick: f32 = 0,
     lift: f32 = 0,
+    aloft: f32 = 0,
     calm: f32 = 1,
     thrust: f32 = 0,
 
@@ -299,6 +300,11 @@ pub const Pose = struct {
         p.arms = if (big) lerp(crouch_arms, 1, push) else 0.4 * push;
         p.kick = @sin(p.clock * 22) * 0.7 * arc;
         p.lag = -0.17 * arc;
+        p.aloft = calc.window(t, 0, 0.25, 0.72, 1);
+    }
+
+    fn footPitch(p: Pose, angle: f32) f32 {
+        return angle * @max(p.aloft, calc.ease(@abs(angle), 0.2, 1.3));
     }
 
     pub fn bounds(p: Pose) paper.Bounds {
@@ -387,13 +393,46 @@ pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
         const hand = v(0.16 * side, -0.06, 0.04);
         arm.rod(v(0, 0, 0), hand, 0.058, 0.044, flesh);
         model.blob(arm, .{ .center = hand, .radii = v(0.052, 0.049, 0.052), .salt = 4 }, toes);
-        const feet = model.framed(base.painted(.sporeling_stem), pitchFrame(v(0, 0, 0), if (p.lift > 0 or @abs(angle) > 0.7) angle else 0));
+        const feet = model.framed(base.painted(.sporeling_stem), pitchFrame(v(0, 0, 0), p.footPitch(angle)));
         const foot = model.framed(feet, pitchFrame(v(0.135 * side, 0.063, 0.04), side * p.kick * 0.59));
         model.blob(foot, .{ .center = v(0.01 * side, 0, 0.048), .radii = v(0.075, 0.063, 0.117), .salt = 8 }, toes);
     }
     var low: f32 = std.math.inf(f32);
     for (mesh.vertices.items) |vertex| low = @min(low, vertex.p.y);
     for (mesh.vertices.items) |*vertex| vertex.p.y += p.pos.y + p.lift - low;
+}
+
+test "sporeling feet tip and level without a snap through hops, leaps and trips" {
+    const Motion = enum { hop, leap, trip };
+    for (std.enums.values(Motion)) |motion| {
+        var f = Foe.spawn(.sporeling, calc.zero);
+        f.state = .chase;
+        if (motion == .leap) f.windUpMove(Move, .leap);
+        if (motion == .trip) f.state = .fallen;
+        const duration = switch (motion) {
+            .hop => hop_time,
+            .leap => gather + flight + recovery,
+            .trip => trip_time,
+        };
+        const half = 0.5 * tick;
+        var previous: ?f32 = null;
+        for (0..sim_time.ticksOf(duration)) |i| {
+            const t = @as(f32, @floatFromInt(i)) * tick + half;
+            switch (motion) {
+                .hop => f.stride = t,
+                .leap => {
+                    if (t > gather + flight and f.state == .windup) f.finishWindup();
+                    f.timer = (if (f.state == .windup) gather + flight else duration) - t;
+                },
+                .trip => f.timer = trip_time - t,
+            }
+            const p = Pose.of(&f, t);
+            const feet = p.footPitch(p.pitch);
+            if (previous) |last| try std.testing.expect(@abs(feet - last) < 0.2);
+            previous = feet;
+        }
+        try std.testing.expect(@abs(previous.?) < 0.05);
+    }
 }
 
 test "sporeling feet land before the stem compresses and the cap catches up last" {

@@ -82,10 +82,11 @@ pub fn advanceSurroundings(g: *Game, area: *arena.Arena) Landings {
     g.weather.advance(tick, g.pos);
     g.local_weather.advance(tick, g.pos, g.weather, area.weatherAt(g.pos, g.local_weather.night));
     for (g.birds.slice()) |*bird| bird.update(g.pos, tick, area);
-    for (g.rats.slice()) |*rat| rat.update(g.pos, tick, area);
+    inline for (@import("scamper.zig").packs) |name| for (@field(g, name).slice()) |*animal| animal.update(g.pos, tick, area);
+    for (g.jellyfish.slice()) |*jelly| jelly.update(area.groundMap());
     for (g.campers.slice()) |*camper| camper.update(g.vision.night_weight > 0, tick);
     stirBubbles(&g.fx, g.bubble_stir.random(), g.pos, area);
-    stirFalls(&g.fx, g.bubble_stir.random(), g.pos, area.groundMap());
+    g.spray.stir(&g.fx, g.bubble_stir.random(), g.pos, area.groundMap());
     g.fx.update(tick, area);
     return .{ .bridges = bridge_landings, .boulders = boulder_landings, .kegs = kegs_blown };
 }
@@ -108,8 +109,8 @@ pub fn landImpacts(g: *Game, landings: Landings, area: *arena.Arena) void {
     var boulders_landed = landings.boulders.iterator(.{});
     while (boulders_landed.next()) |i| {
         const boulder = &area.dropBoulders()[i];
-        @import("sound_bank.zig").emit(.boulder_impact);
         const at = boulder.impactPoint();
+        @import("sound_bank.zig").emitAt(.boulder_impact, at);
         if (boulder.roll != null) {
             g.fx.burstScaled(.landing_dust, at, zero, 19, 1.4, 1.4);
             g.fx.burst(.stone_chip, at, zero, 12, 1.55);
@@ -129,25 +130,61 @@ fn blowKeg(g: *Game, i: usize, area: *arena.Arena) void {
     const blast = Blast{ .at = keg.foot() };
     const heart = keg.heart();
     g.fx.cinders(heart, zero, 30, 2.7);
-    @import("sound_bank.zig").emit(.keg_explosion);
+    @import("sound_bank.zig").emitAt(.keg_explosion, heart);
     g.fx.burstAt(.spark, heart, zero, 24, 1.9);
     g.fx.burstAt(.splinter, heart, zero, 22, 1.7);
     g.fx.burstScaled(.landing_dust, blast.at, zero, 14, 1.5, 1.4);
     g.fx.burstScaled(.cave_smoke, heart, zero, 9, 1.2, 1.3);
     game_harm.groundImpact(g, .{ .at = blast.at, .strength = 2.1, .duration = 0.42 });
-    detonate(g, blast, .physical, area);
+    fellTrunks(blast, area);
+    detonate(g, blast, .physical, true, area);
+}
+
+fn fellTrunks(blast: Blast, area: *arena.Arena) void {
+    const reach = blast.yield.reach;
+    var near = area.loaded_layout.bridgesNear(blast.at, blast.at, reach);
+    while (near.next()) |i| {
+        const span = &area.bridges()[i];
+        if (!span.rooted()) continue;
+        const foot = span.trunkCenter();
+        if (!combat.sameLevel(blast.at, foot) or distXZ(blast.at, foot) - span.half_width > reach) continue;
+        if (!area.clearStrikeExceptBridge(combat.torso(blast.at), combat.torso(foot), i)) continue;
+        area.fellBridge(i);
+    }
 }
 
 pub fn blowShambler(g: *Game, f: *const Foe, area: *arena.Arena) void {
     const heart = shambler.Pose.of(f, g.time).heart();
     g.pods.flash(heart, 1.7, game_foes.hazardSource(g.foes, f), area);
-    @import("sound_bank.zig").emit(.spore_explosion);
+    @import("sound_bank.zig").emitAt(.spore_explosion, f.pos);
     g.fx.burstScaled(.volatile_smoke, f.pos, zero, 20, 3.4, 1.7);
     g.fx.burstScaled(.volatile_spore, f.pos, zero, 40, 3.8, 1.4);
     g.fx.burstScaled(.ichor, f.pos, zero, 20, 2, 1.3);
     g.fx.burstScaled(.landing_dust, f.pos, zero, 14, 1.8, 1.4);
     game_harm.groundImpact(g, .{ .at = f.pos, .strength = 1.9, .duration = 0.4 });
-    detonate(g, .{ .at = f.pos, .yield = Blast.spores }, .fire, area);
+    detonate(g, .{ .at = f.pos, .yield = Blast.spores }, .fire, true, area);
+}
+
+pub fn blowFirebomb(g: *Game, at: V, can_hit: bool, area: *arena.Arena) void {
+    const yield = @import("firebomb.zig").yield;
+    const heart = at.add(v(0, 0.32, 0));
+    @import("sound_bank.zig").emitAt(.keg_explosion, at);
+    g.fx.cinders(heart, zero, 28, 2.3);
+    g.fx.burstAt(.spark, heart, zero, 16, 1.6);
+    g.fx.burstScaled(.cave_smoke, heart, zero, 7, 1, 1.2);
+    game_harm.groundImpact(g, .{ .at = at, .strength = 1.3, .duration = 0.32 });
+    const span = v(yield.reach, 0, yield.reach);
+    const from = combat.torso(at);
+    var near = area.firesNear(at.subtract(span), at.add(span));
+    while (near.next()) |i| {
+        const fire = &area.braziers()[i];
+        if (!fire.unlit()) continue;
+        const wick = fire.catches().?.heart();
+        if (from.distance(wick) > yield.reach or !area.clearStrike(from, wick)) continue;
+        area.setBurning(i, true);
+        g.fx.cinders(wick, zero, 14, 0.9);
+    }
+    detonate(g, .{ .at = at, .yield = yield }, .fire, can_hit, area);
 }
 
 pub fn catchKegs(at: V, reach: f32, area: *arena.Arena) void {
@@ -159,12 +196,15 @@ pub fn catchKegs(at: V, reach: f32, area: *arena.Arena) void {
     }
 }
 
-fn detonate(g: *Game, blast: Blast, damage_type: foe_model.DamageType, area: *arena.Arena) void {
+fn detonate(g: *Game, blast: Blast, damage_type: foe_model.DamageType, can_hit: bool, area: *arena.Arena) void {
     const yield = blast.yield;
-    catchKegs(blast.at, Blast.chain_reach, area);
-    hurtFoesIn(g, .{ .blast = blast }, yield.foe_damage, area);
+    catchKegs(blast.at, yield.chain_reach, area);
+    if (yield.burning) for (g.pitch.slice()) |*patch| {
+        if (combat.radialReach(blast.at, patch.pos, yield.reach + @import("pitch.zig").radius, area)) patch.light(g, area);
+    };
+    if (can_hit) hurtFoesIn(g, .{ .blast = blast }, yield.foe_damage, area);
     const radius = g.bodyRadius();
-    const hits_hero = g.state == .playing and g.resting == null and game_harm.vulnerable(g) and
+    const hits_hero = can_hit and g.state == .playing and g.resting == null and game_harm.vulnerable(g) and
         combat.radialReach(blast.at, g.pos, yield.reach + radius, area);
     @import("game_props.zig").blast(&g.fx, area, blast.at, yield.reach);
     if (!hits_hero) return;
@@ -244,24 +284,54 @@ fn stirBubbles(effects: *fx.Effects, rng: std.Random, hero: V, area: *const aren
     effects.belch(v(x, arena.floor_y + surface.height, z), surface.liquid);
 }
 
-fn stirFalls(effects: *fx.Effects, rng: std.Random, hero: V, ground: *const terrain.Ground) void {
-    if (!ground.pouring()) return;
-    var cells = terrain.Window.around(hero.x, hero.z, plunge_reach, plunge_reach).clip(ground.falls).cells();
-    while (cells.next()) |c| {
-        const lower = ground.cells.ref(c);
-        if (!lower.wet) continue;
-        for (terrain.grid_steps) |d| {
-            const above = terrain.neighbor(c, d[0], d[1]) orelse continue;
-            const upper = ground.cells.ref(above);
-            if (!upper.pours(lower.*) or rng.float(f32) >= plunge_rate * tick) continue;
-            const out = v(@floatFromInt(-d[0]), 0, @floatFromInt(-d[1]));
-            const x, const z = terrain.center(c);
-            const along = calc.leftXZ(out).scale(terrain.cell * (rng.float(f32) - 0.5));
-            const foot = v(x, arena.floor_y + lower.water, z).add(out.scale(waterfall.reach - terrain.cell / 2)).add(along);
-            const sx, const sz = terrain.center(above);
-            effects.plunge(foot, out, upper.water_kind, v(sx, arena.floor_y + upper.water, sz));
+pub const Spray = struct {
+    const span = @as(usize, @intFromFloat(@ceil(2 * plunge_reach / terrain.cell))) + 2;
+    const steps = terrain.grid_steps;
+    const Edges = std.StaticBitSet(span * span * steps.len);
+
+    serial: u64 = 0,
+    window: terrain.Window = .empty,
+    edges: Edges = .initEmpty(),
+
+    fn collect(s: *Spray, ground: *const terrain.Ground, window: terrain.Window) void {
+        s.* = .{ .serial = ground.serial, .window = window };
+        var cells = window.cells();
+        var offset: usize = 0;
+        while (cells.next()) |c| : (offset += steps.len) {
+            const lower = ground.cells.ref(c);
+            if (!lower.wet) continue;
+            for (steps, 0..) |d, i| {
+                const above = terrain.neighbor(c, d[0], d[1]) orelse continue;
+                if (ground.cells.ref(above).pours(lower.*)) s.edges.set(offset + i);
+            }
         }
     }
+
+    fn stir(s: *Spray, effects: *fx.Effects, rng: std.Random, hero: V, ground: *const terrain.Ground) void {
+        if (!ground.pouring()) return;
+        const window = terrain.Window.around(hero.x, hero.z, plunge_reach, plunge_reach).clip(ground.falls);
+        if (window.isEmpty()) return;
+        if (s.serial != ground.serial or !std.meta.eql(s.window, window)) s.collect(ground, window);
+        var edges = s.edges.iterator(.{});
+        while (edges.next()) |edge| {
+            if (rng.float(f32) >= plunge_rate * tick) continue;
+            const cell = edge / steps.len;
+            const c = terrain.index(window.i0 + cell % window.columns(), window.j0 + cell / window.columns());
+            plunge(effects, rng, ground, c, steps[edge % steps.len]);
+        }
+    }
+};
+
+fn plunge(effects: *fx.Effects, rng: std.Random, ground: *const terrain.Ground, c: usize, d: [2]isize) void {
+    const above = terrain.neighbor(c, d[0], d[1]).?;
+    const lower = ground.cells.ref(c);
+    const upper = ground.cells.ref(above);
+    const out = v(@floatFromInt(-d[0]), 0, @floatFromInt(-d[1]));
+    const x, const z = terrain.center(c);
+    const along = calc.leftXZ(out).scale(terrain.cell * (rng.float(f32) - 0.5));
+    const foot = v(x, arena.floor_y + lower.water, z).add(out.scale(waterfall.reach - terrain.cell / 2)).add(along);
+    const sx, const sz = terrain.center(above);
+    effects.plunge(foot, out, upper.water_kind, v(sx, arena.floor_y + upper.water, sz));
 }
 
 test "waterfall bounds preserve spray and random order as separate ponds drain" {
@@ -277,16 +347,35 @@ test "waterfall bounds preserve spray and random order as separate ponds drain" 
     }
     const ground = try terrain.Ground.create();
     defer ground.destroy();
+    var spray = Spray{};
+    const x, const z = terrain.center(lows[1]);
+    const edge = v(x + plunge_reach, 0, z + plunge_reach);
     for (lows, 0..) |low, drained| {
+        if (drained == 1) {
+            map.terrain.water.put(low + 1, terrain.dry);
+            map.terrain.levels.put(low - 1, 0);
+            map.terrain.water.put(low - 1, terrain.WaterKind.murkwater.store(1));
+        }
         ground.build(&map);
+        if (drained == 1) try std.testing.expectEqual(spray.window, ground.falls);
         for (lows, 0..) |c, i| try std.testing.expectEqual(i >= drained, ground.falls.containsCell(c));
         var clipped = fx.Effects{};
         var reference = fx.Effects{};
         var a = std.Random.DefaultPrng.init(42);
         var b = a;
-        for (0..120) |_| stirFalls(&clipped, a.random(), calc.zero, ground);
-        ground.falls = ground.floorWindow();
-        for (0..120) |_| stirFalls(&reference, b.random(), calc.zero, ground);
+        for (0..120) |frame| {
+            const hero = if (frame < 60) calc.zero else edge;
+            spray.stir(&clipped, a.random(), hero, ground);
+            var cells = terrain.Window.around(hero.x, hero.z, plunge_reach, plunge_reach).clip(ground.floorWindow()).cells();
+            while (cells.next()) |c| {
+                const lower = ground.cells.ref(c);
+                if (!lower.wet) continue;
+                for (terrain.grid_steps) |d| {
+                    const above = terrain.neighbor(c, d[0], d[1]) orelse continue;
+                    if (ground.cells.ref(above).pours(lower.*) and b.random().float(f32) < plunge_rate * tick) plunge(&reference, b.random(), ground, c, d);
+                }
+            }
+        }
         try std.testing.expect(reference.next_particle > 0);
         for (clipped.particles[0..clipped.next_particle]) |p| {
             const source = ground.cells.at(terrain.cellAt(p.source.x, p.source.z).?);
@@ -300,33 +389,38 @@ test "waterfall bounds preserve spray and random order as separate ponds drain" 
     try std.testing.expect(!ground.pouring());
 }
 
-pub fn releaseGas(gas: *[game.gas_slots]GasCloud, random: std.Random, kind: GasCloud.Kind, at: V, area: *arena.Arena) void {
-    var spent = &gas[0];
-    for (gas) |*cloud| {
-        if (cloud.remaining < spent.remaining) spent = cloud;
-        if (spent.remaining == 0) break;
+pub fn releaseGas(g: *Game, kind: GasCloud.Kind, at: V, area: *arena.Arena) void {
+    var spent: usize = 0;
+    for (&g.gas, 0..) |*cloud, i| {
+        if (cloud.remaining < g.gas[spent].remaining) spent = i;
+        if (g.gas[spent].remaining == 0) break;
     }
-    spent.* = .{
+    g.putGas(spent, .{
         .kind = kind,
         .pos = v(at.x, @max(area.walkingHeight(at), area.groundMap().top(at.x, at.z)), at.z),
         .remaining = kind.duration(),
-        .seed = random.int(u32),
-    };
+        .seed = g.fx.random().int(u32),
+    });
 }
 
 pub fn advanceGas(g: *Game, area: *arena.Arena, can_hit: bool) void {
     const can_confuse = can_hit and !g.traveler.ailments.confused.active() and !game_harm.protected(g);
     var in_spores = false;
-    for (&g.gas) |*cloud| {
+    g.smoke_end = 0;
+    for (&g.gas, 0..) |*cloud, i| {
         if (cloud.remaining == 0) continue;
         cloud.remaining -= 1;
+        if (cloud.kind == .smoke) {
+            if (cloud.remaining != 0) g.smoke_end = i + 1;
+            continue;
+        }
         if (cloud.kind == .spores) {
             if (can_confuse and !in_spores) in_spores = cloud.covers(g.pos, area);
             continue;
         }
         if (!can_hit or cloud.remaining == 0 or cloud.remaining % GasCloud.interval != 0) continue;
         if (g.traveler.hp != 0 and !game_harm.protected(g) and cloud.covers(g.pos, area)) {
-            game_harm.hurt(g, GasCloud.damage, .{ .exposure = .chaos }, area);
+            game_harm.hurtByCloud(g, GasCloud.damage, area);
             game_harm.addPoison(&g.traveler, environmental_poison, GasCloud.poison_dose);
         }
         hurtFoesIn(g, .{ .gas = cloud }, GasCloud.foe_damage, area);
@@ -335,6 +429,56 @@ pub fn advanceGas(g: *Game, area: *arena.Arena, can_hit: bool) void {
         const dose = g.traveler.stats.ailmentBuildup(.confusion_resist, ailment_model.spore_buildup_per_second * tick);
         g.traveler.ailments.confused.add(ailment_model.confusion, dose);
     }
+}
+
+pub const Smoke = struct {
+    slots: std.BoundedArray(u16, game.gas_slots) = .{},
+    gathered: bool = false,
+
+    pub fn hides(s: *Smoke, g: *const Game, from: V, to: V) bool {
+        if (!s.gathered) {
+            for (g.gas[0..g.smoke_end], 0..) |*cloud, i| {
+                if (cloud.remaining > 0 and cloud.kind == .smoke) s.slots.appendAssumeCapacity(@intCast(i));
+            }
+            s.gathered = true;
+        }
+        for (s.slots.constSlice()) |i| if (g.gas[i].hides(from, to)) return true;
+        return false;
+    }
+};
+
+test "smoke sight follows releases after aging and drops expired slots" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game{};
+    defer g.deinit();
+    advanceGas(&g, area, false);
+    try std.testing.expectEqual(0, g.smoke_end);
+    releaseGas(&g, .poison, v(0, 0, 0), area);
+    releaseGas(&g, .smoke, v(0, 0, 0), area);
+    try std.testing.expectEqual(2, g.smoke_end);
+    g.gas[1].remaining = GasCloud.Kind.smoke.duration() / 2;
+    var smoke = Smoke{};
+    try std.testing.expect(smoke.hides(&g, v(0, 0, -5), v(0, 0, 5)));
+    g.gas[1].remaining = 1;
+    advanceGas(&g, area, false);
+    try std.testing.expectEqual(0, g.smoke_end);
+}
+
+test "foes share a tick's smoke sightings and ignore replaced clouds" {
+    var g = Game{};
+    defer g.deinit();
+    const from = v(0, 0, -5);
+    const to = v(0, 0, 5);
+    var smoke = Smoke{};
+    try std.testing.expect(!smoke.hides(&g, from, to));
+    const last = g.gas.len - 1;
+    g.putGas(last, .{ .kind = .smoke, .remaining = GasCloud.Kind.smoke.duration() / 2 });
+    smoke = .{};
+    try std.testing.expect(smoke.hides(&g, from, to));
+    try std.testing.expect(!smoke.hides(&g, from, v(0, 0, -4)));
+    g.gas[last].kind = .poison;
+    try std.testing.expect(!smoke.hides(&g, from, to));
 }
 
 pub const AreaHit = union(enum) {
@@ -376,15 +520,8 @@ pub const AreaHit = union(enum) {
     fn element(hit: AreaHit) ?arena.Element {
         return switch (hit) {
             .breath => .fire,
-            .gas, .slam, .blast, .eruption, .splash => null,
-        };
-    }
-
-    fn cue(hit: AreaHit) ?struct { kind: ailment_model.Indicators.Kind, every: f32 } {
-        return switch (hit) {
-            .gas => .{ .kind = .poison, .every = GasCloud.pulse_time },
-            .breath => .{ .kind = .burning, .every = imp.scorch_interval },
-            .slam, .blast, .eruption, .splash => null,
+            .blast => |blast| blast.yield.foe_element,
+            .gas, .slam, .eruption, .splash => null,
         };
     }
 };
@@ -394,7 +531,9 @@ pub fn hurtFoesIn(g: *Game, hit: AreaHit, damage: u16, area: *arena.Arena) void 
     if (hit == .gas and hit.gas.remaining == 0) return;
     const origin = hit.origin();
     const reach = hit.reach();
-    const cue = hit.cue();
+    const direct = hit != .gas and hit != .breath;
+    const vial = hit == .gas and hit.gas.kind == .vial;
+    const thrown = vial or (hit == .blast and hit.blast.yield.thrown_by_hero);
     for (g.foes, 0..) |*foe, i| {
         if (foe.hp == 0 or newborn.isSet(i) or hit.spares(foe, i)) continue;
         if (!foe.contactsNear(origin, origin, reach)) continue;
@@ -416,8 +555,10 @@ pub fn hurtFoesIn(g: *Game, hit: AreaHit, damage: u16, area: *arena.Arena) void 
             if (hit != .blast) break;
         }
         const out = nearest orelse continue;
-        if (cue) |shown| foe.indicators.show(shown.kind, shown.every + ailment_model.Indicators.fade_time);
+        if (hit == .blast and hit.blast.yield.burning) @import("pitch.zig").burnCoat(foe);
+        if (vial) foe.weapon_ailments.applyDose(.poison, GasCloud.poison_dose, &foe.indicators);
         const dealt = if (hit == .blast) hit.blast.yield.dealt(damage, out) else damage;
-        if (game_foes.hurtFoeFrom(g, i, dealt, hit.element(), origin, cue == null, area)) |child| newborn.set(child);
+        if (game_foes.hurtFoe(g, i, dealt, hit.element(), origin, .{ .direct = direct, .from_hero = thrown }, area)) |child| newborn.set(child);
+        if (hit == .gas) foe.flash_motion = .none;
     }
 }

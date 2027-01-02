@@ -1211,16 +1211,17 @@ fn golemAt(state: foes.FoeState, blow: Blow, progress: f32) foes.Foe {
     return foe;
 }
 
-test "a planted foot holds still while the golem walks at its speed" {
+test "a planted foot holds still as the golem slows and speeds up" {
     const t = foes.tuning(.golem);
     var foe = foes.Foe.spawn(.golem, v(0, 0, 0));
     foe.pace = 1;
     var slip: f32 = 0;
     var travel: f32 = 0;
     var last: [2]?V = .{ null, null };
-    for (0..240) |_| {
-        foe.stride += tick * t.cadence;
-        foe.pos.z += t.speed * tick;
+    for (0..360) |_| {
+        const distance = t.speed * tick * (0.7 + 0.3 * @cos(foe.stride));
+        foe.stride += foe.strideOver(distance, 1);
+        foe.pos.z += distance;
         const pose = of(foe, 0);
         for ([_]f32{ -1, 1 }, &last) |side, *previous| {
             const l = leg(pose, side);
@@ -1230,7 +1231,7 @@ test "a planted foot holds still while the golem walks at its speed" {
             const down = l.ankle.y <= ankle_y + 0.0001;
             if (down) if (previous.*) |before| {
                 slip += vm.vector3Distance(before, foot);
-                travel += t.speed * tick;
+                travel += distance;
             };
             previous.* = if (down) foot else null;
         }

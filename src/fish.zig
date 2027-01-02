@@ -11,6 +11,7 @@ const workers = @import("workers.zig");
 const Region = @import("scene_view.zig").View;
 const terrain = arena.terrain;
 const sim_time = @import("sim_time.zig");
+const swim = @import("swim.zig");
 const tick = sim_time.tick;
 const V = rl.Vector3;
 const v = V.init;
@@ -30,7 +31,6 @@ const deepest: f32 = 0.45;
 const bed_clearance: f32 = 0.03;
 const belly_drop: f32 = 0.07;
 const arrive: f32 = 0.08;
-const picks = 12;
 
 pub const Fish = struct {
     offset: [2]f32,
@@ -137,31 +137,21 @@ pub const School = struct {
         const band = 16;
 
         pub fn start(shoal: *Shoal) void {
-            shoal.aside.start(shoal.schools.len, band, @as(*const Shoal, shoal), swim);
+            shoal.aside.start(shoal.schools.len, band, @as(*const Shoal, shoal), advance);
         }
 
         pub fn finish(shoal: *Shoal) void {
             shoal.aside.finish();
         }
 
-        fn swim(shoal: *const Shoal, first: usize, end: usize) void {
+        fn advance(shoal: *const Shoal, first: usize, end: usize) void {
             for (shoal.schools[first..end]) |*school| school.update(shoal.ground);
         }
     };
 
     fn pick(s: *School, ground: *const terrain.Ground) [2]f32 {
-        const r = s.random.random();
-        const margin = spread * s.scale;
-        for (0..picks) |_| {
-            const angle = r.float(f32) * std.math.tau;
-            const reach = tether * s.scale * if (r.float(f32) < 0.4) 1 else @sqrt(r.float(f32));
-            const at = [2]f32{ s.home[0] + @sin(angle) * reach, s.home[1] + @cos(angle) * reach };
-            if (!ground.submergedSegment(s.center, at)) continue;
-            for ([_][2]f32{ .{ margin, 0 }, .{ -margin, 0 }, .{ 0, margin }, .{ 0, -margin } }) |o| {
-                if (!ground.swimmable(at[0] + o[0], at[1] + o[1])) break;
-            } else return at;
-        }
-        return if (ground.submergedSegment(s.center, s.home)) s.home else s.center;
+        const range = swim.Range{ .home = s.home, .reach = tether * s.scale, .margin = spread * s.scale };
+        return range.pick(s.random.random(), s.center, ground);
     }
 };
 
@@ -193,11 +183,9 @@ pub fn appendPreview(origin: V, mesh: *paper.Mesh) void {
 }
 
 fn swimHeight(ground: *const terrain.Ground, at: [2]f32, depth: f32) ?f32 {
-    const s = ground.sample(at[0], at[1]) orelse return null;
-    const top = s.top();
-    if (s.y >= top) return null;
-    const clearance = @min(bed_clearance, (top - s.y) / 2);
-    return arena.floor_y + @max(top - depth, s.y + clearance);
+    const water = swim.column(ground, at) orelse return null;
+    const clearance = @min(bed_clearance, water.depth() / 2);
+    return @max(water.top - depth, water.bed + clearance);
 }
 
 pub fn schoolHeight(ground: *const terrain.Ground, x: f32, z: f32) ?f32 {

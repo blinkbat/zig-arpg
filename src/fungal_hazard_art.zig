@@ -145,6 +145,157 @@ pub fn shroomPoses(g: *const game.Game, fade: ?*const vision.TerrainFade, area: 
     return out;
 }
 
+pub const SeedPose = struct {
+    pos: V,
+    phase: f32,
+    spin: f32,
+    circling: f32,
+    lean: f32,
+    open: f32,
+    left: f32,
+    shadow_opacity: f32,
+    fitting: wardrobe.Fitting,
+
+    const silk: u24 = 0xffefc9;
+    const down: u24 = 0xfff4dc;
+    const stem = 0.34;
+    const barbs = 5;
+    const rows = [_]struct { hairs: usize, folded: f32, spread: f32, length: f32 }{
+        .{ .hairs = 11, .folded = 1.36, .spread = 0.16, .length = 0.37 },
+        .{ .hairs = 7, .folded = 1.45, .spread = 0.74, .length = 0.33 },
+    };
+    const Hair = struct {
+        turn: f32,
+        spread: f32,
+        phase: f32,
+        length: f32,
+        directions: [barbs][2]f32,
+    };
+    const hairs = blk: {
+        @setEvalBranchQuota(5000);
+        var rings: [rows.len][]const Hair = undefined;
+        for (rows, 0..) |row, j| {
+            var ring: [row.hairs]Hair = undefined;
+            for (&ring, 0..) |*hair, i| {
+                const salt = 31 * j + i;
+                hair.turn = tau * (number(i) + 0.5 * number(j) + 0.34 * (calc.scatter(salt + 5) - 0.5)) / number(row.hairs);
+                hair.spread = 0.16 * (calc.scatter(salt + 9) - 0.5);
+                hair.phase = 2.3 * number(salt);
+                hair.length = lerp(0.88, 1.1, calc.scatter(salt + 3));
+                for (&hair.directions, 0..) |*direction, k| {
+                    const a = tau * number(k) / barbs + number(salt);
+                    direction.* = .{ @cos(a), @sin(a) };
+                }
+            }
+            const fixed = ring;
+            rings[j] = &fixed;
+        }
+        break :blk rings;
+    };
+
+    pub fn of(p: hazards.Puff, sight: f32) SeedPose {
+        const rate = lerp(2.4, 4.2, calc.scatter(@intFromFloat(1000 * p.phase)));
+        const turning: f32 = if (@sin(7 * p.phase) < 0) -1 else 1;
+        const launch = calc.ease(p.age, 0, hazards.Puff.rise);
+        const left = p.shown() * (1 - p.bloom());
+        return .{
+            .pos = p.pos(),
+            .phase = p.phase,
+            .spin = p.phase + turning * (rate * p.age + 4 * launch),
+            .circling = 2 * p.phase + 0.9 * p.age,
+            .lean = 0.30 + 0.16 * @sin(p.phase + 2.1 * p.age) + tau * (1 - launch),
+            .open = calc.ease(p.age, 0.11, hazards.Puff.rise),
+            .left = left,
+            .shadow_opacity = sight * left,
+            .fitting = p.source.fitting,
+        };
+    }
+
+    fn frame(s: SeedPose) paper.Frame {
+        return paper.Frame.turned(s.pos, s.circling, s.lean, 0).nested(.turned(v(0, 0, 0), s.spin - s.circling, 0, 0));
+    }
+
+    pub fn append(s: SeedPose, mesh: *paper.Mesh) void {
+        const fig = model.Figure{
+            .mesh = mesh,
+            .map = .{ .frame = s.frame(), .seed = @intFromFloat(100 * s.phase), .facet_contrast = 0.5 },
+            .alpha = calc.toByte(s.left),
+            .fitting = s.fitting,
+            .shadow_opacity = s.shadow_opacity,
+        };
+        const ahead = v(0, 0, 1);
+        model.loft(fig.painted(.morel_folds), &.{
+            .{ .at = v(0, -0.15, 0), .w = 0.014, .h = 0.014, .shade = 0.8 },
+            .{ .at = v(0, -0.03, 0), .w = 0.066, .h = 0.052, .shade = 0.9 },
+            .{ .at = v(0, 0.06, 0), .w = 0.056, .h = 0.046, .shade = 1.05 },
+            .{ .at = v(0, 0.14, 0), .w = 0.018, .h = 0.018, .shade = 1.1 },
+        }, ahead, 6, wardrobe.blendHex(wardrobe.Part.morel_folds.pigment(), 0xffaa46, 0.62), 11, 0.12);
+        model.loft(fig, &.{ .round(v(0, 0.13, 0), 0.014), .round(v(0, stem, 0), 0.012) }, ahead, 3, silk, 17, 0);
+        const hub = v(0, stem, 0);
+        model.loft(fig, &.{ .round(v(0, stem - 0.035, 0), 0.016), .round(hub, 0.042), .round(v(0, stem + 0.03, 0), 0.016) }, ahead, 5, silk, 23, 0);
+        for (rows, hairs) |row, ring| for (ring) |*hair| {
+            const rise = lerp(row.folded, row.spread, s.open) + hair.spread * s.open + 0.05 * @sin(3 * s.spin + hair.phase);
+            const out = calc.heading(hair.turn, rise);
+            const length = row.length * lerp(0.45, 1, s.open) * hair.length;
+            const tip = hub.add(out.scale(length));
+            _ = model.spike(fig, hub, tip, 0.013, 0.013, silk);
+            const axes = paper.basis(out, v(0, 1, 0), 0.95);
+            const root = tip.subtract(out.scale(0.03));
+            for (hair.directions) |direction| {
+                const aside = axes.x.scale(direction[0]).add(axes.y.scale(direction[1]));
+                _ = model.spike(fig, root, root.add(out.scale(0.10)).add(aside.scale(0.058)), 0.013, 0.013, down);
+            }
+        };
+    }
+};
+
+pub const SeedPoses = [Fungi.puff_capacity]?SeedPose;
+
+pub fn seedPoses(g: *const game.Game, fade: ?*const vision.TerrainFade, area: *arena.Arena) SeedPoses {
+    var out: SeedPoses = @splat(null);
+    for (g.fungi.puffs.constSlice(), out[0..g.fungi.puffs.len]) |puff, *pose| {
+        if (puff.shown() == 0 or puff.bloom() == 1) continue;
+        const sight = g.vision.renderOpacity(g.pos, puff.pos(), fade, area);
+        if (sight > 0) pose.* = .of(puff, sight);
+    }
+    return out;
+}
+
+test "dandelion seeds have depth from every side, turn all the way around as they fall and fade on landing" {
+    var puff = hazards.Puff{ .from = v(0, 3, 0), .to = v(0, 0, 4), .peak = 2, .phase = 1, .flight = 4, .source = .{} };
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    puff.age = 1;
+    const falling = SeedPose.of(puff, 1);
+    falling.append(mesh.start());
+    for (0..12) |i| {
+        const side = calc.heading(tau * number(i) / 12, 0);
+        var low: f32 = 0;
+        var high: f32 = 0;
+        for (mesh.vertices.items) |vertex| {
+            const at = vertex.p.subtract(falling.pos).dotProduct(side);
+            low = @min(low, at);
+            high = @max(high, at);
+        }
+        try std.testing.expect(high - low > 0.55);
+    }
+    var last = falling.frame();
+    var turned: f32 = 0;
+    while (puff.age < puff.flight) {
+        puff.age += 1.0 / 60.0;
+        const next = SeedPose.of(puff, 1).frame();
+        const step = std.math.acos(std.math.clamp(last.x.dotProduct(next.x), -1, 1));
+        try std.testing.expect(step > 0 and step < 0.2);
+        try std.testing.expect(next.y.y > 0.8);
+        turned += step;
+        last = next;
+    }
+    try std.testing.expect(turned > tau);
+    puff.age = puff.flight + 0.13;
+    const landing = SeedPose.of(puff, 0.5);
+    try std.testing.expect(landing.left > 0 and landing.left < 1 and landing.shadow_opacity == 0.5 * landing.left);
+}
+
 pub const max_glows = Fungi.shroom_capacity + Fungi.ball_capacity + Fungi.flare_capacity;
 pub const Glows = std.BoundedArray(Glow, max_glows);
 
@@ -167,33 +318,7 @@ pub const Lit = struct {
 
 const PuffSight = struct { body: Lit, ground: f32 };
 
-const hairs = 11;
-const PuffLayers = std.BoundedArray(effect_layer.Layer, 12 + 3 + hairs * 2);
-
-fn seedTuft(layers: *PuffLayers, p: hazards.Puff, plane: paper.Basis, forward: V, color: u24, shown: f32) void {
-    const t = p.phase + p.age * 3.1;
-    const open = calc.ease(p.age, 0.11, hazards.Puff.rise);
-    const tilt = 0.53 * @sin(t) + 0.17 * @sin(1.7 * t);
-    const up = plane.y.scale(@cos(tilt)).add(plane.x.scale(@sin(tilt)));
-    const across = plane.x.scale(@cos(tilt)).subtract(plane.y.scale(@sin(tilt)));
-    const seed = p.pos();
-    const stem = 0.18 + 0.12 * open;
-    const hub = seed.add(up.scale(stem));
-    const silk = ink(0xffefc9, shown);
-    layers.appendAssumeCapacity(.vapor(seed.lerp(hub, 0.5), across.scale(0.023), up.scale(0.62 * stem), silk, forward));
-    layers.appendAssumeCapacity(.vapor(seed, across.scale(0.068), up.scale(0.134), ink(color, shown), forward));
-    layers.appendAssumeCapacity(.vapor(hub, across.scale(0.054), up.scale(0.054), silk, forward));
-    for (0..hairs) |i| {
-        const u = number(i) / (hairs - 1);
-        const a = (u - 0.5) * (0.44 + 2.5 * open) + 0.05 * @sin(t + 8 * u);
-        const axis = up.scale(@cos(a)).add(across.scale(@sin(a)));
-        const side = across.scale(@cos(a)).subtract(up.scale(@sin(a)));
-        const length = (0.12 + open * (0.18 + 0.05 * calc.scatter(i))) * (1 + 0.07 * @sin(t + 11 * u));
-        const spine = axis.scale(length);
-        layers.appendAssumeCapacity(.vapor(hub.add(spine.scale(0.48)), side.scale(0.016), spine.scale(0.56), ink(0xffedbd, 0.82 * shown), forward));
-        layers.appendAssumeCapacity(.vapor(hub.add(spine), side.scale(0.046), axis.scale(0.088), ink(0xfff9ed, 0.75 * shown), forward));
-    }
-}
+const PuffLayers = std.BoundedArray(effect_layer.Layer, 12);
 
 fn puffLayers(p: hazards.Puff, sight: PuffSight, plane: paper.Basis, forward: V) PuffLayers {
     const color = sight.body.color;
@@ -207,7 +332,6 @@ fn puffLayers(p: hazards.Puff, sight: PuffSight, plane: paper.Basis, forward: V)
         layers.appendAssumeCapacity(.vapor(p.to.add(v(0, 0.035, 0)), v(r, 0, 0), v(0, 0, -r), ink(shade, 0.58 * sight.ground), forward));
     }
     if (sight.body.shown <= 0) return layers;
-    if (bloom < 1) seedTuft(&layers, p, plane, forward, amber, sight.body.shown * (1 - bloom));
     const shown = sight.body.shown * bloom;
     if (shown <= 0) return layers;
     const middle = p.pos();
@@ -239,12 +363,7 @@ test "spore puffs fade separately from their landing shadows and open on contact
     try std.testing.expect(puff.pos().y == 5 and puff.bloom() == 0);
     try std.testing.expect(puffLayers(puff, .{ .body = .{}, .ground = 0 }, plane, forward).len == 0);
     try std.testing.expect(puffLayers(puff, .{ .body = .{}, .ground = 0.5 }, plane, forward).len == 1);
-    const tuft = puffLayers(puff, .{ .body = body, .ground = 0 }, plane, forward);
-    try std.testing.expect(tuft.len == 3 + 2 * hairs);
-    const tips = tuft.constSlice();
-    const left = tips[4].shape.vapor;
-    const right = tips[tips.len - 1].shape.vapor;
-    try std.testing.expect(left[0].subtract(right[0]).length() > 0.55);
+    try std.testing.expect(puffLayers(puff, .{ .body = body, .ground = 0 }, plane, forward).len == 0);
     puff.age = puff.flight + 0.13;
     const settling = puffLayers(puff, .{ .body = body, .ground = 0.5 }, plane, forward);
     try std.testing.expect(settling.len == settling.capacity());

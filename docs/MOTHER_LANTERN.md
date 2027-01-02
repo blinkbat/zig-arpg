@@ -83,7 +83,7 @@ Her coral eyes and pale gold bulbs stand out against slate armor and an ivory bo
 | Flash | She curls up, closes her eyes and folds her claws. The swelling lantern casts rock shadows. | Hits if she sees at least half the hero. The fallen bulbs take their largest damage bonus until light returns. |
 | Spit | A bulge travels up her neck and acid wells at her mouth. Her head jerks back as the gob pulls into a teardrop. | The gob splashes and leaves a burning pool. Rocks stop it. |
 | Brood | She heaves over the rim. | Larvae crawl out on your side one after another. They cannot bite until they have shaken themselves off. |
-| Threads | She looks up. A glint runs down to a wet patch that stays visible as the threads fall. | The longest line reaches the patch and catches on touch. Each struggle shortens the root. Rolling passes through. |
+| Threads | She looks up. A glint runs down to a wet patch that stays visible as the threads fall. | The longest line reaches the patch and catches on touch. Each struggle shortens the root. Pressing **Use belt item** counts even without a drink selected. Rolling passes through. |
 
 - **Openings.** The stun bar drains slowly while you back off, and each stun adds a little resistance. A stun drops the tail within reach and doubles damage to the body. The exposed-bulb bonus stacks with it.
 - **Lock-on.** [Switch lock point](../README.md#controls) selects body or tail tip even while webbed. A raised lantern can be targeted beyond melee reach.
@@ -98,7 +98,8 @@ Her coral eyes and pale gold bulbs stand out against slate armor and an ivory bo
 
 - Follow [build and test](VERIFY.md#build-and-verify), [encounter and HUD checks](LANTERN_HUD_PLAN.md) and [desktop capture rules](VERIFY.md#game-captures-and-timing).
 - Assert reach, damage, timers and cover. Leave balance to human play.
-- Inspect [`captureMotherLantern`](../src/shot_bosses.zig) for each mid-swing, swell, burst, soft tail, Blinded, both phases, death (`mother-lantern-death.png` and `mother-lantern-death-close.png`) and a half-faded frame in each direction.
+- In the [boss fixtures](../src/shot_bosses.zig), use `captureMotherLantern` for the model and turns, then `captureLanternFight` for mid-swing poses, swell, burst and Blinded. Check the soft tail and both phases separately.
+- The full capture run calls `captureBosses` with sheets enabled. Both `mother-lantern-death.png` and `mother-lantern-death-close.png` end halfway through the fade out. Check a half-faded frame on the way in separately.
 
 ## Permanent defeat
 

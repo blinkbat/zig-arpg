@@ -303,6 +303,7 @@ test "a local change leaves blocks, ladders and sight as a full rebuild would" {
         _ = try map.add(.{ .kind = .explosive_barrel, .x = foot.x, .z = foot.z });
         _ = try map.add(.{ .kind = .explosive_barrel, .x = top.x + 0.2, .z = top.z });
     }
+    _ = try map.add(.{ .kind = .drawbridge, .x = 0, .z = 0, .shape = .{ .w = 8, .d = 2 } });
     try area.load(&map);
     const layout = area.loaded_layout;
     try std.testing.expect(layout.kegs.len > 0 and layout.fragile.len > 0 and layout.drop_boulders.len > 0);
@@ -340,6 +341,9 @@ test "a local change leaves blocks, ladders and sight as a full rebuild would" {
         try std.testing.expectEqual(blocks.items.len - layout.static_blocks, layout.landedBoulderBlocks().len);
         for (layout.kegs.constSlice()) |*k| if (k.solid and k.stands()) try blocks.append(k.box);
         for (layout.fragile.constSlice()) |*p| if (p.solid and !p.broken) try blocks.append(p.box);
+        for (layout.bridges.constSlice()) |*span| if (!span.landed()) {
+            if (span.raisedBox()) |box| try blocks.append(box);
+        };
         try std.testing.expectEqualSlices(Block, blocks.items, area.blocks());
 
         for (ladders, usable[0..ladders.len]) |ladder, was| {
@@ -448,7 +452,7 @@ test "plank bridge rails, strikes and returning footsteps respect the upper and 
     _ = scene.advanceBridges(0.1);
     const saved = scene.walkingPoint(at);
     try std.testing.expect(saved.y < at.y);
-    scene.restoreBridgeFalls(&.{});
+    scene.restoreBridges(&.{});
     try std.testing.expectEqual(at, scene.playtestStart(saved).?);
     try std.testing.expectEqual(low, scene.playtestStart(low).?);
 }

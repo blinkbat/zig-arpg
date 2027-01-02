@@ -333,7 +333,8 @@ pub const Arrow = struct {
         }
     };
 
-    pub fn initialCharge(weapon: @import("progression.zig").Item) ?arena.Element {
+    pub fn initialCharge(weapon: @import("progression.zig").Item, ammo: @import("progression.zig").Ammo) ?arena.Element {
+        if (ammo == .ice) return .frost;
         return if (weapon == .flame_bow) .fire else null;
     }
 
@@ -356,6 +357,7 @@ pub const Arrow = struct {
         }
         break :limits .{ .reach = longest, .flight = flight, .release = release };
     };
+    pub const longest_reach = limits.reach;
     pub const capacity = @import("sim_time.zig").overlap(limits.flight + fade_time, limits.release) + 1;
 
     pub fn opacity(a: Arrow) f32 {

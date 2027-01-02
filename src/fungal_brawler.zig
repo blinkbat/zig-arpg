@@ -140,7 +140,7 @@ pub const Move = enum {
         };
     }
 
-    // The arm that swings, or null for both.
+    // Null swings both.
     fn side(m: Move) ?usize {
         return switch (m) {
             .hook, .second_hook, .haymaker => 1,

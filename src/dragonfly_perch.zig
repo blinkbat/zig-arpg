@@ -23,7 +23,6 @@ pub const Perch = struct {
     time: placement.SpawnTime = .day,
     fitting: wardrobe.Fitting = .{},
     reed_gap: f32 = std.math.inf(f32),
-    // How far the reed below carries it in the wind.
     sway: f32 = 0,
 
     pub fn of(p: placement.Placement, ground: *const terrain.Ground, fitting: wardrobe.Fitting) Perch {
@@ -53,7 +52,6 @@ pub fn isReed(kind: placement.Kind) bool {
     return kind == .cattails;
 }
 
-// Rests each perch on the nearest cattail its wings reach.
 pub fn settle(perches: []Perch, placements: []const placement.Placement, ground: *const terrain.Ground) void {
     settleOn(perches, .all(placements), ground);
 }

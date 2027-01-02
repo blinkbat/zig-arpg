@@ -32,7 +32,6 @@ pub fn sameName(a: []const u8, b: []const u8) bool {
     return nameOrder(@import("builtin").os.tag, a, b) == .eq;
 }
 
-// Returns whether `name` held the old map name.
 pub fn follow(name: anytype, before: []const u8, after: []const u8) bool {
     if (!sameName(name.constSlice(), before)) return false;
     if (after.len > name.buffer.len) return false;
@@ -54,8 +53,12 @@ test "a renamed map name keeps nothing of the old one past its end" {
     try std.testing.expect(std.mem.allEqual(u8, name.buffer[name.len..], 0));
 }
 
+pub fn caseInsensitive(os: std.Target.Os.Tag) bool {
+    return os == .windows;
+}
+
 fn nameOrder(os: std.Target.Os.Tag, a: []const u8, b: []const u8) std.math.Order {
-    return if (os == .windows) std.ascii.orderIgnoreCase(a, b) else std.mem.order(u8, a, b);
+    return if (caseInsensitive(os)) std.ascii.orderIgnoreCase(a, b) else std.mem.order(u8, a, b);
 }
 
 pub fn storedNameLess(os: std.Target.Os.Tag, a: []const u8, b: []const u8) bool {

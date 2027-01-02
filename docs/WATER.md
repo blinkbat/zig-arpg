@@ -11,7 +11,7 @@
 - Any other gap below the waterline, or an edge at the floor boundary, drains the entire pond. Draining a lower pond drains those above it.
 - `Ground.buildSurface` enforces containment even on legacy loads. [`drainStranded`](../src/editor_transactions.zig) includes drainage in the undo step for a stroke, ramp edit or resize that breaks the rim.
 - Shallows need no rim. Their walkable bed sits just below the waterline, on level ground. Ramps take precedence. If the eraser removes shallows that catch a waterfall, undo restores both the shallows and the pond above.
-- Fish and floating props need any liquid except lava. Fish stay on one water level and cannot cross a waterfall.
+- Fish, jellyfish and floating props need any liquid except lava. Jellyfish also need depth. Both swimmers stay on one water level and cannot cross a waterfall.
 
 ### Drawing
 
@@ -46,7 +46,7 @@ A thick, tawny orange broth made to sit quietly against fungal dirt. Wading does
 
 ## Rendering
 
-1. Draw ground, scenery and visible submerged fish. Copy backdrop color and depth. Match `worldFromClip` to the retro target and water projection. Use reconstructed thickness for tint, opacity and refraction. Zero thickness clears the tint at banks and walls. Use the original pixel at capture edges or when refraction would duplicate a foreground hull or fish. Fade floating hulls just below the surface.
+1. Draw ground, scenery and visible submerged fish and jellyfish. Copy backdrop color and depth. Match `worldFromClip` to the retro target and water projection. Use reconstructed thickness for tint, opacity and refraction. Zero thickness clears the tint at banks and walls. Use the original pixel at capture edges or when refraction would duplicate a foreground hull or fish. Fade floating hulls just below the surface.
 2. With reflections enabled, render one mirror per visible pond elevation using scene meshes and floating motion. Clip below the plane and sample only at its elevation. Shift color and depth together horizontally to anchor the waterline. Taper at shore and screen edges and allow for the shift when cropping. Alpha identifies floating props. Depth controls fade above water. In caverns, uncovered mirror pixels sample a low-detail stone tone at ceiling height, and water still catches lantern and crystal light.
 3. Draw the hero and foes.
 
@@ -58,6 +58,6 @@ A thick, tawny orange broth made to sit quietly against fungal dirt. Wading does
 
 **Bubbles.** The shader scatters small ones across murkwater and soup. The game [spawns](../src/game_surroundings.zig) larger ones away from shore that burst into a ring and a [puff of gas](../src/fx.zig).
 
-**Chunks.** The sheet is built in 32 m chunks aligned to the world origin. Maps up to 256 m keep all of them. Larger maps load them ahead of the hero. Take heights, kinds and shore values from the world, never from the chunk, so a pond matches across an edge. An edit rebuilds only the chunks whose water it changes. [Water sheet](../src/water_art.zig)
+**Chunks.** The sheet follows the [ground grid and chunk loading rules](MAP_EDITOR.md#live-edits-and-baking). Take heights, kinds and shore values from the world, never from the chunk, so a pond matches across an edge. An edit rebuilds only the chunks whose water it changes. [Water sheet](../src/water_art.zig)
 
 [Fall and spill faces](../src/ground_art.zig)

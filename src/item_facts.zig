@@ -4,10 +4,11 @@ const progression = @import("progression.zig");
 const consumables = @import("consumables.zig");
 const ailments = @import("ailments.zig");
 const vision = @import("vision.zig");
+const firebomb = @import("firebomb.zig");
+const Buff = consumables.Buff;
 const Item = @import("map_items.zig").Item;
 const print = std.fmt.comptimePrint;
 const BeltItem = consumables.BeltItem;
-const Consumable = consumables.Consumable;
 const Lines = []const [:0]const u8;
 
 pub const moth_light = print("{d} to {d}", .{ vision.lantern_radius, vision.moth_radius });
@@ -29,23 +30,40 @@ pub fn effect(item: BeltItem) [:0]const u8 {
 
 fn described(comptime item: Item) Lines {
     return switch (item) {
-        .cracked_fragment => &.{print("Gives {d} Fragments when used", .{Consumable.cracked_fragment.fragments()})},
-        .murkberry => &.{"Cures poison"},
+        .cracked_fragment, .chipped_fragment, .balanced_fragment, .prismatic_fragment => &.{print("Gives {d} Fragments when used", .{item.consumable().?.fragments()})},
+        .murkberry => &.{print("Cure poison, immune for {d} s", .{Buff.poison_immunity.seconds()})},
+        .bloodcap => &.{print("Stop bleeding, immune for {d} s", .{Buff.bleed_immunity.seconds()})},
+        .pitch_jar => &.{ print("Flammable pitch for {d} s", .{@import("pitch.zig").seconds}), "Coats the ground and foes" },
+        .ice_arrows => &.{"Cold arrows put out fires"},
+        .poison_vial => &.{ "Poison gas on impact", print("Lasts {d} s, affects everyone", .{ailments.GasCloud.poison_seconds}) },
+        .firebomb => &.{ print("Up to {d} fire damage", .{firebomb.yield.foe_damage}), "Explodes after landing" },
+        .rancid_meat => &.{ print("Draws beasts within {d} m", .{firebomb.Bait.call}), print("Lasts {d} s, or {d} s once they eat", .{ firebomb.Bait.lasts, firebomb.Bait.meal }) },
+        .smokebomb => &.{ print("Hides you for {d} s", .{ailments.GasCloud.smoke_seconds}), print("Smoke radius {d}", .{ailments.GasCloud.smoke_radius}) },
+        .glowcap_morsel => &.{print("+{d} light radius for {d} s", .{ consumables.glowcap_light, Buff.glowcap.seconds() })},
+        .firefly_wax => &.{ print("+{d} lightning to melee for {d} s", .{ consumables.wax_damage, Buff.wax.seconds() }), "A roll through water washes it off" },
+        .duskroot => &.{ print("+{d}% stamina recovery for {d} s", .{ consumables.duskroot_gain_percent, consumables.duskroot_seconds }), print("Then -{d}% for {d} s", .{ consumables.duskroot_cost_percent, consumables.duskroot_slump_seconds }) },
+        .crystal_echo => &.{ print("Return to your last crystal in {d} s", .{consumables.echo_seconds}), "Any hit shatters it" },
+        .brineberry => &.{print("+{d} life over {d} s", .{ consumables.brineberry_life, consumables.brineberry_seconds })},
         .arrows => &.{"Ammunition for the bow"},
         .empty_flask => &.{ "Flask capacity +1", "Fills at a crystal" },
         else => switch (item.gear().?) {
             .weapon => |weapon| weaponLines(weapon),
-            .armor => |piece| &.{print("{s} slot, {d} armor", .{ piece.slot().name(), piece.rating() })},
+            .armor => |piece| blk: {
+                const rating = print("{s} slot, {d} armor", .{ piece.slot().name(), piece.rating() });
+                break :blk if (piece == .sporetenders_hood) &.{ rating, hood_facts[0], hood_facts[1] } else &.{rating};
+            },
             .ring => |ring| ring.lines(),
             .scroll => |spell| spellLines(spell),
         },
     };
 }
 
+pub const hood_facts: Lines = &.{ "Immune to poison", print("-{d}% chaos damage taken", .{@import("armor.zig").hood_chaos_resist}) };
+
 pub fn utility(weapon: progression.Item) Lines {
     return switch (weapon) {
-        .barbed_hookshot => comptime &.{ buildup("bleed") ++ " on hit", ailment("Bleed", .bleed) },
-        .flame_bow => comptime &.{ print("+{d} fire damage, ", .{hero_action.flame_damage}) ++ buildup("burn"), ailment("Burn", .burning) },
+        .barbed_hookshot, .needlepoint => comptime &.{ buildup("bleed") ++ " on hit", ailment("Bleed", .bleed) },
+        .flame_bow => comptime &.{ print("Lit arrows add {d} fire and ", .{hero_action.flame_damage}) ++ buildup("burn"), ailment("Burn", .burning) },
         .black_widow => comptime &.{ buildup("poison") ++ " on hit", ailment("Poison", .poison) },
         .mirror_shield => &.{"Parry to reflect direct shots"},
         .moth_lantern => comptime &.{print("+{d} lightning to attacks and spells", .{hero_action.moth_damage})},
@@ -100,7 +118,7 @@ test "every item has a fact, and every piece of gear with a stat gives its numbe
     for (std.enums.values(Item)) |item| {
         const facts = lines(item);
         try std.testing.expect(facts.len > 0);
-        if (item == .arrows or item == .buckler or item == .mirror_shield or item == .murkberry) continue;
+        if (item.ammo() != null or item == .buckler or item == .mirror_shield) continue;
         var numbered = false;
         for (facts) |fact| numbered = numbered or std.mem.indexOfAny(u8, fact, "0123456789") != null;
         try std.testing.expect(numbered);

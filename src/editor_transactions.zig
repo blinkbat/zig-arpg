@@ -3,7 +3,6 @@ const area_map = @import("areas.zig");
 const map_placement = @import("placement.zig");
 const scripting = @import("map_script.zig");
 const world = @import("world.zig");
-const jitter = @import("jitter.zig");
 const arena = @import("arena.zig");
 const editor_history = @import("editor_history.zig");
 const wardrobe = @import("wardrobe.zig");

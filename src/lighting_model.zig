@@ -16,7 +16,7 @@ pub const sun_extent = 46.0;
 pub const sun_reach = @sqrt(sun_distance * sun_distance + 0.5 * sun_extent * sun_extent) + sun_snap;
 pub const lamp_near = 0.24;
 const lamp_margin = 0.5;
-pub const lamp_far = lampReach(vision.moth_scale);
+pub const lamp_far = lampReach(vision.brightest_scale);
 
 pub fn lampReach(scale: f32) f32 {
     return fire_range * scale + lamp_margin;
@@ -132,7 +132,7 @@ test "each lantern atlas view maps receiver distance to the depth used for compa
     for (lighting_shaders.cube_faces) |face| {
         const view = rl.math.matrixLookAt(center, rl.math.vector3Add(center, face.direction), face.up);
         const vp = rl.math.matrixMultiply(view, projection);
-        for ([_]f32{ 0.26, 1.0, fire_range, fire_range * vision.moth_scale }) |distance| {
+        for ([_]f32{ 0.26, 1.0, fire_range, fire_range * vision.brightest_scale }) |distance| {
             const p = paper.along(center, face.direction, distance);
             const clip = rl.math.quaternionTransform(.{ .x = p.x, .y = p.y, .z = p.z, .w = 1.0 }, vp);
             try std.testing.expectApproxEqAbs(@as(f32, 0), clip.x / clip.w, 0.00001);

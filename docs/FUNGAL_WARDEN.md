@@ -13,7 +13,7 @@ A towering mushroom on three long legs. Place him from **Units** or load [the pr
 - A raised foot commits to its landing point when it lifts, so stepping aside is enough. The stomp instead follows the hero until it starts down.
 - Nothing sprouts under the hero. A touched shroom takes long enough to go off that they can roll away.
 - Brawlers never climb out past a wall or fog door, and can't be hit until mostly out of the ground.
-- He backs away slower than the hero walks. In pursuit he gains on a walk but not on a sprint.
+- At his default scale he backs away slower than the hero walks. His longer, quicker hunting strides gain on a walking hero. A sprint still outruns him.
 - Killing brawlers pays a token amount of Fragments, so farming them is no use.
 - Mesh, trail and contact follow the same curve. Keep arms anchored at the shoulders and clear of the rising knees.
 
@@ -60,7 +60,7 @@ Cap, bumps, gills, flesh, fringe, crystal, eyes and spores have separate Looks. 
 | Slap combo | He creeps after the hero. Each slap hits once and can be guarded. The slam always follows and breaks a guard. Slaps pass over anyone at his feet, the slam does not. Backing out early avoids all of it. He slumps after, a good opening. |
 | Shrooms | He squats, plants his arms and his crystal throbs. A bigger shroom bursts wider and each burst casts light and shadows. They wilt harmlessly when he dies. With brawlers out they come up anywhere within his leash of home, as thick on the ground as his other phase two crops, and each crop is gone before the next. |
 | Spore balls | One rock back, then a nod for each of three balls. The first flies at the hero, the others to either side. The gas builds [confusion](SYSTEMS.md#ailments). |
-| Brawlers | Called the moment he falls to half health, one quick and one slow, on the hero's side. While either stands he keeps back, slants along walls and stays near home, raising shrooms whenever he can and spitting balls in between. Footfalls still hurt. When the last falls he rears up and stamps, and the long wait for the next pair starts. They wither when he dies or goes home. |
+| Brawlers | Half health unlocks the call. It takes priority at the next attack choice with the hero in front, in range, on the same level and clear of cover. One quick brawler and one slow one rise on the hero's side. While either stands he keeps back, slants along walls and stays near home, raising shrooms whenever he can and spitting balls in between. Footfalls still hurt. When the last falls he rears up and stamps, and the long wait for the next pair starts. They wither when he dies or goes home. |
 
 - **Tiring.** Each chained attack takes slightly longer to recover from. After enough attacks or time he folds over and heaves for breath, the longest opening of the fight. A stun or a trip home also rests him. [`Chain`](../src/fungal_warden.zig) holds both limits.
 - **Choosing.** He leans toward the attack in reach that he has gone longest without. Past a set wait the most neglected goes next, and he strides back to make room for it. If the hero stays out of reach he holds his ranged attacks for a while and hunts with longer, quicker strides.

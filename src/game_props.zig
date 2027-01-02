@@ -51,6 +51,20 @@ const Impact = union(enum) {
         }
     }
 
+    fn breakChains(hit: Impact, effects: *fx.Effects, area: *arena.Arena) void {
+        var spans = hit.candidates(&area.loaded_layout.bridge_cells, area.bridges().len);
+        while (spans.next()) |i| for (0..arena.bridge.Hoist.sides.len) |side| {
+            const span = area.bridges()[i];
+            if (!span.chained(side)) continue;
+            const caught = Target{ .id = span.id, .kind = .drawbridge, .box = span.ringBox(side), .solid = false };
+            const direction = hit.contact(&caught, area) orelse continue;
+            if (!area.breakChain(i, side)) continue;
+            @import("sound_bank.zig").emitAt(.break_chain, span.ring(side));
+            effects.burstAt(.spark, span.ring(side), direction.scale(0.4), 16, 1.4);
+            effects.burstAt(.hoop, span.ring(side), direction.scale(0.5), 2, 0.8);
+        };
+    }
+
     fn apply(hit: Impact, effects: *fx.Effects, area: *arena.Arena) void {
         var changed = false;
         const layout = area.loaded_layout;
@@ -75,6 +89,7 @@ const Impact = union(enum) {
                 effects.burstAt(.spore, plant.center(), direction, 5, 0.38);
             }
         }
+        if (hit != .path or !hit.path.body) hit.breakChains(effects, area);
         if (changed) area.updateBreakableCollision();
     }
 };
@@ -113,11 +128,11 @@ fn scatter(effects: *fx.Effects, prop: *const Target, direction: V) void {
     const at = prop.center();
     const out = direction.scale(0.6);
     const debris = breakables.Breakage.of(prop.kind).?;
-    @import("sound_bank.zig").emit(switch (debris) {
+    @import("sound_bank.zig").emitAt(switch (debris) {
         .bones => .break_bones,
         .goods_table, .sack => .break_goods,
         .crate, .plank, .barrel, .weapon_rack => .break_wood,
-    });
+    }, at);
     switch (debris) {
         .bones => {
             effects.burstAt(.bone, at, out, 10, 0.94);

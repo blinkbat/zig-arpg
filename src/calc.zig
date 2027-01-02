@@ -78,7 +78,6 @@ pub fn goldenTurn(phase: f32, i: usize) f32 {
     return phase + @as(f32, @floatFromInt(i)) * golden_angle;
 }
 
-// A stable pseudo-random fraction in [0, 1) for an index.
 pub fn scatter(i: usize) f32 {
     const x = @sin(@as(f32, @floatFromInt(i)) * 12.9898 + 4.1) * 437.5453;
     return x - @floor(x);
@@ -155,7 +154,6 @@ pub fn offsetXZ(p: V, dir: V, distance: f32) V {
     return v(p.x + dir.x * distance, p.y, p.z + dir.z * distance);
 }
 
-// A quarter turn of `d` to its left on the ground, opposite `frame().right`.
 pub fn leftXZ(d: V) V {
     return v(-d.z, 0, d.x);
 }

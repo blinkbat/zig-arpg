@@ -92,7 +92,8 @@ test "imp breath scorches a foe standing in it, spares the imp and stops at cove
         const lost = g.foes[1].max_hp - g.foes[1].hp;
         if (covered) try expectEqual(0, lost) else {
             try expect(lost > 0 and @as(f32, @floatFromInt(lost)) <= total);
-            try expect(g.foes[1].indicators.active());
+            try expect(!g.foes[1].weapon_ailments.burning.active());
+            try expect(!g.foes[1].indicators.active());
         }
         try expectEqual(g.foes[2].max_hp, g.foes[2].hp);
         try expectEqual(source.max_hp, source.hp);

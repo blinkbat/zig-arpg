@@ -24,7 +24,7 @@ fn lost() noreturn {
     @panic("Out of memory for terrain edits");
 }
 
-fn tileOf(i: usize, j: usize) usize {
+pub fn tileOf(i: usize, j: usize) usize {
     return j / tile_cells * across + i / tile_cells;
 }
 
@@ -185,10 +185,16 @@ pub const Tiles = struct {
     extent: Extent = .{},
     items: []Tile = &.{},
     shaped: std.ArrayListUnmanaged(Shaped) = .{},
+    next_shapes: std.ArrayListUnmanaged(Shaped) = .{},
+    old_ladders: std.ArrayListUnmanaged(Ladder) = .{},
+    junctions: Dirty = .{},
 
     pub fn deinit(t: *Tiles) void {
         gpa.free(t.items);
         t.shaped.deinit(gpa);
+        t.next_shapes.deinit(gpa);
+        t.old_ladders.deinit(gpa);
+        t.junctions.deinit();
         t.* = .{};
     }
 
@@ -344,7 +350,7 @@ fn measure(g: *Ground, w: *const world.World, n: usize) void {
     t.items[n] = tile;
 }
 
-fn includeRamp(g: *Ground, s: Shaped, only: ?*const std.DynamicBitSetUnmanaged) void {
+fn includeRamp(g: *Ground, s: Shaped, only: ?*const TileSet) void {
     const window = s.rampWindow() orelse return;
     var it = g.tiles.covering(window);
     while (it.next()) |n| {
@@ -365,23 +371,21 @@ fn authoredPond(w: *const world.World, c: usize) ?i8 {
     };
 }
 
-// Brings the ground up to date with edited cells and moved landforms, exactly as a full build would.
-// Returns false when only a full build will do.
+// Matches a full build exactly. Returns false when only a full build will do.
 pub fn refresh(g: *Ground, w: *const world.World, listed: ?[]const u32, changed: *Dirty) bool {
     const t = &g.tiles;
     if (t.lineage == 0 or g.hx != w.halfX() or g.hz != w.halfZ()) return false;
     const landforms = Landforms{ .placements = w.placements.items, .listed = listed };
     if (!std.meta.eql(terrain.extentOf(w, landforms), g.extent())) return false;
     const stored = g.extent().window();
-    var junctions = Dirty{};
-    defer junctions.deinit();
-    reshape(g, w, landforms, changed, &junctions);
+    const junctions = &t.junctions;
+    junctions.clear();
+    reshape(g, w, landforms, changed, junctions);
     author(g, w, changed);
     if (!pondsHold(g, w, changed)) resettle(g, w, changed);
     t.tick();
 
-    var remeasured = std.DynamicBitSetUnmanaged.initEmpty(gpa, t.items.len) catch lost();
-    defer remeasured.deinit(gpa);
+    var remeasured = TileSet.initEmpty();
     var edited = changed.iterator();
     while (edited.next()) |window| {
         var near = t.covering(window.grow(1));
@@ -396,11 +400,11 @@ pub fn refresh(g: *Ground, w: *const world.World, listed: ?[]const u32, changed:
     for (t.shaped.items) |s| includeRamp(g, s, &remeasured);
     fold(g);
 
-    const old_ladders = gpa.dupe(Ladder, g.ladders.constSlice()) catch lost();
-    defer gpa.free(old_ladders);
-    siteLadders(g, landforms, old_ladders, &junctions);
-    bendCorners(g, &junctions);
-    settleLadders(g, old_ladders, &junctions);
+    t.old_ladders.clearRetainingCapacity();
+    t.old_ladders.appendSlice(gpa, g.ladders.constSlice()) catch lost();
+    siteLadders(g, landforms, t.old_ladders.items, junctions);
+    bendCorners(g, junctions);
+    settleLadders(g, t.old_ladders.items, junctions);
 
     edited = changed.iterator();
     while (edited.next()) |window| relief.refresh(&g.relief_heights, &w.terrain.relief, g.floor(), g.water_window, window.clip(stored), @as(*const Ground, g), Ground.wetCell);
@@ -412,7 +416,8 @@ pub fn refresh(g: *Ground, w: *const world.World, listed: ?[]const u32, changed:
 // Landforms are compared rather than reported, so an edit cannot forget where one used to stand.
 fn reshape(g: *Ground, w: *const world.World, landforms: Landforms, changed: *Dirty, junctions: *Dirty) void {
     const t = &g.tiles;
-    var now = std.ArrayListUnmanaged(Shaped){};
+    const now = &t.next_shapes;
+    now.clearRetainingCapacity();
     var it = landforms;
     while (it.next()) |p| if (shapedBy(w, p)) |s| now.append(gpa, s) catch lost();
     const stored = g.extent().window();
@@ -436,8 +441,7 @@ fn reshape(g: *Ground, w: *const world.World, landforms: Landforms, changed: *Di
         mark(s, stored, changed, junctions);
     }
     for (old[before..]) |s| mark(s, stored, changed, junctions);
-    t.shaped.deinit(gpa);
-    t.shaped = now;
+    std.mem.swap(std.ArrayListUnmanaged(Shaped), &t.shaped, now);
 }
 
 fn author(g: *Ground, w: *const world.World, changed: *const Dirty) void {
@@ -624,7 +628,6 @@ fn settleLadders(g: *Ground, old: []const Ladder, junctions: *const Dirty) void 
 
 const landing_reach = 2 + @as(usize, @intFromFloat(@ceil(terrain.actor_radius / grid_data.cell)));
 
-// Copies the tiles edited since the last copy. Both grounds must descend from the same full build.
 pub fn copyChanged(g: *Ground, source: *const Ground) bool {
     if (!sameLineage(g, source)) return false;
     var changed = source.tiles.changedSince(g.tiles.copied);

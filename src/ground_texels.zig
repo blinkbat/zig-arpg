@@ -16,6 +16,7 @@ pub const node_spare = step / relief.cells_per_node;
 const node_middle = terrain.side / 2 / relief.cells_per_node;
 
 comptime {
+    std.debug.assert(std.math.isPowerOfTwo(default_side));
     std.debug.assert(step % tile_side == 0 and step % relief.cells_per_node == 0);
 }
 

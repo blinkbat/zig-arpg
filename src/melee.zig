@@ -174,6 +174,7 @@ pub fn bladeAt(grip: V, axis: V, reach: f32, fraction: f32) V {
 
 pub fn swipeReach(item: Item, sword_reach: f32) f32 {
     return switch (item) {
+        .needlepoint => 0.53,
         .mace => mace_head_end - blade_base_offset,
         .poleaxe => poleaxe_head_end - blade_base_offset,
         .spear => spear_tip - blade_base_offset,
@@ -483,7 +484,7 @@ pub fn casting(ready: Stroke, staff: bool, t: f32) Stroke {
 }
 
 pub fn followThrough(weapon: Item, ready: Stroke, cut: Cut, link: f32) Stroke {
-    if (weapon == .sword) return swordRest(ready, cut, link);
+    if (weapon.isBlade()) return swordRest(ready, cut, link);
     const finish = attackStroke(weapon, guard_time, false, cut);
     var stance = joinCuts(ready, finish, link);
     stance.shaft = finish.shaft;
@@ -495,7 +496,7 @@ pub fn followThrough(weapon: Item, ready: Stroke, cut: Cut, link: f32) Stroke {
 const guard_time = 0.79;
 
 pub fn linkedStroke(weapon: Item, ready: Stroke, t: f32, strong: bool, cut: Cut, link: f32) ?Stroke {
-    if (!strong and weapon == .sword and (t > light_recover or link > 0)) return swordSwing(t, cut, link);
+    if (!strong and weapon.isBlade() and (t > light_recover or link > 0)) return swordSwing(t, cut, link);
     if (!strong and t > 0.66) {
         const u = calc.ramp(t, 0.66, 1);
         return attackStroke(weapon, 0.66 + (guard_time - 0.66) * (1 - std.math.pow(f32, 1 - u, 2.6)), false, cut);
@@ -539,10 +540,7 @@ pub const CuttingEdge = struct {
     inset: f32 = 0,
 
     pub fn forAttack(pos: V, facing: V, weapon: Item, t: f32, blow: struct { strong: bool, left: bool, cut: Cut = .fore }, breath: f32) ?CuttingEdge {
-        switch (weapon) {
-            .spear, .poleaxe, .mace, .sword => {},
-            else => return null,
-        }
+        if (!weapon.isMelee()) return null;
         var s = attackStroke(weapon, t, blow.strong, blow.cut);
         s.reach = swipeReach(weapon, s.reach);
         const frame = bodyFrame(pos, facing, s.tilt, -s.dip);
@@ -552,7 +550,7 @@ pub const CuttingEdge = struct {
             .to = frame.point(blade.point(1)),
             .hand = frame.point(blade.grip),
             .shoulder = v(pos.x, pos.y + strike_shoulder_y, pos.z),
-            .margin = if (weapon == .sword and !blow.strong) 0.045 else edge_slop,
+            .margin = if (weapon.isBlade() and !blow.strong) 0.045 else edge_slop,
             .inset = if (weapon == .spear) 0.46 else 0,
         };
     }

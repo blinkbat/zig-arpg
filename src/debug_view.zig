@@ -52,7 +52,7 @@ const Scene = struct {
         const ground = geometry.ground;
         const viewport = if (mode == .editor) editor_ui.viewport(view, editor_ui.zoom) else rl.Rectangle.init(0, 0, view.w, view.h);
         var scene = Scene{ .camera = camera, .projector = retro.Projector.init(camera, size, settings), .geometry = geometry, .view = view, .viewport = viewport, .xmin = ground.hx, .xmax = -ground.hx, .zmin = ground.hz, .zmax = -ground.hz };
-        for ([_]f32{ viewport.x, viewport.x + viewport.width }) |x| for ([_]f32{ 0, view.h }) |y| {
+        for ([_]f32{ viewport.x, viewport.x + viewport.width }) |x| for ([_]f32{ viewport.y, view.h }) |y| {
             const ray = settings.rayAt(camera, v2(x * view.scale, y * view.scale), size);
             for ([_]i8{ terrain.min_level, terrain.max_level }) |level| {
                 const h = @import("arena.zig").floor_y + terrain.levelRise(level);
@@ -181,7 +181,8 @@ fn drawCoordinates(font: rl.Font, mode: Mode, map: []const u8, placements: []con
     const scene = Scene.init(camera, settings, geometry, view, size, mode);
     const selected = if (ray) |r| scene.hovered(placements, r) else null;
     {
-        rl.beginScissorMode(@intFromFloat(scene.viewport.x * view.scale), 0, @intFromFloat(scene.viewport.width * view.scale), @intFromFloat(size.y));
+        const clip = scene.viewport;
+        rl.beginScissorMode(@intFromFloat(clip.x * view.scale), @intFromFloat(clip.y * view.scale), @intFromFloat(clip.width * view.scale), @intFromFloat(clip.height * view.scale));
         defer rl.endScissorMode();
         scene.grid(font, alpha);
         var occupied: Occupied = .{};

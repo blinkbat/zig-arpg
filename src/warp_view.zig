@@ -225,6 +225,7 @@ pub const Warp = struct {
         const mouse = view.toView(frame.pointer);
         if (input.next_map and w.maps.items.len > 1) {
             w.shown = calc.wrapStep(w.shown, w.maps.items.len, true);
+            @import("sound_bank.zig").emit(.menu_tab);
             w.center = if (w.shown == 0) w.hero else .{ 0, 0 };
             w.zoom = 1;
             w.cancelInteraction();

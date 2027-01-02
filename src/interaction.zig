@@ -20,7 +20,7 @@ const clearTorso = combat.clearTorso;
 
 const touch_reach: f32 = arena.actor_radius + 0.65;
 
-pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, mimic: usize, crystal: usize, crystalline_bud, cave: usize, inspect_vines, bridge: usize, hook_pole: usize, inspect_hook_pole, unlit_hook_pole, gate: usize, fog_door: struct { gate: usize, to: V }, inspect_gate, inspect_ricochet_stone, inspect_brazier, inspect_torch, ladder: arena.Climb, drop_ladder: usize };
+pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, mimic: usize, crystal: usize, crystalline_bud, cave: usize, inspect_vines, bridge: usize, hook_pole: usize, inspect_hook_pole, unlit_hook_pole, gate: usize, fog_door: struct { gate: usize, to: V }, inspect_gate, inspect_ricochet_stone, inspect_chain, inspect_brazier, inspect_torch, ladder: arena.Climb, drop_ladder: usize };
 
 pub const View = struct {
     pos: V,
@@ -127,7 +127,7 @@ pub fn nearbyBridge(pos: V, face: V, area: *arena.Arena, strike_arc: ?f32) ?usiz
     var nearest: ?usize = null;
     var best: f32 = 1.4;
     for (area.bridges(), 0..) |span, i| {
-        if (!span.usable or span.planks != null or span.fall != null or !levelWith(pos, span.root.y)) continue;
+        if (!span.usable or !span.rooted() or span.fall != null or !levelWith(pos, span.root.y)) continue;
         const local = span.local(pos.x, pos.z);
         const distance = distXZ(pos, span.root);
         if (local.y > 0 or distance > best) continue;
@@ -230,6 +230,17 @@ fn nearbyPuzzle(pos: V, area: *arena.Arena) ?Reach {
         nearest = .inspect_ricochet_stone;
         best = gap;
     }
+    var spans = area.loaded_layout.bridgesNear(pos, pos, touch_reach);
+    while (spans.next()) |i| for (0..arena.bridge.Hoist.sides.len) |side| {
+        const span = &area.bridges()[i];
+        if (!span.chained(side) or !levelWith(pos, span.root.y)) continue;
+        const edge = span.ringBox(side).closestXZ(pos.x, pos.z);
+        const at = v(edge.x, span.ring(side).y, edge.y);
+        const gap = distXZ(pos, at);
+        if (gap > best or !area.clearStrike(v(pos.x, at.y, pos.z), at)) continue;
+        nearest = .inspect_chain;
+        best = gap;
+    };
     var nearby = area.loaded_layout.braziersNear(pos, touch_reach);
     while (nearby.next()) |i| {
         const fire = &area.braziers()[i];

@@ -290,6 +290,24 @@ test "foe effects retain partially visible slots in draw order and clear them ne
     try std.testing.expectEqualSlices(usize, &.{ 2, foe_kind.slots - 1 }, effects.visible_foes.constSlice());
     effects.prepare(&g, camera, &.{}, &@as([foe_kind.slots]f32, @splat(0)), area, null, null, .{}, &.{});
     try std.testing.expectEqual(0, effects.visible_foes.len);
+    try std.testing.expect(effects.layers.capacity < game.gas_slots * EffectLayers.wisps);
+}
+
+test "gas layers grow past the empty scene budget for visible clouds" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game{};
+    defer g.deinit();
+    g.vision.revealAll();
+    const camera = play_camera.at(g.pos, 10);
+    var effects = EffectLayers{};
+    defer effects.deinit();
+    effects.prepare(&g, camera, &.{}, &.{}, area, null, null, .{}, &.{});
+    const count = effects.layers.capacity / EffectLayers.wisps + 1;
+    try std.testing.expect(count <= g.gas.len);
+    @memset(g.gas[0..count], .{ .remaining = ailment_model.GasCloud.lifetime });
+    effects.prepare(&g, camera, &.{}, &.{}, area, null, null, .{}, &.{});
+    try std.testing.expectEqual(count * EffectLayers.wisps, effects.layers.items.len);
 }
 
 test "fading gas submits only wisps with visible opacity" {
@@ -363,8 +381,8 @@ test "offscreen gas skips preparation and the cull bounds contain every wisp" {
         const ticks = kind.duration();
         for ([_]u16{ ticks, ticks * 7 / 8, ticks / 2, ticks / 4 }, 0..) |remaining, seed| {
             g.gas[0] = .{ .kind = kind, .remaining = remaining, .seed = @intCast(seed), .pos = v(20, 0, 0) };
-            const bounds = EffectLayers.gasBounds(g.gas[0].pos, g.gas[0].radius(), EffectLayers.gasHeight(kind));
-            if (kind == .spores and remaining == ticks) {
+            const bounds = EffectLayers.gasBounds(g.gas[0].pos, g.gas[0].radius(), kind);
+            if (kind != .poison and remaining == ticks) {
                 effects.prepare(&g, camera, &.{}, &@as([foe_kind.slots]f32, @splat(1)), area, null, null, .{}, &.{});
                 try std.testing.expectEqual(@as(usize, 0), effects.layers.items.len);
                 continue;
@@ -379,6 +397,32 @@ test "offscreen gas skips preparation and the cull bounds contain every wisp" {
             try std.testing.expectEqual(@as(usize, 0), effects.layers.items.len);
         }
     }
+}
+
+test "poison vial gas blooms green and dissipates" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game{};
+    defer g.deinit();
+    g.holdFoes(0);
+    g.vision.revealAll();
+    var effects = EffectLayers{};
+    defer effects.deinit();
+    const camera = play_camera.at(g.pos, 10);
+    const cloud = &g.gas[0];
+    const lifetime = ailment_model.GasCloud.Kind.vial.duration();
+    var opacity: [5]usize = @splat(0);
+    for ([_]u16{ lifetime, lifetime - 8, lifetime / 2, 60, 0 }, &opacity) |remaining, *total| {
+        cloud.* = .{ .kind = .vial, .remaining = remaining };
+        effects.prepare(&g, camera, &.{}, &@as([foe_kind.slots]f32, @splat(1)), area, null, null, .{}, &.{});
+        for (effects.layers.items) |layer| {
+            try std.testing.expect(layer.color.g > layer.color.r and layer.color.g > layer.color.b);
+            total.* += layer.color.a;
+        }
+    }
+    try std.testing.expect(opacity[0] == 0 and opacity[4] == 0);
+    try std.testing.expect(opacity[1] > 0 and opacity[1] < opacity[2]);
+    try std.testing.expect(opacity[3] > 0 and opacity[3] < opacity[2]);
 }
 
 test "gas wisps track intermediate sight opacity in both directions" {

@@ -159,8 +159,8 @@ test "Interact fells a bridge with whichever melee weapon is held" {
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
     for (std.enums.values(Weapon)) |item| {
-        if ((item.attack() orelse continue).kind != .melee) continue;
-        area.restoreBridgeFalls(&.{});
+        if (!item.isMelee()) continue;
+        area.restoreBridges(&.{});
         var g = Game.fresh(area);
         defer g.deinit();
         g.clearFoes();
@@ -258,10 +258,10 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     for (0..ticksOf(2)) |_| g.update(.{ .move = v(-1, 0, 0) }, area);
     try std.testing.expect(g.pos.x < trench.tip.x and g.fall == 0);
 
-    const saved = area.bridgeFalls();
+    const saved = area.bridgeStates();
     try area.loadPlayable(&map, null);
     try std.testing.expect(!area.bridges()[0].landed());
-    area.restoreBridgeFalls(saved.constSlice());
+    area.restoreBridges(saved.constSlice());
     try std.testing.expect(area.bridges()[0].landed() and area.bridges()[1].landed());
 }
 
@@ -274,7 +274,7 @@ test "horizontal and diagonal steps cross the coast snag without snapping to sho
     defer g.deinit();
     g.clearFoes();
     const snag = for (area.bridges(), 0..) |span, i| {
-        if (span.snag and span.usable) break i;
+        if (span.form == .snag and span.usable) break i;
     } else return error.MissingCoastBridge;
     area.fellBridge(snag);
     _ = area.advanceBridges(arena.bridge.fall_time);
@@ -319,7 +319,7 @@ test "plank bridges carry footsteps between banks and leave the lower path open"
             for (0..ticksOf(6)) |_| {
                 g.update(.{ .move = v(dir, 0, 0) }, area);
                 const current = area.bridges()[i];
-                sway = @max(sway, @abs(current.planks.?.flex));
+                sway = @max(sway, @abs(current.form.planks.flex));
                 try std.testing.expect(g.fall == 0 and area.fitsAt(g.pos, g.bodyRadius()));
                 if ((g.pos.x - end.x) * dir > 0.25) break;
             } else return error.BridgeCrossingBlocked;
@@ -327,12 +327,12 @@ test "plank bridges carry footsteps between banks and leave the lower path open"
             try std.testing.expectEqual(area.rise(end.x, end.z), g.pos.y);
         }
     }
-    area.restoreBridgeFalls(&.{});
+    area.restoreBridges(&.{});
     g.pos = area.grounded(v(0, 0, -5));
     for (0..ticksOf(6)) |_| {
         g.update(.{ .move = v(0, 0, 1) }, area);
         try std.testing.expectEqual(-arena.terrain.step, g.pos.y);
-        for (area.bridges()) |span| try std.testing.expect(span.landed() and span.planks.?.flex == 0);
+        for (area.bridges()) |span| try std.testing.expect(span.landed() and span.form.planks.flex == 0);
         if (g.pos.z > 5) break;
     } else return error.UnderpassBlocked;
 }
@@ -2876,7 +2876,8 @@ test "each light strike flows into either follow-up without resetting the weapon
     const area = try loadedArena(&map);
     defer area.destroy();
     const figure = @import("figure_pose.zig");
-    for ([_]Weapon{ .sword, .mace, .poleaxe, .spear }) |weapon| {
+    for (std.enums.values(Weapon)) |weapon| {
+        if (!weapon.isMelee()) continue;
         for ([_]Action{ .swing, .heavy }) |follow| {
             var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right = .{ weapon, .empty }, .left = @splat(.empty) } }, area);
             defer g.deinit();

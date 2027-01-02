@@ -1,4 +1,4 @@
-# AGENTS.md — Wanderer
+# AGENTS.md — Reverie
 
 Read [Feeling and discovery](docs/DISCOVERY.md) before changing player-facing design, encounters, exploration or UI. Trust the player to discover tactics through the world and the consequences of their choices. Keep boss bars free of hints and preserve the player's target.
 
@@ -30,7 +30,7 @@ Reuse existing helpers and prefer code without comments. Ask before making produ
 
 ## Rendering
 
-- Use Wanderer’s existing HUD borders for decorative frames. Call `hud.borderedPanel`, `hud.panelBorder` or `hud.smallBorder`. Keep the skill tree’s own border. [HUD frames](docs/UI_COPY.md#hud-frames)
+- Use Reverie’s existing HUD borders for decorative frames. Call `hud.borderedPanel`, `hud.panelBorder` or `hud.smallBorder`. Keep the skill tree’s own border. [HUD frames](docs/UI_COPY.md#hud-frames)
 - Never use black in the artwork. Choose a deep hue for the darkest details, including pupils, mouths and folds. Let light and view direction produce shine. Never paint highlights or stick bright geometry on a model to imitate reflections.
 - Build every model for the in-game view. Judge silhouette, parts and colors in a play-camera capture at play zoom before close-ups. Match [Amphis](docs/CREATURES.md#toad-studies) for character and weight, [Neruj](docs/CREATURES.md#neruj-in-stride) for balance and overlapping motion, and the [Twinned Centipede](docs/CREATURES.md#bite-or-charge) for distinct tells on a small body. Keep the [Toad benchmark for boss fights](docs/BOSSES.md#what-the-toad-teaches).
 - For every foe, check [animation coverage](docs/CREATURES.md#animation-coverage) from rest through death, including turns, misses, interruptions and recovery. [Review changed moves and transitions](docs/CREATURES.md#review-a-change) at game speed and frame by frame. Report the [shots](docs/VERIFY.md#creature-shots), tests and any unchecked views.

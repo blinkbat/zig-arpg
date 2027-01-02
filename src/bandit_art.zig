@@ -144,7 +144,6 @@ fn arms(fig: Figure, p: Pose, b: *const Body) void {
     }
 }
 
-// A diamond section, sharp along y, that narrows into the point.
 fn blade(steel: Look, frame: Frame, from: f32, length: f32, wide: f32, thick: f32, comptime rows: usize) void {
     var below: [4]V = undefined;
     for (0..rows) |j| {
@@ -170,7 +169,7 @@ fn greatsword(fig: Figure, p: Pose, tool: Frame) void {
     const steel = Look.of(fig, p, .steel);
     const leather = Look.of(fig, p, .leather);
     leather.fig.rod(tool.point(v(0, 0, -0.20)), tool.point(v(0, 0, 0.13)), 0.024, 0.027, leather.color);
-    block(steel.fig, tool, v(0, 0, -0.225), v(0.034, 0.034, 0.032), tone(steel.color, 0.80));
+    block(steel.fig, tool, v(0, 0, bandit.pommel), v(0.034, 0.034, 0.032), tone(steel.color, 0.80));
     const guard = model.framed(steel.fig, tool);
     for (sides) |s| {
         const root = [4]V{ v(0.024, 0, 0.125), v(0.024, 0, 0.175), v(-0.024, 0, 0.175), v(-0.024, 0, 0.125) };
@@ -179,7 +178,6 @@ fn greatsword(fig: Figure, p: Pose, tool: Frame) void {
         guard.quad(tip[0], tip[1], tip[2], tip[3], tone(steel.color, 1.0));
     }
     blade(steel, tool, 0.165, bandit.greatsword_length, 0.064, 0.025, 4);
-    // Two lugs above the grip leave a second guard on the flat of the blade.
     for (sides) |s| guard.tri(v(0, 0.055 * s, 0.27), v(0, 0.125 * s, 0.335), v(0, 0.052 * s, 0.37), tone(steel.color, 0.92));
 }
 
@@ -281,7 +279,6 @@ const Hood = struct {
         };
     }
 
-    // Column 0 and the last one border the opening, on either side of the face.
     fn at(row: Row, i: usize) V {
         const a = lerp(gap, tau - gap, number(i) / (columns - 1));
         return v(row.rx * @sin(a), row.y, row.z + row.rz * @cos(a));
@@ -309,7 +306,6 @@ fn head(fig: Figure, p: Pose, b: *const Body) void {
     const brow = v(0, rows[3].y + 0.004, rows[3].z + rows[3].rz + 0.030);
     hood.tri(top[0], brow, peak, tone(cloak.color, 1.20));
     hood.tri(peak, brow, top[Hood.columns - 1], tone(cloak.color, 1.12));
-    // The deep hue of the cloth itself fills the hollow behind the face.
     const hollow = wardrobe.blendHex(tone(cloak.color, 0.30), 0x2a1838, 0.45);
     const back = v(0, 0.15, 0.03);
     const last = Hood.columns - 1;
@@ -462,7 +458,6 @@ const Cloak = struct {
         return c.landed(at, out, i);
     }
 
-    // Cloth rides outside the hips and thighs it falls over.
     fn clear(c: Cloak, at: V, gap: f32) V {
         const pelvis = &c.body.pelvis;
         const away = at.subtract(pelvis.origin);
@@ -516,7 +511,6 @@ fn drape(fig: Figure, p: Pose, b: *const Body) void {
     for (0..last) |i| {
         const pleat: f32 = if (i % 2 == 0) 1.02 else 0.80;
         const color = tone(look.color, pleat * look.fig.map.worn(1260 + i, 0.24));
-        // Each strip narrows on its own, so rips open between them toward the hem.
         const rip = 0.10 + 0.34 * c.noise(20 + i);
         const left = hem[i].lerp(hem[i + 1], 0.5 * rip);
         const right = hem[i + 1].lerp(hem[i], 0.5 * rip);
@@ -539,7 +533,6 @@ fn drape(fig: Figure, p: Pose, b: *const Body) void {
     clasp(fig, p, b);
 }
 
-// A worn-through patch leaves a hole and keeps its four corners.
 fn patch(fig: Figure, a: V, b: V, c: V, d: V, color: u24, holed: bool) void {
     if (!holed) return fig.quad(a, b, c, d, color);
     const mid = a.lerp(c, 0.5).lerp(b.lerp(d, 0.5), 0.5);

@@ -109,10 +109,13 @@ pub const Blast = struct {
     yield: Yield = powder,
 
     pub const Yield = struct {
+        thrown_by_hero: bool = false,
         reach: f32,
         hero_damage: u16,
         chaos_percent: u8 = 0,
         foe_damage: u16,
+        foe_element: ?arena_props.Element = null,
+        chain_reach: f32 = Blast.chain_reach,
         shove: f32,
         burning: bool,
 

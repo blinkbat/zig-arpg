@@ -213,7 +213,7 @@ pub const Driver = struct {
             }
             d.pending = held;
             d.lag -= sim_time.tick;
-            if (g.cave_request != null or g.script.engaged() or g.tutorialPauses()) {
+            if (g.cave_request != null or g.echoing or g.script.engaged() or g.tutorialPauses()) {
                 ticks += 1;
                 d.* = .{};
                 break;
@@ -470,7 +470,7 @@ fn syncPhase(g: *sim.Game, shared: f32, elapsed: ?f32, area: *arena.Arena) void 
     const phase = mapPhase(shared, area);
     g.vision.blindness = g.traveler.ailments.sightLoss();
     const lamp = if (g.traveler.loadout.wielded(.left) == .moth_lantern) vision.moth_radius else vision.lantern_radius;
-    g.vision.setLampLighting(lightPhase(phase, area), phase, elapsed, lamp);
+    g.vision.setLampLighting(lightPhase(phase, area), phase, elapsed, lamp + g.traveler.buffs.light());
     g.local_weather.night = g.vision.night_weight > 0;
     g.advanceTimedUnits(phase, area);
 }

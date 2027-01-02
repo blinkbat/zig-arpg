@@ -10,6 +10,29 @@ const V = rl.Vector3;
 const v = V.init;
 const sides = [_]f32{ -1, 1 };
 
+pub fn timber(ink: anytype, a: V, end: V, right: V, high: V, size: [3]f32) void {
+    const width, const depth, const length = size;
+    const corners = [_]V{ right.add(high), high.subtract(right), right.add(high).scale(-1), right.subtract(high) };
+    ink.shade(1);
+    for (corners, 0..) |c, i| {
+        const d = corners[(i + 1) % corners.len];
+        const edge = if (i % 2 == 0) width else depth;
+        ink.vertex(a.add(c), 0, 0);
+        ink.vertex(a.add(d), edge, 0);
+        ink.vertex(end.add(c), 0, length);
+        ink.vertex(end.add(c), 0, length);
+        ink.vertex(a.add(d), edge, 0);
+        ink.vertex(end.add(d), edge, length);
+    }
+    ink.shade(0.87);
+    const cap = [_]rl.Vector2{ .init(0, 0), .init(width, 0), .init(width, depth), .init(0, depth) };
+    for ([_]usize{ 0, 2 }) |i| {
+        const opposite = (i + 2) % corners.len;
+        for ([_]usize{ i, opposite, i + 1 }) |j| ink.vertex(a.add(corners[j]), cap[j].x, cap[j].y);
+        for ([_]usize{ i, i + 1, opposite }) |j| ink.vertex(end.add(corners[j]), cap[j].x, cap[j].y);
+    }
+}
+
 const Builder = struct {
     pose: *const bridge.Pose,
     mesh: *paper.Mesh,
@@ -17,7 +40,7 @@ const Builder = struct {
     fn point(b: Builder, x: f32, y: f32, z: f32) V {
         const s = &b.pose.span;
         const t = z / s.run;
-        const motion = s.planks.?.flex * s.planks.?.bow(t);
+        const motion = s.form.planks.flex * s.form.planks.bow(t);
         const sway = motion * (0.75 + y);
         return v(x + sway, s.height(t) + y - motion * 0.26 * x / s.half_width, z);
     }
@@ -46,32 +69,27 @@ const Builder = struct {
         const up = axis.crossProduct(across).normalize();
         const right = up.crossProduct(axis).scale(width * 0.5);
         const high = up.scale(depth * 0.5);
-        const corners = [_]V{ right.add(high), high.subtract(right), right.add(high).scale(-1), right.subtract(high) };
         const s = &b.pose.span;
-        const uv = s.fitting.sampledUV(part, s.sample);
-        b.mesh.pen = paper.tint(part.color(), tone);
-        for (corners, 0..) |c, i| {
-            const d = corners[(i + 1) % corners.len];
-            const edge = if (i % 2 == 0) width else depth;
-            b.vertex(uv, a.add(c), 0, 0);
-            b.vertex(uv, a.add(d), edge, 0);
-            b.vertex(uv, end.add(c), 0, length);
-            b.vertex(uv, end.add(c), 0, length);
-            b.vertex(uv, a.add(d), edge, 0);
-            b.vertex(uv, end.add(d), edge, length);
-        }
-        b.mesh.pen = paper.tint(part.color(), tone * 0.87);
-        const cap = [_]rl.Vector2{ .init(0, 0), .init(width, 0), .init(width, depth), .init(0, depth) };
-        for ([_]usize{ 0, 2 }) |i| {
-            const opposite = (i + 2) % corners.len;
-            for ([_]usize{ i, opposite, i + 1 }) |j| b.vertex(uv, a.add(corners[j]), cap[j].x, cap[j].y);
-            for ([_]usize{ i, i + 1, opposite }) |j| b.vertex(uv, end.add(corners[j]), cap[j].x, cap[j].y);
-        }
+        const Ink = struct {
+            b: Builder,
+            part: Part,
+            uv: rl.Vector2,
+            tone: f32,
+
+            pub fn shade(ink: @This(), factor: f32) void {
+                ink.b.mesh.pen = paper.tint(ink.part.color(), ink.tone * factor);
+            }
+
+            pub fn vertex(ink: @This(), at: V, u: f32, w: f32) void {
+                ink.b.vertex(ink.uv, at, u, w);
+            }
+        };
+        timber(Ink{ .b = b, .part = part, .uv = s.fitting.sampledUV(part, s.sample), .tone = tone }, a, end, right, high, .{ width, depth, length });
     }
 
     fn boards(b: Builder, random: std.Random) void {
         const s = &b.pose.span;
-        const p = s.planks.?;
+        const p = s.form.planks;
         const count = @round(s.run / (if (p.rope) @as(f32, 0.32) else 0.39));
         const pitch = s.run / count;
         const part: Part = if (p.rope) .rope_planks else .wood_planks;
@@ -93,7 +111,7 @@ const Builder = struct {
     fn ropeSide(b: Builder, side: f32) void {
         const s = &b.pose.span;
         const x = side * s.half_width;
-        const wear = s.planks.?.wear;
+        const wear = s.form.planks.wear;
         const inset: f32 = 0.135;
         const count = @max(4, @ceil((s.run - 2 * inset) / 0.49));
         var rail: V = undefined;
@@ -129,7 +147,7 @@ const Builder = struct {
         const s = &b.pose.span;
         const x = side * (s.half_width + 0.03);
         const count = @ceil(s.run / 1.85);
-        const wear = s.planks.?.wear;
+        const wear = s.form.planks.wear;
         var rail: V = undefined;
         for (0..@as(usize, @intFromFloat(count)) + 1) |i| {
             const t = @as(f32, @floatFromInt(i)) / count;
@@ -153,10 +171,9 @@ const Builder = struct {
 
 pub fn append(pose: bridge.Pose, mesh: *paper.Mesh) void {
     const b = Builder{ .pose = &pose, .mesh = mesh };
-    const sample = pose.span.sample;
-    var prng = std.Random.DefaultPrng.init(@as(u64, sample[0]) << 8 | sample[1]);
+    var prng = pose.span.variation();
     b.boards(prng.random());
     for (sides) |side| {
-        if (pose.span.planks.?.rope) b.ropeSide(side) else b.woodSide(side, prng.random());
+        if (pose.span.form.planks.rope) b.ropeSide(side) else b.woodSide(side, prng.random());
     }
 }

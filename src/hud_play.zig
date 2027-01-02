@@ -19,8 +19,8 @@ const hazard_model = @import("lantern_hazards.zig");
 const wardrobe = @import("wardrobe.zig");
 const progression = @import("progression.zig");
 const map_items = @import("map_items.zig");
+const consumables = @import("consumables.zig");
 const interaction = @import("interaction.zig");
-const foe_kind = @import("foe_kind.zig");
 const v = rl.Vector3.init;
 const Settings = retro.Settings;
 const controls = @import("controls.zig");
@@ -113,8 +113,9 @@ const Transitions = struct {
     banner_reveal: hud_meters.Reveal = .{},
     banner_label: hud_status.CombatLabel = .{ .text = "", .color = hud.ivory },
     death_reveal: DeathReveal = .{},
-    belt_reveals: std.EnumArray(@import("consumables.zig").BeltItem, hud_meters.Reveal) = .initFill(.{}),
+    belt_reveals: std.EnumArray(consumables.BeltItem, hud_meters.Reveal) = .initFill(.{}),
     belt_visible: hud_meters.Reveal = .{},
+    ice_ammo: hud_meters.Reveal = .{},
     life_flask_reveal: hud_meters.Reveal = .{},
     mana_flask_reveal: hud_meters.Reveal = .{},
     spell_reveal: hud_meters.Reveal = .{},
@@ -172,6 +173,7 @@ fn reachLabel(reach: std.meta.Tag(interaction.Reach)) []const u8 {
         .cave => "Traverse",
         .inspect_vines => "Inspect vines",
         .inspect_ricochet_stone => "Inspect stone",
+        .inspect_chain => "Inspect chain",
         .inspect_brazier => "Inspect brazier",
         .inspect_torch => "Inspect torch",
         .ladder => "Mount ladder",
@@ -247,7 +249,10 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, display: Display, cam
     inline for (comptime std.enums.values(hud_status.Status)) |status| {
         const look = comptime hud_status.status_looks.get(status);
         const meter_state = transitions.statuses.getPtr(status);
-        const alpha = if (look.ailment) |kind|
+        const protected = if (look.immunity) |immunity| g.traveler.buffs.left(immunity.buff) else 0;
+        const alpha = if (protected > 0)
+            meter_state.follow(g, look.immunity.?.label, calc.number(protected) / calc.number(consumables.Buffs.full(look.immunity.?.buff)))
+        else if (look.ailment) |kind|
             meter_state.update(g, &@field(g.traveler.ailments, @tagName(kind)), look.active, look.buildup)
         else
             meter_state.follow(g, if (g.hazards.rooted()) look.active else null, g.hazards.root / hazard_model.root_time);

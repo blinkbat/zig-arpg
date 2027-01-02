@@ -39,10 +39,14 @@ pub const SightBlocks = struct {
 
     pub fn initEmpty(n: usize) SightBlocks {
         var s: SightBlocks = undefined;
+        s.reset(n);
+        return s;
+    }
+
+    fn reset(s: *SightBlocks, n: usize) void {
         s.first = @intCast(Bits.wordsFor(n));
         s.end = 0;
         @memset(s.masks[0..s.first], 0);
-        return s;
     }
 
     fn include(s: *SightBlocks, word: Word) void {
@@ -72,7 +76,7 @@ pub const SightBlocks = struct {
 
     pub fn copyTo(s: *const SightBlocks, storage: []u64) View {
         const used = storage[0..s.end];
-        @memcpy(used, s.masks[0..s.end]);
+        if (s.first < s.end) @memcpy(used[s.first..], s.masks[s.first..s.end]);
         return .{ .masks = used, .first = s.first };
     }
 };
@@ -324,11 +328,13 @@ pub const EyeSection = struct {
         return if (self.layout) |layout| layout.treesNear(a, b, sight_source_radius) else .{ .all = self.trees.len };
     }
 
-    pub fn revealAxis(self: EyeSection, comptime axis: arena.terrain.Axis, from: f32, to: f32, candidates: *const SightBlocks) SightBlocks {
+    pub fn revealAxis(self: EyeSection, comptime axis: arena.terrain.Axis, from: f32, to: f32, candidates: *const SightBlocks, result: *SightBlocks) void {
         const half = (to - from) * 0.5;
         const midpoint = from + half;
-        var result = SightBlocks.initEmpty(self.blocks.len + self.trees.len);
-        if (candidates.first >= candidates.end) return result;
+        result.first = candidates.end;
+        result.end = 0;
+        if (candidates.first >= candidates.end) return;
+        @memset(result.masks[candidates.first..candidates.end], 0);
         var it = Bits.iterate(candidates.masks[candidates.first..candidates.end]);
         const base = @as(usize, candidates.first) * SightBlocks.word_bits;
         while (it.next()) |bit| {
@@ -339,7 +345,6 @@ pub const EyeSection = struct {
                 treeOnAxis(self.trees[i - self.blocks.len], axis, midpoint, half);
             if (overlaps) result.set(i);
         }
-        return result;
     }
 
     pub fn gridSightCoverage(self: EyeSection, a: V, b: V, columns: SightBlocks.View, rows: SightBlocks.View) Coverage {
@@ -447,16 +452,24 @@ test "narrowed sight masks still index blockers past the first word" {
     const a = v(0, 0, 0);
     const b = v(0, 0, 6);
     const candidates = section.revealCandidates(a, a, b);
-    const columns = section.revealAxis(.x, a.x, b.x, &candidates);
-    const rows = section.revealAxis(.z, a.z, b.z, &candidates);
+    var columns: SightBlocks = undefined;
+    columns.masks[0..3].* = @splat(123);
+    var rows: SightBlocks = undefined;
+    section.revealAxis(.x, a.x, b.x, &candidates, &columns);
+    section.revealAxis(.z, a.z, b.z, &candidates, &rows);
     const overlap = columns.view().overlap(rows.view()).?;
     try std.testing.expectEqual(@as(usize, 2), overlap.first);
     try std.testing.expectEqual(@as(usize, 3), overlap.end);
     const direct = section.transmission(a, b);
     try std.testing.expect(direct.ground < 1);
-    var storage: [3]u64 = undefined;
+    var storage: [3]u64 = @splat(456);
     try std.testing.expectEqual(storage.len, section.maskWords());
     try std.testing.expectEqual(direct, section.gridSightCoverage(a, b, columns.copyTo(&storage), rows.view()));
+    try std.testing.expectEqualSlices(u64, &.{ 123, 123, 1 }, columns.masks[0..3]);
+    try std.testing.expectEqualSlices(u64, &.{ 456, 456, 1 }, &storage);
+    section.revealAxis(.x, a.x, b.x, &SightBlocks.initEmpty(blocks.len), &columns);
+    try std.testing.expect(columns.copyTo(&storage).overlap(rows.view()) == null);
+    try std.testing.expectEqualSlices(u64, &.{ 123, 123, 1 }, columns.masks[0..3]);
 }
 
 test "a post casts a dense contact shadow and a wider penumbra behind it" {

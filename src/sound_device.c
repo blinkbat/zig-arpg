@@ -11,21 +11,21 @@
 
 static ma_device device;
 static int active;
-extern void wander_mix(float *out, const float *in, unsigned count);
+extern void reverie_mix(float *out, const float *in, unsigned count);
 
 static void process(ma_device *d, void *out, const void *in, ma_uint32 frames) {
     (void)d;
-    wander_mix(out, in, frames);
+    reverie_mix(out, in, frames);
 }
 
-void wander_close(void) {
+void reverie_close(void) {
     if (active) ma_device_uninit(&device);
     active = 0;
 }
 
-int wander_open(int record, unsigned rate) {
+int reverie_open(int record, unsigned rate) {
     if (active == 1 && !record) return 1;
-    wander_close();
+    reverie_close();
     ma_device_config config = ma_device_config_init(record ? ma_device_type_duplex : ma_device_type_playback);
     config.sampleRate = rate;
     config.playback.channels = config.capture.channels = 1;
@@ -35,11 +35,11 @@ int wander_open(int record, unsigned rate) {
     if (ma_device_init(NULL, &config, &device) != MA_SUCCESS) return 0;
     active = record ? 2 : 1;
     if (ma_device_start(&device) == MA_SUCCESS) return 1;
-    wander_close();
+    reverie_close();
     return 0;
 }
 
-unsigned wander_decode(const void *bytes, size_t length, float *out, unsigned capacity, unsigned rate) {
+unsigned reverie_decode(const void *bytes, size_t length, float *out, unsigned capacity, unsigned rate) {
     ma_decoder decoder;
     ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 1, rate);
     config.encodingFormat = ma_encoding_format_wav;

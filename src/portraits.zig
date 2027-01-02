@@ -369,7 +369,6 @@ pub const Library = struct {
     }
 };
 
-// Null for an error the name field cannot fix.
 pub fn nameProblem(err: anyerror) ?[:0]const u8 {
     return switch (err) {
         error.Unnamed => "Enter a name",
@@ -390,7 +389,7 @@ pub fn saveProblem(err: anyerror) [:0]const u8 {
 pub const plain = Library{};
 const file_name = "portraits.json";
 const max_bytes = 256 * 1024;
-const bundled_json = @embedFile("assets/" ++ file_name);
+const bundled_json = looks_store.bundledAsset(file_name);
 
 pub const Shelf = struct {
     library: Library = .{},

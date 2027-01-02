@@ -31,21 +31,11 @@ const tick = @import("sim_time.zig").tick;
 const ticksOf = @import("sim_time.zig").ticksOf;
 
 const arenaWith = game_fixture.arenaWith;
-
-fn barrel(x: f32, z: f32) placement.Placement {
-    return .{ .kind = .explosive_barrel, .x = x, .z = z, .seed = 7 };
-}
+const barrel = game_fixture.barrel;
+const settle = game_fixture.settle;
 
 fn heroAt(area: *arena.Arena, pos: V) Game {
     return game_fixture.archer(area, pos, north);
-}
-
-fn settle(g: *Game, area: *arena.Arena, seconds: f32) void {
-    for (0..ticksOf(seconds)) |_| {
-        game_projectiles.advanceArrows(g, area, true);
-        game_projectiles.advanceFirebolts(g, area, true);
-        game_surroundings.landImpacts(g, game_surroundings.advanceSurroundings(g, area), area);
-    }
 }
 
 fn blow(g: *Game, area: *arena.Arena, i: usize) void {

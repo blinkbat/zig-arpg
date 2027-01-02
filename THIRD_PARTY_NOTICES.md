@@ -1,6 +1,6 @@
-# Third-party notices for Wanderer
+# Third-party notices for Reverie
 
-The [game license](LICENSE) covers Wanderer's proprietary content. The components below retain their own terms. This inventory follows [build.zig.zon](build.zig.zon), [build.zig](build.zig) and the Windows build with Zig 0.14.1. Source links point to the pinned copies where available.
+The [game license](LICENSE) covers Reverie's proprietary content. The components below retain their own terms. This inventory follows [build.zig.zon](build.zig.zon), [build.zig](build.zig) and the Windows build with Zig 0.14.1. Source links point to the pinned copies where available.
 
 When distributing the game, include this file and both font notices in a form users can read. Keep upstream notices with any redistributed source. The Zig install target installs the executable only. The [playtest packager](tools/playtest.py) includes the game license, this file and both font notices. Relative links to source files refer to the checkout.
 
@@ -28,8 +28,18 @@ Both fonts may be bundled and sold with software under the OFL. Keep the copyrig
 ## Artwork and shaders
 
 - [DawnBringer 16 (DB16)](https://pixeljoint.com/forum/printer_friendly_posts.asp?TID=12795) supplies 16 RGB values in [src/retro.frag](src/retro.frag). DawnBringer, 2011. The author explicitly permits free use in games. No formal license or copyright line was posted. The four other swatches reproduce high-intensity CGA colors.
-- The HUD borders come from [zig-roguelike-scratch](https://github.com/blinkbat/zig-roguelike-scratch/tree/HEAD/assets/ui). Its [art records](https://github.com/blinkbat/zig-roguelike-scratch/blob/HEAD/docs/ART_PROVENANCE.md) identify the original border, corner and rails as owner-painted. Wanderer adapts the small border. See [panel previews](docs/VERIFY.md#panel-previews).
-- No third-party shader source, standalone audio, sprite library or model pack was identified in the project files. Raylib audio is disabled. Wanderer uses miniaudio directly for recording, playback and WAV input. The default bitmap font and built-in shaders come with raylib. Raygui embeds its own icon set.
+- The HUD borders come from [zig-roguelike-scratch](https://github.com/blinkbat/zig-roguelike-scratch/tree/HEAD/assets/ui). Its [art records](https://github.com/blinkbat/zig-roguelike-scratch/blob/HEAD/docs/ART_PROVENANCE.md) identify the original border, corner and rails as owner-painted. Reverie adapts the small border. See [panel previews](docs/VERIFY.md#panel-previews).
+- No third-party shader source, sprite library or model pack was identified in the project files. Raylib audio is disabled. Reverie uses miniaudio directly for recording, playback and WAV input. The default bitmap font and built-in shaders come with raylib. Raygui embeds its own icon set.
+
+## Sounds
+
+`src/assets/sounds.bank` contains edited recordings from these packs. Each is dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) and needs no credit. Recordings from the other CC0 packs in the [sound library](docs/SOUNDS.md#sound-packs) may join them on the same terms.
+
+| Pack | Author |
+| --- | --- |
+| [Impact Sounds](https://kenney.nl/assets/impact-sounds) and [RPG Audio](https://kenney.nl/assets/rpg-audio) | Kenney |
+| Medieval [weapon impacts](https://opengameart.org/node/146863) and [weapon textures](https://opengameart.org/content/medieval-sound-effects-weapon-textures) | Ben Jaszczak and Brian Nelson, Still North Media |
+| [80 CC0 RPG SFX](https://opengameart.org/content/80-cc0-rpg-sfx) and [25 CC0 bang / firework SFX](https://opengameart.org/content/25-cc0-bang-firework-sfx) | rubberduck |
 
 ## Items to verify before distribution
 

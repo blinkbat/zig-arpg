@@ -152,9 +152,19 @@ pub fn Cells(comptime T: type, comptime blank: T) type {
         pub fn include(s: *Self, w: Window) void {
             const wider = s.extent.including(w);
             if (std.meta.eql(wider, s.extent)) return;
+            if (s.extent.isEmpty()) return s.reset(wider);
             var grown = Self{};
-            grown.reset(wider);
-            for (s.extent.j0..s.extent.j0 + s.extent.rows) |j| @memcpy(grown.span(j, s.extent.i0, s.extent.i0 + s.extent.columns - 1), s.row(j));
+            grown.reshape(wider);
+            const width = if (s.extent.columns == wider.columns) s.items.len else s.extent.columns;
+            var dest = wider.slot(index(s.extent.i0, s.extent.j0)).?;
+            var filled: usize = 0;
+            var rows = std.mem.window(T, s.items, width, width);
+            while (rows.next()) |values| : (dest += wider.columns) {
+                @memset(grown.items[filled..dest], blank);
+                filled = dest + values.len;
+                @memcpy(grown.items[dest..filled], values);
+            }
+            @memset(grown.items[filled..], blank);
             s.deinit();
             s.* = grown;
         }
@@ -187,6 +197,22 @@ pub fn Cells(comptime T: type, comptime blank: T) type {
             s.* = .{};
         }
     };
+}
+
+test "growing terrain cells preserves old rows and fills only the new space with the layer default" {
+    var layer = Cells(i8, -1){};
+    defer layer.deinit();
+    const mid = 2 * chunk_cells;
+    layer.put(index(mid, mid), 4);
+    layer.put(index(mid + 1, mid + 1), 7);
+    layer.include(.{ .i0 = mid, .i1 = mid, .j0 = mid - 1, .j1 = mid + chunk_cells });
+    layer.include(.{ .i0 = mid - 1, .i1 = mid + chunk_cells, .j0 = mid - 2, .j1 = mid + chunk_cells + 1 });
+    try std.testing.expectEqual(9 * chunk_cells * chunk_cells, layer.items.len);
+    var cells = layer.extent.window().cells();
+    while (cells.next()) |c| {
+        const expected: i8 = if (c == index(mid, mid)) 4 else if (c == index(mid + 1, mid + 1)) 7 else -1;
+        try std.testing.expectEqual(expected, layer.at(c));
+    }
 }
 
 pub const CellSet = struct {
